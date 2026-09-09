@@ -1,0 +1,1016 @@
+"""存储服务"""
+
+import sqlite3
+import json
+import os
+import threading
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+from contextlib import contextmanager
+from pathlib import Path
+
+from ..models.chat_message import ChatMessage, ChatSession
+from ..utils.logger import get_logger
+from .storage_memory import StorageMemoryMixin
+
+logger = get_logger(__name__)
+
+
+class StorageService(StorageMemoryMixin):
+    """存储服务 — 线程级连接池 + WAL 模式"""
+
+    def __init__(self, db_path: str = None):
+        if db_path is None:
+            from ..utils.path_utils import project_root
+            db_path = str(project_root() / "data" / "chats.db")
+        self.db_path = Path(db_path)
+        self._local = threading.local()  # 线程级连接池
+        self._init_database()
+
+    def _init_database(self):
+        """初始化数据库"""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+
+            # 开启 WAL 模式 — 提升并发读写性能
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+
+            # 创建会话表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    persona_id TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL,
+                    metadata TEXT DEFAULT '{}'
+                )
+            """)
+
+            # 迁移：给旧表加 metadata 列（如果不存在）
+            try:
+                cursor.execute("ALTER TABLE sessions ADD COLUMN metadata TEXT DEFAULT '{}'")
+            except Exception:
+                pass  # 列已存在
+
+            # 创建消息表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    timestamp TIMESTAMP NOT NULL,
+                    metadata TEXT,
+                    FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
+                )
+            """)
+
+            # 创建索引
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_messages_session_id
+                ON messages (session_id)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_messages_timestamp
+                ON messages (timestamp)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+                ON sessions (updated_at)
+            """)
+
+            # 创建记忆表 — 关键词索引的对话记忆
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    persona_id TEXT NOT NULL,
+                    user_msg TEXT NOT NULL,
+                    ai_msg TEXT NOT NULL,
+                    keywords TEXT NOT NULL,
+                    topics TEXT,
+                    category TEXT DEFAULT '日常',
+                    emotion TEXT,
+                    significance REAL DEFAULT 0.5,
+                    timestamp TIMESTAMP NOT NULL,
+                    session_id TEXT
+                )
+            """)
+            # 兼容旧表：添加 category 列（如果不存在）
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN category TEXT DEFAULT '日常'")
+            except sqlite3.OperationalError:
+                pass  # 列已存在
+            # 记忆衰减字段
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN last_recalled TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN recall_count INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            # 记忆策略字段（Phase 2: 混合检索升级）
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN proactive_use TEXT DEFAULT 'yes'")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN sensitivity INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN evidence_count INTEGER DEFAULT 1")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN entity_tags TEXT DEFAULT '{}'")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_memories_persona
+                ON memories (persona_id)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_memories_timestamp
+                ON memories (timestamp)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_memories_category
+                ON memories (persona_id, category)
+            """)
+
+            # FTS5 全文索引 — 加速关键词/内容检索
+            # 使用 trigram 分词器：支持中文子串匹配（"上海" 能匹配 "在上海浦东"）
+            try:
+                cursor.execute("""
+                    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                        keywords, user_msg, ai_msg, topics,
+                        content='memories',
+                        content_rowid='id',
+                        tokenize='trigram'
+                    )
+                """)
+                # 保持 FTS 索引与 memories 表同步的触发器
+                cursor.execute("""
+                    CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+                        INSERT INTO memories_fts(rowid, keywords, user_msg, ai_msg, topics)
+                        VALUES (new.id, new.keywords, new.user_msg, new.ai_msg, new.topics);
+                    END
+                """)
+                cursor.execute("""
+                    CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+                        INSERT INTO memories_fts(memories_fts, rowid, keywords, user_msg, ai_msg, topics)
+                        VALUES ('delete', old.id, old.keywords, old.user_msg, old.ai_msg, old.topics);
+                    END
+                """)
+                cursor.execute("""
+                    CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+                        INSERT INTO memories_fts(memories_fts, rowid, keywords, user_msg, ai_msg, topics)
+                        VALUES ('delete', old.id, old.keywords, old.user_msg, old.ai_msg, old.topics);
+                        INSERT INTO memories_fts(rowid, keywords, user_msg, ai_msg, topics)
+                        VALUES (new.id, new.keywords, new.user_msg, new.ai_msg, new.topics);
+                    END
+                """)
+            except Exception as e:
+                logger.warning(f"FTS5 初始化失败（回退到普通查询）: {e}")
+
+            conn.commit()
+
+            # 补建 FTS 索引（首次启用 FTS 时把旧数据灌入）
+            try:
+                cursor.execute("SELECT COUNT(*) FROM memories_fts")
+                fts_count = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM memories")
+                mem_count = cursor.fetchone()[0]
+                if fts_count < mem_count:
+                    cursor.execute("""
+                        INSERT INTO memories_fts(rowid, keywords, user_msg, ai_msg, topics)
+                        SELECT id, keywords, user_msg, ai_msg, topics FROM memories
+                        WHERE id NOT IN (SELECT rowid FROM memories_fts)
+                    """)
+                    conn.commit()
+                    logger.info(f"FTS 索引补建完成: {mem_count - fts_count} 条")
+            except Exception:
+                pass
+
+    @contextmanager
+    def _get_connection(self):
+        """获取数据库连接（线程级复用，WAL 模式）"""
+        conn = getattr(self._local, 'conn', None)
+        if conn is None:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            self._local.conn = conn
+        try:
+            yield conn
+        finally:
+            pass  # 不关闭，复用连接
+
+    # 会话管理
+    def save_session(self, session: ChatSession, incremental: bool = True) -> bool:
+        """保存会话（增量模式：只写入新消息，不清空旧数据）
+
+        增量模式避免多线程/多进程同时写入时的数据覆盖问题。
+        微信端和PC端共享同一个数据库，任何一方的save_session都不能删除对方的消息。
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # 插入或更新会话
+                cursor.execute("""
+                    INSERT OR REPLACE INTO sessions
+                    (id, title, persona_id, created_at, updated_at, metadata)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    session.id,
+                    session.title,
+                    session.persona_id,
+                    session.created_at.isoformat(),
+                    session.updated_at.isoformat(),
+                    json.dumps(session.metadata or {}, ensure_ascii=False),
+                ))
+
+                if incremental:
+                    # 增量模式：只插入DB中不存在的消息（按时间戳+角色+内容去重）
+                    existing_ts = set()
+                    cursor.execute(
+                        "SELECT timestamp, role, content FROM messages WHERE session_id = ?",
+                        (session.id,)
+                    )
+                    for row in cursor.fetchall():
+                        existing_ts.add((row[0], row[1], row[2]))
+
+                    new_count = 0
+                    for message in session.messages:
+                        key = (message.timestamp.isoformat() if hasattr(message.timestamp, 'isoformat') else str(message.timestamp),
+                               message.role, message.content)
+                        if key not in existing_ts:
+                            self._save_message(cursor, session.id, message)
+                            existing_ts.add(key)
+                            new_count += 1
+                else:
+                    # 全量模式（仅用于首次创建或显式重建）
+                    cursor.execute("DELETE FROM messages WHERE session_id = ?", (session.id,))
+                    for message in session.messages:
+                        self._save_message(cursor, session.id, message)
+
+                conn.commit()
+                return True
+
+        except Exception as e:
+            logger.error(f"保存会话失败: {e}")
+            return False
+
+    def load_session(self, session_id: str) -> Optional[ChatSession]:
+        """加载会话"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # 加载会话信息
+                cursor.execute("""
+                    SELECT * FROM sessions WHERE id = ?
+                """, (session_id,))
+                session_row = cursor.fetchone()
+
+                if not session_row:
+                    return None
+
+                # 加载消息
+                cursor.execute("""
+                    SELECT * FROM messages
+                    WHERE session_id = ?
+                    ORDER BY timestamp ASC
+                """, (session_id,))
+                message_rows = cursor.fetchall()
+
+                # 创建会话对象
+                try:
+                    meta = json.loads(session_row["metadata"]) if session_row["metadata"] else {}
+                except (json.JSONDecodeError, TypeError):
+                    meta = {}
+
+                session = ChatSession(
+                    id=session_row["id"],
+                    title=session_row["title"],
+                    persona_id=session_row["persona_id"],
+                    created_at=datetime.fromisoformat(session_row["created_at"]),
+                    updated_at=datetime.fromisoformat(session_row["updated_at"]),
+                    metadata=meta,
+                )
+
+                # 添加消息
+                for row in message_rows:
+                    message = ChatMessage(
+                        role=row["role"],
+                        content=row["content"],
+                        timestamp=datetime.fromisoformat(row["timestamp"]),
+                        metadata=json.loads(row["metadata"]) if row["metadata"] else {}
+                    )
+                    session.messages.append(message)
+
+                return session
+
+        except Exception as e:
+            logger.error(f"加载会话失败: {e}")
+            return None
+
+    def load_latest_session_by_persona(self, persona_id: str) -> Optional[ChatSession]:
+        """按人设加载最近的会话（优先加载有消息的会话）"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                # 优先加载有消息的最近会话
+                cursor.execute("""
+                    SELECT s.id, COUNT(m.id) as msg_count
+                    FROM sessions s
+                    LEFT JOIN messages m ON s.id = m.session_id
+                    WHERE s.persona_id = ?
+                    GROUP BY s.id
+                    ORDER BY msg_count DESC, s.updated_at DESC
+                    LIMIT 1
+                """, (persona_id,))
+                row = cursor.fetchone()
+                if row:
+                    return self.load_session(row["id"])
+                return None
+        except Exception as e:
+            logger.error(f"按人设加载会话失败: {e}")
+            return None
+
+    def delete_session(self, session_id: str) -> bool:
+        """删除会话"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            logger.error(f"删除会话失败: {e}")
+            return False
+
+    def list_sessions(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+        """列出会话"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT
+                        s.id,
+                        s.title,
+                        s.persona_id,
+                        s.created_at,
+                        s.updated_at,
+                        COUNT(m.id) as message_count,
+                        MAX(m.timestamp) as last_message_time
+                    FROM sessions s
+                    LEFT JOIN messages m ON s.id = m.session_id
+                    GROUP BY s.id
+                    ORDER BY s.updated_at DESC
+                    LIMIT ? OFFSET ?
+                """, (limit, offset))
+
+                sessions = []
+                for row in cursor.fetchall():
+                    sessions.append({
+                        "id": row["id"],
+                        "title": row["title"],
+                        "persona_id": row["persona_id"],
+                        "created_at": datetime.fromisoformat(row["created_at"]),
+                        "updated_at": datetime.fromisoformat(row["updated_at"]),
+                        "message_count": row["message_count"],
+                        "last_message_time": datetime.fromisoformat(row["last_message_time"])
+                            if row["last_message_time"] else None
+                    })
+
+                return sessions
+
+        except Exception as e:
+            logger.error(f"列出会话失败: {e}")
+            return []
+
+    # 消息管理
+    def _save_message(self, cursor, session_id: str, message: ChatMessage):
+        """保存消息"""
+        cursor.execute("""
+            INSERT INTO messages
+            (session_id, role, content, timestamp, metadata)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            session_id,
+            message.role,
+            message.content,
+            message.timestamp.isoformat(),
+            json.dumps(message.metadata) if message.metadata else None
+        ))
+
+    def add_message(self, session_id: str, message: ChatMessage) -> bool:
+        """添加消息"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                self._save_message(cursor, session_id, message)
+
+                # 更新会话的更新时间
+                cursor.execute("""
+                    UPDATE sessions
+                    SET updated_at = ?
+                    WHERE id = ?
+                """, (datetime.now().isoformat(), session_id))
+
+                conn.commit()
+                return True
+
+        except Exception as e:
+            logger.error(f"添加消息失败: {e}")
+            return False
+
+    def update_last_ai_message(self, session_id: str, new_content: str) -> bool:
+        """更新指定会话中最后一条 AI 消息的内容（用于微信端去掉动作描写后回写）"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                # 找到最后一条 assistant 消息的 id
+                cursor.execute("""
+                    SELECT id FROM messages
+                    WHERE session_id = ? AND role = 'assistant'
+                    ORDER BY timestamp DESC
+                    LIMIT 1
+                """, (session_id,))
+                row = cursor.fetchone()
+                if not row:
+                    return False
+                cursor.execute("""
+                    UPDATE messages SET content = ? WHERE id = ?
+                """, (new_content, row["id"]))
+                conn.commit()
+                return True
+        except Exception as e:
+            logger.error(f"更新AI消息失败: {e}")
+            return False
+
+    def get_session_messages(self, session_id: str, limit: int = 100) -> List[ChatMessage]:
+        """获取会话消息"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT * FROM messages
+                    WHERE session_id = ?
+                    ORDER BY timestamp ASC
+                    LIMIT ?
+                """, (session_id, limit))
+
+                messages = []
+                for row in cursor.fetchall():
+                    message = ChatMessage(
+                        role=row["role"],
+                        content=row["content"],
+                        timestamp=datetime.fromisoformat(row["timestamp"]),
+                        metadata=json.loads(row["metadata"]) if row["metadata"] else {}
+                    )
+                    messages.append(message)
+
+                return messages
+
+        except Exception as e:
+            logger.error(f"获取消息失败: {e}")
+            return []
+
+    # 统计功能
+    def get_session_stats(self, session_id: str) -> Dict[str, Any]:
+        """获取会话统计信息"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # 获取消息统计
+                cursor.execute("""
+                    SELECT
+                        COUNT(*) as total_messages,
+                        COUNT(CASE WHEN role = 'user' THEN 1 END) as user_messages,
+                        COUNT(CASE WHEN role = 'assistant' THEN 1 END) as ai_messages,
+                        SUM(LENGTH(content)) as total_chars,
+                        AVG(CASE WHEN role = 'user' THEN LENGTH(content) END) as avg_user_chars,
+                        AVG(CASE WHEN role = 'assistant' THEN LENGTH(content) END) as avg_ai_chars
+                    FROM messages
+                    WHERE session_id = ?
+                """, (session_id,))
+
+                stats_row = cursor.fetchone()
+
+                # 获取会话时间信息
+                cursor.execute("""
+                    SELECT created_at, updated_at
+                    FROM sessions
+                    WHERE id = ?
+                """, (session_id,))
+                time_row = cursor.fetchone()
+
+                if not stats_row or not time_row:
+                    return {}
+
+                created_at = datetime.fromisoformat(time_row["created_at"])
+                updated_at = datetime.fromisoformat(time_row["updated_at"])
+                duration_hours = (updated_at - created_at).total_seconds() / 3600
+
+                return {
+                    "total_messages": stats_row["total_messages"] or 0,
+                    "user_messages": stats_row["user_messages"] or 0,
+                    "ai_messages": stats_row["ai_messages"] or 0,
+                    "total_characters": stats_row["total_chars"] or 0,
+                    "avg_user_chars": round(stats_row["avg_user_chars"] or 0, 1),
+                    "avg_ai_chars": round(stats_row["avg_ai_chars"] or 0, 1),
+                    "duration_hours": round(duration_hours, 1),
+                    "created_at": created_at,
+                    "updated_at": updated_at
+                }
+
+        except Exception as e:
+            logger.error(f"获取统计信息失败: {e}")
+            return {}
+
+    def get_overall_stats(self) -> Dict[str, Any]:
+        """获取总体统计信息"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # 总体统计
+                cursor.execute("""
+                    SELECT
+                        COUNT(DISTINCT s.id) as total_sessions,
+                        COUNT(m.id) as total_messages,
+                        SUM(LENGTH(m.content)) as total_chars,
+                        MIN(s.created_at) as first_session_time,
+                        MAX(s.updated_at) as last_activity_time
+                    FROM sessions s
+                    LEFT JOIN messages m ON s.id = m.session_id
+                """)
+
+                stats_row = cursor.fetchone()
+
+                # 活跃度统计
+                cursor.execute("""
+                    SELECT
+                        DATE(created_at) as date,
+                        COUNT(*) as session_count
+                    FROM sessions
+                    GROUP BY DATE(created_at)
+                    ORDER BY date DESC
+                    LIMIT 30
+                """)
+
+                activity_data = []
+                for row in cursor.fetchall():
+                    activity_data.append({
+                        "date": row["date"],
+                        "session_count": row["session_count"]
+                    })
+
+                if not stats_row:
+                    return {}
+
+                first_session = datetime.fromisoformat(stats_row["first_session_time"]) \
+                    if stats_row["first_session_time"] else None
+                last_activity = datetime.fromisoformat(stats_row["last_activity_time"]) \
+                    if stats_row["last_activity_time"] else None
+
+                total_days = (last_activity - first_session).days if first_session and last_activity else 0
+
+                return {
+                    "total_sessions": stats_row["total_sessions"] or 0,
+                    "total_messages": stats_row["total_messages"] or 0,
+                    "total_characters": stats_row["total_chars"] or 0,
+                    "first_session": first_session,
+                    "last_activity": last_activity,
+                    "total_days": total_days,
+                    "avg_messages_per_day": round(
+                        (stats_row["total_messages"] or 0) / max(total_days, 1), 1
+                    ),
+                    "activity_data": activity_data
+                }
+
+        except Exception as e:
+            logger.error(f"获取总体统计失败: {e}")
+            return {}
+
+    # 搜索功能
+    def search_messages(self, query: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """搜索消息"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT
+                        m.*,
+                        s.title as session_title
+                    FROM messages m
+                    JOIN sessions s ON m.session_id = s.id
+                    WHERE m.content LIKE ?
+                    ORDER BY m.timestamp DESC
+                    LIMIT ?
+                """, (f"%{query}%", limit))
+
+                results = []
+                for row in cursor.fetchall():
+                    results.append({
+                        "session_id": row["session_id"],
+                        "session_title": row["session_title"],
+                        "role": row["role"],
+                        "content": row["content"],
+                        "timestamp": datetime.fromisoformat(row["timestamp"]),
+                        "metadata": json.loads(row["metadata"]) if row["metadata"] else {}
+                    })
+
+                return results
+
+        except Exception as e:
+            logger.error(f"搜索消息失败: {e}")
+            return []
+
+    # 清理功能
+    def cleanup_old_sessions(self, days: int = 30) -> int:
+        """清理旧会话"""
+        try:
+            from datetime import timedelta
+            cutoff_date = datetime.now() - timedelta(days=days)
+
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    DELETE FROM sessions
+                    WHERE updated_at < ?
+                """, (cutoff_date.isoformat(),))
+
+                deleted_count = cursor.rowcount
+                conn.commit()
+
+                # 清理孤立的消息（如果有的话）
+                cursor.execute("""
+                    DELETE FROM messages
+                    WHERE session_id NOT IN (SELECT id FROM sessions)
+                """)
+                conn.commit()
+
+                return deleted_count
+
+        except Exception as e:
+            logger.error(f"清理会话失败: {e}")
+            return 0
+
+    def export_session(self, session_id: str, format: str = "json",
+                       date_from: str = None, date_to: str = None) -> Optional[str]:
+        """导出会话
+
+        Args:
+            session_id: 会话ID
+            format: "json" | "txt" | "md" | "html"
+            date_from: 起始日期 "YYYY-MM-DD"（可选）
+            date_to: 结束日期 "YYYY-MM-DD"（可选）
+        """
+        session = self.load_session(session_id)
+        if not session:
+            return None
+
+        # 按日期过滤
+        messages = session.messages
+        if date_from or date_to:
+            filtered = []
+            for msg in messages:
+                msg_date = msg.timestamp.strftime("%Y-%m-%d")
+                if date_from and msg_date < date_from:
+                    continue
+                if date_to and msg_date > date_to:
+                    continue
+                filtered.append(msg)
+            messages = filtered
+
+        if format == "json":
+            data = session.to_dict()
+            data["messages"] = [m.to_dict() for m in messages]
+            data["export_stats"] = {
+                "total_messages": len(messages),
+                "user_messages": sum(1 for m in messages if m.role == "user"),
+                "ai_messages": sum(1 for m in messages if m.role == "assistant"),
+                "date_range": f"{date_from or '开始'} ~ {date_to or '结束'}",
+            }
+            return json.dumps(data, ensure_ascii=False, indent=2)
+        elif format == "txt":
+            lines = [
+                f"会话: {session.title}",
+                f"人设: {session.persona_id}",
+                f"创建时间: {session.created_at}",
+                f"更新时间: {session.updated_at}",
+                f"消息数: {len(messages)}",
+                ""
+            ]
+
+            for message in messages:
+                time_str = message.timestamp.strftime("%Y-%m-%d %H:%M:%S")
+                role_str = "你" if message.role == "user" else "AI"
+                lines.append(f"[{time_str}] {role_str}: {message.content}")
+
+            return "\n".join(lines)
+        elif format == "md":
+            user_count = sum(1 for m in messages if m.role == "user")
+            ai_count = sum(1 for m in messages if m.role == "assistant")
+
+            lines = [
+                f"# {session.title}",
+                "",
+                f"- **人设**: {session.persona_id}",
+                f"- **创建时间**: {session.created_at}",
+                f"- **消息数**: {len(messages)}（你: {user_count}, AI: {ai_count}）",
+                "",
+                "## 对话记录",
+                ""
+            ]
+
+            last_date = None
+            for message in messages:
+                # 日期分隔
+                msg_date = message.timestamp.strftime("%Y-%m-%d")
+                if msg_date != last_date:
+                    lines.append(f"### 📅 {msg_date}")
+                    lines.append("")
+                    last_date = msg_date
+
+                time_str = message.timestamp.strftime("%H:%M")
+                role_str = "**你**" if message.role == "user" else "**AI**"
+                lines.append(f"**{time_str}** {role_str}: {message.content}")
+                lines.append("")
+
+            return "\n".join(lines)
+        elif format == "html":
+            return self._export_html(session, messages)
+
+        return None
+
+    def _export_html(self, session, messages) -> str:
+        """导出为 HTML 格式"""
+        user_count = sum(1 for m in messages if m.role == "user")
+        ai_count = sum(1 for m in messages if m.role == "assistant")
+
+        html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>{session.title}</title>
+<style>
+body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; background: #f5f5f5; }}
+.header {{ background: #6c5ce7; color: white; padding: 20px; border-radius: 12px; margin-bottom: 20px; }}
+.header h1 {{ margin: 0; font-size: 24px; }}
+.header p {{ margin: 5px 0 0; opacity: 0.8; }}
+.msg {{ margin: 12px 0; display: flex; }}
+.msg.user {{ justify-content: flex-end; }}
+.msg.ai {{ justify-content: flex-start; }}
+.bubble {{ max-width: 70%; padding: 12px 16px; border-radius: 18px; word-break: break-word; }}
+.msg.user .bubble {{ background: #6c5ce7; color: white; border-bottom-right-radius: 4px; }}
+.msg.ai .bubble {{ background: white; color: #333; border: 1px solid #ddd; border-bottom-left-radius: 4px; }}
+.time {{ font-size: 11px; color: #999; margin: 4px 8px; }}
+.date-sep {{ text-align: center; color: #999; margin: 20px 0; font-size: 13px; }}
+.stats {{ background: white; padding: 16px; border-radius: 8px; margin-bottom: 20px; }}
+</style>
+</head>
+<body>
+<div class="header">
+<h1>{session.title}</h1>
+<p>人设: {session.persona_id} | 消息数: {len(messages)}（你: {user_count}, AI: {ai_count}）</p>
+</div>
+<div class="stats">
+<p>创建时间: {session.created_at.strftime('%Y-%m-%d %H:%M')}</p>
+<p>最后更新: {session.updated_at.strftime('%Y-%m-%d %H:%M')}</p>
+</div>
+"""
+        last_date = None
+        for msg in messages:
+            msg_date = msg.timestamp.strftime("%Y-%m-%d")
+            if msg_date != last_date:
+                html += f'<div class="date-sep">📅 {msg_date}</div>\n'
+                last_date = msg_date
+
+            role_class = "user" if msg.role == "user" else "ai"
+            time_str = msg.timestamp.strftime("%H:%M")
+            content = msg.content.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+            html += f'<div class="msg {role_class}"><div class="bubble">{content}</div></div>\n'
+            html += f'<div class="time" style="text-align: {"right" if msg.role == "user" else "left"}">{time_str}</div>\n'
+
+        html += "</body></html>"
+        return html
+
+    # ================================================================
+    # 自动备份系统
+    # ================================================================
+
+    def auto_backup_all(self, backup_dir: str = None) -> dict:
+        """自动备份所有会话到专用备份目录
+
+        返回: {"saved": N, "size": bytes, "dir": path}
+        """
+        import shutil
+        if backup_dir is None:
+            from ..utils.path_utils import project_root
+            backup_dir = str(project_root() / "data" / "backups")
+        backup_path = Path(backup_dir)
+        backup_path.mkdir(parents=True, exist_ok=True)
+
+        count = 0
+        total_size = 0
+
+        # 备份数据库（最完整的格式）
+        db_backup = backup_path / "chats.db"
+        try:
+            shutil.copy2(self.db_path, db_backup)
+            total_size += os.path.getsize(db_backup)
+        except Exception:
+            pass
+
+        # 备份每个活跃会话为 Markdown（人类可读）
+        sessions = self.list_sessions(limit=500)
+        for s in sessions:
+            sid = s.get("id", "")
+            if not sid:
+                continue
+            try:
+                md = self.export_session(sid, "md")
+                if md:
+                    persona = s.get("persona_id", "unknown")
+                    title = s.get("title", sid[:8])
+                    safe_name = f"{persona}_{sid[:8]}.md"
+                    md_file = backup_path / safe_name
+                    with open(md_file, "w", encoding="utf-8") as f:
+                        f.write(md)
+                    total_size += os.path.getsize(md_file)
+                    count += 1
+            except Exception:
+                pass
+
+        # 写备份索引
+        index = {
+            "time": datetime.now().isoformat(),
+            "sessions": count,
+            "total_size_bytes": total_size,
+        }
+        with open(backup_path / "backup_info.json", "w", encoding="utf-8") as f:
+            json.dump(index, f, ensure_ascii=False, indent=2)
+
+        return {"saved": count, "size": total_size, "dir": str(backup_path)}
+
+    def restore_from_backup(self, backup_dir: str = None) -> bool:
+        """从备份恢复数据库"""
+        import shutil
+        if backup_dir is None:
+            from ..utils.path_utils import project_root
+            backup_dir = str(project_root() / "data" / "backups")
+        db_backup = Path(backup_dir) / "chats.db"
+        if not db_backup.exists():
+            return False
+        try:
+            # 保留当前数据库的备份
+            if self.db_path.exists():
+                shutil.copy2(self.db_path, str(self.db_path) + ".before_restore")
+            shutil.copy2(db_backup, self.db_path)
+            return True
+        except Exception:
+            return False
+
+    def get_all_messages_for_learning(self, persona_id: str, limit: int = 500) -> list:
+        """获取完整对话历史供 AI 学习——返回按时间排序的对话对"""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT m.role, m.content, m.timestamp
+                    FROM messages m
+                    JOIN sessions s ON m.session_id = s.id
+                    WHERE s.persona_id = ?
+                    ORDER BY m.timestamp ASC
+                    LIMIT ?
+                """, (persona_id, limit * 2))
+                rows = cursor.fetchall()
+                exchanges = []
+                current_user = None
+                for role, content, ts in rows:
+                    if role == "user":
+                        current_user = {"user": content, "time": ts}
+                    elif role == "assistant" and current_user:
+                        exchanges.append({**current_user, "ai": content})
+                        current_user = None
+                return exchanges
+        except Exception:
+            return []
+
+    # ── 数据库健康维护 ──
+
+    def check_integrity(self) -> Dict[str, Any]:
+        """数据库完整性检查
+
+        Returns:
+            {"ok": bool, "issues": list, "size_mb": float}
+        """
+        issues = []
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # PRAGMA integrity_check
+                cursor.execute("PRAGMA integrity_check")
+                result = cursor.fetchone()
+                if result[0] != "ok":
+                    issues.append(f"完整性检查失败: {result[0]}")
+
+                # 检查表是否存在
+                cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                tables = [row[0] for row in cursor.fetchall()]
+                required = ["sessions", "messages", "memories"]
+                for t in required:
+                    if t not in tables:
+                        issues.append(f"缺少表: {t}")
+
+                # 检查索引
+                cursor.execute("SELECT name FROM sqlite_master WHERE type='index'")
+                indexes = [row[0] for row in cursor.fetchall()]
+
+                # 数据库大小
+                size_mb = self.db_path.stat().st_size / (1024 * 1024) if self.db_path.exists() else 0
+
+                return {
+                    "ok": len(issues) == 0,
+                    "issues": issues,
+                    "tables": tables,
+                    "indexes": indexes,
+                    "size_mb": round(size_mb, 2),
+                }
+        except Exception as e:
+            return {"ok": False, "issues": [str(e)], "size_mb": 0}
+
+    def vacuum(self) -> bool:
+        """VACUUM 数据库（释放空间、碎片整理）"""
+        try:
+            with self._get_connection() as conn:
+                conn.execute("VACUUM")
+                logger.info("数据库 VACUUM 完成")
+                return True
+        except Exception as e:
+            logger.warning(f"VACUUM 失败: {e}")
+            return False
+
+    def repair_if_corrupt(self) -> bool:
+        """尝试修复损坏的数据库
+
+        策略：
+        1. 先尝试 integrity_check
+        2. 如果失败，尝试 dump + 重建
+        """
+        check = self.check_integrity()
+        if check["ok"]:
+            return True  # 没有损坏
+
+        logger.warning(f"数据库可能损坏: {check['issues']}")
+
+        try:
+            # 尝试 dump 到 SQL 然后重建
+            import shutil
+            backup_path = self.db_path.with_suffix(".db.corrupt")
+            shutil.copy2(self.db_path, backup_path)
+
+            # 用 sqlite3 dump 工具重建
+            import subprocess
+            dump_path = self.db_path.with_suffix(".sql")
+            with open(dump_path, "w", encoding="utf-8") as f:
+                subprocess.run(
+                    ["sqlite3", str(self.db_path), ".dump"],
+                    stdout=f, stderr=subprocess.DEVNULL,
+                    timeout=30
+                )
+
+            # 重建数据库
+            if dump_path.exists() and dump_path.stat().st_size > 0:
+                self.db_path.unlink()
+                subprocess.run(
+                    ["sqlite3", str(self.db_path)],
+                    stdin=open(dump_path, "r"),
+                    timeout=30
+                )
+                dump_path.unlink()
+
+                # 重新检查
+                new_check = self.check_integrity()
+                if new_check["ok"]:
+                    logger.info("数据库修复成功")
+                    return True
+
+            logger.warning("数据库修复失败，使用备份")
+            return False
+
+        except Exception as e:
+            logger.warning(f"数据库修复失败: {e}")
+            return False

@@ -1,0 +1,75 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+a = Analysis(
+    ['D:/普瑞塞斯/ai_chat_companion/main.py'],
+    pathex=['D:/普瑞塞斯/ai_chat_companion'],
+    binaries=[('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libvosk.dll', 'vosk'),
+              ('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libgcc_s_seh-1.dll', 'vosk'),
+              ('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libstdc++-6.dll', 'vosk'),
+              ('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libwinpthread-1.dll', 'vosk')],
+    datas=[('D:/普瑞塞斯/ai_chat_companion/config/default_personas.py', 'config'),
+           ('D:/普瑞塞斯/ai_chat_companion/config/settings.json', 'config'),
+           ('D:/普瑞塞斯/ai_chat_companion/assets/icon.ico', 'assets'),
+           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/puresis.png', 'assets/avatars'),
+           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/kelsier.png', 'assets/avatars'),
+           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/silver_wolf.png', 'assets/avatars'),
+           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/flare.png', 'assets/avatars'),
+           ('D:/普瑞塞斯/ai_chat_companion/data/personas.json', 'data'),
+           ('D:/普瑞塞斯/ai_chat_companion/data/chats.db', 'data'),
+           ('D:/普瑞塞斯/ai_chat_companion/data/SenseVoiceSmall', 'data/SenseVoiceSmall'),
+           ('D:/普瑞塞斯/ai_chat_companion/data/vosk-model-small-cn-0.22', 'data/vosk-model-small-cn-0.22'),
+           ('D:/普瑞塞斯/ai_chat_companion/data/faster-whisper-small', 'data/faster-whisper-small'),
+           ('D:/普瑞塞斯/ai_chat_companion/data/reference_audio/silver_wolf', 'data/reference_audio/silver_wolf'),
+           ('D:/普瑞塞斯/ai_chat_companion/tesseract', 'tesseract'),
+           ('D:/普瑞塞斯/ai_chat_companion/scripts/rvc_convert.py', 'scripts')],
+    hiddenimports=['anthropic', 'openai', 'qasync', 'vosk',
+                   'sounddevice', 'soundfile', 'edge_tts',
+                   'pyautogui', 'psutil', 'pytesseract', 'PIL',
+                   'faster_whisper', 'ctranslate2',
+                   'src.core.api_client', 'src.core.chat_manager',
+                   'src.models.config', 'src.models.persona', 'src.models.chat_message',
+                   'src.gui.main_window', 'src.gui.chat_view', 'src.gui.settings_view', 'src.gui.persona_view',
+                   'src.gui.memory_view', 'src.gui.sw_decor', 'src.gui.styles',
+                   'src.utils.path_utils',
+                   'src.services.storage_service', 'src.services.notification_service',
+                   'src.services.voice_service', 'src.services.gpt_sovits_service',
+                   'src.services.audio_routing_service', 'src.services.memory_service',
+                   'src.services.audio_player', 'src.services.screen_service', 'src.services.game_service'],
+    hookspath=['D:/普瑞塞斯/ai_chat_companion/hooks'],
+    hooksconfig={},
+    runtime_hooks=['D:/普瑞塞斯/ai_chat_companion/hooks/runtime_add_site_packages.py'],
+    excludes=['onnxruntime', 'onnxruntime_gpu',
+              'lightning', 'torch', 'torchaudio', 'torchvision', 'transformers',
+              'tensorflow', 'keras', 'modelscope', 'matplotlib', 'pandas', 'scipy',
+              'scikit-learn', 'jupyter', 'jedi', 'ipython', 'pip', 'nose', 'pytest',
+              'tkinter', 'tcl'],
+    noarchive=False,
+    optimize=0,
+)
+# ---- 过滤系统 DLL ----
+_SYSTEM_DLL_BLACKLIST = {
+    'api-ms-win-core-console-l1-1-0.dll', 'api-ms-win-core-datetime-l1-1-0.dll',
+    'api-ms-win-core-debug-l1-1-0.dll', 'api-ms-win-core-errorhandling-l1-1-0.dll',
+    'api-ms-win-core-file-l1-1-0.dll', 'api-ms-win-core-file-l2-1-0.dll',
+    'api-ms-win-core-handle-l1-1-0.dll', 'api-ms-win-core-heap-l1-1-0.dll',
+    'api-ms-win-core-libraryloader-l1-1-0.dll', 'api-ms-win-core-memory-l1-1-0.dll',
+    'api-ms-win-core-processenvironment-l1-1-0.dll', 'api-ms-win-core-processthreads-l1-1-0.dll',
+    'api-ms-win-core-string-l1-1-0.dll', 'api-ms-win-core-synch-l1-1-0.dll',
+    'api-ms-win-core-sysinfo-l1-1-0.dll', 'api-ms-win-core-timezone-l1-1-0.dll',
+    'api-ms-win-core-util-l1-1-0.dll',
+    'api-ms-win-crt-conio-l1-1-0.dll', 'api-ms-win-crt-convert-l1-1-0.dll',
+    'api-ms-win-crt-environment-l1-1-0.dll', 'api-ms-win-crt-filesystem-l1-1-0.dll',
+    'api-ms-win-crt-heap-l1-1-0.dll', 'api-ms-win-crt-locale-l1-1-0.dll',
+    'api-ms-win-crt-math-l1-1-0.dll', 'api-ms-win-crt-runtime-l1-1-0.dll',
+    'api-ms-win-crt-stdio-l1-1-0.dll', 'api-ms-win-crt-string-l1-1-0.dll',
+    'api-ms-win-crt-time-l1-1-0.dll', 'ucrtbase.dll', 'VCOMP140.DLL',
+}
+a.binaries = [(name, path, typ) for (name, path, typ) in a.binaries if name not in _SYSTEM_DLL_BLACKLIST]
+
+pyz = PYZ(a.pure)
+
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Puresis',
+          debug=False, strip=False, upx=True, console=False,
+          icon=['D:/普瑞塞斯/ai_chat_companion/assets/icon.ico'])
+
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=True, name='Puresis')

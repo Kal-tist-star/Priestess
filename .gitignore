@@ -1,0 +1,34 @@
+# ---- 密钥 / 个人配置 ----
+config/settings.json
+config/*.local.json
+instance.lock
+
+# ---- 数据(含版权语音/立绘/训练数据/模型, 只做本地) ----
+data/
+assets/
+third_party/
+tesseract/
+
+# ---- 构建产物 ----
+dist/
+build/
+*.spec.bak
+*.pyc
+__pycache__/
+*.egg-info/
+
+# ---- 运行时缓存/日志 ----
+cache/
+logs/
+*.log
+crash.log
+error.log
+debug.log
+
+# ---- 工具链/编辑器 ----
+venv/
+.venv/
+.claude/
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,803 @@
+"""样式系统 V4 — 深度赛博朋克银狼主题
+
+设计语言：深紫黑底 + 霓虹青主色 + 品红强调 + 六边形底纹 + 粒子效果
+
+新代码应使用:
+    from .styles import theme, mono_font, sans_font, set_theme
+    t = theme()
+    color = t.primary
+
+旧代码仍可使用:
+    from .styles import COLORS, FONTS, get_theme_colors
+"""
+
+from dataclasses import dataclass
+from PyQt5.QtGui import QFont, QFontDatabase, QColor
+
+
+# ============================================================
+#  Theme dataclass — 唯一真相源
+# ============================================================
+
+@dataclass
+class Theme:
+    # 背景
+    bg_gradient_start: str
+    bg_gradient_end: str
+    bg_card: str           # 卡片/气泡底
+    bg_hover: str          # hover 态
+    bg_input: str          # 输入框底
+    header_bg: str         # 标题栏/面板头部
+    sidebar_bg: str        # 侧边栏
+
+    # 主色
+    primary: str           # 主色（霓虹青）
+    primary_glow: str      # 主色发光版
+    primary_dim: str       # 主色暗淡版
+    secondary: str         # 辅色（品红）
+
+    # 文字
+    text_primary: str
+    text_secondary: str
+    text_hint: str
+
+    # 边框
+    border: str
+    border_glow: str       # 发光边框
+    divider: str           # 分隔线
+
+    # 聊天气泡
+    bubble_user: str
+    bubble_user_text: str
+    bubble_ai: str
+    bubble_ai_text: str
+    bubble_ai_border: str
+
+    # 状态色
+    error: str
+    success: str
+    warning: str
+
+    # 滚动条
+    scrollbar_bg: str
+    scrollbar_thumb: str
+
+    # 装饰
+    scanline_enabled: bool
+    shadow: str
+
+    # 霓虹色（用于发光效果）
+    neon_cyan: str
+    neon_pink: str
+    neon_purple: str
+
+    # 侧边栏
+    sidebar_active: str    # 侧边栏选中项背景
+    sidebar_indicator: str # 侧边栏选中指示条
+
+
+# ============================================================
+#  浅紫白天（保留但调色）
+# ============================================================
+
+THEME_DAY = Theme(
+    bg_gradient_start="#ede4ff",
+    bg_gradient_end="#e2d8f6",
+    bg_card="#ffffff",
+    bg_hover="#f0e8ff",
+    bg_input="#ffffff",
+    header_bg="#ede4ff",
+    sidebar_bg="#e3daf0",
+    primary="#7c5ce7",
+    primary_glow="#7c5ce744",
+    primary_dim="#6a4bd6",
+    secondary="#e84393",
+    text_primary="#1a1a2e",
+    text_secondary="#6c6c8a",
+    text_hint="#9999b0",
+    border="#d8d0f0",
+    border_glow="#7c5ce733",
+    divider="#d8d0f0",
+    bubble_user="#95EC69",       # 微信绿
+    bubble_user_text="#000000",   # 黑字
+    bubble_ai="#ffffff",
+    bubble_ai_text="#1a1a2e",
+    bubble_ai_border="#e8e8e8",   # 浅灰边框
+    error="#ff4060",
+    success="#00c853",
+    warning="#ffa000",
+    scrollbar_bg="#e6e0f8",
+    scrollbar_thumb="#b8b0d8",
+    scanline_enabled=False,
+    shadow="rgba(0,0,0,0.08)",
+    neon_cyan="#6c5ce7",
+    neon_pink="#e84393",
+    neon_purple="#6c5ce7",
+    sidebar_active="#d8d0f0",
+    sidebar_indicator="#6c5ce7",
+)
+
+
+# ============================================================
+#  N.E.K.O. 风格深夜紫 — 主题
+#  参考: Project N.E.K.O. Steam UI
+#  特点: 柔和紫黑底 + 霓虹青渐变 + 圆角毛玻璃
+# ============================================================
+
+THEME_NIGHT = Theme(
+    bg_gradient_start="#1a1035",
+    bg_gradient_end="#1e1538",
+    bg_card="#221840",
+    bg_hover="#2a1d50",
+    bg_input="#1e1435",
+    header_bg="#1c1230",
+    sidebar_bg="#160e28",
+    primary="#00e5ff",
+    primary_glow="#00e5ff44",
+    primary_dim="#00b8cc",
+    secondary="#ff6b9d",
+    text_primary="#f0e8ff",
+    text_secondary="#8878b8",
+    text_hint="#4a3870",
+    border="#2e2050",
+    border_glow="#00e5ff22",
+    divider="#261a40",
+    bubble_user="#57C53C",       # 微信绿(暗色模式)
+    bubble_user_text="#ffffff",
+    bubble_ai="#2a1d50",
+    bubble_ai_text="#e0d8f0",
+    bubble_ai_border="#3a2a60",
+    error="#ff4060",
+    success="#00ff88",
+    warning="#ffaa00",
+    scrollbar_bg="#1a1035",
+    scrollbar_thumb="#2e2050",
+    scanline_enabled=False,
+    shadow="rgba(0,229,255,0.06)",
+    neon_cyan="#00e5ff",
+    neon_pink="#ff2d78",
+    neon_purple="#a855f7",
+    sidebar_active="#181338",
+    sidebar_indicator="#00e5ff",
+)
+
+
+# ============================================================
+#  当前主题状态
+# ============================================================
+
+_current: Theme = THEME_NIGHT
+
+
+def set_theme(theme_name: str):
+    """切换主题: 'day' / 'night'"""
+    global _current
+    _current = THEME_DAY if theme_name == "day" else THEME_NIGHT
+
+
+def theme() -> Theme:
+    """获取当前主题"""
+    return _current
+
+
+# ============================================================
+#  字体
+# ============================================================
+
+def _available_families():
+    try:
+        db = QFontDatabase()
+        return set(db.families())
+    except Exception:
+        return set()
+
+
+def mono_font(size: int = 12) -> QFont:
+    """等宽代码字体 — JetBrains Mono 优先"""
+    # 根据基础字体大小按比例缩放
+    scale = _base_font_size / 13.0
+    actual_size = max(8, int(size * scale))
+    families = _available_families()
+    for name in ["JetBrains Mono", "Cascadia Code", "Consolas", "Courier New"]:
+        if name in families:
+            f = QFont(name, actual_size)
+            f.setStyleHint(QFont.Monospace)
+            return f
+    f = QFont("Courier New", actual_size)
+    f.setStyleHint(QFont.Monospace)
+    return f
+
+
+def sans_font(size: int = 12) -> QFont:
+    """无衬线中文字体"""
+    # 根据基础字体大小按比例缩放
+    scale = _base_font_size / 13.0
+    actual_size = max(8, int(size * scale))
+    families = _available_families()
+    for name in ["Microsoft YaHei", "Noto Sans SC", "SimHei"]:
+        if name in families:
+            return QFont(name, actual_size)
+    return QFont("sans-serif", actual_size)
+
+
+# ============================================================
+#  颜色工具
+# ============================================================
+
+def color_alpha(hex_color: str, alpha: int) -> str:
+    """将 #RRGGBB 转为 rgba(r,g,b,a) 字符串（PyQt5兼容）"""
+    c = QColor(hex_color)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha})"
+
+
+def color_hex_alpha(hex_color: str, alpha_pct: float) -> str:
+    """将 #RRGGBB 转为 #RRGGBBAA 格式（仅用于非stylesheet场景）"""
+    alpha = int(255 * alpha_pct)
+    return f"{hex_color}{alpha:02x}"
+
+
+# ============================================================
+#  全局样式表
+# ============================================================
+
+def get_global_stylesheet() -> str:
+    t = _current
+    return f"""
+        QMainWindow {{
+            background-color: {t.bg_gradient_start};
+        }}
+        QWidget {{
+            color: {t.text_primary};
+        }}
+        QScrollBar:vertical {{
+            background: {t.scrollbar_bg};
+            width: 4px;
+            margin: 0;
+            border: none;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {t.scrollbar_thumb};
+            min-height: 30px;
+            border-radius: 2px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {t.primary};
+        }}
+        QScrollBar::add-line, QScrollBar::sub-line {{
+            height: 0; width: 0;
+            border: none;
+            background: none;
+        }}
+        QScrollBar::add-page, QScrollBar::sub-page {{
+            background: none;
+        }}
+        QToolTip {{
+            background: {t.bg_card};
+            color: {t.text_primary};
+            border: 1px solid {t.primary};
+            padding: 6px 10px;
+            font-family: 'JetBrains Mono', 'Consolas', monospace;
+            font-size: 11px;
+            border-radius: 4px;
+        }}
+    """
+
+
+# ============================================================
+#  组件样式函数
+# ============================================================
+
+def get_chat_bubble_user() -> str:
+    t = _current
+    return f"""
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 {t.primary}, stop:1 {t.primary_dim});
+        border-radius: 16px 16px 4px 16px;
+        padding: 10px 16px;
+        margin: 4px 0;
+        color: {t.bubble_user_text};
+    """
+
+
+def get_chat_bubble_ai() -> str:
+    t = _current
+    return f"""
+        background: {t.bubble_ai};
+        border: 1px solid {t.bubble_ai_border};
+        border-radius: 18px 18px 18px 4px;
+        padding: 10px 16px;
+        margin: 2px 0;
+        color: {t.bubble_ai_text};
+    """
+
+
+def get_input_card_style() -> str:
+    t = _current
+    return f"""
+        QWidget#inputCard {{
+            background: {t.bg_input};
+            border: 1px solid {t.border};
+            border-radius: 14px;
+        }}
+        QTextEdit {{
+            background: transparent;
+            border: none;
+            color: {t.text_primary};
+            font-size: 13px;
+            padding: 8px;
+        }}
+    """
+
+
+def get_panel_style() -> str:
+    t = _current
+    return f"""
+        QWidget#settingsPanel {{
+            background: {t.bg_card};
+            border-left: 1px solid {t.border};
+        }}
+    """
+
+
+def get_menu_style() -> str:
+    t = _current
+    return f"""
+        QMenu {{
+            background: {t.bg_card};
+            color: {t.text_primary};
+            border: 1px solid {t.border};
+            padding: 6px;
+            border-radius: 10px;
+        }}
+        QMenu::item {{
+            padding: 8px 28px;
+            border-radius: 6px;
+        }}
+        QMenu::item:selected {{
+            background: {t.bg_hover};
+            color: {t.primary};
+        }}
+        QMenu::separator {{
+            height: 1px;
+            background: {t.divider};
+            margin: 4px 10px;
+        }}
+    """
+
+
+# ============================================================
+#  银狼风格组件样式
+# ============================================================
+
+def get_neon_button_style(variant: str = "primary") -> str:
+    """霓虹按钮样式 — primary(青色渐变) / secondary(透明边框) / danger(品红)"""
+    t = _current
+    if variant == "primary":
+        return f"""
+            QPushButton {{
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 {t.primary}, stop:1 {t.primary_dim});
+                color: #ffffff;
+                border: none;
+                border-radius: 10px;
+                padding: 8px 20px;
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 {t.primary}, stop:1 {t.secondary});
+                border: 1px solid {t.primary};
+            }}
+            QPushButton:pressed {{
+                background: {t.primary_dim};
+            }}
+            QPushButton:disabled {{
+                background: {t.bg_hover};
+                color: {t.text_hint};
+            }}
+        """
+    elif variant == "secondary":
+        return f"""
+            QPushButton {{
+                background: transparent;
+                color: {t.text_secondary};
+                border: 1px solid {t.border};
+                border-radius: 10px;
+                padding: 8px 20px;
+                font-size: 13px;
+            }}
+            QPushButton:hover {{
+                color: {t.primary};
+                border-color: {t.primary};
+                background: {color_alpha(t.primary, 10)};
+            }}
+        """
+    else:  # danger
+        return f"""
+            QPushButton {{
+                background: transparent;
+                color: {t.error};
+                border: 1px solid {color_alpha(t.error, 30)};
+                border-radius: 10px;
+                padding: 8px 20px;
+                font-size: 13px;
+            }}
+            QPushButton:hover {{
+                background: {color_alpha(t.error, 20)};
+                border-color: {t.error};
+            }}
+        """
+
+
+def get_glass_card_style() -> str:
+    """毛玻璃卡片 — 半透明底 + 微弱发光边框"""
+    t = _current
+    return f"""
+        QFrame {{
+            background: {t.bg_card};
+            border: 1px solid {t.border};
+            border-radius: 12px;
+        }}
+    """
+
+
+def get_glass_input_style() -> str:
+    """毛玻璃输入框 — 深色底 + 青色聚焦"""
+    t = _current
+    return f"""
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+            background: {t.bg_input};
+            border: 1px solid {t.border};
+            border-radius: 8px;
+            padding: 7px 12px;
+            font-size: 13px;
+            color: {t.text_primary};
+            min-height: 18px;
+        }}
+        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+            border-color: {t.primary};
+            background: {t.bg_hover};
+        }}
+        QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
+            border-color: {t.border_glow};
+        }}
+        QComboBox::drop-down {{
+            border: none;
+            width: 24px;
+        }}
+        QComboBox QAbstractItemView {{
+            background: {t.bg_card};
+            border: 1px solid {t.border};
+            border-radius: 8px;
+            selection-background-color: {t.bg_hover};
+            selection-color: {t.primary};
+            color: {t.text_primary};
+        }}
+    """
+
+
+def get_gaming_checkbox_style() -> str:
+    """游戏风复选框 — 青色填充 + 发光"""
+    t = _current
+    return f"""
+        QCheckBox {{
+            spacing: 8px;
+            color: {t.text_primary};
+            background: transparent;
+            font-size: 13px;
+        }}
+        QCheckBox::indicator {{
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+            border: 1.5px solid {t.border};
+            background: {t.bg_input};
+        }}
+        QCheckBox::indicator:hover {{
+            border-color: {color_alpha(t.primary, 40)};
+        }}
+        QCheckBox::indicator:checked {{
+            background: {t.primary};
+            border-color: {t.primary};
+        }}
+    """
+
+
+def get_gaming_tab_style() -> str:
+    """游戏风Tab — 霓虹下划线 + 发光选中"""
+    t = _current
+    return f"""
+        QTabWidget::pane {{
+            border: none;
+            background: {t.bg_gradient_start};
+        }}
+        QTabBar {{
+            background: {t.header_bg};
+            border-bottom: 1px solid {t.divider};
+        }}
+        QTabBar::tab {{
+            background: transparent;
+            color: {t.text_hint};
+            padding: 10px 16px;
+            font-size: 13px;
+            font-weight: 500;
+            border: none;
+            border-bottom: 2px solid transparent;
+        }}
+        QTabBar::tab:selected {{
+            color: {t.primary};
+            border-bottom: 2px solid {t.primary};
+        }}
+        QTabBar::tab:hover {{
+            color: {t.text_secondary};
+        }}
+    """
+
+
+def get_scrollable_style() -> str:
+    """滚动区域统一样式"""
+    t = _current
+    return f"""
+        QScrollArea {{
+            border: none;
+            background: {t.bg_gradient_start};
+        }}
+        QScrollArea > QWidget > QWidget {{
+            background: transparent;
+        }}
+        QScrollArea > QWidget {{
+            background: transparent;
+        }}
+        QScrollBar:vertical {{
+            background: transparent;
+            width: 4px;
+            margin: 0;
+            border: none;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {t.scrollbar_thumb};
+            border-radius: 2px;
+            min-height: 30px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {t.primary};
+        }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+            height: 0;
+            border: none;
+            background: none;
+        }}
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+            background: none;
+        }}
+    """
+
+
+def get_progress_bar_style() -> str:
+    """霓虹进度条"""
+    t = _current
+    return f"""
+        QProgressBar {{
+            background: {t.bg_input};
+            border: none;
+            border-radius: 3px;
+            min-height: 4px;
+            max-height: 4px;
+        }}
+        QProgressBar::chunk {{
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 {t.primary}, stop:1 {t.secondary});
+            border-radius: 3px;
+        }}
+    """
+
+
+def get_slider_style() -> str:
+    """霓虹滑块"""
+    t = _current
+    return f"""
+        QSlider::groove:horizontal {{
+            height: 3px;
+            background: {t.border};
+            border-radius: 1px;
+        }}
+        QSlider::handle:horizontal {{
+            width: 14px;
+            height: 14px;
+            margin: -5px 0;
+            background: {t.primary};
+            border-radius: 7px;
+        }}
+        QSlider::handle:horizontal:hover {{
+            background: {t.secondary};
+        }}
+        QSlider::sub-page:horizontal {{
+            background: {t.primary};
+            border-radius: 1px;
+        }}
+    """
+
+
+def get_sidebar_nav_style() -> str:
+    """侧边栏导航样式"""
+    t = _current
+    return f"""
+        QListWidget {{
+            background: {t.sidebar_bg};
+            border: none;
+            outline: none;
+            padding: 4px;
+        }}
+        QListWidget::item {{
+            color: {t.text_hint};
+            padding: 10px 12px;
+            margin: 2px 4px;
+            border-radius: 8px;
+            font-size: 12px;
+            background: transparent;
+            border: none;
+        }}
+        QListWidget::item:selected {{
+            color: {t.primary};
+            background: {t.sidebar_active};
+            border-left: 3px solid {t.sidebar_indicator};
+        }}
+        QListWidget::item:hover {{
+            color: {t.text_secondary};
+            background: {color_alpha(t.primary, 8)};
+        }}
+    """
+
+
+def get_input_area_style() -> str:
+    """输入区域样式"""
+    t = _current
+    return f"""
+        QFrame#inputContainer {{
+            background: {t.header_bg};
+            border-top: 1px solid {t.divider};
+            border-bottom-left-radius: 8px;
+            border-bottom-right-radius: 8px;
+        }}
+    """
+
+
+def get_titlebar_style() -> str:
+    """标题栏样式"""
+    t = _current
+    return f"""
+        QWidget#titleBar {{
+            background: {t.header_bg};
+            border-top-left-radius: 8px;
+            border-top-right-radius: 8px;
+        }}
+    """
+
+
+# ============================================================
+#  旧 API 兼容层 — 供 settings_view / persona_view / memory_view 使用
+#  新代码请不要使用这些
+# ============================================================
+
+# 全局色值（银狼风格）
+COLORS = {
+    "violet": "#00e5ff",
+    "violet_glow": "#00e5ff44",
+    "violet_dim": "#00b8cc",
+    "cyan": "#00e5ff",
+    "cyan_glow": "#00e5ff33",
+    "pink": "#ff2d78",
+    "error": "#ff4060",
+    "success": "#00ff88",
+    "warning": "#ffaa00",
+    "discord_bg": "#100d1e",
+    "discord_card": "#161230",
+}
+
+# 字体规格
+# 全局基础字体大小（用户设置）
+_base_font_size = 13
+
+
+def set_base_font_size(size: int):
+    """设置基础字体大小（10-24px）"""
+    global _base_font_size
+    _base_font_size = max(10, min(24, size))
+
+
+def get_base_font_size() -> int:
+    """获取当前基础字体大小"""
+    return _base_font_size
+
+
+def FONTS():
+    """动态返回字体配置（根据基础字体大小缩放）"""
+    base = _base_font_size
+    scale = base / 13.0
+    return {
+        "sizes": {
+            "h1": f"{int(22 * scale)}px",
+            "h2": f"{int(16 * scale)}px",
+            "md": f"{int(14 * scale)}px",
+            "base": f"{base}px",
+            "sm": f"{int(12 * scale)}px",
+            "xs": f"{int(11 * scale)}px",
+            "xxs": f"{int(10 * scale)}px",
+        },
+        "weights": {
+            "bold": "700",
+            "semibold": "600",
+            "medium": "500",
+            "normal": "400",
+        },
+    }
+
+
+def get_theme_colors(theme_name: str = "dark") -> dict:
+    """旧 API — 返回主题色字典。新代码请用 theme()"""
+    t = THEME_DAY if theme_name == "light" else THEME_NIGHT
+    return {
+        "bg_primary": t.bg_gradient_start,
+        "bg_secondary": t.bg_gradient_end,
+        "bg_card": t.bg_card,
+        "bg_hover": t.bg_hover,
+        "bg_input": t.bg_input,
+        "header_bg": t.header_bg,
+        "sidebar_bg": t.sidebar_bg,
+        "text_primary": t.text_primary,
+        "text_secondary": t.text_secondary,
+        "text_hint": t.text_hint,
+        "border": t.border,
+        "border_glow": t.border_glow,
+        "divider": t.divider,
+        "shadow": t.shadow,
+        "glow_violet": f"0 0 16px {COLORS['violet']}33",
+        "glow_cyan": f"0 0 12px {COLORS['cyan']}22",
+        "chat_bg": t.bg_gradient_start,
+        "bubble_user": t.bubble_user,
+        "bubble_user_text": t.bubble_user_text,
+        "bubble_ai": t.bubble_ai,
+        "bubble_ai_text": t.bubble_ai_text,
+        "bubble_ai_border": t.bubble_ai_border,
+        "input_bg": t.bg_input,
+        "input_border": t.border,
+    }
+
+
+def font_sizes():
+    """旧 API — 返回当前字体大小配置"""
+    return FONTS()["sizes"]
+
+
+def apply_font_size(size: int):
+    """应用字体大小（10-24px）"""
+    set_base_font_size(size)
+
+
+def get_common_styles():
+    """旧 API — 返回通用样式"""
+    t = _current
+    return f"""
+        QWidget {{ color: {t.text_primary}; }}
+        QToolTip {{
+            background: {t.bg_card};
+            color: {t.text_primary};
+            border: 1px solid {t.primary};
+            padding: 4px 8px;
+        }}
+    """
+
+
+def get_tooltip_styles():
+    """旧 API — 返回 tooltip 样式"""
+    t = _current
+    return f"""
+        QToolTip {{
+            background: {t.bg_card};
+            color: {t.text_primary};
+            border: 1px solid {t.primary};
+            padding: 4px 8px;
+            border-radius: 6px;
+        }}
+    """

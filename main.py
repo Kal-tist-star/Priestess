@@ -1,0 +1,282 @@
+﻿#!/usr/bin/env python3
+
+"""
+普瑞赛斯 V2 - 主程序入口（本地模型驱动）
+"""
+
+# === 解决 Intel OpenMP 多副本冲突（ctranslate2 ↔ numpy）导致 segfault ===
+import os as _os_env
+_os_env.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
+
+# === 在所有 import 之前预加载 PyTorch DLL（开发模式，EXE 中 torch 被排除无需此步） ===
+import os as _os0, sys as _sys0
+if not getattr(_sys0, 'frozen', False):
+    import ctypes as _ct
+    for _sp in _sys0.path:
+        _l = _os0.path.join(_sp, 'torch', 'lib')
+        if _os0.path.isdir(_l):
+            _os0.add_dll_directory(_l)
+            for _dll in ['c10.dll', 'torch_cpu.dll', 'torch.dll']:
+                _p = _os0.path.join(_l, _dll)
+                if _os0.path.exists(_p):
+                    try: _ct.CDLL(_p)
+                    except Exception: pass
+            break
+
+import sys
+import os
+import datetime
+import asyncio
+import tempfile
+from pathlib import Path
+from PyQt5.QtWidgets import QApplication
+import qasync
+
+from src.services.hardware_profile import detect as detect_hardware
+from src.services.model_downloader import ModelDownloader
+from src.core.local_llm_queue import LocalLLMQueue
+
+
+def _app_root():
+    if getattr(sys, 'frozen', False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent
+
+
+def setup_environment():
+    """设置环境"""
+    _app_dir = str(_app_root())
+    _debug_log = None
+    try:
+        _debug_log = open(os.path.join(_app_dir, "debug.log"), "w", encoding="utf-8")
+        def dlog(msg):
+            try:
+                _debug_log.write(msg + "\n")
+                _debug_log.flush()
+            except Exception:
+                pass
+        dlog("Starting setup_environment")
+        dlog(f"sys.frozen: {getattr(sys, 'frozen', False)}")
+        dlog(f"sys.executable: {sys.executable}")
+        dlog(f"CWD: {os.getcwd()}")
+        dlog(f"APP_DIR: {_app_dir}")
+    except Exception:
+        dlog = lambda msg: None
+
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            if hasattr(_stream, 'reconfigure'):
+                _stream.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
+
+    import shutil as _shutil
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(sys.executable)
+        os.chdir(exe_dir)
+        _internal_dir = os.path.join(exe_dir, '_internal')
+        for _dir in ('config', 'data', 'assets'):
+            _src = os.path.join(_internal_dir, _dir)
+            _dst = os.path.join(exe_dir, _dir)
+            if os.path.isdir(_src) and not os.path.isdir(_dst):
+                try:
+                    _shutil.copytree(_src, _dst, dirs_exist_ok=True)
+                except Exception:
+                    pass
+
+    import traceback as _tb
+    def excepthook(exc_type, exc_value, exc_tb):
+        try:
+            with open(os.path.join(_app_dir, "crash.log"), "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.datetime.now()}] 未捕获的异常:\n")
+                _tb.print_exception(exc_type, exc_value, exc_tb, file=f)
+                f.write("\n")
+        except Exception:
+            pass
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+    sys.excepthook = excepthook
+
+    if _app_dir not in sys.path:
+        sys.path.insert(0, _app_dir)
+
+    for _dir in ("config", "data", "data/memories", "logs", "cache", "cache/tts", "cache/gptsovits"):
+        os.makedirs(os.path.join(_app_dir, _dir), exist_ok=True)
+
+    _dist_db = os.path.join(_app_dir, "data", "chats.db")
+    if not getattr(sys, 'frozen', False):
+        _src_data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        if os.path.isdir(_src_data) and (not os.path.exists(_dist_db) or os.path.getsize(_dist_db) < 1024):
+            _src_db = os.path.join(_src_data, "chats.db")
+            if os.path.exists(_src_db) and os.path.getsize(_src_db) >= 1024:
+                try:
+                    _shutil.copy2(_src_db, _dist_db)
+                    _src_cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "settings.json")
+                    _dst_cfg = os.path.join(_app_dir, "config", "settings.json")
+                    if os.path.exists(_src_cfg):
+                        _shutil.copy2(_src_cfg, _dst_cfg)
+                except Exception:
+                    pass
+    return dlog
+
+
+async def main_async(dlog=None):
+    """异步主函数"""
+    if dlog:
+        dlog("main_async: entering")
+
+    # 检测硬件
+    if dlog:
+        dlog("main_async: detecting hardware...")
+    hw = detect_hardware()
+    if dlog:
+        dlog(f"main_async: GPU={hw.gpu_brand}/{hw.gpu_name}, VRAM={hw.vram_total_gb}GB, CPU cores={hw.cpu_physical_cores}")
+
+    # 检查并加载本地模型
+    downloader = ModelDownloader()
+    model_path = downloader.get_latest_model_path()
+    if model_path:
+        if dlog:
+            dlog(f"main_async: loading model from {model_path}")
+        try:
+            queue = await LocalLLMQueue.get_instance()
+            queue.load_model(
+                model_path=model_path,
+                n_gpu_layers=hw.n_gpu_layers,
+                n_ctx=hw.n_ctx,
+                n_threads=hw.n_threads,
+            )
+            if dlog:
+                dlog("main_async: model loaded, warming up...")
+            queue.warmup()
+            if dlog:
+                dlog("main_async: model ready")
+        except Exception as e:
+            if dlog:
+                dlog(f"main_async: model load failed: {e}")
+
+    if dlog:
+        dlog("main_async: importing MainWindow...")
+    from src.gui.main_window import MainWindow
+    if dlog:
+        dlog("main_async: MainWindow imported OK")
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("普瑞赛斯")
+    app.setApplicationDisplayName("普瑞赛斯")
+    app.setOrganizationName("普瑞赛斯")
+
+    # 单实例限制
+    _LOCK_FILE = str(_app_root() / "instance.lock")
+    import atexit as _atexit
+    def _cleanup_lock():
+        try:
+            if os.path.exists(_LOCK_FILE):
+                os.unlink(_LOCK_FILE)
+        except Exception:
+            pass
+    _atexit.register(_cleanup_lock)
+
+    def _first_instance():
+        import ctypes, time
+        for _ in range(3):
+            try:
+                fd = os.open(_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+                os.write(fd, str(os.getpid()).encode())
+                os.close(fd)
+                return True
+            except FileExistsError:
+                try:
+                    with open(_LOCK_FILE) as f:
+                        pid = int(f.read().strip())
+                    h = ctypes.windll.kernel32.OpenProcess(0x0400, False, pid)
+                    if h:
+                        ctypes.windll.kernel32.CloseHandle(h)
+                        return False
+                except Exception:
+                    pass
+                try:
+                    os.unlink(_LOCK_FILE)
+                except Exception:
+                    pass
+                time.sleep(0.1)
+        return True
+
+    if not _first_instance():
+        if dlog:
+            dlog("main_async: another instance is running, exiting")
+        sys.exit(0)
+
+    loop = qasync.QEventLoop(app)
+    asyncio.set_event_loop(loop)
+
+    if dlog:
+        dlog("main_async: creating MainWindow instance...")
+    window = MainWindow(hardware_info=hw)
+    if dlog:
+        dlog(f"main_async: MainWindow created OK")
+
+    if dlog:
+        dlog("main_async: calling window.show()...")
+    window.show()
+
+    # 后台同步
+    def _sync_pull_background():
+        try:
+            import subprocess
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "sync_client.py")
+            subprocess.run(
+                [sys.executable, script, "pull", "--host", "127.0.0.1", "--port", "8765"],
+                capture_output=True, timeout=30,
+            )
+        except Exception:
+            pass
+    import threading
+    threading.Thread(target=_sync_pull_background, daemon=True).start()
+
+    if dlog:
+        dlog("main_async: entering event loop...")
+    with loop:
+        loop.run_forever()
+
+
+def main():
+    """主函数"""
+    try:
+        _app_dir = str(_app_root())
+    except Exception:
+        _app_dir = os.getcwd()
+
+    dlog = None
+    try:
+        dlog = setup_environment()
+    except Exception:
+        pass
+
+    if dlog:
+        dlog("main: setup_environment completed, calling main_async...")
+
+    try:
+        asyncio.run(main_async(dlog=dlog))
+    except KeyboardInterrupt:
+        if dlog:
+            dlog("main: KeyboardInterrupt, exiting")
+        sys.exit(0)
+    except Exception as e:
+        import traceback
+        if dlog:
+            try:
+                dlog(f"main: 启动失败: {e}")
+                dlog(traceback.format_exc())
+            except Exception:
+                pass
+        try:
+            with open(os.path.join(_app_dir, "error.log"), "w", encoding="utf-8") as f:
+                f.write(f"启动失败: {e}\n")
+                traceback.print_exc(file=f)
+        except Exception:
+            pass
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

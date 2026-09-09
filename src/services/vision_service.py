@@ -1,0 +1,202 @@
+"""图片识别服务 — Claude Vision + OCR 双策略"""
+
+import base64
+import logging
+from pathlib import Path
+from typing import Optional
+
+log = logging.getLogger("VisionService")
+
+
+def describe_image(image_path: str, claude_api_key: str = "", openai_api_key: str = "") -> str:
+    """识别图片内容
+
+    策略: Claude Vision → OpenAI Vision → OCR文字提取
+    """
+    path = Path(image_path)
+    if not path.exists():
+        return ""
+
+    # 策略1: Claude Vision
+    if claude_api_key:
+        result = _claude_vision(path, claude_api_key)
+        if result:
+            return result
+
+    # 策略2: OpenAI Vision
+    if openai_api_key:
+        result = _openai_vision(path, openai_api_key)
+        if result:
+            return result
+
+    # 策略3: OCR 文字提取
+    result = _ocr_text(path)
+    if result:
+        return f"[图中文字] {result}"
+    return ""
+
+
+def _image_to_base64(path: Path) -> str:
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode()
+
+
+def _get_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp"}
+    return mime_map.get(ext, "image/png")
+
+
+def _claude_vision(path: Path, api_key: str) -> str:
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=api_key)
+        b64 = _image_to_base64(path)
+        mime = _get_mime(path)
+        msg = client.messages.create(
+            model="claude-sonnet-4-20250514",
+            max_tokens=300,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}},
+                    {"type": "text", "text": "简要描述这张图片的内容。如果是截图，提取关键文字。如果是表情包，描述画面和可能的含义。30字以内。"}
+                ]
+            }]
+        )
+        text = msg.content[0].text if msg.content else ""
+        if text:
+            log.info(f"Claude Vision: {text[:80]}")
+        return text
+    except Exception as e:
+        log.debug(f"Claude Vision 失败: {e}")
+        return ""
+
+
+def _openai_vision(path: Path, api_key: str) -> str:
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key)
+        b64 = _image_to_base64(path)
+        mime = _get_mime(path)
+        resp = client.chat.completions.create(
+            model="gpt-4o",
+            max_tokens=300,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                    {"type": "text", "text": "简要描述图片内容。30字以内。"}
+                ]
+            }]
+        )
+        text = resp.choices[0].message.content if resp.choices else ""
+        if text:
+            log.info(f"OpenAI Vision: {text[:80]}")
+        return text
+    except Exception as e:
+        log.debug(f"OpenAI Vision 失败: {e}")
+        return ""
+
+
+def _ocr_text(path: Path) -> str:
+    """Tesseract OCR 提取图片文字"""
+    try:
+        from PIL import Image
+        import pytesseract
+        img = Image.open(path)
+        text = pytesseract.image_to_string(img, lang="chi_sim+eng")
+        text = text.strip()
+        if text:
+            log.info(f"OCR: {text[:80]}")
+        return text
+    except Exception as e:
+        log.debug(f"OCR 失败: {e}")
+        return ""
+
+
+def describe_image_base64(image_base64: str, model: str = "") -> str:
+    """从 base64 编码的图片中识别内容（支持 DeepSeek / OpenAI 视觉）
+
+    Args:
+        image_base64: base64 编码的图片数据
+        model: 使用的模型（可选）
+
+    Returns:
+        图片内容描述
+    """
+    if not image_base64:
+        return ""
+
+    # 检测图片类型
+    mime = "image/jpeg"
+    if image_base64.startswith("/9j"):
+        mime = "image/jpeg"
+    elif image_base64.startswith("iVBOR"):
+        mime = "image/png"
+    elif image_base64.startswith("R0lG"):
+        mime = "image/gif"
+    elif image_base64.startswith("UklG"):
+        mime = "image/webp"
+
+    try:
+        import openai
+        from ..models.config import ConfigManager
+        cfg = ConfigManager()
+
+        # 尝试用 DeepSeek 视觉模型
+        api_key = cfg.get_api_key("deepseek")
+        if api_key:
+            try:
+                client = openai.OpenAI(
+                    api_key=api_key,
+                    base_url="https://api.deepseek.com",
+                )
+                resp = client.chat.completions.create(
+                    model="deepseek-chat",  # DeepSeek V4 support vision
+                    max_tokens=300,
+                    messages=[{
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_base64}"}},
+                            {"type": "text", "text": "请用简短的中文描述这张图片的内容。如果图片中有文字，请提取文字。不要加任何前缀，直接描述。"},
+                        ],
+                    }],
+                )
+                text = resp.choices[0].message.content.strip()
+                if text:
+                    log.info(f"DeepSeek Vision: {text[:80]}")
+                    return text
+            except Exception as e:
+                log.debug(f"DeepSeek Vision 失败: {e}")
+
+        # 回退到 OpenAI
+        api_key = cfg.get_api_key("openai")
+        if api_key:
+            try:
+                client = openai.OpenAI(api_key=api_key)
+                resp = client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    max_tokens=300,
+                    messages=[{
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_base64}"}},
+                            {"type": "text", "text": "请用简短的中文描述这张图片的内容。"},
+                        ],
+                    }],
+                )
+                text = resp.choices[0].message.content.strip()
+                if text:
+                    log.info(f"OpenAI Vision: {text[:80]}")
+                    return text
+            except Exception as e:
+                log.debug(f"OpenAI Vision 失败: {e}")
+
+    except ImportError:
+        pass
+    except Exception as e:
+        log.debug(f"Base64图片识别失败: {e}")
+
+    return ""

@@ -1,0 +1,259 @@
+"""系统提示构建器 — 从 ChatManager 提取的独立模块
+
+按优先级分层拼接系统提示，超长时自动裁剪低优先级内容。
+"""
+
+from datetime import datetime
+from typing import Optional
+from ..utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+def estimate_tokens(text: str) -> int:
+    """粗略估算 token 数
+
+    中文: ~1.5 字/token（中文字符密集，token 率高）
+    英文: ~4 字符/token（英文单词平均 4 字符 ≈ 1 token）
+    标点/空格: ~2 字符/token
+    """
+    cn = sum(1 for c in text if '一' <= c <= '鿿')
+    en = sum(1 for c in text if c.isascii() and c.isalpha())
+    other = len(text) - cn - en
+    return int(cn / 1.5 + en / 4 + other / 2)
+
+
+class PromptBuilder:
+    """系统提示构建器
+
+    优先级：
+      P0（必须）: 人设约束 + 心情 + 模式指令
+      P1（重要）: 关系阶段 + 用户情感 + 时间上下文
+      P2（辅助）: 情景记忆 + 长期记忆 + 游戏上下文 + 表情包
+    """
+
+    MAX_TOKENS = 3200  # 系统提示 token 预算（Phase 3: 2800→3200 给内心独白+模式留空间）
+
+    @staticmethod
+    def build(base_prompt: str, persona_name: str,
+              is_call_mode: bool = False,
+              mood_engine=None, relationship=None,
+              emotion_trend=None,
+              episodic=None, recalled_memory=None,
+              mem=None,
+              game_context: str = None,
+              last_message_time: datetime = None,
+              user_query: str = None,
+              storage=None,
+              user_profile=None,
+              topic_chain=None,
+              correction_learner=None,
+              rhythm_analyzer=None,
+              emotion_anchor=None,
+              personality_core=None,
+              drive_behavior: dict = None,
+              inner_thought: str = None,
+              conversation_mode: str = None) -> str:
+        """构建完整系统提示
+
+        Args:
+            base_prompt: 人设基础 prompt
+            persona_name: 人设名称
+            is_call_mode: 是否通话模式
+            mood_engine: 心情引擎实例
+            relationship: 关系阶段实例
+            emotion_trend: 情感趋势实例
+            episodic: 情景记忆实例
+            recalled_memory: 回忆文本
+            mem: 长期记忆服务实例
+            game_context: 游戏上下文字符串
+            last_message_time: 上次消息时间
+            user_query: 当前用户消息（用于记忆检索）
+            storage: StorageService 实例（用于记忆检索）
+            inner_thought: 内心独白文本（Phase 3）
+            conversation_mode: 对话模式修饰文本（Phase 3）
+
+        Returns:
+            完整系统提示字符串
+        """
+        sections = []
+
+        # ── P0: 核心指令（不可裁剪）──
+        sections.append(("p0", base_prompt))
+
+        # ── P0: 角色语言技能（从原作台词蒸馏）──
+        try:
+            from config.persona_language_skills import build_language_prompt
+            lang_skill = build_language_prompt(persona_name)
+            if lang_skill:
+                sections.append(("p0", lang_skill))
+        except Exception:
+            pass
+
+        if mood_engine:
+            sections.append(("p0", mood_engine.describe_for_prompt()))
+
+        if is_call_mode:
+            sections.append(("p0",
+                "当前是**语音通话模式**。你正在用声音和对方交流。"
+                "请使用语音情绪标签来控制你的语气节奏，如(温柔)(叹息)(停顿)(笑声)(生气)等。"
+            ))
+        else:
+            sections.append(("p0",
+                "当前是**文字聊天模式**。不要使用任何语音情绪标签——"
+                "用自然的文字表达情绪即可。"
+            ))
+
+        # ── 对话模式（Phase 3: BASE/DEEP）──
+        if conversation_mode:
+            sections.append(("p1", conversation_mode))
+
+        # ── 内心独白（Phase 3: 回复前的私人思考）──
+        if inner_thought:
+            sections.append(("p1", f"[你的内心想法]\n{inner_thought}"))
+
+        # ── P1: 情感与关系（重要，优先保留）──
+        if personality_core:
+            drive_text = personality_core.describe_for_prompt()
+            if drive_text:
+                sections.append(("p1", drive_text))
+
+        if relationship:
+            sections.append(("p1", relationship.describe_for_prompt()))
+
+        if emotion_trend:
+            # 优先使用详细的 prompt 文本
+            detailed = emotion_trend.get_prompt_text()
+            sections.append(("p1", detailed if detailed else f"## 用户的情感状态\n{emotion_trend.describe_trend()}"))
+
+        # 用户画像
+        if user_profile:
+            profile_text = user_profile.get_profile_text()
+            if profile_text:
+                sections.append(("p1", profile_text))
+
+        # 话题链
+        if topic_chain:
+            topic_text = topic_chain.get_context_text()
+            if topic_text:
+                sections.append(("p1", topic_text))
+
+        # 时间上下文
+        if last_message_time:
+            time_str = last_message_time.strftime("%Y年%m月%d日 %H:%M")
+            days = (datetime.now() - last_message_time).days
+            ago = "今天" if days == 0 else ("昨天" if days == 1 else f"{days}天前")
+            sections.append(("p1",
+                f"现在的时间是{datetime.now().strftime('%Y年%m月%d日 %H:%M')}。"
+                f"你上次和你的聊天伙伴对话是在{time_str}（{ago}）。"
+                f"你可以自然地根据这个时间间隔来开启对话。"
+            ))
+
+        # ── P2: 辅助信息（可裁剪）──
+        if recalled_memory:
+            sections.append(("p2", f"## 你突然想起来的事\n{recalled_memory}"))
+
+        if episodic:
+            ep_context = episodic.get_episodes_for_prompt(limit=3)
+            if ep_context:
+                sections.append(("p2", ep_context))
+
+        # 记忆数据库检索 — 使用混合检索器（Phase 2）
+        if storage and user_query:
+            try:
+                from ..services.memory_retriever import HybridMemoryRetriever
+                relationship_stage = relationship.get_stage() if relationship else "stranger"
+                topic_text = topic_chain.get_context_text() if topic_chain else None
+                current_emotion = emotion_trend.current.discrete if emotion_trend else None
+
+                retriever = HybridMemoryRetriever()
+                related = retriever.retrieve(
+                    user_query, persona_name, storage,
+                    current_emotion=current_emotion,
+                    relationship_stage=relationship_stage,
+                    topic_context=topic_text,
+                    limit=5,
+                )
+                if related:
+                    lines = []
+                    for r in related:
+                        emo = f"（{r['emotion']}）" if r.get("emotion") and r["emotion"] != "中性" else ""
+                        cat = f"[{r['category']}]" if r.get("category") and r["category"] != "日常" else ""
+                        pu = r.get("proactive_use", "yes")
+                        pu_hint = "" if pu == "yes" else " (仅在相关时提及)"
+                        lines.append(f"- {cat}他曾经说：「{r['user_msg'][:60]}」{emo}，你回：「{r['ai_msg'][:60]}」{pu_hint}")
+                    sections.append(("p2",
+                        "## 相关的过往记忆（当话题相关时自然提及，不相关时忽略）\n"
+                        + "\n".join(lines)
+                    ))
+            except Exception:
+                pass
+
+        if mem:
+            ctx = mem.build_deep_context(persona_name, query=user_query)
+            if ctx:
+                sections.append(("p2",
+                    f"以下是你通过长期相处，对你的聊天伙伴形成的**自然印象和记忆**。"
+                    f"自然地融入你的话语中，不需要逐条背诵。\n{ctx}"
+                ))
+
+        if game_context:
+            sections.append(("p2", game_context))
+
+        # 纠错学习
+        if correction_learner:
+            lessons_text = correction_learner.get_prompt_text()
+            if lessons_text:
+                sections.append(("p2", lessons_text))
+
+        # 对话节奏
+        if rhythm_analyzer:
+            rhythm_text = rhythm_analyzer.get_prompt_text()
+            if rhythm_text:
+                sections.append(("p2", rhythm_text))
+
+        # 情感锚点
+        if emotion_anchor:
+            anchor_text = emotion_anchor.get_prompt_text(
+                current_emotion=emotion_trend.current.discrete if emotion_trend else ""
+            )
+            if anchor_text:
+                sections.append(("p2", anchor_text))
+
+        # 实时信息（天气/热梗/节日）
+        try:
+            from ..services.realtime_info import get_realtime_service
+            rt = get_realtime_service()
+            rt_text = rt.get_prompt_text()
+            if rt_text:
+                sections.append(("p2", rt_text))
+        except Exception:
+            pass
+
+        from ..services.sticker_service import get_sticker_recommendation_text
+        sticker_section = get_sticker_recommendation_text(
+            user_emotion=emotion_trend.current.discrete if emotion_trend else "",
+            ai_mood=mood_engine.mood if mood_engine else "",
+            persona=persona_name,
+        )
+        sections.append(("p2", sticker_section))
+
+        # ── 按优先级拼接，超出预算时裁剪 P2 ──
+        prompt = ""
+        p2_buffer = []
+        for priority, text in sections:
+            if priority in ("p0", "p1"):
+                prompt += "\n\n" + text
+            else:
+                p2_buffer.append(text)
+
+        # P2 内容按重要性排序（记忆 > 游戏 > 表情包）
+        for p2_text in p2_buffer:
+            test = prompt + "\n\n" + p2_text
+            if estimate_tokens(test) < PromptBuilder.MAX_TOKENS:
+                prompt += "\n\n" + p2_text
+            else:
+                logger.debug(f"P2 内容超出预算，已裁剪 ({estimate_tokens(p2_text)} tokens)")
+                break
+
+        return prompt

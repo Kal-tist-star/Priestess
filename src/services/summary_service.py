@@ -1,0 +1,150 @@
+"""对话摘要服务 — 用 AI 压缩旧对话，避免上下文 token 爆炸
+
+策略：
+  - 每 30 轮对话触发一次摘要
+  - 将前 20 轮总结为一段简短摘要
+  - 保留最近 10 轮原始对话
+  - 摘要存储在 session 的 metadata 中，重启后不丢失
+"""
+
+import asyncio
+import copy
+from typing import List, Optional
+from ..models.chat_message import ChatMessage
+from ..utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+# 触发摘要的最小消息数
+SUMMARIZE_THRESHOLD = 30
+# 保留最近 N 条原始消息
+KEEP_RECENT = 15
+# 每次摘要的最大消息数
+SUMMARIZE_BATCH = 20
+
+
+class SummaryService:
+    """对话摘要服务"""
+
+    @staticmethod
+    def should_summarize(session) -> bool:
+        """判断是否需要摘要"""
+        if not session or not session.messages:
+            return False
+        # 已经有摘要的情况下，基于上次摘要后的消息数判断
+        summary_offset = session.metadata.get("summary_offset", 0) if session.metadata else 0
+        total = len(session.messages)
+        uns_summarized = total - summary_offset
+        return uns_summarized >= SUMMARIZE_THRESHOLD
+
+    @staticmethod
+    async def summarize(session, api_client, persona_manager, persona_name: str) -> bool:
+        """执行对话摘要
+
+        将旧消息压缩为摘要，存储在 session.metadata["summary_text"] 中。
+        返回是否成功。
+        """
+        if not session or not session.messages:
+            return False
+
+        messages = session.messages
+        total = len(messages)
+        summary_offset = session.metadata.get("summary_offset", 0) if session.metadata else 0
+
+        # 本次要摘要的消息（从 summary_offset 到 total - KEEP_RECENT）
+        end_idx = total - KEEP_RECENT
+        if end_idx <= summary_offset:
+            return False
+
+        to_summarize = messages[summary_offset:end_idx]
+        if len(to_summarize) < 5:
+            return False
+
+        # 构建摘要请求
+        convo_lines = []
+        for msg in to_summarize:
+            role = "他" if msg.role == "user" else "你"
+            content = msg.content[:100]
+            if content and content not in ("[已读不回]", "[图片]"):
+                convo_lines.append(f"{role}: {content}")
+
+        if not convo_lines:
+            return False
+
+        # 已有的摘要
+        old_summary = session.metadata.get("summary_text", "") if session.metadata else ""
+
+        summary_prompt = (
+            "请用 3-5 句简洁的中文总结以下对话的要点。"
+            "重点保留：用户提到的关键信息（人名、地点、事件、偏好、情绪变化）、"
+            "你们讨论的核心话题、以及任何未完成的事项。"
+            "不要复述原话，要提炼关键信息。"
+            "不要用'首先''其次'等结构词。直接说要点。\n\n"
+        )
+        if old_summary:
+            summary_prompt += f"之前的摘要：\n{old_summary}\n\n"
+
+        summary_prompt += "需要总结的对话：\n" + "\n".join(convo_lines[-40:])
+
+        try:
+            persona = persona_manager.get_persona(persona_name)
+            if not persona:
+                return False
+
+            analyst = copy.copy(persona)
+            analyst.system_prompt = (
+                "你是一个对话摘要助手。用简洁的中文总结对话要点。"
+                "像记笔记一样，只保留关键信息。用3-5句话。"
+            )
+            analyst.temperature = 0.2
+
+            result = await api_client.chat(
+                messages=[{"role": "user", "content": summary_prompt}],
+                persona=analyst,
+            )
+
+            if not result or len(result.strip()) < 5:
+                return False
+
+            # 更新 session metadata
+            if not session.metadata:
+                session.metadata = {}
+
+            session.metadata["summary_text"] = result.strip()
+            session.metadata["summary_offset"] = end_idx
+            session.metadata["summary_time"] = __import__("datetime").datetime.now().isoformat()
+
+            logger.info(
+                f"对话摘要完成: {len(to_summarize)} 条消息 → {len(result)} 字摘要"
+            )
+            return True
+
+        except Exception as e:
+            logger.warning(f"对话摘要失败: {e}")
+            return False
+
+    @staticmethod
+    def build_messages_with_summary(session) -> List[dict]:
+        """构建带摘要的 API 消息列表
+
+        返回: [摘要系统消息, ...最近原始消息]
+        """
+        if not session or not session.messages:
+            return []
+
+        summary_text = session.metadata.get("summary_text", "") if session.metadata else ""
+        summary_offset = session.metadata.get("summary_offset", 0) if session.metadata else 0
+
+        # 最近的原始消息
+        recent = session.messages[summary_offset:]
+        api_messages = [msg.to_api_format() for msg in recent]
+
+        if summary_text:
+            # 插入摘要作为上下文
+            summary_msg = {
+                "role": "system",
+                "content": f"[以下是之前对话的摘要，供你参考]\n{summary_text}"
+            }
+            api_messages.insert(0, summary_msg)
+
+        return api_messages

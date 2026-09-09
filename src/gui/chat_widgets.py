@@ -1,0 +1,191 @@
+"""聊天视图 — 头像与声波纹控件（从 chat_view 拆分）"""
+
+import os
+import math
+from typing import Optional
+
+from PyQt5.QtWidgets import QWidget, QLabel
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import (
+    QColor, QPainter, QPainterPath, QPixmap,
+    QBrush, QPen, QRadialGradient,
+)
+
+from .styles import theme, sans_font
+from ..utils.path_utils import project_root
+
+
+class AvatarLabel(QLabel):
+    """圆形头像 — 像素裁剪 + 霓虹圆环呼吸
+
+    性能优化：所有头像共享一个全局定时器，避免每个实例各持一个 QTimer。
+    """
+    PERSONA_AVATARS = {
+        "普瑞赛斯": "puresis.png",
+        "银狼": "silver_wolf.png",
+        "凯尔希": "kelsier.png",
+        "流萤": "flare.png",
+    }
+
+    # ── 类级共享定时器 ──
+    _shared_timer: Optional[QTimer] = None
+    _shared_phase: float = 0.0
+    _instances: list = []  # 弱引用在 __del__ 中清理
+
+    @classmethod
+    def _ensure_shared_timer(cls):
+        if cls._shared_timer is None:
+            cls._shared_timer = QTimer()
+            cls._shared_timer.setInterval(100)
+            cls._shared_timer.timeout.connect(cls._tick_all)
+            cls._shared_timer.start()
+
+    @classmethod
+    def _tick_all(cls):
+        cls._shared_phase += 0.08
+        if cls._shared_phase > 6.28:
+            cls._shared_phase = 0.0
+        # 只刷新可见的头像
+        for av in cls._instances:
+            if av.isVisible():
+                av.update()
+
+    @staticmethod
+    def get_avatar_path(persona_name: str):
+        filename = AvatarLabel.PERSONA_AVATARS.get(persona_name)
+        if not filename:
+            return None
+        path = str(project_root() / "assets" / "avatars" / filename)
+        return path if os.path.exists(path) else None
+
+    def __init__(self, text="", color="#00e5ff", size=36, image_path=None):
+        super().__init__()
+        self._text = text
+        self._bg_color = color
+        self._size = size
+        self.setFixedSize(size + 6, size + 6)
+        self.setAlignment(Qt.AlignCenter)
+        if image_path:
+            px = QPixmap(image_path)
+            if not px.isNull():
+                self._pixmap = px.scaled(
+                    size, size,
+                    Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation,
+                )
+            else:
+                self._pixmap = None
+        else:
+            self._pixmap = None
+        self.setStyleSheet("background: transparent; border: none;")
+
+        # 注册到共享定时器
+        AvatarLabel._instances.append(self)
+        AvatarLabel._ensure_shared_timer()
+
+    def __del__(self):
+        try:
+            AvatarLabel._instances.remove(self)
+        except (ValueError, AttributeError):
+            pass
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cx, cy = self.width() // 2, self.height() // 2
+        r = self._size // 2
+
+        # 外发光光晕
+        glow_alpha = int(20 + 25 * (1 + math.sin(AvatarLabel._shared_phase)))
+        t = theme()
+        glow_color = QColor(t.neon_cyan if self._pixmap else self._bg_color)
+        glow_color.setAlpha(glow_alpha)
+        gradient = QRadialGradient(cx, cy, r + 4)
+        gradient.setColorAt(0.6, glow_color)
+        gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(gradient))
+        p.drawEllipse(cx - r - 4, cy - r - 4, (r + 4) * 2, (r + 4) * 2)
+
+        # 裁剪圆形
+        path = QPainterPath()
+        path.addEllipse(cx - r, cy - r, r * 2, r * 2)
+        p.setClipPath(path)
+
+        if self._pixmap:
+            p.drawPixmap(cx - r, cy - r, r * 2, r * 2, self._pixmap)
+        else:
+            p.fillRect(cx - r, cy - r, r * 2, r * 2, QColor(self._bg_color))
+            p.setPen(QColor("white"))
+            p.setFont(sans_font(r // 2))
+            p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignCenter, self._text)
+
+        # 霓虹圆环
+        p.setClipping(False)
+        ring_alpha = int(50 + 40 * (1 + math.sin(AvatarLabel._shared_phase)))
+        ring_color = QColor(t.neon_cyan)
+        ring_color.setAlpha(ring_alpha)
+        p.setPen(QPen(ring_color, 1.5))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(cx - r - 1, cy - r - 1, (r + 1) * 2, (r + 1) * 2)
+
+        p.end()
+
+
+class WaveformWidget(QWidget):
+    """声波纹 — 32 根竖条 + 青色→品红渐变 + 余辉效果 + 30fps"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(100)
+        self._level = 0.0
+        self._bars = [0.0] * 32
+        self._bars_prev = [0.0] * 32
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(33)  # ~30fps
+
+    def set_level(self, level: float):
+        self._level = min(1.0, max(0.0, level))
+
+    def _tick(self):
+        import random
+        for i in range(len(self._bars)):
+            target = self._level * (0.3 + 0.7 * random.random())
+            self._bars_prev[i] = self._bars[i]
+            self._bars[i] = self._bars[i] * 0.7 + target * 0.3
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+        num_bars = len(self._bars)
+        bar_w = max(4, (w - (num_bars - 1) * 3) / num_bars)
+        cy = h // 2
+
+        for i, level in enumerate(self._bars):
+            x = int(i * (bar_w + 3))
+            bar_h = max(2, int(level * cy * 0.9))
+
+            # 渐变色：cyan → pink
+            ratio = i / max(num_bars - 1, 1)
+            r = int(0 + ratio * 255)
+            g = int(229 - ratio * 229)
+            b = int(255 - ratio * 0)
+
+            # 当前柱
+            color = QColor(r, g, b, 200)
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            rect_h = bar_h * 2
+            p.drawRoundedRect(x, cy - bar_h, int(bar_w), rect_h, 3, 3)
+
+            # 余辉（上一帧的高度，更暗）
+            prev_h = max(1, int(self._bars_prev[i] * cy * 0.9))
+            prev_color = QColor(r, g, b, 40)
+            p.setBrush(prev_color)
+            p.drawRoundedRect(x, cy - prev_h, int(bar_w), prev_h * 2, 3, 3)
+
+        p.end()

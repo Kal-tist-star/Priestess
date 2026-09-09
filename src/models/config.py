@@ -1,0 +1,418 @@
+"""配置管理模型"""
+
+import json
+import os
+import sys
+import base64
+from typing import Dict, Any, Optional
+from dataclasses import dataclass, field
+
+# API 密钥加密（Windows 用 DPAPI，绑定当前用户账户，无明文密钥文件）
+ENABLE_ENCRYPTION = True
+
+# 环境变量优先读取的 API 密钥
+_ENV_API_KEYS = {
+    "claude": ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"),
+    "openai": ("OPENAI_API_KEY",),
+    "deepseek": ("DEEPSEEK_API_KEY",),
+}
+
+
+if sys.platform == "win32":
+    import ctypes
+    import ctypes.wintypes
+
+    class _DATA_BLOB(ctypes.Structure):
+        _fields_ = [
+            ("cbData", ctypes.wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_char)),
+        ]
+
+    def _dpapi_protect(plaintext: bytes) -> bytes:
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(plaintext, len(plaintext))
+        in_blob = _DATA_BLOB(len(plaintext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out_blob = _DATA_BLOB()
+        if not crypt32.CryptProtectData(
+            ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
+        ):
+            raise OSError("CryptProtectData 失败")
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+
+    def _dpapi_unprotect(ciphertext: bytes) -> bytes:
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(ciphertext, len(ciphertext))
+        in_blob = _DATA_BLOB(len(ciphertext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out_blob = _DATA_BLOB()
+        if not crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
+        ):
+            raise OSError("CryptUnprotectData 失败")
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+else:
+    def _dpapi_protect(plaintext: bytes) -> bytes:
+        raise OSError("DPAPI 仅支持 Windows")
+
+    def _dpapi_unprotect(ciphertext: bytes) -> bytes:
+        raise OSError("DPAPI 仅支持 Windows")
+
+
+@dataclass
+class AppConfig:
+    """应用配置"""
+
+    # API配置
+    claude_api_key: str = ""
+    openai_api_key: str = ""
+    deepseek_api_key: str = ""
+    default_provider: str = "claude"
+    claude_model: str = "claude-3-5-sonnet-20241022"
+    openai_model: str = "gpt-4o"
+    deepseek_model: str = "deepseek-v4-pro"  # DeepSeek V4 Pro
+
+    # 聊天配置
+    default_persona: str = "普瑞赛斯"
+    max_history: int = 200
+    auto_scroll: bool = True
+    show_timestamps: bool = True
+    typing_effect: bool = True
+    game_mode_enabled: bool = True
+    game_mode_hotkey: str = "Ctrl+G"
+    game_name: str = "三角洲行动（烽火模式）"
+
+    # UI配置
+    theme: str = "dark"
+    font_size: int = 12
+    window_width: int = 1200
+    window_height: int = 800
+    language: str = "zh-CN"
+
+    # 语音配置
+    tts_enabled: bool = True
+    auto_speak: bool = True
+    gpt_sovits_enabled: bool = False
+
+    # 本地模型配置
+    local_model_path: str = ''
+    local_n_gpu_layers: int = 33
+    local_n_ctx: int = 32768
+    local_n_threads: int = 6
+    local_temperature: float = 0.7
+    local_chat_template: str = ''
+
+    # 高级配置
+    max_retries: int = 3
+    request_timeout: int = 30
+    enable_analytics: bool = False
+    log_level: str = "INFO"
+
+    # 会话状态（启动恢复）
+    last_persona: str = ""
+    last_session_id: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        """转换为字典"""
+        return {
+            "api": {
+                "claude_api_key": self.claude_api_key,
+                "openai_api_key": self.openai_api_key,
+                "deepseek_api_key": self.deepseek_api_key,
+                "default_provider": self.default_provider,
+                "claude_model": self.claude_model,
+                "openai_model": self.openai_model,
+                "deepseek_model": self.deepseek_model
+            },
+            "chat": {
+                "default_persona": self.default_persona,
+                "max_history": self.max_history,
+                "auto_scroll": self.auto_scroll,
+                "show_timestamps": self.show_timestamps,
+                "typing_effect": self.typing_effect,
+                "game_mode_enabled": self.game_mode_enabled,
+                "game_mode_hotkey": self.game_mode_hotkey,
+                "game_name": self.game_name
+            },
+            "ui": {
+                "theme": self.theme,
+                "font_size": self.font_size,
+                "window_width": self.window_width,
+                "window_height": self.window_height,
+                "language": self.language
+            },
+            "voice": {
+                "tts_enabled": self.tts_enabled,
+                "auto_speak": self.auto_speak,
+                "gpt_sovits_enabled": self.gpt_sovits_enabled
+            },
+            "local": {
+                "model_path": self.local_model_path,
+                "n_gpu_layers": self.local_n_gpu_layers,
+                "n_ctx": self.local_n_ctx,
+                "n_threads": self.local_n_threads,
+                "temperature": self.local_temperature,
+                "chat_template": self.local_chat_template
+            },
+            "advanced": {
+                "max_retries": self.max_retries,
+                "request_timeout": self.request_timeout,
+                "enable_analytics": self.enable_analytics,
+                "log_level": self.log_level
+            },
+            "state": {
+                "last_persona": self.last_persona,
+                "last_session_id": self.last_session_id
+            }
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'AppConfig':
+        """从字典创建"""
+        api = data.get("api", {})
+        chat = data.get("chat", {})
+        ui = data.get("ui", {})
+        local = data.get("local", {})
+        voice = data.get("voice", {})
+        advanced = data.get("advanced", {})
+        state = data.get("state", {})
+
+        return cls(
+            # API配置
+            claude_api_key=api.get("claude_api_key", ""),
+            openai_api_key=api.get("openai_api_key", ""),
+            deepseek_api_key=api.get("deepseek_api_key", ""),
+            default_provider=api.get("default_provider", "claude"),
+            claude_model=api.get("claude_model", "claude-3-5-sonnet-20241022"),
+            openai_model=api.get("openai_model", "gpt-4o"),
+            deepseek_model=api.get("deepseek_model", "deepseek-v4-pro"),
+
+            # 聊天配置
+            default_persona=chat.get("default_persona", "普瑞赛斯"),
+            max_history=chat.get("max_history", 500),
+            auto_scroll=chat.get("auto_scroll", True),
+            show_timestamps=chat.get("show_timestamps", True),
+            typing_effect=chat.get("typing_effect", True),
+            game_mode_enabled=chat.get("game_mode_enabled", True),
+            game_mode_hotkey=chat.get("game_mode_hotkey", "Ctrl+G"),
+            game_name=chat.get("game_name", "三角洲行动（烽火模式）"),
+
+            # UI配置
+            theme=ui.get("theme", "dark"),
+            font_size=ui.get("font_size", 12),
+            window_width=ui.get("window_width", 1200),
+            window_height=ui.get("window_height", 800),
+            language=ui.get("language", "zh-CN"),
+
+            # 语音配置
+            tts_enabled=voice.get("tts_enabled", True),
+            auto_speak=voice.get("auto_speak", True),
+            gpt_sovits_enabled=voice.get("gpt_sovits_enabled", False),
+
+            # 本地模型配置
+            local_model_path=local.get("model_path", ""),
+            local_n_gpu_layers=local.get("n_gpu_layers", 33),
+            local_n_ctx=local.get("n_ctx", 32768),
+            local_n_threads=local.get("n_threads", 6),
+            local_temperature=local.get("temperature", 0.7),
+            local_chat_template=local.get("chat_template", ""),
+
+            # 高级配置
+            max_retries=advanced.get("max_retries", 3),
+            request_timeout=advanced.get("request_timeout", 30),
+            enable_analytics=advanced.get("enable_analytics", False),
+            log_level=advanced.get("log_level", "INFO"),
+
+            # 会话状态
+            last_persona=state.get("last_persona", ""),
+            last_session_id=state.get("last_session_id", "")
+        )
+
+
+class ConfigManager:
+    """配置管理器"""
+
+    def __init__(self, config_path: str = None):
+        if config_path is None:
+            config_path = self._resolve_config_path()
+        self.config_path = config_path
+        self.config = self._load_config()
+
+    @staticmethod
+    def _resolve_config_path() -> str:
+        """在 PyInstaller 打包时也能正确找到配置文件"""
+        import sys
+        from pathlib import Path
+        from ..utils.path_utils import project_root
+
+        # 使用应用根目录的绝对路径，避免 CWD 变化导致配置丢失
+        _base = project_root()
+
+        # 优先使用应用目录下的可写配置
+        cwd_config = str(_base / "config" / "settings.json")
+        if os.path.exists(cwd_config):
+            return cwd_config
+
+        # 回退：PyInstaller bundled 路径
+        if getattr(sys, 'frozen', False):
+            for candidate in [
+                os.path.join(sys._MEIPASS, '_internal', 'config', 'settings.json'),
+                os.path.join(sys._MEIPASS, 'config', 'settings.json'),
+            ]:
+                if os.path.exists(candidate):
+                    return candidate
+
+        return cwd_config  # 返回应用目录路径（即使不存在，后续会创建默认配置）
+
+    @property
+    def _writeable_config_path(self) -> str:
+        """返回可写的配置文件路径（打包后 bundler 目录只读）"""
+        if getattr(sys, 'frozen', False):
+            from pathlib import Path
+            return str(Path(sys.executable).parent / "config" / "settings.json")
+        return self.config_path
+
+    def _load_config(self) -> AppConfig:
+        """加载配置"""
+        if os.path.exists(self.config_path):
+            try:
+                with open(self.config_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    return AppConfig.from_dict(data)
+            except Exception as e:
+                print(f"加载配置文件失败: {e}")
+
+        # 返回默认配置
+        return AppConfig()
+
+    def _encrypt(self, plaintext: str) -> str:
+        """DPAPI 加密（绑定当前 Windows 用户）"""
+        if not plaintext or not ENABLE_ENCRYPTION:
+            return plaintext
+        try:
+            return base64.b64encode(_dpapi_protect(plaintext.encode('utf-8'))).decode('ascii')
+        except Exception:
+            # DPAPI 不可用时降级为明文（非 Windows 环境）
+            return plaintext
+
+    def _decrypt(self, ciphertext: str) -> str:
+        """DPAPI 解密"""
+        if not ciphertext or not ENABLE_ENCRYPTION:
+            return ciphertext
+        try:
+            return _dpapi_unprotect(base64.b64decode(ciphertext)).decode('utf-8')
+        except Exception:
+            # 解密失败返回原始文本（可能是明文）
+            return ciphertext
+
+    def save_config(self):
+        """保存配置（加密敏感信息）"""
+        # 创建配置字典
+        config_dict = self.config.to_dict()
+
+        # 加密API密钥——先解密再加密，防止双重加密
+        for key_name in ("claude_api_key", "openai_api_key", "deepseek_api_key"):
+            val = config_dict["api"][key_name]
+            if val:
+                # 尝试解密（如果已经是密文），得到明文后再加密
+                try:
+                    plaintext = self._decrypt(val)
+                    if plaintext and plaintext != val:
+                        val = plaintext  # 原值是密文，用解密后的明文
+                except Exception:
+                    pass  # 原值就是明文，直接加密
+                config_dict["api"][key_name] = self._encrypt(val)
+
+        # 写入可写路径（bundler 模式下 bundler 目录只读）
+        save_path = self._writeable_config_path
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        with open(save_path, 'w', encoding='utf-8') as f:
+            json.dump(config_dict, f, ensure_ascii=False, indent=2)
+
+    def get_api_key(self, provider: str) -> str:
+        """获取API密钥（环境变量优先，其次读取配置并解密）"""
+        # 1) 环境变量优先
+        for env_name in _ENV_API_KEYS.get(provider, ()):
+            env_val = os.environ.get(env_name)
+            if env_val:
+                return env_val
+
+        # 2) 配置文件
+        if provider == "claude":
+            ciphertext = self.config.claude_api_key
+        elif provider == "openai":
+            ciphertext = self.config.openai_api_key
+        elif provider == "deepseek":
+            ciphertext = self.config.deepseek_api_key
+        else:
+            return ""
+
+        if not ciphertext:
+            return ""
+        if not ENABLE_ENCRYPTION:
+            return ciphertext
+
+        try:
+            decrypted = self._decrypt(ciphertext)
+            return decrypted if decrypted else ciphertext
+        except Exception:
+            return ciphertext  # 可能是未加密的明文
+
+    def set_api_key(self, provider: str, api_key: str):
+        """设置API密钥（会自动加密）"""
+        if provider == "claude":
+            self.config.claude_api_key = api_key
+        elif provider == "openai":
+            self.config.openai_api_key = api_key
+        elif provider == "deepseek":
+            self.config.deepseek_api_key = api_key
+
+    def get(self, key_path: str, default=None) -> Any:
+        """获取配置值"""
+        keys = key_path.split('.')
+        value = self.config.to_dict()
+
+        for k in keys:
+            if isinstance(value, dict) and k in value:
+                value = value[k]
+            else:
+                return default
+
+        # 如果是API密钥，需要解密
+        if key_path in ["api.claude_api_key", "api.openai_api_key", "api.deepseek_api_key"]:
+            if "claude" in key_path:
+                return self.get_api_key("claude")
+            elif "openai" in key_path:
+                return self.get_api_key("openai")
+            elif "deepseek" in key_path:
+                return self.get_api_key("deepseek")
+
+        return value
+
+    def set(self, key_path: str, value: Any):
+        """设置配置值"""
+        keys = key_path.split('.')
+        config_dict = self.config.to_dict()
+        data = config_dict
+
+        # 遍历创建嵌套字典
+        for k in keys[:-1]:
+            if k not in data:
+                data[k] = {}
+            data = data[k]
+
+        data[keys[-1]] = value
+
+        # 更新配置对象
+        self.config = AppConfig.from_dict(config_dict)
+        self.save_config()
+
+    def reload(self):
+        """重新加载配置"""
+        self.config = self._load_config()
