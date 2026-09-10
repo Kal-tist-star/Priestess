@@ -18,8 +18,11 @@ def test_qss_uses_accent_from_tokens():
         qss = glass_qss(t)
         assert t["primary"] in qss                  # 角色色进入样式
         assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
+        # 注释里出现的色值不算数(QSS 注释不是样式) —— 否则注释无法引用色号,
+        # 且真正的硬编码色可以藏进注释躲过扫描
+        body = re.sub(r"/\*.*?\*/", "", qss, flags=re.S)
         # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
-        hexes = set(re.findall(r"#[0-9a-fA-F]{6}", qss))
+        hexes = set(re.findall(r"#[0-9a-fA-F]{6}", body))
         allowed = set()
         for v in t.values():
             if isinstance(v, str) and v.startswith("#"):
@@ -28,7 +31,7 @@ def test_qss_uses_accent_from_tokens():
                 allowed.update(x for x in v if isinstance(x, str))
         assert hexes <= allowed, f"{persona}/{mode} 硬编码色: {hexes - allowed}"
         # rgba 盲区: 派生色只允许 token 现值 + 本模块实际派生的那一档 alpha
-        found_rgba = set(re.findall(r"rgba?\([^)]*\)", qss))
+        found_rgba = set(re.findall(r"rgba?\([^)]*\)", body))
         allowed_rgba = {v for v in t.values() if isinstance(v, str) and v.startswith("rgba(")} \
                      | {_rgba_from_hex(t["primary"], 0.10)}
         assert found_rgba <= allowed_rgba, f"{persona}/{mode} 硬编码 rgba: {found_rgba - allowed_rgba}"
@@ -77,7 +80,7 @@ def test_required_subrules_present():
     from src.gui.glass_decor import glass_qss
     qss = glass_qss(dt.resolve("silver_wolf", "dark"))
     required = [
-        "#GlassCard", "#GlassSectionTitle",
+        "#GlassSurface", "#GlassCard", "#GlassSectionTitle",
         "#GlassPrimaryBtn", "#GlassPrimaryBtn:hover",
         "#GlassSecondaryBtn", "#GlassSecondaryBtn:hover",
         "#GlassInput", "#GlassInput:focus", "#GlassInput QAbstractItemView",
@@ -160,20 +163,24 @@ def test_key_rules_use_the_expected_token():
         assert m, f"规则缺失: {sel}"
         return m.group(1)
 
-    t = dt.resolve("silver_wolf", "dark")
-    qss = glass_qss(t)
-    assert f"background: {t['bg_card']}" in body(qss, "#GlassCard")
-    assert f"color: {t['text_secondary']}" in body(qss, "#GlassSecondaryBtn")
-    assert f"color: {t['text_primary']}" in body(qss, "#GlassSectionTitle")
-    assert f"color: {t['text_primary']}" in body(qss, "#GlassSwitch")
-    assert f"background: {t['bg_input']}" in body(qss, "#GlassInput")
-    assert f"color: {t['text_secondary']}" in body(qss, "#GlassNav::item")
-    assert f"color: {t['primary']}" in body(qss, "#GlassNav::item:selected")
-    # 抽屉根节点必须用不透明的 overlay_bg
-    panel_body = body(qss, "QWidget#settingsPanel")
-    assert f"background: {t['overlay_bg']}" in panel_body
-    assert "rgba" not in panel_body.split("background:")[1].split(";")[0], \
-        "抽屉底半透明 —— 下层聊天气泡会透上来(P2-3c 实测回归)"
+    # 必须双模式都跑: 深色下 surface 与 bg_card 同值, 只查深色时"用错令牌"看不出来
+    # (变异测试实测: 把 #GlassSurface 的 surface 换成 bg_card 全绿存活)
+    for mode in ("dark", "light"):
+        t = dt.resolve("silver_wolf", mode)
+        qss = glass_qss(t)
+        assert f"background: {t['surface']}" in body(qss, "#GlassSurface"), mode
+        assert f"background: {t['bg_card']}" in body(qss, "#GlassCard"), mode
+        assert f"color: {t['text_secondary']}" in body(qss, "#GlassSecondaryBtn"), mode
+        assert f"color: {t['text_primary']}" in body(qss, "#GlassSectionTitle"), mode
+        assert f"color: {t['text_primary']}" in body(qss, "#GlassSwitch"), mode
+        assert f"background: {t['bg_input']}" in body(qss, "#GlassInput"), mode
+        assert f"color: {t['text_secondary']}" in body(qss, "#GlassNav::item"), mode
+        assert f"color: {t['primary']}" in body(qss, "#GlassNav::item:selected"), mode
+        # 抽屉根节点必须用不透明的 overlay_bg
+        panel_body = body(qss, "QWidget#settingsPanel")
+        assert f"background: {t['overlay_bg']}" in panel_body, mode
+        assert "rgba" not in panel_body.split("background:")[1].split(";")[0], \
+            f"{mode} 抽屉底半透明 —— 下层聊天气泡会透上来(P2-3c 实测回归)"
 
 
 def test_drawer_and_header_are_themed_in_both_modes():

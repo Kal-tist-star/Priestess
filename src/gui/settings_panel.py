@@ -58,7 +58,7 @@ class SettingsPanel(QWidget):
 
         # ── 右侧：标题栏 + 页面栈 ──
         right = QWidget()
-        right.setObjectName("GlassCard")
+        right.setObjectName("GlassSurface")
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(0)
@@ -89,7 +89,7 @@ class SettingsPanel(QWidget):
         # 分隔线
         div = QFrame()
         div.setFixedHeight(2)
-        div.setObjectName("GlassCard")
+        div.setObjectName("GlassSurface")
         right_lay.addWidget(div)
 
         # 页面栈

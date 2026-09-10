@@ -5,6 +5,7 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 控件认领样式: setObjectName("GlassCard") 等。
 
 选择器契约(OBJECT_NAMES, P3 复用):
+  GlassSurface      页面容器表面(承载卡片的那一层, 比 GlassCard 低一档)
   GlassCard         卡片/分组容器
   GlassSectionTitle 分组标题
   GlassPrimaryBtn   主按钮(角色色)
@@ -24,7 +25,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 """
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
-                "GlassTab", "GlassScroll", "GlassSlider", "GlassNav")
+                "GlassTab", "GlassScroll", "GlassSlider", "GlassNav",
+                "GlassSurface")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader")
@@ -57,6 +59,13 @@ QWidget#settingsPanel {{
 #panelHeader {{
     background: {t['bg_hover']};
     border-bottom: 1px solid {t['border']};
+}}
+/* ── 页面容器表面 ── 比卡片低一档。深色与 bg_card 同值(逐层叠加提亮, 零回归);
+   浅色必须比卡片暗, 否则容器与卡片同为 #ffffff, 卡片只剩 1px 边框可辨。 */
+#GlassSurface {{
+    background: {t['surface']};
+    border: 1px solid {t['border']};
+    border-radius: {r['card']}px;
 }}
 /* ── 卡片/分组 ── */
 #GlassCard {{

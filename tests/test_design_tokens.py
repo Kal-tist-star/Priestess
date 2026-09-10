@@ -103,8 +103,10 @@ def test_color_format_contract():
         assert is_hex(base.text_primary) and is_hex(base.text_hint)
 
     # rgba 字段集合钉死(深色为玻璃质感, 浅色仅阴影)
+    # P2-3d: 新增 surface —— 深色与 bg_card 同为半透明白纱(逐层叠加提亮, 零回归),
+    # 浅色为不透明 hex(必须比卡片暗)。故它只出现在深色集合里。
     assert {n for n, v in vars(dt.DARK_BASE).items() if is_rgba(v)} == {
-        "bg_card", "bg_hover", "bg_input", "border", "border_soft",
+        "bg_card", "bg_hover", "bg_input", "surface", "border", "border_soft",
         "scrollbar_bg", "scrollbar_thumb", "overlay_shadow"}
     assert {n for n, v in vars(dt.LIGHT_BASE).items() if is_rgba(v)} == {"overlay_shadow"}
 
@@ -382,3 +384,9 @@ def test_light_elevation_ladder():
     lb = dt.LIGHT_BASE
     assert lum(lb.bg_start) < lum(lb.overlay_bg) < lum(lb.bg_card), \
         f"浅色阶梯断裂: bg_start={lb.bg_start} overlay_bg={lb.overlay_bg} bg_card={lb.bg_card}"
+    # 页面容器表面与抽屉同档, 但必须比卡片暗 —— 浅色卡片靠明度分层, 不靠边框
+    assert lb.surface == lb.overlay_bg, f"浅色 surface 应与抽屉同档: {lb.surface}"
+    assert lum(lb.surface) < lum(lb.bg_card), f"浅色容器与卡片同色: {lb.surface}"
+    # 深色零回归: surface 取 bg_card 原值, 半透明白纱逐层叠加自行提亮
+    assert dt.DARK_BASE.surface == dt.DARK_BASE.bg_card, \
+        f"深色 surface 必须等于 bg_card: {dt.DARK_BASE.surface} != {dt.DARK_BASE.bg_card}"
