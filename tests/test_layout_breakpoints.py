@@ -5,7 +5,8 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _ROOT)
 
 from src.gui import layout_breakpoints as lb
 
@@ -72,7 +73,8 @@ def test_module_has_zero_imports():
     实测: 插入 `from PyQt5.QtCore import Qt` 后全量测试依旧全绿, 只能这样抓。
     """
     import ast
-    src = open("src/gui/layout_breakpoints.py", encoding="utf-8").read()
+    path = os.path.join(_ROOT, "src", "gui", "layout_breakpoints.py")
+    src = open(path, encoding="utf-8").read()
     tree = ast.parse(src)
     imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
     assert not imports, f"模块出现 import: {[ast.dump(n)[:60] for n in imports]}"
