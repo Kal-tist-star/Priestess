@@ -294,6 +294,26 @@ def test_animated_open_starts_off_screen(qapp):
     host.close()
 
 
+def test_backdrop_leaves_the_rail_clickable(qapp):
+    """遮罩不得覆盖图标栏 —— 否则抽屉开着时点图标栏会被吃掉, 切面板要点两次
+
+    _on_nav_settings 本身写了"先收其他面板再开自己"以支持一次点击直达;
+    遮罩若盖住图标栏就把它废掉了。顺带也让图标栏区域的窗口拖拽不被吞。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    assert d.backdrop.x() >= RAIL_WIDTH, \
+        f"遮罩压住图标栏: x={d.backdrop.x()}"
+    assert d.backdrop.width() <= 1200 - RAIL_WIDTH
+    host.close()
+
+
 def test_backdrop_click_closes(qapp):
     """点遮罩关闭 —— 覆盖式抽屉的必要交互(spec §4.1)"""
     from PyQt5.QtGui import QMouseEvent
@@ -378,13 +398,26 @@ def drawer_geometry(parent_w, parent_h, width) -> DrawerGeom:
 
 
 class _Backdrop(QWidget):
-    """点一下即关闭的透明遮罩; 铺满 host, 位于抽屉之下"""
+    """点一下即关闭的透明遮罩; 位于抽屉之下。
 
-    def __init__(self, drawer, parent):
-        super().__init__(parent)
+    **不覆盖图标栏**(从 RAIL_WIDTH 起): 否则抽屉开着时点图标栏会被遮罩吃掉,
+    用户得点两次才能从"历史"切到"设置" —— 而 _on_nav_settings 本身写的
+    "先收其他面板再开自己"正是为了支持一次点击直达。顺带也让图标栏区域的
+    窗口拖拽不被吞掉。
+    """
+
+    def __init__(self, drawer, host):
+        super().__init__(host)
         self._drawer = drawer
+        self._host = host
         self.setObjectName("GlassDrawerBackdrop")
         self.hide()
+
+    def sync_to_host(self):
+        """铺满 host, 但让开图标栏那一条"""
+        self.setGeometry(RAIL_WIDTH, 0,
+                         max(self._host.width() - RAIL_WIDTH, 0),
+                         self._host.height())
 
     def mousePressEvent(self, event):
         self._drawer.close()
@@ -421,15 +454,18 @@ class GlassDrawer(QObject):
         截图里什么都看不到。
         """
         g = drawer_geometry(self._host.width(), self._host.height(), self._width)
-        self.backdrop.setGeometry(0, 0, self._host.width(), self._host.height())
+        self.backdrop.sync_to_host()
         self.backdrop.show()
         self.backdrop.raise_()
         self._content.setGeometry(g.start_x, g.start_y, g.width, g.height)
         self._content.show()
         self._content.raise_()
         if animate:
-            self._animate(g.start_x, g.end_x, g.start_y, SLIDE_IN_MS,
-                          QEasingCurve.OutCubic)
+            # 必须保住引用: QPropertyAnimation 无 C++ 父对象, 最后一个 Python
+            # 引用一掉 sip 就销毁它、动画当场停住(实测不保引用 x=0 不动,
+            # 保引用 x=200 到位)。代码库既有三处也是靠 self._xxx_anim 保引用。
+            self._anim = self._animate(g.start_x, g.end_x, g.start_y, SLIDE_IN_MS,
+                                       QEasingCurve.OutCubic)
         else:
             self._content.move(g.end_x, g.end_y)
         self._open = True
@@ -452,7 +488,7 @@ class GlassDrawer(QObject):
     def relayout(self):
         """窗口尺寸变化后重新摆位; 收起状态下只更新尺寸不显示"""
         g = drawer_geometry(self._host.width(), self._host.height(), self._width)
-        self.backdrop.setGeometry(0, 0, self._host.width(), self._host.height())
+        self.backdrop.sync_to_host()
         x = g.end_x if self._open else g.start_x
         self._content.setGeometry(x, g.start_y, g.width, g.height)
 
