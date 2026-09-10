@@ -22,10 +22,22 @@ def test_extreme_and_invalid_widths():
     """极端值与非法输入必须有确定行为(宁窄勿宽: 宽档会多显示按钮, 猜错就溢出)"""
     assert lb.layout_mode(0) == lb.MODE_NARROW
     assert lb.layout_mode(10 ** 6) == lb.MODE_WIDE
-    for bad in (None, [], 8.5, float("inf"), float("nan")):
+    for bad in (None, [], float("inf"), float("nan")):
         assert lb.layout_mode(bad) == lb.MODE_NARROW, bad
     # 数字字符串按数字处理(配置项/命令行可能传字符串)
     assert lb.layout_mode("800") == lb.MODE_MID
+
+
+def test_float_width_is_truncated_not_rejected():
+    """浮点走 int() 截断(不拒绝): 截断在正数域只会往小取, 方向与"宁窄勿宽"一致。
+
+    注意与字符串的不对称: "800.5" 转 int 会抛 ValueError → narrow, 而 800.5
+    截断成 800 → mid。这个不对称是有意的取舍(数值型输入按数值处理), 但必须钉住,
+    否则后来人改动时会以为它已被测过。
+    """
+    assert lb.layout_mode(800.5) == lb.MODE_MID    # int(800.5) -> 800
+    assert lb.layout_mode(799.9) == lb.MODE_NARROW # int(799.9) -> 799
+    assert lb.layout_mode("800.5") == lb.MODE_NARROW  # 字符串非整数 → 拒绝
 
 
 def test_input_tools_collapse_only_in_narrow():
@@ -51,3 +63,16 @@ def test_constants_are_spec_values():
     assert lb.MODE_WIDE == "wide"
     assert lb.MODE_MID == "mid"
     assert lb.MODE_NARROW == "narrow"
+
+
+def test_module_has_zero_imports():
+    """模块必须零 import —— 这是它存在的理由(纯 stdlib, 无需 QApplication 可测)
+
+    运行时查 sys.modules 不可靠(PyQt5 已装且其它测试会导入它), 故用 AST 钉死。
+    实测: 插入 `from PyQt5.QtCore import Qt` 后全量测试依旧全绿, 只能这样抓。
+    """
+    import ast
+    src = open("src/gui/layout_breakpoints.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    assert not imports, f"模块出现 import: {[ast.dump(n)[:60] for n in imports]}"
