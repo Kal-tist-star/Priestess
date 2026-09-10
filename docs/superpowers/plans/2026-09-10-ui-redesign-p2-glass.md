@@ -78,9 +78,13 @@ def test_emphasis_text_readable_on_all_stops():
   - `__all__` 补 `"DEFAULT_PERSONA", "DEFAULT_MODE"`（终审 M-5；`styles.py` 已消费它们）
   - spec §3.3 浅色 hint 值同步为 `#7f8a9c`，并在 §9 记一行"浅色 text_hint 对 bg_input 2.78→3.15（P2 加固）"
 
-- [ ] **Step 4: 全绿**：`tests/test_design_tokens.py -q` → **29 passed**；`tests/ -q` → **48 passed**
+- [ ] **Step 4: 全绿**：`tests/test_design_tokens.py -q` → **27 passed**；`tests/ -q` → **46 passed**
 
 - [ ] **Step 5: 提交** `fix(ui): P2-1 终审加固(底座钉值/派生锚点/文字门禁/强调件门禁/浅色hint提亮)`
+
+> **本任务同批修复（P2-1 质量审查 2 条 Minor，先于 Step 4 执行）**:
+> ①删除被取代的旧门禁 `test_accent_primary_readable_on_dark_card` / `test_accent_light_primary_readable_on_light_card`（新 `test_bases_pinned_and_gates_derived` 为同语义超集；旧测试含硬编码锚点，底座改动后会假绿）
+> ②浅色 `text_hint` 再压一档 `#7f8a9c` → `#7a8698`（对 `bg_end` 3.125），`test_text_hierarchy_readable` 浅色循环**增补 `bg_end` 锚点**；spec §3.3/§9 同步（§9 两行旧记录合并为一行）
 
 ---
 
@@ -219,7 +223,7 @@ def apply_glass(widget, page: bool = True):
     widget.setStyleSheet(glass_qss(_styles.resolved_tokens()))
 ```
 
-- [ ] **Step 4: 全绿**：`tests/test_glass_decor.py -q` → **2 passed**；`tests/ -q` → **50 passed**
+- [ ] **Step 4: 全绿**：`tests/test_glass_decor.py -q` → **2 passed**；`tests/ -q` → **48 passed**
 
 - [ ] **Step 5: 提交** `feat(ui): P2-2 玻璃QSS合成器(选择器契约/令牌取色零硬编码)`
 
@@ -330,7 +334,7 @@ def test_offscreen_widget_smoke():
     assert "GlassPrimaryBtn" in b.styleSheet()
 ```
 
-- [ ] **Step 2: 全量回归**：`tests/ -q` → **51 passed**（另跑 `compileall src/`）
+- [ ] **Step 2: 全量回归**：`tests/ -q` → **49 passed**（另跑 `compileall src/`）
 - [ ] **Step 3: 文档同步**：`模块清单.md` 补 `glass_decor.py` 条目 + 选择器契约一行；spec §6.1 改为实现口径（独立模块+resolve，删除 BaseTheme/primary_soft 描述）、§9 删去 `#f7f9fc` 行（已被 P1 收敛）
 - [ ] **Step 4: 提交** `test+docs(ui): P2-4 离屏smoke/模块清单/规格口径同步`
 
