@@ -49,6 +49,14 @@ def test_identity_fields_pinned():
     assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
     assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
     assert k.light_emphasis_stops == ("#8b98a5", "#c9d2d9")
+    assert w.light_emphasis_stops == ("#4f5bd5", "#8a7cf0")
+    assert f.light_emphasis_stops == ("#0e9d90", "#8fe8dd")
+    assert p.light_emphasis_stops == ("#6a48c8", "#c9b6ff")
+    # 用户气泡渐变与文字色(四角色全钉, 防串色)
+    assert w.bubble_me_stops == ("#4a3fd0", "#6f7bff") and w.bubble_me_text == "#ffffff"
+    assert f.bubble_me_stops == ("#1f8f86", "#3fc9b8") and f.bubble_me_text == "#03221f"
+    assert k.bubble_me_stops == ("#4a5a63", "#7d8f99") and k.bubble_me_text == "#ffffff"
+    assert p.bubble_me_stops == ("#5b3fb0", "#a98cf0") and p.bubble_me_text == "#ffffff"
 
 
 def test_only_puresis_has_bg_override():
