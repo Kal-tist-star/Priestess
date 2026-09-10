@@ -202,6 +202,20 @@ QWidget#settingsPanel {{
     height: 8px;
 }}
 #GlassProgress::chunk {{ background: {p}; border-radius: 4px; }}
+/* ── 滚动容器 ──
+   这条 background 不是装饰, 是**可读性**的硬要求: QAbstractScrollArea 的 viewport
+   默认按调色板 Base 绘制(#efefef), 而 QSS 的 background 只有写在滚动区**自己**身上
+   才会被 QStyleSheetStyle 传导给视口 —— 只给视口(objectName=qt_scrollarea_viewport)
+   写规则无效: 品红探针实测选择器命中了, 视口照旧 #efefef。
+   缺了它深色抽屉 82% 面积是白板, 正文 #e6edf3 对比度 1.04:1(P3A-5 规格审查实测:
+   面板完全不可读; 浅色 13.1:1 反而看不出来)。
+   用 transparent 而不是 overlay_bg: 露出的正是抽屉内容面的契约底, 滚动区放在别的
+   面上时也不会糊成一块。 */
+#GlassScroll {{
+    background: transparent;
+    border: none;
+    outline: 0;
+}}
 /* ── 滚动条 ── */
 #GlassScroll QScrollBar:vertical {{
     background: {t['scrollbar_bg']}; width: 8px; border-radius: 4px;

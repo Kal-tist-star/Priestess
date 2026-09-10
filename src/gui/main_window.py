@@ -843,18 +843,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{t.neon_cyan},stop:1 transparent);border:none;")
         layout.addWidget(div)
 
-        # 滚动区域
+        # 滚动区域 —— 认领 #GlassScroll: 底由契约给(transparent → 露出抽屉内容面的
+        # overlay_bg), 滚动条也走契约的 8px 细条。原先内联的旧主题
+        # (background:bg_gradient_start + 霓虹滚动条)会整份盖掉契约, 于是"契约送到了
+        # 也看不见"(规格审查实测: 可见区 50% 还是旧主题的 #1a1035)。
         scroll = QScrollArea()
+        scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(f"""
-            QScrollArea{{background:{t.bg_gradient_start};border:none;}}
-            QScrollBar:vertical{{background:transparent;width:4px;margin:0;}}
-            QScrollBar::handle:vertical{{background:{color_alpha(t.neon_cyan,25)};border-radius:2px;min-height:30px;}}
-            QScrollBar::handle:vertical:hover{{background:{color_alpha(t.neon_cyan,45)};}}
-            QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;border:none;background:none;}}
-            QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{{background:none;}}
-        """)
         self._persona_scroll_content = QWidget()
         self._persona_scroll_content.setStyleSheet("background:transparent;")
         self._persona_list_layout = QVBoxLayout(self._persona_scroll_content)
@@ -1084,11 +1080,6 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             "_memory_drawer", self._build_memory_into, self._refresh_memory_view)
         d.open()
 
-    def _hide_memory_drawer(self):
-        d = getattr(self, "_memory_drawer", None)
-        if d is not None:
-            d.close()
-
     def _build_memory_into(self, content):
         """把 MemoryView 装进抽屉内容面(开合/宽度/玻璃皮都由抽屉与契约管)"""
         from .memory_view import MemoryView
@@ -1150,16 +1141,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{t.neon_cyan},stop:1 transparent);border:none;")
         layout.addWidget(div)
 
+        # 滚动区域同样走 #GlassScroll 契约(底与滚动条), 不再内联旧主题皮肤
         scroll = QScrollArea()
+        scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet(f"""
-            QScrollArea{{background:{t.bg_gradient_start};border:none;}}
-            QScrollBar:vertical{{background:transparent;width:4px;margin:0;}}
-            QScrollBar::handle:vertical{{background:{color_alpha(t.neon_cyan,25)};border-radius:2px;min-height:30px;}}
-            QScrollBar::handle:vertical:hover{{background:{color_alpha(t.neon_cyan,45)};}}
-            QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;border:none;background:none;}}
-            QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{{background:none;}}
-        """)
         scroll_widget = QWidget()
         scroll_widget.setStyleSheet("background:transparent;")
         self._data_content_layout = QVBoxLayout(scroll_widget)

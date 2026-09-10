@@ -1083,3 +1083,91 @@ def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
 
         getattr(main_window, refreshers[attr])()   # 旧实现: RuntimeError
         main_window._on_theme_switch("night")
+
+
+def _drawer_viewport_probe(main_window, attr):
+    """(滚动视口控件, 视口内部的取样点[内容面坐标系])
+
+    取样点必须落在**视口内部**: P3A-5 上一轮的探针取的是内容面左下角 —— 那是布局
+    的 16px 边距, 正好在视口之外, 于是"视口按调色板 Base 画成 #efefef"这个缺陷
+    整个漏掉了(规格审查实测: 深色抽屉 82% 面积 #efefef, 正文对比度 1.04:1)。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtWidgets import QAbstractScrollArea
+
+    content = getattr(main_window, attr).content
+    scroll = content.findChild(QAbstractScrollArea, "GlassScroll") \
+        or content.findChild(QAbstractScrollArea)
+    assert scroll is not None, f"{attr} 里没有滚动区"
+    vp = scroll.viewport()
+    top_left = vp.mapTo(content, vp.rect().topLeft())
+    return scroll, QPoint(top_left.x() + 4, top_left.y() + 4)
+
+
+# 走 #GlassScroll 契约的抽屉(历史抽屉的滚动件是 QListWidget#historyList,
+# 它自带的旧主题皮肤属 P4「历史视图新皮」, 本轮只钉"不是调色板 Base + 可读")
+_VIEWPORT_CONTRACT_DRAWERS = ("_memory_drawer", "_persona_drawer", "_data_drawer")
+
+
+def test_drawer_viewport_paints_the_contract_not_the_palette_base(main_window, qapp):
+    """抽屉滚动视口必须是契约底(overlay_bg)且正文可读 —— 不得露出 Qt 调色板 Base
+
+    规格审查实测(深色): 记忆抽屉 82% 面积是 #efefef, 文字 #e6edf3 → 对比度 1.04:1,
+    卡片标题/事实列表/提示全糊在一起(浅色版 13.1:1)。根因: QAbstractScrollArea 让
+    viewport 按调色板 Base 绘制, 而 QSS 的 background 必须写在**滚动区自己**身上
+    —— QStyleSheetStyle 会把它传导给视口; 只写视口选择器**无效**(品红探针实测:
+    `#GlassScroll > QWidget#qt_scrollarea_viewport{background:#ff00ff}` 选择器命中了,
+    视口照样是 #efefef)。所以契约给 #GlassScroll 补背景规则, persona/data 的滚动区
+    也从"内联旧主题 #1a1035"改成认领 #GlassScroll。
+    """
+    from PyQt5.QtGui import QColor
+    from src.gui import styles
+    from src.gui.design_tokens import contrast_ratio
+
+    _realize(main_window, qapp)
+    problems = []
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            t = styles.resolved_tokens()
+            for attr, opener, _w in _DRAWERS:
+                getattr(main_window, opener)(None)
+                _pump(qapp, 400)
+                d = getattr(main_window, attr)
+                scroll, pt = _drawer_viewport_probe(main_window, attr)
+                got = QColor(d.content.grab().toImage().pixel(pt.x(), pt.y())).name()
+
+                if got == "#efefef":
+                    problems.append(f"{attr}/{mode} 视口露出 Qt 调色板 Base({got})")
+                if attr in _VIEWPORT_CONTRACT_DRAWERS:
+                    # 换成令牌层的那三个滚动区: 底必须**是**契约的 overlay_bg, 且
+                    # 正文(令牌 text_primary)在它上面可读。历史抽屉的滚动件还是旧
+                    # 主题皮肤(P4「历史视图新皮」才换), 拿令牌正文色去比会得到假红,
+                    # 对它只钉"不露调色板 Base"。
+                    if scroll.objectName() != "GlassScroll":
+                        problems.append(f"{attr}/{mode} 滚动区没认领 #GlassScroll(内联旧主题底)")
+                    elif got != t["overlay_bg"]:
+                        problems.append(
+                            f"{attr}/{mode} 视口底 {got} != 契约 overlay_bg({t['overlay_bg']})")
+                    elif contrast_ratio(t["text_primary"], got) < 3.0:
+                        problems.append(
+                            f"{attr}/{mode} 视口底 {got} 与正文 {t['text_primary']} "
+                            f"对比度 {contrast_ratio(t['text_primary'], got):.2f} < 3.0")
+    finally:
+        styles.set_theme_mode("dark")
+    assert not problems, "抽屉滚动视口缺陷: " + "; ".join(problems)
+
+
+def test_memory_refresher_actually_rereads_the_persona(main_window, qapp):
+    """_refresh_memory_view 必须真的重取 —— 函数体写成 pass 也得变红
+
+    守卫(死壳)已被 test_drawer_refreshers_survive_a_disposed_drawer 钉住, 但"重取"
+    这个行为本身零覆盖(规格审查变异 E: 改成 pass → 0 failed)。
+    """
+    _realize(main_window, qapp)
+    main_window._on_nav_memory(None)
+    _pump(qapp, 400)
+    main_window.chat_view._current_persona = "流萤"
+    main_window._refresh_memory_view()
+    assert main_window._memory_view.persona_name == "流萤", \
+        "refresher 没重取记忆(函数体是 pass 也能过)"
