@@ -848,6 +848,8 @@ Expected: FAIL — `assert 45 == 120`（若 `drawer_top()` 尚未被这三处使
 
 `_create_history_panel` → `_build_history_into(content)`（同样只改"容器来源"那几行；原先靠 `setGeometry(-340, 45, 340, h)` 撑宽度，现在宽度由抽屉给）。
 
+**⚠️ 集成约定（P3A-2 规格审查实测得出，必须保留）:** `GlassDrawer` 构造与 `relayout()` 都**不会主动 `hide()` 内容控件**。若 content 从未被显式隐藏过，`host.show()` 会连带把它显示出来 —— 抽屉就会在收起状态下也露出来。现有代码里 `main_window.py:788` / `:1080` 的 `panel.hide()` 恰好覆盖了这一点，改造时**必须保留这个约定**（重建内容后先 `hide()`，由 `drawer.open()` 负责显示）。
+
 **注意:** `_hide_history` / `_hide_data_panel` 原先用 `self._panel.width()` 取宽度做退场动画，改后不再需要；`_history_anim` / `_data_anim` / `_persona_anim` 这三个属性也不再需要，但**先不要删**——`main_window.py:636-640` 有代码读 `settings_panel.geometry()`，另有拖拽逻辑可能引用它们，Step 7 用 grep 确认后再删。
 
 - [ ] **Step 6: 新增 `resizeEvent`**
