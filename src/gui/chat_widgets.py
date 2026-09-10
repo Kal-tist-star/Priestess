@@ -11,7 +11,7 @@ from PyQt5.QtGui import (
     QBrush, QPen, QRadialGradient,
 )
 
-from .styles import theme, sans_font
+from .styles import sans_font, resolved_tokens
 from ..utils.path_utils import project_root
 
 
@@ -19,6 +19,7 @@ class AvatarLabel(QLabel):
     """圆形头像 — 像素裁剪 + 霓虹圆环呼吸
 
     性能优化：所有头像共享一个全局定时器，避免每个实例各持一个 QTimer。
+    颜色一律走令牌层(P3): 构造参数只管填充, 圆环/光晕取当前角色色。
     """
     PERSONA_AVATARS = {
         "普瑞赛斯": "puresis.png",
@@ -58,11 +59,15 @@ class AvatarLabel(QLabel):
         path = str(project_root() / "assets" / "avatars" / filename)
         return path if os.path.exists(path) else None
 
-    def __init__(self, text="", color="#00e5ff", size=36, image_path=None):
+    def __init__(self, text="", color="#00e5ff", size=36, image_path=None,
+                 ring_color=None):
         super().__init__()
         self._text = text
         self._bg_color = color
         self._size = size
+        # None = 跟随令牌层的当前角色色(圆环曾写死 theme().neon_cyan, 与实际角色不符)
+        self._ring_color = ring_color
+        self._active = False
         self.setFixedSize(size + 6, size + 6)
         self.setAlignment(Qt.AlignCenter)
         if image_path:
@@ -88,6 +93,20 @@ class AvatarLabel(QLabel):
         except (ValueError, AttributeError):
             pass
 
+    def ring_color(self) -> str:
+        """圆环颜色 —— 未显式指定时跟随令牌层的当前角色色"""
+        return self._ring_color or resolved_tokens()["primary"]
+
+    def set_active(self, active: bool):
+        """激活态(Rail 的头像位在角色抽屉开着时): 圆环加粗提亮"""
+        if self._active != active:
+            self._active = active
+            self.update()
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -96,8 +115,8 @@ class AvatarLabel(QLabel):
 
         # 外发光光晕
         glow_alpha = int(20 + 25 * (1 + math.sin(AvatarLabel._shared_phase)))
-        t = theme()
-        glow_color = QColor(t.neon_cyan if self._pixmap else self._bg_color)
+        t = resolved_tokens()
+        glow_color = QColor(t["primary"] if self._pixmap else self._bg_color)
         glow_color.setAlpha(glow_alpha)
         gradient = QRadialGradient(cx, cy, r + 4)
         gradient.setColorAt(0.6, glow_color)
@@ -119,12 +138,14 @@ class AvatarLabel(QLabel):
             p.setFont(sans_font(r // 2))
             p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignCenter, self._text)
 
-        # 霓虹圆环
+        # 霓虹圆环 —— 令牌层角色色; 激活态更亮更粗
         p.setClipping(False)
         ring_alpha = int(50 + 40 * (1 + math.sin(AvatarLabel._shared_phase)))
-        ring_color = QColor(t.neon_cyan)
+        if self._active:
+            ring_alpha = min(255, ring_alpha + 90)
+        ring_color = QColor(self.ring_color())
         ring_color.setAlpha(ring_alpha)
-        p.setPen(QPen(ring_color, 1.5))
+        p.setPen(QPen(ring_color, 2.5 if self._active else 1.5))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(cx - r - 1, cy - r - 1, (r + 1) * 2, (r + 1) * 2)
 

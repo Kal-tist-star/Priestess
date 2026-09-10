@@ -23,49 +23,24 @@ class HistoryPanelMixin:
     """历史会话面板：展示/删除/导出/新建会话"""
     def _show_history(self):
         """显示会话历史面板"""
-        if not hasattr(self, '_history_panel'):
-            self._create_history_panel()
-        self._refresh_history_list()
-        self._history_panel.show()
-        self._history_panel.raise_()
-        # 动画滑入
-        from PyQt5.QtCore import QPoint
-        pr = self.rect()
-        titlebar_h = 45
-        w = 340
-        target_x = 0
-        self._history_panel.setGeometry(-w, titlebar_h, w, pr.height() - titlebar_h)
-        self._history_panel.show()
-        anim = QPropertyAnimation(self._history_panel, b"pos")
-        anim.setDuration(250)
-        anim.setStartValue(QPoint(-w, titlebar_h))
-        anim.setEndValue(QPoint(target_x, titlebar_h))
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        anim.start()
-        self._history_anim = anim  # 保持引用
+        self._rebuild_drawer_content(
+            "_history_drawer", self._build_history_into, self._refresh_history_list)
+        self._history_drawer.open()
 
     def _hide_history(self):
         """隐藏会话历史面板"""
-        if hasattr(self, '_history_panel') and self._history_panel.isVisible():
-            from PyQt5.QtCore import QPoint
-            w = self._history_panel.width()
-            anim = QPropertyAnimation(self._history_panel, b"pos")
-            anim.setDuration(200)
-            anim.setStartValue(self._history_panel.pos())
-            anim.setEndValue(QPoint(-w, self._history_panel.y()))
-            anim.setEasingCurve(QEasingCurve.InCubic)
-            anim.finished.connect(self._history_panel.hide)
-            anim.start()
-            self._history_anim = anim
+        d = getattr(self, "_history_drawer", None)
+        if d is not None:
+            d.close()
 
-    def _create_history_panel(self):
-        """创建会话历史面板 — 现代设计"""
+    def _build_history_into(self, content):
+        """把会话历史的内容建进抽屉内容面 — 现代设计(开合/宽度由 GlassDrawer 管)"""
         from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QLabel, QPushButton
         t = theme()
         icons = IconProvider.instance(22)
 
-        panel = QWidget(self)
-        panel.setObjectName("historyPanel")
+        panel = content
+        panel.setObjectName("GlassDrawerSurface")
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -157,15 +132,14 @@ class HistoryPanelMixin:
         session_list.customContextMenuRequested.connect(self._on_history_context_menu)
         layout.addWidget(session_list, 1)
 
+        # 选择器必须跟着 objectName 走 —— 不匹配的话抽屉面会全透(照搬 P2-3c 的坑)
         panel.setStyleSheet(f"""
-            QWidget#historyPanel {{
+            QWidget#GlassDrawerSurface {{
                 background: {t.bg_gradient_start};
                 border-right: 1px solid {t.border};
             }}
         """)
-        self._history_panel = panel
         self._history_list = session_list
-        panel.hide()
 
     def _refresh_history_list(self):
         """刷新会话列表"""

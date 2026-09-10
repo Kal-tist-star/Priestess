@@ -54,6 +54,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._drag_pos = None
         self._is_dragging = False
         self._glow_phase = 0.0
+        # 三只抽屉的遮罩(挂在 host 上, 不是挂在抽屉上) —— 供 eventFilter 认领点击
+        self._drawer_backdrops = set()
 
         # 管理器
         self.config_manager = ConfigManager()
@@ -82,6 +84,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.gpt_sovits_service.error_occurred.connect(self._on_voice_error)
 
         self.init_ui()
+        # 窗口宽度档位(spec §4.2); init_ui 里的 setGeometry 之后取才是真宽度
+        from .layout_breakpoints import layout_mode
+        self._layout_mode = layout_mode(self.width())
 
         # 微信控制器（依赖 init_ui 创建的 _wechat_status 标签）
         from .wechat_controller import WeChatController
@@ -107,6 +112,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if self.chat_manager.current_session:
             p = self.chat_manager.current_session.persona_id
             self._update_persona_ui(p)
+
+        # 启动玻璃接线: _create_sidebar 阶段令牌层尚未初始化(角色/模式在 __init__
+        # 末尾才设), 所以 Rail 的 #GlassRail* 样式必须在这里补一次; 否则要等用户
+        # 切一次主题才出现(P3A-3 实测 _sidebar.styleSheet() 启动后为 '')
+        self._refresh_rail()
 
         # 桌面宠物（桌宠）
         from .desktop_overlay import DesktopOverlay
@@ -177,16 +187,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
 
-        # 侧边栏
+        # 侧边栏(图标栏) —— 右缘分隔线已由 #GlassRail 的 border-right 提供,
+        # 再插一条 QFrame 就是双线(且那条还取色自旧 Theme)
         self._sidebar = self._create_sidebar()
         content_layout.addWidget(self._sidebar)
-
-        # 侧边栏分隔线
-        sidebar_divider = QFrame()
-        sidebar_divider.setFrameShape(QFrame.VLine)
-        sidebar_divider.setStyleSheet(f"background: {theme().divider}; max-width: 1px;")
-        sidebar_divider.setFixedWidth(1)
-        content_layout.addWidget(sidebar_divider)
 
         # 聊天区
         self.chat_view = ChatView(self.chat_manager, self.config_manager)
@@ -245,6 +249,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         QShortcut(Qt.CTRL + Qt.SHIFT + Qt.Key_Delete, self, self._clear_all_messages)
         # Ctrl+G 切换游戏模式
         QShortcut(Qt.CTRL + Qt.Key_G, self, self.chat_view.game_mode_button.toggle)
+        # Esc 回聊天 —— 与点遮罩同一条"收掉全部抽屉"的路径(_on_nav_chat)
+        self._esc_shortcut = QShortcut(Qt.Key_Escape, self, lambda: self._on_nav_chat(None))
 
     def _create_titlebar(self):
         t = theme()
@@ -395,7 +401,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._rail_more.setToolTip("更多")
         self._rail_more.setObjectName("GlassRailItem")
         self._rail_more.setFont(sans_font(14))
+        # 可勾选: 数据抽屉没有自己的按钮(在 ⋯ 菜单里), 不勾就没人提示"抽屉开着"
+        # —— _reset_nav_except("data") 会勾上它。挂了 QMenu 的按钮点击不翻转
+        # checked, 状态完全由 _reset_nav_except 决定。
+        self._rail_more.setCheckable(True)
         more_menu = QMenu(self._rail_more)
+        # 其他菜单都会下发样式(chat_view / history_panel / tray), 不发的这个在
+        # 浅色模式下会脱离配色
+        more_menu.setStyleSheet(get_menu_style())
         # 必须包一层 lambda: QMenu.addAction(text, callable) 对 bound method 传
         # **0 个实参**, 直接给 self._on_nav_data 会 TypeError(_on_nav_data 要 btn),
         # 装 app 自带 logger hook 时表现为"面板永不打开", 默认 hook 下直接 abort
@@ -575,7 +588,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _on_nav_settings(self, btn):
         """导航到设置 — 打开设置面板并切换到外观页"""
         self._reset_nav_except("settings")
+        # 与另外两个导航键对称: 否则"历史开着点设置"会留下历史抽屉
+        self._hide_history()
         self._hide_persona_panel()
+        self._hide_data_panel()
         self.chat_view.show()
         if not self.settings_panel.is_expanded:
             self.settings_panel.slide_in(self.rect())
@@ -590,7 +606,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._show_data_panel()
 
     def _reset_nav_except(self, active_key):
-        """重置除active_key外的所有导航按钮状态，并交换图标"""
+        """重置除active_key外的所有导航按钮状态，并交换图标
+
+        除三个导航键外, 还要给"没有自己按钮"的两个入口激活态: 数据抽屉在 ⋯ 菜单里
+        (勾 ⋯)、角色抽屉挂在头像位上(头像高亮)。active_key="chat" 时(回聊天)两者
+        都不匹配, 于是全部取消 —— 正是"什么都没开"该有的样子。
+        """
         icons = IconProvider.instance(RAIL_ICON_PX)
         for key, btn in self._nav_buttons.items():
             is_active = (key == active_key)
@@ -598,6 +619,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             icon_method = getattr(icons, key, None)
             if icon_method:
                 btn.setIcon(icon_method(active=is_active))
+        self._rail_more.setChecked(active_key == "data")
+        self._rail_avatar.set_active(active_key == "persona")
 
     # ── 窗口拖拽（性能优化：拖拽时暂停动画）─────────
 
@@ -613,6 +636,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self._glow_timer.setInterval(50)
             self.update()  # 恢复时立即重绘一次
 
+    def resizeEvent(self, event):
+        """窗口尺寸变化: 重排打开的抽屉 + 应用断点(spec §4.2)"""
+        super().resizeEvent(event)
+        from .layout_breakpoints import layout_mode
+        self._layout_mode = layout_mode(self.width())
+        for attr in ("_persona_drawer", "_data_drawer", "_history_drawer"):
+            d = getattr(self, attr, None)
+            if d is not None:
+                d.relayout()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             # 点击设置面板外部时自动收起面板
@@ -621,18 +654,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 panel_geo = self.settings_panel.geometry()
                 if not panel_geo.contains(click_pos):
                     self.settings_panel.slide_out()
-            # 点击历史面板外部时自动收起
-            if hasattr(self, '_history_panel') and self._history_panel.isVisible():
-                click_pos = event.pos()
-                panel_geo = self._history_panel.geometry()
-                if not panel_geo.contains(click_pos):
-                    self._hide_history()
-            # 点击角色面板外部时自动收起
-            if hasattr(self, '_persona_panel') and self._persona_panel.isVisible():
-                click_pos = event.pos()
-                panel_geo = self._persona_panel.geometry()
-                if not panel_geo.contains(click_pos):
-                    self._hide_persona_panel()
+            # 三个抽屉的"点空白收起"由各自的遮罩负责(GlassDrawer._Backdrop),
+            # 事件根本到不了这里 —— 遮罩点击还会经 eventFilter 走 _on_nav_chat
             if event.y() < 36:
                 self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
                 self._set_dragging(True)
@@ -667,56 +690,81 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _hide_settings(self):
         self.settings_panel.slide_out()
 
-    # ── 会话历史面板 ────────────────────────────────────
+    # ── 角色/数据/历史 三个面板共用的抽屉开合 ────────────
+    # 宽度(生产口径): 角色 330 / 数据 420 / 历史 340
+    _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420, "_history_drawer": 340}
+
+    def _drawer_width(self, attr: str) -> int:
+        return self._DRAWER_WIDTHS[attr]
+
+    def _drawer(self, attr: str, width: int) -> "GlassDrawer":
+        """按属性名取/建抽屉(三个面板共用一份开合逻辑)"""
+        from .glass_drawer import GlassDrawer
+        d = getattr(self, attr, None)
+        if d is None:
+            content = QWidget(self)
+            content.setObjectName("GlassDrawerSurface")
+            d = GlassDrawer(self, content, width)
+            self._watch_drawer_backdrop(d)
+            setattr(self, attr, d)
+        return d
+
+    def _watch_drawer_backdrop(self, drawer):
+        """把遮罩点击接进 eventFilter —— 遮罩自己会关抽屉, 但"收掉全部抽屉+清掉
+        图标栏勾选态"的语义归 _on_nav_chat(与 Esc 同一条路径), 否则点空白关掉
+        抽屉后 Rail 上还留着一个勾着的键。"""
+        drawer.backdrop.installEventFilter(self)
+        self._drawer_backdrops.add(drawer.backdrop)
+
+    def _dispose_drawer(self, attr: str):
+        """拆掉一只抽屉 —— 必须走 dispose(): 内容与遮罩的父都是 host,
+        只 deleteLater 内容会每次遗留一个全窗隐形遮罩(P3A-2 实测)"""
+        d = getattr(self, attr, None)
+        if d is not None:
+            bd = getattr(d, "backdrop", None)
+            if bd is not None:
+                self._drawer_backdrops.discard(bd)
+            d.dispose()
+            delattr(self, attr)
+
+    def _rebuild_drawer_content(self, attr: str, builder, refresher):
+        """重建抽屉内容(沿用原先"每次重建确保结构一致"的做法)
+
+        必须**整只抽屉一起拆**(`dispose()`): 遮罩的父是 host 而非抽屉,
+        只 deleteLater 内容的话, 每点一次导航就留下一个 (46,0,W,H) 的
+        全窗隐形遮罩与一个 GlassDrawer, 会话内无限累积
+        —— P3A-2 质量审查实测模拟 4 次重建后旧对象 3/3 仍存活。
+        """
+        self._dispose_drawer(attr)
+        d = self._drawer(attr, self._drawer_width(attr))
+        builder(d.content)
+        refresher()
+        return d
+
+    def eventFilter(self, obj, event):
+        """遮罩被点 = 回聊天(Esc 同路径)"""
+        from PyQt5.QtCore import QEvent
+        if (event.type() == QEvent.MouseButtonPress
+                and obj in self._drawer_backdrops):
+            self._on_nav_chat(None)
+        return super().eventFilter(obj, event)
 
     def _show_persona_panel(self):
         """显示角色切换面板 — 每次重建确保结构一致"""
-        # 销毁旧面板
-        if hasattr(self, '_persona_panel'):
-            try:
-                self._persona_panel.hide()
-                self._persona_panel.deleteLater()
-            except Exception:
-                pass
-        # 重建
-        self._create_persona_panel()
-        self._refresh_persona_list()
-        self._persona_panel.show()
-        self._persona_panel.raise_()
-        # 动画滑入
-        pr = self.rect()
-        titlebar_h = 45
-        w = 330
-        self._persona_panel.setGeometry(-w, titlebar_h, w, pr.height() - titlebar_h)
-        self._persona_panel.show()
-        anim = QPropertyAnimation(self._persona_panel, b"pos")
-        anim.setDuration(250)
-        anim.setStartValue(QPoint(-w, titlebar_h))
-        anim.setEndValue(QPoint(0, titlebar_h))
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        anim.start()
-        self._persona_anim = anim
+        d = self._rebuild_drawer_content(
+            "_persona_drawer", self._build_persona_into, self._refresh_persona_list)
+        d.open()
 
     def _hide_persona_panel(self):
-        """隐藏角色切换面板"""
-        if hasattr(self, '_persona_panel') and self._persona_panel.isVisible():
-            from PyQt5.QtCore import QPoint
-            w = self._persona_panel.width()
-            anim = QPropertyAnimation(self._persona_panel, b"pos")
-            anim.setDuration(200)
-            anim.setStartValue(self._persona_panel.pos())
-            anim.setEndValue(QPoint(-w, self._persona_panel.y()))
-            anim.setEasingCurve(QEasingCurve.InCubic)
-            anim.finished.connect(self._persona_panel.hide)
-            anim.start()
-            self._persona_anim = anim
+        d = getattr(self, "_persona_drawer", None)
+        if d is not None:
+            d.close()
 
-    def _create_persona_panel(self):
-        """创建角色切换面板"""
+    def _build_persona_into(self, content):
+        """把角色切换面板的内容建进抽屉内容面(开合/宽度由 GlassDrawer 管)"""
         t = theme()
-        panel = QWidget(self)
-        panel.setObjectName("personaPanel")
-        panel.setFixedWidth(330)
+        panel = content
+        panel.setObjectName("GlassDrawerSurface")
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -766,9 +814,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         scroll.setWidget(self._persona_scroll_content)
         layout.addWidget(scroll, 1)
 
-        panel.setStyleSheet(f"QWidget#personaPanel{{background:{t.bg_gradient_start};border-right:1px solid {t.border};}}")
-        self._persona_panel = panel
-        panel.hide()
+        # 内容面自己认领 #GlassDrawerSurface: 不透明底 + 朝图标栏那侧的圆角与
+        # 分隔线(与 glass_decor 的同名契约同口径)。选择器必须跟着 objectName 走,
+        # 否则这条规则不再匹配 —— 抽屉面会全透(照搬 P2-3c 那个透明抽屉的坑)。
+        panel.setStyleSheet(f"QWidget#GlassDrawerSurface{{background:{t.bg_gradient_start};border-right:1px solid {t.border};}}")
 
     def _make_persona_card(self, persona_name: str, is_active: bool) -> QWidget:
         """角色卡片 — 无圆角避免Qt裁剪bug，用左侧色条区分选中"""
@@ -967,50 +1016,20 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     # ── 数据仪表盘面板 ──────────────────────────────
 
     def _show_data_panel(self):
-        # 销毁旧面板确保结构一致
-        if hasattr(self, '_data_panel'):
-            try:
-                self._data_panel.hide()
-                self._data_panel.deleteLater()
-            except Exception:
-                pass
-        self._create_data_panel()
-        self._refresh_data_panel()
-        self._data_panel.show()
-        self._data_panel.raise_()
-        # 滑入动画（与历史面板完全一致的实现）
-        pr = self.rect()
-        titlebar_h = 46
-        w = self._data_panel.width()
-        target_x = 0
-        self._data_panel.setGeometry(-w, titlebar_h, w, pr.height() - titlebar_h)
-        self._data_panel.show()
-        anim = QPropertyAnimation(self._data_panel, b"pos")
-        anim.setDuration(250)
-        anim.setStartValue(QPoint(-w, titlebar_h))
-        anim.setEndValue(QPoint(target_x, titlebar_h))
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        anim.start()
-        self._data_anim = anim
+        d = self._rebuild_drawer_content(
+            "_data_drawer", self._build_data_into, self._refresh_data_panel)
+        d.open()
 
     def _hide_data_panel(self):
-        if hasattr(self, '_data_panel') and self._data_panel.isVisible():
-            w = self._data_panel.width()
-            anim = QPropertyAnimation(self._data_panel, b"pos")
-            anim.setDuration(200)
-            anim.setStartValue(self._data_panel.pos())
-            anim.setEndValue(QPoint(-w, self._data_panel.y()))
-            anim.setEasingCurve(QEasingCurve.InCubic)
-            anim.finished.connect(self._data_panel.hide)
-            anim.start()
-            self._data_anim = anim
+        d = getattr(self, "_data_drawer", None)
+        if d is not None:
+            d.close()
 
-    def _create_data_panel(self):
-        """创建数据仪表盘面板 — 现代简洁设计"""
+    def _build_data_into(self, content):
+        """把数据仪表盘的内容建进抽屉内容面 — 现代简洁设计(开合/宽度由抽屉管)"""
         t = theme()
-        panel = QWidget(self)
-        panel.setObjectName("dataPanel")
-        panel.setFixedWidth(420)
+        panel = content
+        panel.setObjectName("GlassDrawerSurface")
 
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1058,9 +1077,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         scroll.setWidget(scroll_widget)
         layout.addWidget(scroll, 1)
 
-        panel.setStyleSheet(f"QWidget#dataPanel{{background:{t.bg_gradient_start};border-right:1px solid {t.border};}}")
-        self._data_panel = panel
-        panel.hide()
+        panel.setStyleSheet(f"QWidget#GlassDrawerSurface{{background:{t.bg_gradient_start};border-right:1px solid {t.border};}}")
 
     def _refresh_data_panel(self):
         if not hasattr(self, '_data_content_layout'):
@@ -1276,7 +1293,6 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.settings_panel.apply_theme()
         t = theme()
         self._titlebar.setStyleSheet(get_titlebar_style())
-        self._sidebar.setStyleSheet("")   # 样式交给 glass_qss(契约 #GlassRail)
         self.setStyleSheet(f"""
             QMainWindow {{ background: transparent; }}
             QWidget#centralWidget {{
@@ -1286,15 +1302,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 border-radius: 8px;
             }}
         """)
-        # 主题变化时销毁角色面板，下次打开时重建
-        if hasattr(self, '_persona_panel'):
-            self._persona_panel.hide()
-            self._persona_panel.deleteLater()
-            del self._persona_panel
+        # 主题变化时销毁角色抽屉，下次打开时重建(颜色按主题烘在内容里)
+        if getattr(self, "_persona_drawer", None) is not None:
+            # 抽屉被销毁, 头像上的激活态要跟着收 —— 否则 Rail 显示"角色抽屉开着",
+            # 而抽屉已经没了(它本就是这个问题的镜像: 见 _reset_nav_except)
+            self._rail_avatar.set_active(False)
+            self._dispose_drawer("_persona_drawer")
         # 图标栏样式由 glass_qss 的 #GlassRail* 契约提供, 无需逐个下发按钮样式;
-        # 但要重刷整棵树, 否则 QSS 不会按新令牌重新解析(见 glass_decor.apply_glass)
-        from .glass_decor import apply_glass
-        apply_glass(self._sidebar)
+        # 但要重刷整棵树(样式 + 图标墨色), 否则 QSS 不会按新令牌重新解析
+        self._refresh_rail()
 
         # 更新角色头部样式
         if hasattr(self, '_persona_header') and self._persona_header.isVisible():
@@ -1625,12 +1641,43 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._wechat_ctrl.revoke()
         Toast.info(self, "微信已退出登录")
 
+    def _refresh_rail_avatar(self, persona_name: str):
+        """Rail 头像位接上人设图(原先只是个空圆, 注释写着"显示当前角色")"""
+        from .chat_widgets import AvatarLabel
+        path = AvatarLabel.get_avatar_path(persona_name)
+        px = QPixmap(path) if path else QPixmap()
+        self._rail_avatar._pixmap = (
+            px.scaled(30, 30, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            if not px.isNull() else None)
+        self._rail_avatar.update()
+
+    def _refresh_rail(self):
+        """Rail 全量刷新: 玻璃样式 + 图标墨色 + 头像
+
+        图标必须重画: IconProvider 的缓存键是 f"{key}_{active}_{size}", 不含模式与
+        角色色, 而 Rail 的图标是 init_ui() 里画的 —— 早于 apply_theme() 与
+        set_persona_accent()。不清缓存 + 不重设图标, 浅色用户会一直看着深色墨画的
+        位图(切主题/切角色都不会变), #GlassRailItem:checked 也一直用旧角色色。
+        """
+        from .glass_decor import apply_glass
+        icons = IconProvider.instance(RAIL_ICON_PX)
+        icons._cache.clear()
+        for key, btn in self._nav_buttons.items():
+            icon_method = getattr(icons, key, None)
+            if icon_method:
+                btn.setIcon(icon_method(active=btn.isChecked()))
+        self._rail_avatar.update()
+        apply_glass(self._sidebar)
+
     def _update_persona_ui(self, persona_name):
         self._persona_label.setText(f"// {persona_name}")
         self.chat_view._current_persona = persona_name
         self._update_persona_header(persona_name)
         # P2-3c: 令牌层角色专属色跟随; 未命中会回落默认角色并在 styles 里记 debug
         set_persona_accent(persona_name)
+        # 令牌层变了 → 图标栏的样式(角色色)与图标墨色都得跟着重画
+        self._refresh_rail_avatar(persona_name)
+        self._refresh_rail()
         if hasattr(self, 'settings_panel') and self.settings_panel.is_expanded:
             self.settings_panel.apply_theme()
         # 桌面宠物同步人设

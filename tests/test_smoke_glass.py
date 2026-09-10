@@ -280,7 +280,7 @@ def main_window(qapp, tmp_path, monkeypatch):
     收尾改为 hide + 停子定时器 + 停屏服务线程 + deleteLater。
     """
     import json
-    from PyQt5.QtCore import QTimer
+    from PyQt5.QtCore import QEvent, QTimer
     from src.core import chat_manager as _chat_manager
     from src.gui import main_window as _mw
     from src.models.config import ConfigManager as _ConfigManager
@@ -329,13 +329,26 @@ def main_window(qapp, tmp_path, monkeypatch):
         winner = getattr(win, "pet_overlay", None)
         if winner is not None:
             winner.hide()
+            # 桌宠是无父顶层窗口: win.findChildren(QTimer) 管不到它的定时器,
+            # 那个 8s 情感计时器会活过整个测试会话继续跳
+            for timer in winner.findChildren(QTimer):
+                timer.stop()
         for timer in win.findChildren(QTimer):
             timer.stop()
         screen_service = getattr(win.chat_manager, "screen_service", None)
         if screen_service is not None:
             screen_service.stop_monitoring()
+        # AvatarLabel 的类级共享定时器与实例表都不挂在窗口上: 不清的话 100ms
+        # 定时器会握着所有历史头像活过整个测试会话(实例表是强引用, __del__ 永不触发)
+        from src.gui.chat_widgets import AvatarLabel
+        AvatarLabel._instances.clear()
+        if AvatarLabel._shared_timer is not None:
+            AvatarLabel._shared_timer.stop()
+            AvatarLabel._shared_timer = None
         win.deleteLater()
-        qapp.processEvents()
+        # 必须真的派发 DeferredDelete —— 没有事件循环时 processEvents() 不处理它,
+        # 每个冒烟测试都会漏掉一整棵 MainWindow(实测 sip.isdeleted(win) 仍为 False)
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     except Exception:
         pass
 
@@ -416,9 +429,9 @@ def test_rail_more_menu_entries_are_live(main_window):
     # False), 触发只能走 trigger()。这里改为断言两项都可用。
     assert all(a.isEnabled() for a in actions)
 
-    assert not hasattr(main_window, "_data_panel")   # 触发成功才会建面板
+    assert not hasattr(main_window, "_data_drawer")   # 触发成功才会建抽屉
     actions[0].trigger()
-    assert hasattr(main_window, "_data_panel"), "⋯「数据仪表盘」是死入口(点了没反应)"
+    assert hasattr(main_window, "_data_drawer"), "⋯「数据仪表盘」是死入口(点了没反应)"
 
     # 「新建会话」不能真 trigger: 它走 _confirm_new_session() → 模态
     # QMessageBox.exec_(), 一 trigger 就把测试会话挂死。改为钉住它能被 addAction
@@ -506,3 +519,265 @@ def test_icon_ink_comes_from_the_token_layer():
                     f"{mode}/{key} 激活墨色不是令牌层的 primary"
     finally:
         styles.set_theme_mode("dark")
+
+
+# ══════════════════════════════════════════════════════════════
+#  P3A-4: 三个面板改挂 GlassDrawer —— 在真实主窗口上的验收
+# ══════════════════════════════════════════════════════════════
+
+# (抽屉属性名, 打开它的导航入口, 宽度) —— 宽度是 _DRAWER_WIDTHS 里的生产口径
+_DRAWERS = (("_persona_drawer", "_on_nav_persona", 330),
+            ("_data_drawer", "_on_nav_data", 420),
+            ("_history_drawer", "_on_nav_history", 340))
+
+
+def _pump(app, ms):
+    """真的跑一段事件循环 —— 开合动画只在事件循环里推进(processEvents 不够)"""
+    from PyQt5.QtCore import QEventLoop, QTimer
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec_()
+
+
+def _click(widget, app):
+    """给控件发一次真实的按下事件(遮罩的 eventFilter 也是这样被走到的)"""
+    from PyQt5.QtCore import QPoint, Qt
+    from PyQt5.QtGui import QMouseEvent
+    ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPoint(5, 5),
+                     Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    app.sendEvent(widget, ev)
+
+
+def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
+    """三个抽屉必须共用一套几何: 让开标题栏+角色头部, 终点贴图标栏右缘
+
+    历史 bug: titlebar_h 写死 45/46 且没算角色头部 78px —— 滑出后盖住角色头部;
+    终点又写 0, 压住 46px 图标栏。三处各写各的, 才有"某一处又写死"的空间。
+    """
+    from src.gui.glass_drawer import drawer_geometry, drawer_top
+    from src.gui.layout_breakpoints import RAIL_WIDTH
+
+    for attr, opener, width in _DRAWERS:
+        getattr(main_window, opener)(None)
+        d = getattr(main_window, attr, None)
+        assert d is not None, f"{attr} 没建出来 —— 面板没挂到抽屉上"
+        assert d.is_open, f"{attr} 没打开"
+        assert d.content.objectName() == "GlassDrawerSurface"
+        _pump(qapp, 400)                       # 等滑入动画走完
+        assert d.content.y() == drawer_top() == 120, \
+            f"{attr} 顶边没让开标题栏+角色头部(y={d.content.y()})"
+        assert d.content.x() == RAIL_WIDTH == drawer_geometry(
+            main_window.width(), main_window.height(), width).end_x, \
+            f"{attr} 压住图标栏(x={d.content.x()})"
+        assert d.content.height() == main_window.height() - drawer_top()
+        # 三个抽屉互斥: 后开的那个必须把前面的收掉
+        for other, _, _ in _DRAWERS:
+            if other == attr:
+                continue
+            o = getattr(main_window, other, None)
+            assert o is None or not o.is_open, f"{attr} 打开时 {other} 还开着"
+
+
+def test_drawer_rebuild_disposes_the_old_one(main_window, qapp):
+    """重建抽屉必须走 dispose() —— 否则每点一次导航就多留一个全窗隐形遮罩
+
+    遮罩的父是 host 而非抽屉: 只 deleteLater 内容的话, 每点一次导航就遗留一个
+    (46, 0, W, H) 的隐形遮罩 + 一个 GlassDrawer(实测 4 次重建后旧对象 3/3 仍存活)。
+    """
+    from PyQt5 import sip
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QWidget
+
+    old = None
+    for _ in range(4):
+        main_window._on_nav_history(None)
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        if old is not None:
+            assert sip.isdeleted(old), "上一只历史抽屉的内容没被销毁"
+        old = main_window._history_drawer.content
+
+    backdrops = main_window.findChildren(QWidget, "GlassDrawerBackdrop")
+    assert len(backdrops) == 1, f"重建 4 次后残留 {len(backdrops)} 个遮罩(只该留当前这一个)"
+
+
+def test_rail_is_glassy_at_startup(main_window):
+    """启动后 Rail 必须已经有玻璃样式
+
+    _propagate_theme 只在 theme_changed 信号里被调, 而该信号只由 _on_theme_switch
+    发出 —— 启动路径两者都不触发, 实测构造完后 _sidebar.styleSheet() 是 '': 没有底、
+    没有右缘分隔线, 要等用户切一次主题才出现。
+    """
+    from src.gui import styles
+
+    qss = main_window._sidebar.styleSheet()
+    assert qss, "启动后 Rail 没有样式表(要等切一次主题才出现)"
+    assert "#GlassRail" in qss
+    assert styles.resolved_tokens()["primary"] in qss, \
+        "Rail 样式没按当前角色色生成(#GlassRailItem:checked 会一直用默认角色色)"
+
+
+def test_rail_refresh_follows_theme_and_persona(main_window):
+    """切主题/切角色必须重刷 Rail: 样式表 + 图标墨色 + 头像环色/头像图
+
+    图标必须重画: IconProvider 的缓存键是 f"{key}_{active}_{size}", 不含模式与角色色,
+    而 Rail 的图标是 init_ui() 里画的(早于 apply_theme 与 set_persona_accent) ——
+    浅色用户会一直看着深色墨画的位图。切角色同理: #GlassRailItem:checked 会一直用旧色。
+    """
+    from src.gui import styles
+    from src.gui.main_window import RAIL_ICON_PX
+
+    main_window._on_theme_switch("night")        # 起点固定为深色
+    dark_qss = main_window._sidebar.styleSheet()
+    dark_ink = _stroke_color(main_window._nav_buttons["history"].icon(), RAIL_ICON_PX)
+    assert dark_ink == styles.resolved_tokens()["text_hint"]
+
+    try:
+        main_window._on_theme_switch("day")      # Ctrl+T 的真实路径
+        assert styles.get_theme_mode() == "light"
+        light_ink = _stroke_color(main_window._nav_buttons["history"].icon(), RAIL_ICON_PX)
+        assert light_ink == styles.resolved_tokens()["text_hint"] != dark_ink, \
+            "切浅色后图标没重画(还是启动时那份深色墨画的位图)"
+        assert main_window._sidebar.styleSheet() != dark_qss, "切主题后 Rail 样式没重新生成"
+
+        before = main_window._sidebar.styleSheet()
+        main_window._update_persona_ui("流萤")
+        after = main_window._sidebar.styleSheet()
+        assert after != before, "切角色后 Rail 样式逐字节相同(#GlassRailItem:checked 会用旧色)"
+        assert styles.resolved_tokens()["primary"] in after
+        assert main_window._rail_avatar.ring_color() == styles.resolved_tokens()["primary"], \
+            "头像环色与实际角色不符"
+        assert main_window._rail_avatar._pixmap is not None, \
+            "Rail 头像是空圆 —— 没接上人设图"
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_persona_accent("silver_wolf")
+
+
+def test_rail_shows_which_drawer_is_open(main_window):
+    """抽屉打开时 Rail 必须有激活提示 —— ⋯(数据)勾上, 头像(角色)高亮
+
+    _reset_nav_except("data"/"persona") 会把三个导航键全部取消勾选, 而 ⋯ 不可 check、
+    头像又不是 QPushButton(不在 _nav_buttons 里) —— Rail 显示"什么都没开"。
+    """
+    main_window._on_nav_data(None)
+    assert main_window._rail_more.isChecked(), "数据抽屉开着, ⋯ 没有勾选态"
+    main_window._on_nav_persona(None)
+    assert not main_window._rail_more.isChecked(), "切到角色抽屉后 ⋯ 仍勾着"
+    assert main_window._rail_avatar.active, "角色抽屉开着, 头像没有高亮态"
+    main_window._on_nav_history(None)
+    assert not main_window._rail_avatar.active, "切到历史后头像仍高亮"
+
+    main_window._on_nav_chat(None)               # 回聊天 = 收掉全部抽屉
+    assert not any(b.isChecked() for b in main_window._nav_buttons.values())
+    assert not main_window._rail_more.isChecked()
+    assert not main_window._rail_avatar.active
+
+    # 切主题会销毁角色抽屉 —— 头像的激活态必须跟着收, 不能悬空高亮
+    main_window._on_nav_persona(None)
+    assert main_window._rail_avatar.active
+    main_window._on_theme_switch("day")
+    try:
+        assert not main_window._rail_avatar.active, "角色抽屉被主题切换销毁了, 头像仍高亮"
+    finally:
+        main_window._on_theme_switch("night")
+
+
+def test_backdrop_and_escape_return_to_chat(main_window, qapp):
+    """遮罩点击 / Esc / 设置键 —— 都要把抽屉收干净, 且不在 Rail 上留勾选态
+
+    _on_nav_chat 是"收掉全部抽屉"的正统入口(遮罩与 Esc 走它); _on_nav_settings
+    原先不调 _hide_history, 与其他两个导航键不对称 —— 历史开着点设置会留下历史抽屉。
+    """
+    main_window._on_nav_data(None)
+    assert main_window._data_drawer.is_open and main_window._rail_more.isChecked()
+    _click(main_window._data_drawer.backdrop, qapp)
+    assert not main_window._data_drawer.is_open, "点遮罩没关掉抽屉"
+    assert not main_window._rail_more.isChecked(), "点遮罩关掉抽屉后 ⋯ 仍勾着"
+
+    main_window._on_nav_history(None)
+    main_window._esc_shortcut.activated.emit()
+    assert not main_window._history_drawer.is_open, "Esc 没收掉历史抽屉"
+    assert not any(b.isChecked() for b in main_window._nav_buttons.values())
+
+    main_window._on_nav_history(None)
+    main_window._on_nav_settings(None)
+    assert not main_window._history_drawer.is_open, "点设置留下了历史抽屉"
+    main_window._on_nav_data(None)
+    main_window._on_nav_settings(None)
+    assert not main_window._data_drawer.is_open, "点设置留下了数据抽屉"
+
+
+def _ring_pixel(avatar):
+    """圆环带(半径 r+0.5 ~ r+2.5)里 alpha 最高的像素
+
+    取在环上: 半径 r 以内是填充/头像图, r+3 以外只剩光晕, 都会把墨色比错。
+    """
+    img = avatar.grab().toImage()
+    cx, cy = avatar.width() / 2, avatar.height() / 2
+    r = avatar._size / 2
+    best, alpha = None, -1
+    for y in range(img.height()):
+        for x in range(img.width()):
+            d = ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2) ** 0.5
+            if not (r + 0.5 <= d <= r + 2.5):
+                continue
+            c = img.pixelColor(x, y)
+            if c.alpha() > alpha:
+                best, alpha = c, c.alpha()
+    assert alpha > 0, "圆环没画出来"
+    return best
+
+
+def _color_distance(a, b):
+    return sum((getattr(a, ch)() - getattr(b, ch)()) ** 2
+               for ch in ("red", "green", "blue"))
+
+
+def test_avatar_ring_comes_from_the_token_layer(qapp):
+    """头像圆环必须取令牌层的角色色 —— 曾写死旧主题的 theme().neon_cyan
+
+    构造参数只影响填充: 环色写在 paintEvent 里, 于是 Rail 换到普瑞赛斯(紫)之后,
+    头像环还是霓虹青, 且没有任何路径会刷新它。
+    """
+    from PyQt5.QtGui import QColor
+    from src.gui import styles
+    from src.gui.chat_widgets import AvatarLabel
+    from src.gui.design_tokens import ACCENTS
+
+    styles.set_theme_mode("dark")
+    styles.set_persona_accent("puresis")
+    av = AvatarLabel("", "#000000", 30)
+    try:
+        assert av.ring_color() == styles.resolved_tokens()["primary"] \
+            == ACCENTS["puresis"].primary
+        idle = _ring_pixel(av)
+        assert _color_distance(idle, QColor(ACCENTS["puresis"].primary)) < \
+            _color_distance(idle, QColor("#00e5ff")), \
+            f"圆环画的是旧主题的霓虹青, 不是角色色(got {idle.name()})"
+
+        av.set_active(True)                      # Rail 头像位的激活态: 环提亮
+        assert av.active
+        assert _ring_pixel(av).alpha() > idle.alpha(), "激活态的环没有提亮"
+        av.set_active(False)
+        assert not av.active
+    finally:
+        AvatarLabel._instances.clear()
+        styles.set_persona_accent("silver_wolf")
+
+
+def test_rail_has_one_divider_and_a_styled_more_menu(main_window):
+    """Rail 右缘的分隔线由 #GlassRail 的 border-right 提供, 不能再插一条 QFrame
+
+    旧 sidebar_divider 取色自旧 Theme(theme().divider), 与 #GlassRail 的
+    border-right 叠成双线。⋯ 菜单也必须下发样式, 否则浅色模式下脱离配色
+    (chat_view / history_panel / tray 三处的菜单都会 setStyleSheet(get_menu_style()))。
+    """
+    from src.gui.styles import get_menu_style
+
+    content = main_window._sidebar.parentWidget()
+    layout = content.layout()
+    idx = layout.indexOf(main_window._sidebar)
+    assert layout.itemAt(idx + 1).widget() is main_window.chat_view, \
+        "图标栏右侧还有别的控件 —— 双分隔线回来了"
+    assert main_window._rail_more.menu().styleSheet() == get_menu_style(), \
+        "⋯ 菜单没有下发样式(浅色模式下会脱离配色)"

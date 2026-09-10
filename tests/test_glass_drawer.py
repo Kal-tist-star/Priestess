@@ -41,6 +41,19 @@ def test_drawer_geometry_survives_tiny_window():
     assert g2.height == 1
 
 
+def test_three_panels_share_one_geometry_rule(qapp):
+    """三个抽屉用同一个几何规则 —— 防止某一处又写死自己的 titlebar_h
+
+    历史 bug: titlebar_h 写死 45/46 且没算角色头部 78px, 滑出后盖住角色头部。
+    """
+    from src.gui.glass_drawer import drawer_geometry, drawer_top
+    for width in (330, 420, 340):        # persona / data / history 三个宽度
+        g = drawer_geometry(1200, 750, width)
+        assert g.start_y == drawer_top() == 120
+        assert g.end_x == 46
+        assert g.height == 750 - 120
+
+
 @pytest.fixture(scope="module")
 def qapp():
     from PyQt5.QtWidgets import QApplication
