@@ -228,6 +228,7 @@ def test_unknown_inputs_fall_back():
     t = dt.resolve("nobody", "sepia")
     assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
     assert dt.resolve_accent("不存在") .key == "silver_wolf"
+    assert dt.resolve("银狼", [])["mode"] == "dark"  # 不可哈希输入也回落而非抛错
 
 
 def test_resolve_keyset_pinned():

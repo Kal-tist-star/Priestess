@@ -196,13 +196,13 @@ def resolve_accent(key_or_label: str) -> PersonaAccent:
 def resolve(persona_key: str, mode: str) -> dict:
     """合成最终令牌: 底座字段 + 角色点缀字段(按模式挑选), 非法输入回落默认"""
     accent = resolve_accent(persona_key)
-    base = BASES.get(mode) or BASES[DEFAULT_MODE]
+    base = BASES[mode] if isinstance(mode, str) and mode in BASES else BASES[DEFAULT_MODE]
     is_light = base is LIGHT_BASE
     bg_start, bg_end = base.bg_start, base.bg_end
     if accent.bg_override and not is_light:
         bg_start, bg_end = accent.bg_override
     return {
-        "persona": accent.key, "mode": (mode if mode in BASES else DEFAULT_MODE),
+        "persona": accent.key, "mode": (mode if isinstance(mode, str) and mode in BASES else DEFAULT_MODE),
         "label": accent.label,
         # 底座
         "bg_start": bg_start, "bg_end": bg_end,
