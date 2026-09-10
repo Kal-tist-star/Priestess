@@ -676,12 +676,15 @@ def test_legacy_theme_untouched():
 
 
 def test_set_persona_accent_reports_fallback(caplog):
-    """M5: 回落必须是可见的(debug 日志), 不改变 resolve() 契约"""
+    """M5: 回落必须是可见的(debug 日志), 不改变 resolve() 契约; 非 str 输入同样记日志"""
     import logging
     from src.gui import styles
     with caplog.at_level(logging.DEBUG):
         styles.set_persona_accent("nobody")
-    assert any("回落" in r.getMessage() for r in caplog.records)
+        assert any("回落" in r.getMessage() for r in caplog.records)
+        caplog.clear()
+        styles.set_persona_accent(None)          # 非 str 输入也必须记日志(M5 诊断完整性)
+        assert any("回落" in r.getMessage() for r in caplog.records)
     styles.set_persona_accent("silver_wolf")
 ```
 
