@@ -51,7 +51,7 @@ class PersonaAccent:
     key: str
     label: str
     primary: str              # 深色模式主点缀色
-    primary_glow: str         # 柔光（低透明度的 primary）
+    primary_glow: str         # 柔光（低透明度的 primary）; 为深色模式设计 —— 浅色模式如需光斑由 P2 从 light_primary 派生(暂不单设字段)
     light_primary: str        # 浅色模式加深版（对比度保障）
     secondary: str            # 次级点缀（挑染/眼部色等）
     tertiary: Optional[str]   # 第三色（金微线/星点等，可空）
@@ -152,14 +152,14 @@ def _srgb_to_linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
-_HEX6 = _re.compile(r"^#[0-9a-fA-F]{6}$")
+_HEX6 = _re.compile(r"#[0-9a-fA-F]{6}")
 
 
 def _hex_rgb(hex_color: str) -> Tuple[float, float, float]:
-    if not _HEX6.match(hex_color):
+    if not _HEX6.fullmatch(hex_color):
         raise ValueError(f"仅支持 #RRGGBB 格式: {hex_color!r}")
     h = hex_color.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    return (int(h[0:2], 16) / 255, int(h[2:4], 16) / 255, int(h[4:6], 16) / 255)
 
 
 def relative_luminance(hex_color: str) -> float:
@@ -202,7 +202,7 @@ def resolve(persona_key: str, mode: str) -> dict:
     if accent.bg_override and not is_light:
         bg_start, bg_end = accent.bg_override
     return {
-        "persona": accent.key, "mode": ("light" if is_light else "dark"),
+        "persona": accent.key, "mode": (mode if mode in BASES else DEFAULT_MODE),
         "label": accent.label,
         # 底座
         "bg_start": bg_start, "bg_end": bg_end,

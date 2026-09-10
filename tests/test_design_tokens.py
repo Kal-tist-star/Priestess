@@ -19,6 +19,7 @@ def test_four_accents_present_with_project_slugs():
     assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kelsier", "puresis"}
     # 显示名齐全 —— 接入层按 label 做中文名容错映射时依赖它
     assert {a.label for a in dt.ACCENTS.values()} == {"银狼", "流萤", "凯尔希", "普瑞赛斯"}
+    assert len({a.label for a in dt.ACCENTS.values()}) == len(dt.ACCENTS)  # label 唯一, 中文名解析无歧义
 
 
 def test_primary_values_pinned():
@@ -205,6 +206,8 @@ def test_puresis_overrides_background_only():
     t_w = dt.resolve("silver_wolf", "dark")
     assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体
     assert t_w["bg_start"] == "#0b0f16"      # 其余角色不受影响
+    t_pl = dt.resolve("puresis", "light")
+    assert t_pl["bg_start"] == "#f2f4f9" and t_pl["bg_end"] == "#e9ecf5"  # 浅色不得套用紫黑变体
 
 
 def test_light_mode_swaps_base_and_primary():
@@ -228,21 +231,22 @@ def test_unknown_inputs_fall_back():
 
 
 def test_resolve_keyset_pinned():
-    """返回键集合钉死: 新增令牌字段却忘记在 resolve() 透传, 会在此处暴露"""
-    expected = {
-        "persona", "mode", "label",
-        "bg_start", "bg_end", "bg_card", "bg_hover", "bg_input",
-        "overlay_bg", "overlay_shadow",
-        "text_primary", "text_secondary", "text_hint",
-        "border", "border_soft", "scrollbar_bg", "scrollbar_thumb",
-        "error", "success", "warning",
-        "primary", "primary_glow", "secondary", "tertiary",
-        "bubble_me_stops", "bubble_me_text",
-        "emphasis_stops", "emphasis_text",
-        "radius", "spacing", "font_sizes",
-    }
-    assert set(dt.resolve("silver_wolf", "dark")) == expected
-    assert set(dt.resolve("puresis", "light")) == expected
+    """返回键集合由 dataclass 字段派生(非硬编码快照): dataclass 新增字段而 resolve()
+    忘记透传时会真被拦住 —— 硬编码快照对此方向无感(假绿灯)。"""
+    import dataclasses
+    COLLAPSE = {"key": "persona", "light_primary": "primary",
+                "light_bubble_me_stops": "bubble_me_stops",
+                "light_emphasis_stops": "emphasis_stops", "bg_override": None}
+    names = (f.name for f in dataclasses.fields(dt.PersonaAccent))
+    derived = ({f.name for f in dataclasses.fields(dt.BasePalette)}
+               | {COLLAPSE.get(n, n) for n in names if COLLAPSE.get(n, n)}
+               | {"mode", "radius", "spacing", "font_sizes", "emphasis_text"})
+    for persona, mode in (("silver_wolf", "dark"), ("puresis", "light")):
+        assert set(dt.resolve(persona, mode)) == derived
+    # 直通值也钉住: 常量对象与 emphasis_text 必须原样透传
+    t = dt.resolve("silver_wolf", "dark")
+    assert t["radius"] is dt.RADIUS and t["spacing"] is dt.SPACING
+    assert t["font_sizes"] is dt.FONT_SIZES and t["emphasis_text"] == dt.EMPHASIS_TEXT
 
 
 def test_hex_input_guard():
