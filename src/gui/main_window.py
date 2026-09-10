@@ -581,8 +581,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._show_persona_panel()
 
     def _on_nav_memory(self, btn):
-        """记忆抽屉 —— 实现见 Task 5"""
-        pass
+        """导航到记忆 — 显示 AI 对这个用户的学习成果
+
+        必须走 _reset_nav_except/_hide_other_drawers 这两条共用路径: 旧实现是
+        pass(死按钮), 点它会自翻转勾选态 —— 历史开着点"记忆"时两只键同时 checked,
+        历史抽屉还留在那儿(P3A-4 质量审查实测)。
+        """
+        self._reset_nav_except("memory")
+        self._hide_settings()
+        self._hide_other_drawers("_memory_drawer")
+        self._show_memory_drawer()
 
     def _on_nav_settings(self, btn):
         """导航到设置 — 打开设置面板并切换到外观页"""
@@ -690,9 +698,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _hide_settings(self):
         self.settings_panel.slide_out()
 
-    # ── 角色/数据/历史 三个面板共用的抽屉开合 ────────────
-    # 宽度(生产口径): 角色 330 / 数据 420 / 历史 340
-    _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420, "_history_drawer": 340}
+    # ── 角色/数据/历史/记忆 四个面板共用的抽屉开合 ────────────
+    # 宽度(生产口径): 角色 330 / 数据 420 / 历史 340 / 记忆 340
+    # 这张表就是抽屉集合的唯一真相: _hide_other_drawers / resizeEvent /
+    # _propagate_theme 都遍历它 —— 加抽屉只需在这里补一行。
+    _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420,
+                      "_history_drawer": 340, "_memory_drawer": 340}
 
     def _drawer_width(self, attr: str) -> int:
         return self._DRAWER_WIDTHS[attr]
@@ -764,10 +775,19 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         只 deleteLater 内容的话, 每点一次导航就留下一个 (46,0,W,H) 的
         全窗隐形遮罩与一个 GlassDrawer, 会话内无限累积
         —— P3A-2 质量审查实测模拟 4 次重建后旧对象 3/3 仍存活。
+
+        内容面统一在这里走 #GlassDrawerSurface 契约(不透明 overlay_bg +
+        朝图标栏那侧的圆角): P3A-4 时三个 builder 各自内联了一份同名规则,
+        而 glass_decor 里那条契约规则**送不到任何控件**(apply_glass 当时只下发给
+        _sidebar 与设置面板) —— 契约有名有规则有断言, 没有一个控件吃它。
+        必须在 builder 之后下发: setStyleSheet 是替换不是合并, 先下发会被
+        builder 的内联样式整份盖掉。
         """
+        from .glass_decor import apply_glass
         self._dispose_drawer(attr)
         d = self._drawer(attr, self._drawer_width(attr))
         builder(d.content)
+        apply_glass(d.content)
         refresher()
         return d
 
@@ -843,11 +863,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._persona_list_layout.addStretch()
         scroll.setWidget(self._persona_scroll_content)
         layout.addWidget(scroll, 1)
-
-        # 内容面自己认领 #GlassDrawerSurface: 不透明底 + 朝图标栏那侧的圆角与
-        # 分隔线(与 glass_decor 的同名契约同口径)。选择器必须跟着 objectName 走,
-        # 否则这条规则不再匹配 —— 抽屉面会全透(照搬 P2-3c 那个透明抽屉的坑)。
-        panel.setStyleSheet(f"QWidget#GlassDrawerSurface{{background:{t.bg_gradient_start};border-right:1px solid {t.border};}}")
+        # 内容面的底/边框/圆角由 #GlassDrawerSurface 契约提供(见 _rebuild_drawer_content:
+        # 这里不再内联样式表, 否则会整份盖掉契约)
 
     def _make_persona_card(self, persona_name: str, is_active: bool) -> QWidget:
         """角色卡片 — 无圆角避免Qt裁剪bug，用左侧色条区分选中"""
@@ -940,7 +957,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     def _refresh_persona_list(self):
         """刷新角色卡片列表"""
-        if not hasattr(self, '_persona_list_layout'):
+        # 同上: hasattr 挡不住死壳 —— 切主题 dispose() 掉抽屉后再调本方法,
+        # 旧写法会 RuntimeError: wrapped C/C++ object of type QVBoxLayout has been deleted
+        from .glass_drawer import widget_alive
+        if not widget_alive(getattr(self, '_persona_list_layout', None)):
             return
         while self._persona_list_layout.count() > 1:
             item = self._persona_list_layout.takeAt(0)
@@ -1052,6 +1072,38 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         panel = ShortcutPanel(self)
         panel.exec_()
 
+    # ── 记忆抽屉 ────────────────────────────────────
+
+    def _current_persona_name(self) -> str:
+        """当前角色名 —— 记忆按角色存储, 与 chat_view 的口径一致(没有则回落默认角色)"""
+        return self.chat_view._current_persona or "银狼"
+
+    def _show_memory_drawer(self):
+        """显示记忆抽屉 — 每次重建确保结构一致"""
+        d = self._rebuild_drawer_content(
+            "_memory_drawer", self._build_memory_into, self._refresh_memory_view)
+        d.open()
+
+    def _hide_memory_drawer(self):
+        d = getattr(self, "_memory_drawer", None)
+        if d is not None:
+            d.close()
+
+    def _build_memory_into(self, content):
+        """把 MemoryView 装进抽屉内容面(开合/宽度/玻璃皮都由抽屉与契约管)"""
+        from .memory_view import MemoryView
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._memory_view = MemoryView(self._current_persona_name())
+        layout.addWidget(self._memory_view)
+
+    def _refresh_memory_view(self):
+        """重取记忆 —— 切角色/重开抽屉都走这里(记忆按角色存, 数据随对话增长)"""
+        from .glass_drawer import widget_alive
+        if not widget_alive(getattr(self, "_memory_view", None)):
+            return
+        self._memory_view.refresh(self._current_persona_name())
+
     # ── 数据仪表盘面板 ──────────────────────────────
 
     def _show_data_panel(self):
@@ -1115,11 +1167,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._data_content_layout.setSpacing(10)
         scroll.setWidget(scroll_widget)
         layout.addWidget(scroll, 1)
-
-        panel.setStyleSheet(f"QWidget#GlassDrawerSurface{{background:{t.bg_gradient_start};border-right:1px solid {t.border};}}")
+        # 内容面的底/边框/圆角由 #GlassDrawerSurface 契约提供(见 _rebuild_drawer_content)
 
     def _refresh_data_panel(self):
-        if not hasattr(self, '_data_content_layout'):
+        # 守卫必须查"控件是否还活着", 不能只用 hasattr: 切主题会 dispose() 掉抽屉,
+        # 属性名还在但 C++ 对象已销毁 —— 一碰布局就 RuntimeError(见 widget_alive)
+        from .glass_drawer import widget_alive
+        if not widget_alive(getattr(self, '_data_content_layout', None)):
             return
         while self._data_content_layout.count():
             item = self._data_content_layout.takeAt(0)
@@ -1726,6 +1780,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self.pet_overlay.set_persona(persona_name)
         if hasattr(self, 'pet_engine'):
             self.pet_engine.set_persona(persona_name)
+        # 记忆按角色存储, 切角色后若记忆抽屉开着需要重取(否则还显示上一个角色的记忆)
+        d = getattr(self, "_memory_drawer", None)
+        if d is not None and d.is_open:
+            self._show_memory_drawer()
 
     def _update_status(self):
         try:

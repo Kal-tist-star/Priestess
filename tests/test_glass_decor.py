@@ -90,6 +90,8 @@ def test_required_subrules_present():
         "#GlassScroll QScrollBar::add-line", "#GlassScroll QScrollBar::sub-line",
         "#GlassSlider::groove:horizontal", "#GlassSlider::handle:horizontal",
         "#GlassSlider::sub-page:horizontal",
+        # P3A-5: 记忆视图的进度条(原先进度条走旧主题的 get_progress_bar_style)
+        "#GlassProgress", "#GlassProgress::chunk",
         "#GlassNav", "#GlassNav::item", "#GlassNav::item:hover",
         "#GlassNav::item:selected",
         "QWidget#settingsPanel", "#panelHeader",

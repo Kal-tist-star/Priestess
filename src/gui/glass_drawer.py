@@ -37,6 +37,18 @@ def drawer_top() -> int:
     return HEADER_TITLEBAR_H + PERSONA_HEADER_H
 
 
+def widget_alive(obj) -> bool:
+    """Qt 对象是否"真的还在" —— 挡死壳: Python 包装还在(hasattr 为真), 但 C++ 对象
+    已被 deleteLater() 的 DeferredDelete 收走, 碰它一下就是
+    `RuntimeError: wrapped C/C++ object of type ... has been deleted`。
+
+    hasattr 守卫是挡不住的(P3A-4 质量审查实测): 切主题会 dispose() 掉开着的抽屉,
+    之后再调 _refresh_* 时属性名都还在。调用方拿不到对象时传 None, 本函数返回 False。
+    """
+    from PyQt5 import sip
+    return obj is not None and not sip.isdeleted(obj)
+
+
 def drawer_geometry(parent_w, parent_h, width, left=None, top=None) -> DrawerGeom:
     """算出抽屉的尺寸与起止位置。
 
@@ -225,8 +237,7 @@ class GlassDrawer(QObject):
         危险路径: resizeEvent → relayout(), 这是在 Qt 虚拟函数里调的,
         抛未捕获异常会让 PyQt5 直接 abort 整个进程。
         """
-        from PyQt5 import sip
-        return not sip.isdeleted(self._content)
+        return widget_alive(self._content)
 
     def _finish_close(self):
         self.backdrop.hide()

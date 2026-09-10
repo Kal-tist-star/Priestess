@@ -261,6 +261,21 @@ def test_drawer_border_separates_panel_from_content(panel):
 #  图标栏(Rail)骨架 —— P3A-3 在真实主窗口上的验收
 # ══════════════════════════════════════════════════════════════
 
+def _sandbox_memory_dir(monkeypatch, tmp_path):
+    """把 MemoryService 的记忆目录指到临时目录
+
+    memory_service._memory_dir() 经 project_root() 拼 <项目根>/data/memories,
+    MemoryService() 一构造就 mkdir 真实数据目录(沙箱逃逸), 之后还可能往里写
+    <角色>.json。口径与 fixture 里 ConfigManager/StorageService 指向 tmp_path 一致:
+    记忆数据只允许落在 tmp 内。
+    """
+    from src.services import memory_service
+    d = tmp_path / "memories"
+    d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(memory_service, "_memory_dir", lambda: d)
+    return d
+
+
 # main_window fixture 在构造期记录的 resolved_tokens()["primary"] 序列(只由该 fixture 写)
 _CONSTRUCT_TOKEN_PRIMARIES = []
 
@@ -296,6 +311,8 @@ def main_window(qapp, tmp_path, monkeypatch):
                         lambda *a, **k: _ConfigManager(str(tmp_path / "settings.json")))
     monkeypatch.setattr(_chat_manager, "StorageService",
                         lambda *a, **k: _StorageService(str(tmp_path / "chats.db")))
+    # 记忆目录同理: 开记忆抽屉会构造 MemoryService(P3A-5), 它会 mkdir 真实 data/memories
+    _sandbox_memory_dir(monkeypatch, tmp_path)
     # _db_health_check 必须挡: 它经 project_root() 拼 <项目根>/data/cache/db_state.json
     # —— 不在 tmp 沙箱内; 且该文件超过 7 天时会起真实线程去重写它(日期相关的沙箱逃逸,
     # 实测它确实在会话里跑过: 日志"数据库健康: 0.0MB, 9表")。
@@ -526,9 +543,11 @@ def test_icon_ink_comes_from_the_token_layer():
 # ══════════════════════════════════════════════════════════════
 
 # (抽屉属性名, 打开它的导航入口, 宽度) —— 宽度是 _DRAWER_WIDTHS 里的生产口径
+# P3A-5 起是四只: 记忆抽屉同样吃这套几何/互斥规则, 一起钉
 _DRAWERS = (("_persona_drawer", "_on_nav_persona", 330),
             ("_data_drawer", "_on_nav_data", 420),
-            ("_history_drawer", "_on_nav_history", 340))
+            ("_history_drawer", "_on_nav_history", 340),
+            ("_memory_drawer", "_on_nav_memory", 340))
 
 
 def _pump(app, ms):
@@ -635,13 +654,14 @@ def test_drawer_anchors_on_real_widgets(main_window, qapp):
 
 
 def test_drawer_widths_match_the_spec(main_window, qapp):
-    """三只抽屉的宽度是规格常量(330/420/340) —— 之前没有任何断言钉住它
+    """四只抽屉的宽度是规格常量(330/420/340/340) —— 之前没有任何断言钉住它
 
     规格审查实测: 把 _DRAWER_WIDTHS["_persona_drawer"] 从 330 改成 300, 几何测试
     仍全绿(start_y/end_x 与宽度无关) —— 宽度是唯一没被钉住的规格常量。这里拿
     字面量对照, 不做"实现的值跟实现比"(那样改错时两边一起变, 照样绿)。
     """
-    spec = {"_persona_drawer": 330, "_data_drawer": 420, "_history_drawer": 340}
+    spec = {"_persona_drawer": 330, "_data_drawer": 420,
+            "_history_drawer": 340, "_memory_drawer": 340}
     for attr, opener, _w in _DRAWERS:
         getattr(main_window, opener)(None)
         _pump(qapp, 400)
@@ -933,3 +953,133 @@ def test_rail_has_one_divider_and_a_styled_more_menu(main_window):
         "图标栏右侧还有别的控件 —— 双分隔线回来了"
     assert main_window._rail_more.menu().styleSheet() == get_menu_style(), \
         "⋯ 菜单没有下发样式(浅色模式下会脱离配色)"
+
+
+# ══════════════════════════════════════════════════════════════
+#  P3A-5: 记忆视图接进图标栏 + 内容面走 #GlassDrawerSurface 契约
+# ══════════════════════════════════════════════════════════════
+
+
+def test_memory_view_builds_and_uses_tokens(qapp, tmp_path, monkeypatch):
+    """记忆视图可构建, 且不再引用旧 COLORS 硬编码色(它此前从未被实例化过)"""
+    import re
+    _sandbox_memory_dir(monkeypatch, tmp_path)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = open(os.path.join(root, "src", "gui", "memory_view.py"), encoding="utf-8").read()
+    assert "COLORS[" not in src, "仍有旧 COLORS[...] 硬编码色"
+    assert "get_progress_bar_style" not in src, "仍有旧进度条样式函数"
+    body = re.sub(r"#[0-9a-fA-F]{3,8}", "", src.split('"""', 2)[-1])
+    assert not re.search(r"^\s*#.*[0-9a-fA-F]{6}", body, re.M)
+
+    from src.gui.memory_view import MemoryView
+    v = MemoryView("银狼")
+    v.resize(340, 620)
+    v.show()
+    assert v.width() > 0
+    v.close()
+    v.deleteLater()
+
+
+def test_memory_key_really_opens_the_memory_drawer(main_window, qapp):
+    """记忆键必须真的开记忆抽屉, 且与历史/设置互斥
+
+    P3A-4 质量审查实测: _on_nav_memory 当时是 pass —— 历史抽屉开着点"记忆",
+    历史仍开着, 且 _nav_buttons 里 history 与 memory **同时 checked**
+    (按钮自翻转, _reset_nav_except 没跑)。
+    """
+    _realize(main_window, qapp)
+    main_window._on_nav_history(None)
+    _pump(qapp, 400)
+    assert main_window._history_drawer.is_open
+
+    main_window._on_nav_memory(None)
+    _pump(qapp, 400)
+    d = getattr(main_window, "_memory_drawer", None)
+    assert d is not None, "点了记忆键但抽屉没建出来"
+    assert d.is_open and d.content.isVisible()
+    assert d.content.objectName() == "GlassDrawerSurface"
+    assert not main_window._history_drawer.is_open, "开记忆时历史抽屉还开着"
+    assert main_window._nav_buttons["memory"].isChecked()
+    assert not main_window._nav_buttons["history"].isChecked(), \
+        "历史键还勾着 —— 两个导航键同时 checked(_reset_nav_except 没跑)"
+
+    # 反向: 开历史要把记忆收掉(两只是否互斥的另一半)
+    main_window._on_nav_history(None)
+    _pump(qapp, 400)
+    assert not d.is_open, "开历史时记忆抽屉还开着"
+
+    # 设置面板开着时点记忆 —— 设置也要收(否则两块浮层叠在一起)
+    main_window._on_nav_settings(None)
+    _pump(qapp, 400)
+    assert main_window.settings_panel.is_expanded, "前置: 设置面板没打开"
+    main_window._on_nav_memory(None)
+    _pump(qapp, 400)
+    assert not main_window.settings_panel.is_expanded, "开记忆时设置面板还开着"
+
+
+def test_memory_drawer_follows_the_persona(main_window, qapp):
+    """记忆按角色存储 —— 切角色后开着的记忆抽屉要重取"""
+    from src.gui import styles
+
+    _realize(main_window, qapp)
+    main_window._on_nav_memory(None)
+    _pump(qapp, 400)
+    cur = main_window.chat_view._current_persona
+    assert main_window._memory_view.persona_name == cur
+    try:
+        main_window._update_persona_ui("流萤")
+        assert main_window._memory_view.persona_name == "流萤", \
+            "切角色后记忆抽屉还留着上一个角色的记忆"
+    finally:
+        styles.set_persona_accent("silver_wolf")
+
+
+def test_drawer_content_uses_the_glass_surface_contract(main_window):
+    """四只抽屉的内容面必须走 #GlassDrawerSurface 契约(apply_glass), 不再各自内联
+
+    P3A-4 起三条内容面各自内联 `QWidget#GlassDrawerSurface{{background:
+    bg_gradient_start; border-right: ...}}`, 而 glass_decor 那条同名契约规则
+    **送不到任何控件**(apply_glass 只下发给了 _sidebar 与设置面板) —— 契约有名、
+    有规则、有断言, 但没有控件吃它。收口后内容面的底由契约给(不透明 overlay_bg +
+    朝图标栏那侧的圆角)。
+    """
+    from src.gui import styles
+    from src.gui.glass_decor import glass_qss
+
+    styles.set_theme_mode("dark")
+    t = styles.resolved_tokens()
+    for attr, opener, _w in _DRAWERS:
+        getattr(main_window, opener)(None)
+        qss = getattr(main_window, attr).content.styleSheet()
+        assert f"background: {t['overlay_bg']}" in qss, \
+            f"{attr} 内容面的底不是契约的 overlay_bg"
+        # 内容面的样式表必须**就是** apply_glass 下发的那一份(一字不差): 内联规则
+        # 会整份盖掉契约(setStyleSheet 是替换不是合并), 而内联那份的底是
+        # 旧主题的 bg_gradient_start + 无圆角, 与契约值不同 —— 外观变更, 不是纯重构
+        assert qss == glass_qss(t), f"{attr} 内容面没走 apply_glass 的整份契约"
+
+
+def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
+    """切主题 dispose() 掉抽屉后, 再调 _refresh_* 不得抛 RuntimeError
+
+    P3A-4 质量审查实测: hasattr 守卫挡不住"死壳" —— 属性名还在, C++ 对象已删,
+    一碰布局就 `RuntimeError: wrapped C/C++ object of type QVBoxLayout has been
+    deleted`。当前 UI 手势不可达(卡片随内容一起被删), 但记忆抽屉的 refresher 是
+    同一个陷阱 —— 必须用 sip.isdeleted / 控件是否还在做真守卫。
+    """
+    from PyQt5.QtCore import QEvent
+
+    refreshers = {"_persona_drawer": "_refresh_persona_list",
+                  "_data_drawer": "_refresh_data_panel",
+                  "_history_drawer": "_refresh_history_list",
+                  "_memory_drawer": "_refresh_memory_view"}
+    for attr, opener, _w in _DRAWERS:
+        getattr(main_window, opener)(None)
+        assert getattr(main_window, attr, None) is not None, attr
+
+        main_window._on_theme_switch("day")        # _propagate_theme 会 dispose 所有抽屉
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert not hasattr(main_window, attr), f"{attr} 没被主题切换拆掉"
+
+        getattr(main_window, refreshers[attr])()   # 旧实现: RuntimeError
+        main_window._on_theme_switch("night")

@@ -15,6 +15,7 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassTab          QTabWidget(QTabWidget.setObjectName + QSS 里 #GlassTab::pane / QTabBar)
   GlassScroll       滚动容器(QScrollArea 等)
   GlassSlider       滑块(QSlider)
+  GlassProgress     进度条(QProgressBar) —— 轨道 + ::chunk 同款配方
   GlassNav          导航列表(QListWidget/QListView) —— 列表项必须自带 ::item
                     规则, 否则选中态会退回 Qt 原生 Highlight 蓝(#308cc6),
                     与角色专属色无关(P2-3c 实测踩过)
@@ -30,8 +31,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 """
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
-                "GlassTab", "GlassScroll", "GlassSlider", "GlassNav",
-                "GlassSurface", "GlassDrawerSurface",
+                "GlassTab", "GlassScroll", "GlassSlider", "GlassProgress",
+                "GlassNav", "GlassSurface", "GlassDrawerSurface",
                 "GlassRail", "GlassRailItem")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
@@ -193,6 +194,14 @@ QWidget#settingsPanel {{
     background: {p}; border-radius: 7px;
 }}
 #GlassSlider::sub-page:horizontal {{ background: {p}; border-radius: 2px; }}
+/* ── 进度条 ── 与滑块同款配方: 轨道取输入框底, 已填充段取角色色 */
+#GlassProgress {{
+    background: {t['bg_input']};
+    border: 1px solid {t['border']};
+    border-radius: 4px;
+    height: 8px;
+}}
+#GlassProgress::chunk {{ background: {p}; border-radius: 4px; }}
 /* ── 滚动条 ── */
 #GlassScroll QScrollBar:vertical {{
     background: {t['scrollbar_bg']}; width: 8px; border-radius: 4px;

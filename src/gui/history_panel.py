@@ -131,19 +131,16 @@ class HistoryPanelMixin:
         session_list.setContextMenuPolicy(Qt.CustomContextMenu)
         session_list.customContextMenuRequested.connect(self._on_history_context_menu)
         layout.addWidget(session_list, 1)
-
-        # 选择器必须跟着 objectName 走 —— 不匹配的话抽屉面会全透(照搬 P2-3c 的坑)
-        panel.setStyleSheet(f"""
-            QWidget#GlassDrawerSurface {{
-                background: {t.bg_gradient_start};
-                border-right: 1px solid {t.border};
-            }}
-        """)
+        # 内容面的底/边框/圆角由 #GlassDrawerSurface 契约提供
+        # (见 MainWindow._rebuild_drawer_content: 内联样式会整份盖掉契约)
         self._history_list = session_list
 
     def _refresh_history_list(self):
         """刷新会话列表"""
-        if not hasattr(self, '_history_list'):
+        # 守卫必须查"控件是否还活着": 切主题会 dispose() 掉抽屉, hasattr 仍为真但
+        # 列表的 C++ 对象已销毁(见 widget_alive)
+        from .glass_drawer import widget_alive
+        if not widget_alive(getattr(self, '_history_list', None)):
             return
         self._history_list.clear()
         sessions = self.chat_manager.get_all_persona_sessions()

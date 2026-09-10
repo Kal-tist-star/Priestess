@@ -1,17 +1,19 @@
-"""记忆视图 — 展示AI对用户的学习和记忆"""
+"""记忆视图 — 展示AI对用户的学习和记忆
+
+取色只走令牌层(styles.resolved_tokens), 形状走玻璃契约: 卡片认领 #GlassCard、
+分组标题认领 #GlassSectionTitle、进度条认领 #GlassProgress —— 三条规则都在
+glass_decor.glass_qss 里, 由抽屉内容面的 apply_glass() 下发(本视图不自带玻璃样式,
+它只负责认领 objectName)。P3A-5 之前本文件用的是旧 COLORS 色板 + 硬编码 #5A5753,
+且全仓从未被实例化过 —— 接进图标栏时一并换了皮。
+"""
 
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QScrollArea, QFrame, QProgressBar, QSizePolicy
+    QWidget, QVBoxLayout, QLabel, QScrollArea, QFrame, QProgressBar,
 )
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QFont
+from PyQt5.QtCore import Qt
 
 from ..services.memory_service import MemoryService
-from .styles import (
-    COLORS, FONTS, get_theme_colors, theme, mono_font, sans_font,
-    get_progress_bar_style,
-)
+from .styles import resolved_tokens
 
 
 class MemoryView(QWidget):
@@ -34,22 +36,27 @@ class MemoryView(QWidget):
         if old:
             QWidget().setLayout(old)
 
+        tokens = resolved_tokens()
         layout = QVBoxLayout()
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
 
         # 标题
         title = QLabel(f"「{self.persona_name}」对你的了解")
-        title.setObjectName("memoryTitle")
+        title.setObjectName("GlassSectionTitle")
+        title.setStyleSheet("font-size: 14px; font-weight: 700;")
         layout.addWidget(title)
 
-        # 滚动区域
+        # 滚动区域 —— 认领 #GlassScroll: 底透明(露出抽屉内容面的玻璃底),
+        # 滚动条由契约统一成 8px 细条(旧的 Qt 原生滚动条在深色皮上很扎眼)
         scroll = QScrollArea()
+        scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         container = QWidget()
+        container.setStyleSheet("background:transparent;")
         scroll_layout = QVBoxLayout(container)
         scroll_layout.setSpacing(8)
         scroll_layout.setAlignment(Qt.AlignTop)
@@ -62,14 +69,14 @@ class MemoryView(QWidget):
         bond_card = self._card("亲密度", f"{bond:.0f}/100 · 对话{exchanges}轮")
         rel = self._relationship(bond)
         rel_label = QLabel(rel)
-        rel_label.setStyleSheet(f"font-size: 12px; color: {COLORS['violet']}; background: transparent;")
+        rel_label.setStyleSheet(
+            f"font-size: 12px; color: {tokens['primary']}; background: transparent;")
         bond_card.layout().addWidget(rel_label)
         bar = QProgressBar()
+        bar.setObjectName("GlassProgress")
         bar.setRange(0, 100)
         bar.setValue(int(bond))
         bar.setTextVisible(False)
-        bar.setFixedHeight(4)
-        bar.setStyleSheet(get_progress_bar_style())
         bond_card.layout().addWidget(bar)
         scroll_layout.addWidget(bond_card)
 
@@ -88,7 +95,9 @@ class MemoryView(QWidget):
             milestone = "——等待第一次对话——"
         ms_label = QLabel(milestone)
         ms_label.setWordWrap(True)
-        ms_label.setStyleSheet(f"font-size: 12px; color: {COLORS['violet_glow']}; background: transparent; padding: 6px 0;")
+        ms_label.setStyleSheet(
+            f"font-size: 12px; color: {tokens['primary']};"
+            " background: transparent; padding: 6px 0;")
         scroll_layout.addWidget(ms_label)
 
         # 已知事实
@@ -141,7 +150,9 @@ class MemoryView(QWidget):
         if exchanges == 0:
             hint = QLabel("开始聊天吧！AI会逐渐了解你，记住你说过的话、你的喜好和习惯。")
             hint.setWordWrap(True)
-            hint.setStyleSheet("font-size: 13px; color: #5A5753; background: transparent; padding: 20px 0;")
+            hint.setStyleSheet(
+                f"font-size: 13px; color: {tokens['text_hint']};"
+                " background: transparent; padding: 20px 0;")
             scroll_layout.addWidget(hint)
 
         scroll_layout.addStretch()
@@ -150,34 +161,23 @@ class MemoryView(QWidget):
         self.setLayout(layout)
 
     def _card(self, title: str, content: str) -> QFrame:
-        """创建一张卡片"""
-        c = get_theme_colors(self.theme)
+        """创建一张卡片 —— 底/边框/圆角由 #GlassCard 契约给, 这里只管内容排版"""
         card = QFrame()
-        card.setStyleSheet(f"""
-            QFrame {{
-                background: {c['bg_card']};
-                border: 1px solid {c['border']};
-                border-radius: 8px;
-                padding: 10px 14px;
-            }}
-        """)
+        card.setObjectName("GlassCard")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(4)
 
         title_label = QLabel(title)
-        title_label.setStyleSheet(f"""
-            font-size: 12px; font-weight: 600; color: {c['text_secondary']};
-            background: transparent; padding-bottom: 2px;
-        """)
+        title_label.setObjectName("GlassSectionTitle")
+        title_label.setStyleSheet("font-size: 12px; font-weight: 600;")
         layout.addWidget(title_label)
 
         content_label = QLabel(content)
         content_label.setWordWrap(True)
-        content_label.setStyleSheet(f"""
-            font-size: 13px; color: {c['text_primary']}; background: transparent;
-            line-height: 1.6;
-        """)
+        content_label.setStyleSheet(
+            f"font-size: 13px; color: {resolved_tokens()['text_primary']};"
+            " background: transparent;")
         layout.addWidget(content_label)
 
         card.setLayout(layout)
