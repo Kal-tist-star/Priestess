@@ -263,16 +263,34 @@ def test_drawer_open_close_moves_content(qapp):
     host.show()
 
     assert not d.is_open
-    d.open()
+    d.open(animate=False)          # 动画要事件循环驱动, 测试里用非动画路径
     g = drawer_geometry(1200, 750, 330)
     assert d.is_open
-    # 动画终点即几何终点(动画在测试里被直接跳到终点)
     assert content.x() == g.end_x and content.y() == g.end_y
     assert content.width() == g.width
 
     d.close_now()
     assert not d.is_open
     assert content.isHidden()
+    host.close()
+
+
+def test_animated_open_starts_off_screen(qapp):
+    """带动画开启时, 控件先被放到起点 —— 否则会"瞬间出现再滑一次"
+
+    QPropertyAnimation.start() 会把属性立刻置为 startValue, 所以此刻应落在起点,
+    终点由动画在事件循环里推进。测试不推进动画, 因此断言的是起点。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open()                      # 默认 animate=True
+    g = drawer_geometry(1200, 750, 330)
+    assert content.x() == g.start_x and content.y() == g.start_y
     host.close()
 
 
@@ -395,7 +413,13 @@ class GlassDrawer(QObject):
         return self._content
 
     # ── 开合 ──────────────────────────────────────────
-    def open(self):
+    def open(self, animate: bool = True):
+        """滑出抽屉。
+
+        animate=False 直接落到终点位置 —— 测试与离屏预览都用它:
+        动画要事件循环驱动, 而 `grab()` 前没有事件循环, 否则抽屉停在起点,
+        截图里什么都看不到。
+        """
         g = drawer_geometry(self._host.width(), self._host.height(), self._width)
         self.backdrop.setGeometry(0, 0, self._host.width(), self._host.height())
         self.backdrop.show()
@@ -403,8 +427,11 @@ class GlassDrawer(QObject):
         self._content.setGeometry(g.start_x, g.start_y, g.width, g.height)
         self._content.show()
         self._content.raise_()
-        self._animate(g.start_x, g.end_x, g.start_y, SLIDE_IN_MS,
-                      QEasingCurve.OutCubic)
+        if animate:
+            self._animate(g.start_x, g.end_x, g.start_y, SLIDE_IN_MS,
+                          QEasingCurve.OutCubic)
+        else:
+            self._content.move(g.end_x, g.end_y)
         self._open = True
 
     def close(self):
@@ -451,7 +478,7 @@ class GlassDrawer(QObject):
 ```bash
 "/c/Program Files/Python312/python.exe" -m pytest tests/test_glass_drawer.py -q
 ```
-Expected: `5 passed`
+Expected: `6 passed`
 
 - [ ] **Step 5: 给抽屉表面加契约**
 
@@ -996,7 +1023,10 @@ def main():
     base = os.path.join(out_dir, f"main_{persona}_{mode}")
     win.grab().save(base + ".png"); print(base + ".png")
 
+    # 抽屉态: 必须用非动画路径 —— 没有事件循环推进动画, 否则抽屉停在起点,
+    # 截出来的 PNG 里根本看不到抽屉
     win._show_history()
+    win._history_drawer.open(animate=False)
     app.processEvents()
     win.grab().save(base + "_drawer.png"); print(base + "_drawer.png")
     win.close()
