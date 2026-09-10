@@ -32,3 +32,6 @@ venv/
 .idea/
 .vscode/
 .DS_Store
+
+# ---- 头脑风暴工作区 ----
+.superpowers/

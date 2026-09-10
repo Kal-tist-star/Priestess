@@ -1,27 +1,47 @@
 # -*- mode: python ; coding: utf-8 -*-
+# 路径全部相对 SPECPATH, 任意机器/用户可构建 (vosk DLL 动态定位)
+
+import glob
+import importlib.util
+import os
+
+ROOT = SPECPATH
+_join = lambda *p: os.path.join(ROOT, *p)
+
+
+def _vosk_binaries():
+    """定位 vosk 包内的 DLL(随安装位置变化, 不能硬编码)"""
+    try:
+        spec = importlib.util.find_spec('vosk')
+        if spec and spec.submodule_search_locations:
+            d = list(spec.submodule_search_locations)[0]
+            found = [(p, 'vosk') for p in glob.glob(os.path.join(d, '*.dll'))]
+            if found:
+                return found
+    except Exception:
+        pass
+    # 兜底: 用户级 site-packages
+    import sysconfig
+    cand = os.path.join(sysconfig.get_paths()['purelib'], 'vosk')
+    return [(p, 'vosk') for p in glob.glob(os.path.join(cand, '*.dll'))]
+
 
 a = Analysis(
-    ['D:/普瑞塞斯/ai_chat_companion/main.py'],
-    pathex=['D:/普瑞塞斯/ai_chat_companion'],
-    binaries=[('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libvosk.dll', 'vosk'),
-              ('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libgcc_s_seh-1.dll', 'vosk'),
-              ('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libstdc++-6.dll', 'vosk'),
-              ('C:\\Users\\panda\\AppData\\Roaming\\Python\\Python312\\site-packages\\vosk\\libwinpthread-1.dll', 'vosk')],
-    datas=[('D:/普瑞塞斯/ai_chat_companion/config/default_personas.py', 'config'),
-           ('D:/普瑞塞斯/ai_chat_companion/config/settings.json', 'config'),
-           ('D:/普瑞塞斯/ai_chat_companion/assets/icon.ico', 'assets'),
-           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/puresis.png', 'assets/avatars'),
-           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/kelsier.png', 'assets/avatars'),
-           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/silver_wolf.png', 'assets/avatars'),
-           ('D:/普瑞塞斯/ai_chat_companion/assets/avatars/flare.png', 'assets/avatars'),
-           ('D:/普瑞塞斯/ai_chat_companion/data/personas.json', 'data'),
-           ('D:/普瑞塞斯/ai_chat_companion/data/chats.db', 'data'),
-           ('D:/普瑞塞斯/ai_chat_companion/data/SenseVoiceSmall', 'data/SenseVoiceSmall'),
-           ('D:/普瑞塞斯/ai_chat_companion/data/vosk-model-small-cn-0.22', 'data/vosk-model-small-cn-0.22'),
-           ('D:/普瑞塞斯/ai_chat_companion/data/faster-whisper-small', 'data/faster-whisper-small'),
-           ('D:/普瑞塞斯/ai_chat_companion/data/reference_audio/silver_wolf', 'data/reference_audio/silver_wolf'),
-           ('D:/普瑞塞斯/ai_chat_companion/tesseract', 'tesseract'),
-           ('D:/普瑞塞斯/ai_chat_companion/scripts/rvc_convert.py', 'scripts')],
+    [_join('main.py')],
+    pathex=[ROOT],
+    binaries=_vosk_binaries(),
+    datas=[(_join('config', 'default_personas.py'), 'config'),
+           (_join('config', 'persona_language_skills.py'), 'config'),
+           (_join('config', 'settings.json'), 'config'),
+           (_join('assets'), 'assets'),
+           (_join('data', 'personas.json'), 'data'),
+           (_join('data', 'chats.db'), 'data'),
+           (_join('data', 'SenseVoiceSmall'), 'data/SenseVoiceSmall'),
+           (_join('data', 'vosk-model-small-cn-0.22'), 'data/vosk-model-small-cn-0.22'),
+           (_join('data', 'faster-whisper-small'), 'data/faster-whisper-small'),
+           (_join('data', 'reference_audio'), 'data/reference_audio'),
+           (_join('tesseract'), 'tesseract'),
+           (_join('scripts', 'rvc_convert.py'), 'scripts')],
     hiddenimports=['anthropic', 'openai', 'qasync', 'vosk',
                    'sounddevice', 'soundfile', 'edge_tts',
                    'pyautogui', 'psutil', 'pytesseract', 'PIL',
@@ -33,11 +53,12 @@ a = Analysis(
                    'src.utils.path_utils',
                    'src.services.storage_service', 'src.services.notification_service',
                    'src.services.voice_service', 'src.services.gpt_sovits_service',
+                   'src.services.cosyvoice_service', 'src.services.speech_synthesis',
                    'src.services.audio_routing_service', 'src.services.memory_service',
                    'src.services.audio_player', 'src.services.screen_service', 'src.services.game_service'],
-    hookspath=['D:/普瑞塞斯/ai_chat_companion/hooks'],
+    hookspath=[_join('hooks')],
     hooksconfig={},
-    runtime_hooks=['D:/普瑞塞斯/ai_chat_companion/hooks/runtime_add_site_packages.py'],
+    runtime_hooks=[_join('hooks', 'runtime_add_site_packages.py')],
     excludes=['onnxruntime', 'onnxruntime_gpu',
               'lightning', 'torch', 'torchaudio', 'torchvision', 'transformers',
               'tensorflow', 'keras', 'modelscope', 'matplotlib', 'pandas', 'scipy',
@@ -70,6 +91,6 @@ pyz = PYZ(a.pure)
 
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Puresis',
           debug=False, strip=False, upx=True, console=False,
-          icon=['D:/普瑞塞斯/ai_chat_companion/assets/icon.ico'])
+          icon=[_join('assets', 'icon.ico')])
 
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=True, name='Puresis')

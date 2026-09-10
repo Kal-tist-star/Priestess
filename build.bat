@@ -96,17 +96,7 @@ if exist "data\reference_audio" (
     echo    -- 参考音频未找到（跳过）
 )
 
-:: RVC 银狼音色模型
-if exist "data\models\sw_model.pth" (
-    copy /Y "data\models\sw_model.pth" "dist\Puresis\data\models\sw_model.pth" >nul
-    echo    OK sw_model.pth
-)
-if exist "data\models\sw_index.index" (
-    copy /Y "data\models\sw_index.index" "dist\Puresis\data\models\sw_index.index" >nul
-    echo    OK sw_index.index
-)
-
-:: RVC 转换脚本
+:: 转换脚本
 if exist "scripts" (
     if not exist "dist\Puresis\scripts" mkdir "dist\Puresis\scripts"
     robocopy "scripts" "dist\Puresis\scripts" /E /NFL /NDL /NJH /NJS >nul
@@ -146,7 +136,6 @@ echo   构建完成！
 echo   EXE: dist\Puresis\Puresis.exe
 echo ========================================
 echo.
-echo 注意：GPT-SoVITS 语音克隆需要 third_party\GPT-SoVITS 目录。
-echo 如果不需要此功能，可以忽略；否则请手动复制：
-echo   xcopy /E /Y "third_party\GPT-SoVITS" "dist\Puresis\third_party\GPT-SoVITS\"
+echo 语音克隆说明：两台语音引擎为外部服务（GPT-SoVITS 9881 / CosyVoice 9885），
+echo 打包版直接复用根目录的 启动语音-*.bat 即可，无需复制进 dist。
 pause

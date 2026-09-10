@@ -23,7 +23,14 @@ faster-whisper>=1.0.0
 # ── 语音合成（edge-tts 免费高质量中文 TTS）──
 edge-tts>=6.1.0
 
-# ── 语音合成（GPT-SoVITS 依赖）──
+# ── 云端 LLM（DeepSeek 直连）──
+deepseek>=1.0.0
+
+# ── 本地 ASR/训练脚本（可选：scripts/transcribe_silverwolf.py 用）──
+funasr>=1.1.0
+huggingface_hub>=0.23.0
+
+# ── 语音合成（外部服务/训练环境用，可选；App 本体不直接依赖）──
 torch>=2.0.0
 torchaudio>=2.0.0
 transformers>=4.36.0

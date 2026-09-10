@@ -55,10 +55,11 @@ class CosyVoiceService(QObject):
             self.error_occurred.emit(f"缺少 {persona_name} 的参考音频，请放到 {_REFERENCE_DIR}")
             return None
         try:
+            # connect 3s 快速失败; read 放宽(模型冷启动首次加载可达数分钟)
             resp = requests.post(
                 f"{_API_BASE}/synthesize",
                 json={"text": text, "prompt_text": prompt_text, "prompt_wav": prompt_wav},
-                timeout=60,
+                timeout=(3, 300),
             )
             if resp.status_code == 200 and len(resp.content) > 100:
                 out_dir = project_root() / "cache" / "cosyvoice"

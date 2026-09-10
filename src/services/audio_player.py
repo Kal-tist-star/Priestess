@@ -51,10 +51,17 @@ class AudioPlayer:
         import shutil
         self._ffmpeg = shutil.which('ffmpeg')
         if not self._ffmpeg:
-            # 尝试常见位置
-            for p in ['C:/ffmpeg/bin/ffmpeg.exe',
-                      'F:/ffmpeg-8.1-full_build/bin/ffmpeg.exe',
-                      'D:/ffmpeg/bin/ffmpeg.exe']:
+            # 尝试常见位置 + 打包目录(EXE 同层与 _internal)
+            meipass = getattr(sys, '_MEIPASS', '')
+            exe_dir = os.path.dirname(sys.executable)
+            candidates = ['C:/ffmpeg/bin/ffmpeg.exe',
+                          'F:/ffmpeg-8.1-full_build/bin/ffmpeg.exe',
+                          'D:/ffmpeg/bin/ffmpeg.exe']
+            if meipass:
+                candidates.append(os.path.join(meipass, 'ffmpeg.exe'))
+            if exe_dir:
+                candidates.append(os.path.join(exe_dir, 'ffmpeg.exe'))
+            for p in candidates:
                 if os.path.exists(p):
                     self._ffmpeg = p
                     break
@@ -81,7 +88,23 @@ class AudioPlayer:
              '-loglevel', 'error', 'pipe:1'],
             **popen_kwargs,
         )
-        raw, _ = proc.communicate(timeout=30)
+        try:
+            raw, _ = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            # 解码卡死: 杀进程, 避免线程挂起 + 调用方漏清理
+            proc.kill()
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
+            return False
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return False
+
         if proc.returncode != 0 or len(raw) < 100:
             return False
 
@@ -89,26 +112,40 @@ class AudioPlayer:
         if len(data) == 0:
             return False
 
-        self._stop_flag = False
+        # 解码期间收到停止请求 → 不播放
+        if self._stop_flag:
+            return False
+
         self._playing = True
 
         try:
             with self._play_lock:
                 self._sd.stop()
                 self._sd.play(data, 24000)
-            if blocking:
-                try:
-                    self._sd.wait()
-                except Exception:
-                    pass
-                if self._stop_flag:
-                    return False
+            if not blocking:
                 return True
-            return True
+            # 带停止响应与超时的等待(原 _sd.wait() 无超时, 声卡异常会永久挂起)
+            deadline = time.time() + len(data) / 24000 + 15
+            while time.time() < deadline:
+                if self._stop_flag:
+                    self._sd.stop()
+                    return False
+                try:
+                    stream = self._sd.get_stream()
+                except Exception:
+                    stream = None
+                if stream is None or not getattr(stream, 'active', False):
+                    break
+                time.sleep(0.05)
+            return not self._stop_flag
         except Exception:
             return False
         finally:
             self._playing = False
+
+    def reset_stop(self):
+        """清除停止标志(每次新的朗读开始前调用)"""
+        self._stop_flag = False
 
     def stop(self):
         """停止播放（线程安全）"""

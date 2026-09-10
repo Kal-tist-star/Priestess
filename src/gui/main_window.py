@@ -59,16 +59,19 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.voice_service = VoiceService()
         self.voice_service.text_recognized.connect(self._on_voice_recognized)
         self.voice_service.error_occurred.connect(self._on_voice_error)
+        self.voice_service.speaking_status.connect(self._on_speaking_status)
 
         # CosyVoice 语音克隆服务（可选，服务器未启动时自动回退 edge-tts）
         from ..services.cosyvoice_service import CosyVoiceService
         self.cosyvoice_service = CosyVoiceService()
         self.voice_service.set_cosyvoice_service(self.cosyvoice_service)
+        self.cosyvoice_service.error_occurred.connect(self._on_voice_error)
 
         # GPT-SoVITS few-shot 服务（银狼专用，音色情感定稿引擎；未启动时回退 CosyVoice）
         from ..services.gpt_sovits_service import GptSovitsService
         self.gpt_sovits_service = GptSovitsService()
         self.voice_service.set_gpt_sovits_service(self.gpt_sovits_service)
+        self.gpt_sovits_service.error_occurred.connect(self._on_voice_error)
 
         self.init_ui()
 
@@ -1280,6 +1283,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.chat_view.stop_requested.connect(self._handle_stop)
         self.chat_view.call_toggled.connect(self._handle_call_toggle)
         self.chat_view.voice_toggled.connect(self._handle_voice_toggle)
+        self.chat_view.speak_stop_requested.connect(self.voice_service.stop_speaking)
         self.chat_view.wechat_toggled.connect(self._handle_wechat_toggle)
         self.chat_view.wechat_revoke_requested.connect(self._handle_wechat_revoke)
         self.theme_changed.connect(self._propagate_theme)
@@ -1569,6 +1573,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     def _on_voice_error(self, msg):
         Toast.error(self, msg)
+
+    def _on_speaking_status(self, active: bool):
+        """朗读状态 → 通话区状态标签(朗读中可点击停止)"""
+        try:
+            if active:
+                self.chat_view.set_call_state(CallState.SPEAKING)
+            elif self.chat_view.call_state == CallState.SPEAKING:
+                self.chat_view.set_call_state(CallState.IDLE)
+        except Exception:
+            pass
 
     def _maybe_speak(self, text):
         try:
