@@ -789,13 +789,16 @@ Expected: FAIL — `assert 45 == 120`（若 `drawer_top()` 尚未被这三处使
         return d
 
     def _rebuild_drawer_content(self, attr: str, builder, refresher):
-        """重建抽屉内容(沿用原先"每次重建确保结构一致"的做法)"""
-        d = getattr(self, attr, None)
-        if d is not None:
-            old = d.content
-            d.close_now()
-            old.hide()
-            old.deleteLater()
+        """重建抽屉内容(沿用原先"每次重建确保结构一致"的做法)
+
+        必须**整只抽屉一起拆**(`dispose()`): 遮罩的父是 host 而非抽屉,
+        只 deleteLater 内容的话, 每点一次导航就留下一个 (46,0,W,H) 的
+        全窗隐形遮罩与一个 GlassDrawer, 会话内无限累积
+        —— P3A-2 质量审查实测模拟 4 次重建后旧对象 3/3 仍存活。
+        """
+        old = getattr(self, attr, None)
+        if old is not None:
+            old.dispose()
             delattr(self, attr)
         d = self._drawer(attr, self._drawer_width(attr))
         builder(d.content)
@@ -849,6 +852,8 @@ Expected: FAIL — `assert 45 == 120`（若 `drawer_top()` 尚未被这三处使
 `_create_history_panel` → `_build_history_into(content)`（同样只改"容器来源"那几行；原先靠 `setGeometry(-340, 45, 340, h)` 撑宽度，现在宽度由抽屉给）。
 
 **⚠️ 集成约定（P3A-2 规格审查实测得出，必须保留）:** `GlassDrawer` 构造与 `relayout()` 都**不会主动 `hide()` 内容控件**。若 content 从未被显式隐藏过，`host.show()` 会连带把它显示出来 —— 抽屉就会在收起状态下也露出来。现有代码里 `main_window.py:788` / `:1080` 的 `panel.hide()` 恰好覆盖了这一点，改造时**必须保留这个约定**（重建内容后先 `hide()`，由 `drawer.open()` 负责显示）。
+
+**⚠️ `_propagate_theme` 的重建路径必须同步改（P3A-2 质量审查实测）:** 现有代码在 `main_window.py:1311-1314` 用 `self._persona_panel.hide(); deleteLater(); del` 拆面板。改成抽屉后，**每一处这样的销毁都必须换成 `drawer.dispose()`** —— 否则遮罩（父是 host，不随抽屉销毁）会残留，且残留的抽屉对象一旦被 `resizeEvent → relayout()` 碰到，会在 Qt 虚拟函数里抛 `RuntimeError: wrapped C/C++ object has been deleted`，**PyQt5 会直接 abort 整个进程**。逐处 grep 确认：`grep -n "deleteLater()" src/gui/main_window.py src/gui/history_panel.py`。
 
 **注意:** `_hide_history` / `_hide_data_panel` 原先用 `self._panel.width()` 取宽度做退场动画，改后不再需要；`_history_anim` / `_data_anim` / `_persona_anim` 这三个属性也不再需要，但**先不要删**——`main_window.py:636-640` 有代码读 `settings_panel.geometry()`，另有拖拽逻辑可能引用它们，Step 7 用 grep 确认后再删。
 
