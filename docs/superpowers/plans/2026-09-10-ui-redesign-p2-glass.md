@@ -318,7 +318,9 @@ def apply_glass(widget):
 
 ### Task 3: 设置页试点换皮 + 离屏预览
 
-**Files:** Modify `src/gui/settings_view.py`（仅样式调用与 setObjectName）、Create `scripts/preview_glass.py`
+**Files:** Modify `src/gui/settings_panel.py`（**真实设置页**——main_window.py:27 导入 SettingsPanel；settings_view.py 为死页不碰）、Create `scripts/preview_glass.py`
+
+> ⚠️ 重要更正（P2-3 执行中发现）：App 实际使用 `settings_panel.py`；`settings_view.py` 全仓零实例化（死页，P5 清理）。本任务全部换皮工作以 settings_panel.py 为准。
 
 - [ ] **Step 1: 设置页接线（零逻辑改动）**
   1. 在设置页根控件创建完成后调用一次：`from .glass_decor import apply_glass; apply_glass(self)`（找设置页类的 `__init__` 末尾）
