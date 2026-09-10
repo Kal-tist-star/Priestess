@@ -185,7 +185,7 @@ def resolve_accent(key_or_label: str) -> PersonaAccent:
 
     项目存在两套 id 空间(GUI 侧流动中文名, 语音侧流 slug), 容错收在这一个边界上。
     """
-    if key_or_label in ACCENTS:
+    if isinstance(key_or_label, str) and key_or_label in ACCENTS:
         return ACCENTS[key_or_label]
     for accent in ACCENTS.values():
         if accent.label == key_or_label:
