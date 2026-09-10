@@ -312,3 +312,43 @@ def test_set_persona_accent_reports_fallback(caplog):
         styles.set_persona_accent(None)          # 非 str 输入也必须记日志(M5 诊断完整性)
         assert any("回落" in r.getMessage() for r in caplog.records)
     styles.set_persona_accent("silver_wolf")
+
+
+def test_bases_pinned_and_gates_derived():
+    """底座关键色钉值 + 门禁锚点改为派生自底座(不再硬编码字面量)"""
+    # 深色底座钉值(此前仅 bg_start 被钉, 终审 I-1/I-2)
+    assert dt.DARK_BASE.bg_end == "#151c2c"
+    assert dt.DARK_BASE.text_primary == "#e6edf3"
+    assert dt.DARK_BASE.text_secondary == "#b6c2cf"
+    assert dt.DARK_BASE.text_hint == "#8b949e"
+    # 浅色底座钉值(含本轮调整后的 text_hint)
+    assert dt.LIGHT_BASE.bg_end == "#e9ecf5"
+    assert dt.LIGHT_BASE.text_primary == "#23272f"
+    assert dt.LIGHT_BASE.text_secondary == "#4b5563"
+    assert dt.LIGHT_BASE.text_hint == "#7f8a9c"
+    # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=bg_card)
+    for key, a in dt.ACCENTS.items():
+        assert dt.contrast_ratio(a.primary, dt.DARK_BASE.bg_end) >= 3.0, key
+        assert dt.contrast_ratio(a.light_primary, dt.LIGHT_BASE.bg_card) >= 3.0, key
+
+
+def test_text_hierarchy_readable():
+    """文字三档对各自常见底色的对比度门禁(终审 I-2/I-3)"""
+    # 深色: text_* 对 bg_end / bg_input
+    for name in ("text_primary", "text_secondary", "text_hint"):
+        v = getattr(dt.DARK_BASE, name)
+        assert dt.contrast_ratio(v, dt.DARK_BASE.bg_end) >= 3.0, f"dark {name}"
+    # 浅色: text_* 对 bg_card / bg_input (placeholder 属 text_hint, 必须过 3.0)
+    for name in ("text_primary", "text_secondary", "text_hint"):
+        v = getattr(dt.LIGHT_BASE, name)
+        assert dt.contrast_ratio(v, dt.LIGHT_BASE.bg_input) >= 3.0, f"light {name} on input"
+        assert dt.contrast_ratio(v, dt.LIGHT_BASE.bg_card) >= 3.0, f"light {name} on card"
+
+
+def test_emphasis_text_readable_on_all_stops():
+    """EMPHASIS_TEXT 对全部 8 组强调件停靠点 >= 3.0(终审 M-4: 把 P2 的复核提前为门禁)"""
+    for key, a in dt.ACCENTS.items():
+        for stops in (a.emphasis_stops, a.light_emphasis_stops):
+            for stop in stops:
+                r = dt.contrast_ratio(dt.EMPHASIS_TEXT, stop)
+                assert r >= 3.0, f"{key} {dt.EMPHASIS_TEXT} on {stop}: {r:.2f}"

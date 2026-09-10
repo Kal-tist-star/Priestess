@@ -20,7 +20,8 @@ from typing import Mapping, Optional, Tuple
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
            "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT",
-           "relative_luminance", "contrast_ratio", "resolve_accent", "resolve"]
+           "relative_luminance", "contrast_ratio", "resolve_accent", "resolve",
+           "DEFAULT_PERSONA", "DEFAULT_MODE"]
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,7 @@ LIGHT_BASE = BasePalette(
     bg_card="#ffffff", bg_hover="#f4f6fb",
     bg_input="#f2f3f8",
     overlay_bg="#ffffff", overlay_shadow="rgba(30,40,90,0.16)",
-    text_primary="#23272f", text_secondary="#4b5563", text_hint="#8a93a6",
+    text_primary="#23272f", text_secondary="#4b5563", text_hint="#7f8a9c",
     border="#e3e7f0", border_soft="#eceff5",
     scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",
     error="#d93a52", success="#1e9e63", warning="#b97f18",
