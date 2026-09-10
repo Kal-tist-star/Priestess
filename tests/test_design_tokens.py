@@ -46,8 +46,8 @@ def test_identity_fields_pinned():
     assert p.emphasis_stops == ("#a98cf0", "#ffffff")
     assert w.light_bubble_me_stops == ("#4f5bd5", "#7b6ff0")
     assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
-    assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
-    assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
+    assert k.light_bubble_me_stops == ("#5f6f7a", "#7b8a97")   # 亮端对比度修正(见 §9)
+    assert p.light_bubble_me_stops == ("#6a48c8", "#8f6fd8")  # 亮端对比度修正(见 §9)
     assert k.light_emphasis_stops == ("#5f6f7a", "#86929f")
     assert w.light_emphasis_stops == ("#4f5bd5", "#8a7cf0")
     assert f.light_emphasis_stops == ("#0e9d90", "#8fe8dd")
@@ -56,7 +56,7 @@ def test_identity_fields_pinned():
     assert w.bubble_me_stops == ("#4a3fd0", "#6f7bff") and w.bubble_me_text == "#ffffff"
     assert f.bubble_me_stops == ("#1f8f86", "#3fc9b8") and f.bubble_me_text == "#03221f"
     assert k.bubble_me_stops == ("#4a5a63", "#7d8f99") and k.bubble_me_text == "#ffffff"
-    assert p.bubble_me_stops == ("#5b3fb0", "#a98cf0") and p.bubble_me_text == "#ffffff"
+    assert p.bubble_me_stops == ("#5b3fb0", "#8f6fd8") and p.bubble_me_text == "#ffffff"  # 亮端对比度修正(见 §9)
 
 
 def test_only_puresis_has_bg_override():
@@ -118,15 +118,17 @@ def test_readonly_containers():
     for container in (dt.BASES, dt.ACCENTS, dt.RADIUS, dt.FONT_SIZES):
         with pytest.raises(TypeError):
             container["x"] = 1
+    local = dataclasses.replace(dt.DARK_BASE)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        dt.DARK_BASE.bg_start = "#000000"
+        local.bg_start = "#000000"
 
 
 def test_accent_format_full_scan():
     """accent 色值字段全扫描(None 与元组元素均覆盖), 防止新增色字段时漏检
 
-    注: key/label 是身份元数据(str), 非色值, 须排除; 新增的色值字段会自动被扫描覆盖,
-    新增的非色字段则会因本断言失败而强制显式登记到 NON_COLOR(即有意识地漏检)。
+    注: key/label 是身份元数据(str), 非色值, 须排除; None 仅允许出现在白名单
+    {"tertiary", "bg_override"}; 新增非色字段(含默认 None 的)会因守卫断言失败
+    而强制显式登记。
     """
     NON_COLOR = {"key", "label"}
     is_hex = lambda c: isinstance(c, str) and c.startswith("#") and len(c) == 7
@@ -142,6 +144,8 @@ def test_accent_format_full_scan():
     for a in dt.ACCENTS.values():
         fields = vars(a)
         assert NON_COLOR <= set(fields), "NON_COLOR 含未知字段"
+        assert {n for n, v in fields.items() if v is None} <= {"tertiary", "bg_override"}, \
+            f"{a.key} 多出未登记的 None 字段"
         for name, value in fields.items():
             if name in NON_COLOR:
                 continue
@@ -157,3 +161,32 @@ def test_primary_glow_derives_from_primary():
         derived = "#%02x%02x%02x" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
         assert derived == a.primary, f"{a.key}: glow {derived} != primary {a.primary}"
         assert 0 < float(m.group(4)) < 1
+
+
+def test_contrast_known_pairs():
+    # 白对黑 = 21
+    assert round(dt.contrast_ratio("#ffffff", "#000000")) == 21
+    # 相邻灰对比低
+    assert dt.contrast_ratio("#888888", "#8a8a8a") < 1.2
+
+
+def test_accent_primary_readable_on_dark_card():
+    """深色模式下, 角色主色对"卡片底"的对比度 >= 3（点缀色可用性下限）"""
+    for key, a in dt.ACCENTS.items():
+        ratio = dt.contrast_ratio(a.primary, "#151c2c")
+        assert ratio >= 3.0, f"{key} 深色主色对比不足: {ratio:.2f}"
+
+
+def test_accent_light_primary_readable_on_light_card():
+    for key, a in dt.ACCENTS.items():
+        ratio = dt.contrast_ratio(a.light_primary, "#ffffff")
+        assert ratio >= 3.0, f"{key} 浅色主色对比不足: {ratio:.2f}"
+
+
+def test_bubble_text_readable_on_both_stops():
+    """气泡文字对渐变两端均 >= 3.0 (AA 大字号底线; 15px 正文理想值 4.5)"""
+    for key, a in dt.ACCENTS.items():
+        for stops in (a.bubble_me_stops, a.light_bubble_me_stops):
+            for stop in stops:
+                ratio = dt.contrast_ratio(a.bubble_me_text, stop)
+                assert ratio >= 3.0, f"{key} {a.bubble_me_text} on {stop}: {ratio:.2f}"

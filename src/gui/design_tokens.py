@@ -18,7 +18,8 @@ from typing import Mapping, Optional, Tuple
 
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
-           "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT"]
+           "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT",
+           "relative_luminance", "contrast_ratio"]
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
         bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
         emphasis_stops=("#8b98a5", "#c9d2d9"),
         bg_override=None,
-        light_bubble_me_stops=("#5f6f7a", "#93a2ae"),
+        light_bubble_me_stops=("#5f6f7a", "#7b8a97"),   # 对比度修正: 亮端压暗(亮度<=0.30), 原 #93a2ae 对白字仅 2.62
         light_emphasis_stops=("#5f6f7a", "#86929f"),   # 浅色加深版(原 #8b98a5 对白底仅 2.94 不达标)
     ),
     "puresis": PersonaAccent(
@@ -127,10 +128,11 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
         primary="#a98cf0", primary_glow="rgba(169,140,240,0.25)",
         light_primary="#6a48c8",
         secondary="#ffffff", tertiary=None,
-        bubble_me_stops=("#5b3fb0", "#a98cf0"), bubble_me_text="#ffffff",
+        # 气泡亮端压暗(亮度<=0.30, 保持色相): 原 #a98cf0 对白字仅 2.73
+        bubble_me_stops=("#5b3fb0", "#8f6fd8"), bubble_me_text="#ffffff",
         emphasis_stops=("#a98cf0", "#ffffff"),
         bg_override=("#0d0820", "#171034"),
-        light_bubble_me_stops=("#6a48c8", "#a98cf0"),
+        light_bubble_me_stops=("#6a48c8", "#8f6fd8"),
         light_emphasis_stops=("#6a48c8", "#c9b6ff"),
     ),
 })
@@ -142,3 +144,25 @@ EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 浅端 >=3.0(实�
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
+
+
+# ── 对比度工具（WCAG 2.1, 供门禁测试与 P2 消费方复用）──
+def _srgb_to_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _hex_rgb(hex_color: str) -> Tuple[float, float, float]:
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def relative_luminance(hex_color: str) -> float:
+    r, g, b = (_srgb_to_linear(c) for c in _hex_rgb(hex_color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(hex_a: str, hex_b: str) -> float:
+    """WCAG 对比度, 1.0 ~ 21.0"""
+    la, lb = relative_luminance(hex_a), relative_luminance(hex_b)
+    lo, hi = min(la, lb), max(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
