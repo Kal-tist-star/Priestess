@@ -74,11 +74,21 @@ def test_identity_fields_pinned():
     assert p.secondary == "#ffffff" and p.tertiary is None
     assert w.emphasis_stops == ("#6f7bff", "#9fa8ff")
     assert f.emphasis_stops == ("#2ee6d6", "#e9f8f5")
+    assert k.emphasis_stops == ("#8b98a5", "#c9d2d9")
     assert p.emphasis_stops == ("#a98cf0", "#ffffff")
     assert w.light_bubble_me_stops == ("#4f5bd5", "#7b6ff0")
     assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
     assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
     assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
+    assert k.light_emphasis_stops == ("#5f6f7a", "#86929f")
+    assert w.light_emphasis_stops == ("#4f5bd5", "#8a7cf0")
+    assert f.light_emphasis_stops == ("#0e9d90", "#8fe8dd")
+    assert p.light_emphasis_stops == ("#6a48c8", "#c9b6ff")
+    # 用户气泡渐变与文字色(四角色全钉, 防串色)
+    assert w.bubble_me_stops == ("#4a3fd0", "#6f7bff") and w.bubble_me_text == "#ffffff"
+    assert f.bubble_me_stops == ("#1f8f86", "#3fc9b8") and f.bubble_me_text == "#03221f"
+    assert k.bubble_me_stops == ("#4a5a63", "#7d8f99") and k.bubble_me_text == "#ffffff"
+    assert p.bubble_me_stops == ("#5b3fb0", "#a98cf0") and p.bubble_me_text == "#ffffff"
 
 
 def test_only_puresis_has_bg_override():
@@ -102,6 +112,8 @@ def test_shape_constants_pinned():
     assert dt.SPACING == (4, 8, 12, 16, 24, 32)
     assert dt.FONT_SIZES == {"body": 15, "sub": 13, "hint": 11}
     assert dt.BUBBLE_ME_ANGLE == 130
+    assert dt.BG_ANGLE == 140
+    assert dt.EMPHASIS_TEXT == "#0b0f16"
 
 
 def test_color_format_contract():
@@ -130,6 +142,53 @@ def test_color_format_contract():
     for a in dt.ACCENTS.values():
         assert is_hex(a.primary) and is_hex(a.secondary) and is_hex(a.light_primary)
         assert is_rgba(a.primary_glow)
+
+
+def test_readonly_containers():
+    import dataclasses
+    import pytest
+    for container in (dt.BASES, dt.ACCENTS, dt.RADIUS, dt.FONT_SIZES):
+        with pytest.raises(TypeError):
+            container["x"] = 1
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        dt.DARK_BASE.bg_start = "#000000"
+
+
+def test_accent_format_full_scan():
+    """accent 色值字段全扫描(None 与元组元素均覆盖), 防止新增色字段时漏检
+
+    注: key/label 是身份元数据(str), 非色值, 须排除; 新增的色值字段会自动被扫描覆盖,
+    新增的非色字段则会因本断言失败而强制显式登记到 NON_COLOR(即有意识地漏检)。
+    """
+    NON_COLOR = {"key", "label"}
+    is_hex = lambda c: isinstance(c, str) and c.startswith("#") and len(c) == 7
+    is_rgba = lambda c: isinstance(c, str) and c.startswith("rgba(")
+
+    def ok(v):
+        if v is None:
+            return True
+        if isinstance(v, tuple):
+            return all(is_hex(x) or is_rgba(x) for x in v)
+        return is_hex(v) or is_rgba(v)
+
+    for a in dt.ACCENTS.values():
+        fields = vars(a)
+        assert NON_COLOR <= set(fields), "NON_COLOR 含未知字段"
+        for name, value in fields.items():
+            if name in NON_COLOR:
+                continue
+            assert ok(value), f"{a.key}.{name}={value!r} 格式非法"
+
+
+def test_primary_glow_derives_from_primary():
+    """glow 必须是由 primary 派生的 rgba(同 RGB, alpha∈(0,1)) —— 不变量而非硬钉"""
+    import re
+    for a in dt.ACCENTS.values():
+        m = re.fullmatch(r"rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", a.primary_glow)
+        assert m, f"{a.key} glow 非法: {a.primary_glow}"
+        derived = "#%02x%02x%02x" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        assert derived == a.primary, f"{a.key}: glow {derived} != primary {a.primary}"
+        assert 0 < float(m.group(4)) < 1
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -151,14 +210,16 @@ Expected: FAIL（模块缺失导致的收集错误，报 `ImportError: cannot im
     从 #hex 主色派生。
   - 常量容器(BASES/ACCENTS/RADIUS/FONT_SIZES)为只读(MappingProxyType),
     禁止就地修改。
+  卡片阴影不纳入令牌: 深色卡片无阴影(靠边框), 浅色卡片微影
+  0 2px 8px rgba(30,40,90,0.06) —— 见 spec §3.2/§3.4。
 """
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Dict, Optional, Tuple
+from typing import Mapping, Optional, Tuple
 
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
-           "BUBBLE_ME_ANGLE"]
+           "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT"]
 
 
 @dataclass(frozen=True)
@@ -196,7 +257,7 @@ class PersonaAccent:
     bubble_me_stops: Tuple[str, str]       # 用户气泡 130° 渐变
     bubble_me_text: str                     # 气泡文字色
     emphasis_stops: Tuple[str, str]         # 强调件（按钮/徽记）渐变
-    bg_override: Optional[Tuple[str, str]]  # 底色变体（仅普瑞赛斯使用）
+    bg_override: Optional[Tuple[str, str]]  # 底色变体（仅普瑞赛斯；仅深色模式生效，浅色忽略）
     light_bubble_me_stops: Tuple[str, str]
     light_emphasis_stops: Tuple[str, str]
 
@@ -225,10 +286,10 @@ LIGHT_BASE = BasePalette(
     error="#d93a52", success="#1e9e63", warning="#b97f18",
 )
 
-BASES: Dict[str, BasePalette] = {"dark": DARK_BASE, "light": LIGHT_BASE}
+BASES: Mapping[str, BasePalette] = MappingProxyType({"dark": DARK_BASE, "light": LIGHT_BASE})
 
 # ── 角色专属色（spec §2.1, 经用户逐角色确认）──
-ACCENTS: Dict[str, PersonaAccent] = {
+ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
     "silver_wolf": PersonaAccent(
         key="silver_wolf", label="银狼",
         primary="#6f7bff", primary_glow="rgba(111,123,255,0.25)",
@@ -260,7 +321,7 @@ ACCENTS: Dict[str, PersonaAccent] = {
         emphasis_stops=("#8b98a5", "#c9d2d9"),
         bg_override=None,
         light_bubble_me_stops=("#5f6f7a", "#93a2ae"),
-        light_emphasis_stops=("#8b98a5", "#c9d2d9"),
+        light_emphasis_stops=("#5f6f7a", "#86929f"),   # 浅色加深版(原 #8b98a5 对白底仅 2.94 不达标)
     ),
     "puresis": PersonaAccent(
         key="puresis", label="普瑞赛斯",
@@ -273,17 +334,15 @@ ACCENTS: Dict[str, PersonaAccent] = {
         light_bubble_me_stops=("#6a48c8", "#a98cf0"),
         light_emphasis_stops=("#6a48c8", "#c9b6ff"),
     ),
-}
+})
 
 # ── 形状常量（spec §3.4）──
 BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
+BG_ANGLE = 140           # 主底渐变角度(唯一真相源)
+EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 对四角色两模式浅端均 >=3.0
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
-
-# 只读化(BASES/ACCENTS 在各自定义处收尾时包一层 MappingProxyType, 见下方说明)
-BASES = MappingProxyType(BASES)
-ACCENTS = MappingProxyType(ACCENTS)
 ```
 
 > 实现注：`BASES`/`ACCENTS` 先用普通 dict 构建（便于阅读），**在本文件常量区末尾**统一用 `MappingProxyType` 包一层只读视图再赋回同名变量（即上面代码块最后两行的做法）；`resolve()`（Task 3）返回的 dict 中直接引用这些只读对象。
@@ -291,7 +350,7 @@ ACCENTS = MappingProxyType(ACCENTS)
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `8 passed`
+Expected: `11 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -329,6 +388,15 @@ def test_accent_light_primary_readable_on_light_card():
     for key, a in dt.ACCENTS.items():
         ratio = dt.contrast_ratio(a.light_primary, "#ffffff")
         assert ratio >= 3.0, f"{key} 浅色主色对比不足: {ratio:.2f}"
+
+
+def test_bubble_text_readable_on_both_stops():
+    """气泡文字对渐变两端均 >= 3.0 (AA 大字号底线; 15px 正文理想值 4.5)"""
+    for key, a in dt.ACCENTS.items():
+        for stops in (a.bubble_me_stops, a.light_bubble_me_stops):
+            for stop in stops:
+                ratio = dt.contrast_ratio(a.bubble_me_text, stop)
+                assert ratio >= 3.0, f"{key} {a.bubble_me_text} on {stop}: {ratio:.2f}"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -363,8 +431,8 @@ def contrast_ratio(hex_a: str, hex_b: str) -> float:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `11 passed`
-（若某角色 `<3.0`：调该角色 `primary`/`light_primary` 提亮/加深后重跑，直至全过——**不要放宽断言**）
+Expected: `15 passed`
+（若有断言 `<3.0`：调对应色值后重跑，直至全过——**不要放宽断言**。已知需要调整的两处：①普瑞赛斯 `bubble_me_stops` 亮端 `#a98cf0` 对白字 2.73；②凯尔希 `light_bubble_me_stops` 亮端 `#93a2ae` 对白字 2.62——保持色相压暗亮端即可，改完同步更新钉死断言与 spec §9）
 
 - [ ] **Step 5: Commit**
 
@@ -417,6 +485,24 @@ def test_unknown_inputs_fall_back():
     t = dt.resolve("nobody", "sepia")
     assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
     assert dt.resolve_accent("不存在") .key == "silver_wolf"
+
+
+def test_resolve_keyset_pinned():
+    """返回键集合钉死: 新增令牌字段却忘记在 resolve() 透传, 会在此处暴露"""
+    expected = {
+        "persona", "mode", "label",
+        "bg_start", "bg_end", "bg_card", "bg_hover", "bg_input",
+        "overlay_bg", "overlay_shadow",
+        "text_primary", "text_secondary", "text_hint",
+        "border", "border_soft", "scrollbar_bg", "scrollbar_thumb",
+        "error", "success", "warning",
+        "primary", "primary_glow", "secondary", "tertiary",
+        "bubble_me_stops", "bubble_me_text",
+        "emphasis_stops", "emphasis_text",
+        "radius", "spacing", "font_sizes",
+    }
+    assert set(dt.resolve("silver_wolf", "dark")) == expected
+    assert set(dt.resolve("puresis", "light")) == expected
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -471,6 +557,7 @@ def resolve(persona_key: str, mode: str) -> dict:
         "bubble_me_stops": accent.light_bubble_me_stops if is_light else accent.bubble_me_stops,
         "bubble_me_text": accent.bubble_me_text,
         "emphasis_stops": accent.light_emphasis_stops if is_light else accent.emphasis_stops,
+        "emphasis_text": EMPHASIS_TEXT,
         # 形状
         "radius": RADIUS, "spacing": SPACING, "font_sizes": FONT_SIZES,
     }
@@ -479,7 +566,7 @@ def resolve(persona_key: str, mode: str) -> dict:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `16 passed`
+Expected: `21 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -570,12 +657,12 @@ def resolved_tokens() -> dict:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `18 passed`
+Expected: `23 passed`
 
 - [ ] **Step 5: 全量回归（确认旧界面逻辑未被碰坏）**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
-Expected: `37 passed`（原 19 + 新 18）
+Expected: `42 passed`（原 19 + 新 23）
 
 - [ ] **Step 6: Commit**
 
@@ -602,7 +689,7 @@ git commit -m "feat(ui): styles.py 接入令牌 API(角色/模式切换), 旧主
 - [ ] **Step 2: 运行测试确认无回归**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
-Expected: `37 passed`
+Expected: `42 passed`
 
 - [ ] **Step 3: Commit**
 
