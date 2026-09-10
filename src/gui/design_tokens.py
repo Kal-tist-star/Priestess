@@ -20,7 +20,7 @@ from typing import Mapping, Optional, Tuple
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
            "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT",
-           "relative_luminance", "contrast_ratio", "resolve_accent"]
+           "relative_luminance", "contrast_ratio", "resolve_accent", "resolve"]
 
 
 @dataclass(frozen=True)
