@@ -956,6 +956,9 @@ git commit -m "refactor(ui): P3A-4 三面板收敛为 GlassDrawer(修盖住角�
 
 **背景:** `MemoryView`（`src/gui/memory_view.py`，208 行）全仓**从未被实例化**，只有 `styles.py:727` 的注释提到它。本任务把它接进图标栏。
 
+**⚠️ 顺带收口：`#GlassDrawerSurface` 契约当前是"死契约"（P3A-4 规格审查实测）** —— 三个抽屉内容面现在靠**内联** `setStyleSheet("QWidget#GlassDrawerSurface{...}")`（P3A-4 把 `#personaPanel` 等旧选择器各改了一个词，最小改动、外观逐像素一致），而 `glass_decor` 里那条 `#GlassDrawerSurface` 契约规则**根本送不到**：`apply_glass` 只下发给了 `_sidebar` 与设置面板，应用级又没有 `setStyleSheet`（`get_global_stylesheet` 全仓无调用者）。后果：契约在 `OBJECT_NAMES` 里有名、有规则、有测试断言规则存在，但**没有任何控件真正吃它** —— 测试断言的是一个不生效的规则。
+本任务换皮时应：删掉那三条内联规则（三个 `_build_*_into` 各一条），改由 `apply_glass(drawer.content)` 走契约。**注意换完要复验外观**：契约规则的背景是 `overlay_bg`、圆角用 `r['drawer']`，与内联规则的值（`bg_gradient_start` + 无圆角）**不同**，所以这不是纯重构，是外观变更 —— 请出预览图确认。
+
 **必须一起做的换皮（否则新入口点开是一个旧霓虹风格的孤儿面板）:** 该文件用了 `COLORS['violet']`、`COLORS['violet_glow']`、`get_progress_bar_style()`，以及硬编码 `#5A5753`。
 
 - [ ] **Step 1: 写失败测试**
