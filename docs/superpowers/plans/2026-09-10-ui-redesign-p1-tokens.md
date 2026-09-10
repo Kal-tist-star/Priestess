@@ -463,8 +463,10 @@ def test_resolve_merges_base_and_accent():
 def test_puresis_overrides_background_only():
     t_p = dt.resolve("puresis", "dark")
     t_w = dt.resolve("silver_wolf", "dark")
-    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体
+    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体(仅深色)
     assert t_w["bg_start"] == "#0b0f16"      # 其余角色不受影响
+    t_pl = dt.resolve("puresis", "light")
+    assert t_pl["bg_start"] == "#f2f4f9" and t_pl["bg_end"] == "#e9ecf5"  # 浅色不得套用紫黑变体
 
 
 def test_light_mode_swaps_base_and_primary():
@@ -485,24 +487,28 @@ def test_unknown_inputs_fall_back():
     t = dt.resolve("nobody", "sepia")
     assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
     assert dt.resolve_accent("不存在") .key == "silver_wolf"
+    assert dt.resolve("银狼", [])["mode"] == "dark"            # 不可哈希输入也回落而非抛错
+    assert dt.resolve("银狼", [])["bg_start"] == "#0b0f16"      # 底座选择同步回落(与 mode 一致)
+    assert dt.resolve_accent([]).key == "silver_wolf"          # 身份解析同样容错非 str 输入
 
 
 def test_resolve_keyset_pinned():
-    """返回键集合钉死: 新增令牌字段却忘记在 resolve() 透传, 会在此处暴露"""
-    expected = {
-        "persona", "mode", "label",
-        "bg_start", "bg_end", "bg_card", "bg_hover", "bg_input",
-        "overlay_bg", "overlay_shadow",
-        "text_primary", "text_secondary", "text_hint",
-        "border", "border_soft", "scrollbar_bg", "scrollbar_thumb",
-        "error", "success", "warning",
-        "primary", "primary_glow", "secondary", "tertiary",
-        "bubble_me_stops", "bubble_me_text",
-        "emphasis_stops", "emphasis_text",
-        "radius", "spacing", "font_sizes",
-    }
-    assert set(dt.resolve("silver_wolf", "dark")) == expected
-    assert set(dt.resolve("puresis", "light")) == expected
+    """返回键集合由 dataclass 字段派生(非硬编码快照): dataclass 新增字段而 resolve()
+    忘记透传时会真被拦住 —— 硬编码快照对此方向无感(假绿灯)。"""
+    import dataclasses
+    COLLAPSE = {"key": "persona", "light_primary": "primary",
+                "light_bubble_me_stops": "bubble_me_stops",
+                "light_emphasis_stops": "emphasis_stops", "bg_override": None}
+    names = (f.name for f in dataclasses.fields(dt.PersonaAccent))
+    derived = ({f.name for f in dataclasses.fields(dt.BasePalette)}
+               | {COLLAPSE.get(n, n) for n in names if COLLAPSE.get(n, n)}
+               | {"mode", "radius", "spacing", "font_sizes", "emphasis_text"})
+    for persona, mode in (("silver_wolf", "dark"), ("puresis", "light")):
+        assert set(dt.resolve(persona, mode)) == derived
+    # 直通值也钉住: 常量对象与 emphasis_text 必须原样透传
+    t = dt.resolve("silver_wolf", "dark")
+    assert t["radius"] is dt.RADIUS and t["spacing"] is dt.SPACING
+    assert t["font_sizes"] is dt.FONT_SIZES and t["emphasis_text"] == dt.EMPHASIS_TEXT
 
 
 def test_hex_input_guard():
@@ -534,15 +540,15 @@ Expected: FAIL with `AttributeError: ... has no attribute 'resolve'`
 ```python
 import re as _re
 
-_HEX6 = _re.compile(r"^#[0-9a-fA-F]{6}$")
+_HEX6 = _re.compile(r"#[0-9a-fA-F]{6}")
 ```
 （`import` 放文件顶部 import 区；`_HEX6` 放 `_hex_rgb` 上方）
 ```python
 def _hex_rgb(hex_color: str) -> Tuple[float, float, float]:
-    if not _HEX6.match(hex_color):
+    if not _HEX6.fullmatch(hex_color):
         raise ValueError(f"仅支持 #RRGGBB 格式: {hex_color!r}")
     h = hex_color.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    return (int(h[0:2], 16) / 255, int(h[2:4], 16) / 255, int(h[4:6], 16) / 255)
 
 
 def relative_luminance(hex_color: str) -> float:
@@ -563,7 +569,7 @@ def resolve_accent(key_or_label: str) -> PersonaAccent:
 
     项目存在两套 id 空间(GUI 侧流动中文名, 语音侧流 slug), 容错收在这一个边界上。
     """
-    if key_or_label in ACCENTS:
+    if isinstance(key_or_label, str) and key_or_label in ACCENTS:
         return ACCENTS[key_or_label]
     for accent in ACCENTS.values():
         if accent.label == key_or_label:
@@ -574,13 +580,13 @@ def resolve_accent(key_or_label: str) -> PersonaAccent:
 def resolve(persona_key: str, mode: str) -> dict:
     """合成最终令牌: 底座字段 + 角色点缀字段(按模式挑选), 非法输入回落默认"""
     accent = resolve_accent(persona_key)
-    base = BASES.get(mode) or BASES[DEFAULT_MODE]
+    base = BASES[mode] if isinstance(mode, str) and mode in BASES else BASES[DEFAULT_MODE]
     is_light = base is LIGHT_BASE
     bg_start, bg_end = base.bg_start, base.bg_end
     if accent.bg_override and not is_light:
         bg_start, bg_end = accent.bg_override
     return {
-        "persona": accent.key, "mode": ("light" if is_light else "dark"),
+        "persona": accent.key, "mode": (mode if isinstance(mode, str) and mode in BASES else DEFAULT_MODE),
         "label": accent.label,
         # 底座
         "bg_start": bg_start, "bg_end": bg_end,
@@ -604,6 +610,15 @@ def resolve(persona_key: str, mode: str) -> dict:
     }
 ```
 
+> **本任务同批修复（来自 P1-3 质量审查）**:
+> ①`test_four_accents_present_with_project_slugs` 末尾补一行 label 唯一性断言:
+> `assert len({a.label for a in dt.ACCENTS.values()}) == len(dt.ACCENTS)  # label 唯一, 中文名解析无歧义`
+> ②`PersonaAccent.primary_glow` 字段注释更新为:
+> `# 柔光（低透明度的 primary）; 为深色模式设计 —— 浅色模式如需光斑由 P2 从 light_primary 派生(暂不单设字段)`
+> ③keyset 测试改为 dataclass 字段派生式（见上）+ 直通值钉死 + 浅色不得套紫黑底断言 + `_HEX6` 用 `fullmatch` 与显式三元组返回（见 Step 3 内说明）
+> ④`mode` 标签取自请求值并防御不可哈希输入；`base` 查询同样前置 `isinstance` 守卫（否则 `.get` 先于返回字典抛 TypeError）；`resolve_accent` 的 dict 查询同样守 `isinstance(key_or_label, str)`。测试端补三行断言（mode 回落 / 底座回落 / 身份解析容错）
+> 提交信息相应改为 `feat(ui): 主题合成 resolve()+对比度输入守门`
+
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
@@ -613,7 +628,7 @@ Expected: `23 passed`
 
 ```bash
 git add src/gui/design_tokens.py tests/test_design_tokens.py
-git commit -m "feat(ui): 令牌合成 resolve()(含普瑞赛斯底色变体与回落)"
+git commit -m "feat(ui): 主题合成 resolve()+对比度输入守门(中文名容错/派生式keyset)"
 ```
 
 ---
@@ -649,6 +664,16 @@ def test_legacy_theme_untouched():
     from src.gui import styles
     t = styles.theme()
     assert hasattr(t, "primary") and hasattr(t, "bubble_ai")
+
+
+def test_set_persona_accent_reports_fallback(caplog):
+    """M5: 回落必须是可见的(debug 日志), 不改变 resolve() 契约"""
+    import logging
+    from src.gui import styles
+    with caplog.at_level(logging.DEBUG):
+        styles.set_persona_accent("nobody")
+    assert any("回落" in r.getMessage() for r in caplog.records)
+    styles.set_persona_accent("silver_wolf")
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -664,16 +689,23 @@ Expected: FAIL with `AttributeError: module 'src.gui.styles' has no attribute 'g
 # ============================================================
 #  新令牌层接入 (P1) — 旧 Theme/COLORS 全部保留, 此处只加新 API
 # ============================================================
+import logging
+
 from . import design_tokens as _dt
 
 _persona_accent = _dt.DEFAULT_PERSONA
 _theme_mode = _dt.DEFAULT_MODE
 
+_accent_logger = logging.getLogger(__name__)
+
 
 def set_persona_accent(key: str):
-    """切换角色专属色; 接受 slug 或中文显示名; 未命中回落默认角色"""
+    """切换角色专属色; 接受 slug 或中文显示名; 未命中回落默认角色(回落记 debug 日志, M5)"""
     global _persona_accent
-    _persona_accent = _dt.resolve_accent(key).key
+    resolved = _dt.resolve_accent(key)
+    if isinstance(key, str) and key not in _dt.ACCENTS and key != resolved.label:
+        _accent_logger.debug("set_persona_accent(%r) 未命中, 回落 %s", key, resolved.key)
+    _persona_accent = resolved.key
 
 
 def get_persona_accent() -> str:
@@ -698,12 +730,12 @@ def resolved_tokens() -> dict:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `25 passed`
+Expected: `26 passed`
 
 - [ ] **Step 5: 全量回归（确认旧界面逻辑未被碰坏）**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
-Expected: `44 passed`（原 19 + 新 25）
+Expected: `45 passed`（原 19 + 新 26）
 
 - [ ] **Step 6: Commit**
 
@@ -730,7 +762,7 @@ git commit -m "feat(ui): styles.py 接入令牌 API(角色/模式切换), 旧主
 - [ ] **Step 2: 运行测试确认无回归**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
-Expected: `44 passed`
+Expected: `45 passed`
 
 - [ ] **Step 3: Commit**
 
