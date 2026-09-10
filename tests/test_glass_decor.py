@@ -94,6 +94,9 @@ def test_required_subrules_present():
         "#GlassNav::item:selected",
         "QWidget#settingsPanel", "#panelHeader",
         "#GlassDrawerSurface",
+        # P3A-3 图标栏(Rail): 选中态是 :checked(QPushButton), 不是 ::item:selected
+        "#GlassRail", "#GlassRailItem",
+        "#GlassRailItem:hover", "#GlassRailItem:checked",
     ]
     # 必须要求选择器后面紧跟 "{" 或 "," —— 纯子串检查会被前缀碰撞骗过:
     # "#GlassTab QTabBar::tab:selected" 里含有 "#GlassTab QTabBar::tab",

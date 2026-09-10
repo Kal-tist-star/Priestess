@@ -20,6 +20,9 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
                     与角色专属色无关(P2-3c 实测踩过)
   GlassDrawerSurface 左栏抽屉承载的页面 —— 与右侧设置面板同为不透明 overlay_bg,
                     并给朝图标栏的那一侧加圆角(GlassDrawer 用)
+  GlassRail         图标栏(Rail)容器 —— 46px, 右缘 1px 分隔线
+  GlassRailItem     图标栏内的项(QPushButton/头像位) —— 选中态是 :checked,
+                    不是 GlassNav 的 ::item:selected(Rail 是按钮列不是列表)
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
@@ -28,7 +31,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll", "GlassSlider", "GlassNav",
-                "GlassSurface", "GlassDrawerSurface")
+                "GlassSurface", "GlassDrawerSurface",
+                "GlassRail", "GlassRailItem")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader")
@@ -161,6 +165,24 @@ QWidget#settingsPanel {{
     color: {p};
     background: {glow};
     border-left: 3px solid {p};
+}}
+/* ── 图标栏(Rail) ── */
+#GlassRail {{
+    background: {t['bg_container']};
+    border: none;
+    border-right: 1px solid {t['border']};
+}}
+#GlassRailItem {{
+    background: transparent;
+    border: none;
+    border-left: 2px solid transparent;
+    border-radius: {r['button']}px;
+}}
+#GlassRailItem:hover {{ background: {t['bg_hover']}; }}
+/* 选中态 = 角色色左缘条 + 光斑底(spec §5「图标栏项」: 激活=角色色 18% 底 + 左缘 2px 条) */
+#GlassRailItem:checked {{
+    background: {glow};
+    border-left: 2px solid {p};
 }}
 /* ── 滑块 ── */
 #GlassSlider::groove:horizontal {{

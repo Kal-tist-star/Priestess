@@ -215,3 +215,92 @@ def test_drawer_border_separates_panel_from_content(panel):
         inner = _pixel(panel, 6, 300)
         assert edge != inner, f"{mode} 抽屉左边框未绘制(edge==inner=={edge})"
     styles.set_theme_mode("dark")
+
+
+# ══════════════════════════════════════════════════════════════
+#  图标栏(Rail)骨架 —— P3A-3 在真实主窗口上的验收
+# ══════════════════════════════════════════════════════════════
+
+@pytest.fixture
+def main_window(qapp, tmp_path, monkeypatch):
+    """真实主窗口(离屏) —— 只在验收骨架时用, 不做交互
+
+    能安全构造的原因: __init__ 全程同步执行的部分不碰网络与外部进程(健康检查/
+    微信桥接/实时信息都是 QTimer.singleShot 延迟触发)。但那些延迟回调一旦真的
+    跑起来就是真副作用(起微信桥接线程、打网络、拉天气), 而测试会话的时长必然
+    跨过它们的触发点 —— 所以这里把延迟入口换成空实现, 断言的只是控件骨架。
+
+    不能调 close(): closeEvent 会弹模态 QMessageBox, 离屏下会把测试会话挂死。
+    收尾改为 hide + 停掉全部 QTimer + 停屏服务线程 + deleteLater。
+    """
+    import json
+    from PyQt5.QtCore import QTimer
+    from src.core import chat_manager as _chat_manager
+    from src.gui import main_window as _mw
+    from src.models.config import ConfigManager as _ConfigManager
+    from src.services.storage_service import StorageService as _StorageService
+
+    # 配置与聊天库都指向临时目录 —— 冒烟测试不得写用户的 settings.json / chats.db。
+    # 另外必须显式关掉游戏模式: 它默认 True, 一开就起 ScreenService 的常驻线程,
+    # 而那条线程会对**真实桌面**截图 + 跑 OCR, 且 stop_monitoring() 打断不了
+    # 正在进行的那一轮(实测: 线程会活过测试会话, 在解释器收尾时往已关闭的流里写日志)。
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"chat": {"game_mode_enabled": False}}), encoding="utf-8")
+    monkeypatch.setattr(_mw, "ConfigManager",
+                        lambda *a, **k: _ConfigManager(str(tmp_path / "settings.json")))
+    monkeypatch.setattr(_chat_manager, "StorageService",
+                        lambda *a, **k: _StorageService(str(tmp_path / "chats.db")))
+    for name in ("_auto_start_wechat", "_check_api_health", "_update_realtime_info"):
+        monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
+
+    win = _mw.MainWindow()
+    # 定时器全部停掉: 本测试只查构造出来的静态骨架, 不需要它们跑
+    for timer in win.findChildren(QTimer):
+        timer.stop()
+    # 哨: 屏幕监控线程不得存在于测试里(它会对真实桌面做 OCR)
+    assert not getattr(win.chat_manager.screen_service, "is_running", False), \
+        "测试里起了屏幕监控线程 —— 它会截图并 OCR 真实桌面"
+    yield win
+    try:
+        win.hide()
+        winner = getattr(win, "pet_overlay", None)
+        if winner is not None:
+            winner.hide()
+        for timer in win.findChildren(QTimer):
+            timer.stop()
+        screen_service = getattr(win.chat_manager, "screen_service", None)
+        if screen_service is not None:
+            screen_service.stop_monitoring()
+        win.deleteLater()
+        qapp.processEvents()
+    except Exception:
+        pass
+
+
+def test_rail_is_46px_and_claims_contract(main_window):
+    """图标栏 = 46px + #GlassRail/#GlassRailItem 契约 + 头像位 + 三个导航键
+
+    P3A-3 前后: 底栏 72px/裸 QPushButton/旧主题内联样式 → 46px/契约认领。
+    键集里没有 "chat": Rail 不再有聊天按钮(回聊天走遮罩/Esc, P3A-4 接线),
+    "persona" 也不再是按钮 —— 角色入口是头像, 所以这里同时钉住键集。
+    """
+    from src.gui.layout_breakpoints import RAIL_WIDTH
+
+    assert RAIL_WIDTH == 46
+    assert main_window._sidebar.objectName() == "GlassRail"
+    assert main_window._sidebar.width() == RAIL_WIDTH
+
+    # 角色入口是头像位, 点击开角色抽屉
+    assert main_window._rail_avatar.objectName() == "GlassRailItem"
+
+    assert set(main_window._nav_buttons) == {"history", "memory", "settings"}
+    for key, btn in main_window._nav_buttons.items():
+        assert btn.objectName() == "GlassRailItem", key
+        assert not btn.icon().isNull(), f"{key} 图标为空(缺图标会退化成空白按钮)"
+        assert btn.width() == 36 and btn.height() == 36, key
+
+    # memory 图标必须真存在 —— 缺了不报错, 只是按钮空白(故单独钉一条)
+    from src.gui.icons import IconProvider
+    icons = IconProvider.instance(20)
+    assert not icons.memory().isNull()
+    assert not icons.memory(active=True).isNull()

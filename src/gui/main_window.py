@@ -19,7 +19,9 @@ from PyQt5.QtGui import QIcon, QFont, QColor, QPainter, QPen, QLinearGradient, Q
 from .styles import (
     theme, mono_font, sans_font, set_theme, get_global_stylesheet, get_menu_style,
     get_sidebar_nav_style, get_titlebar_style, color_alpha, set_persona_accent,
+    resolved_tokens,
 )
+from .layout_breakpoints import RAIL_WIDTH
 from .sw_decor import NeonDivider, StatusDot, ParticleSystem, NeonBadge
 from .icons import IconProvider
 from .toast import Toast
@@ -230,8 +232,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         QShortcut(Qt.CTRL + Qt.Key_F, self, self.chat_view._show_search)
         # Ctrl+K 快捷键参考
         QShortcut(Qt.CTRL + Qt.Key_K, self, self._show_shortcut_panel)
-        # Ctrl+P 角色切换
-        QShortcut(Qt.CTRL + Qt.Key_P, self, lambda: self._nav_buttons["persona"].toggle())
+        # Ctrl+P 角色切换 —— P3A-3 起 Rail 的角色入口是头像位(不再是 _nav_buttons["persona"],
+        # 旧写法在新键集下会 KeyError), 直接走同一条路径: 开角色抽屉
+        QShortcut(Qt.CTRL + Qt.Key_P, self, lambda: self._on_nav_persona(None))
         # Ctrl+Shift+Delete 清空聊天记录
         QShortcut(Qt.CTRL + Qt.SHIFT + Qt.Key_Delete, self, self._clear_all_messages)
         # Ctrl+G 切换游戏模式
@@ -332,106 +335,67 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         return bar
 
     def _create_sidebar(self):
-        """创建侧边栏导航 — 现代线性图标 + 72px 宽度"""
-        t = theme()
+        """图标栏(Rail) — 46px, spec §4.1: 角色(头像)/历史/记忆/设置 + ⋯ 溢出"""
+        from .chat_widgets import AvatarLabel
+
         sidebar = QWidget()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(72)
-        sidebar.setStyleSheet(f"""
-            QWidget#sidebar {{
-                background: {t.sidebar_bg};
-                border: none;
-            }}
-        """)
+        sidebar.setObjectName("GlassRail")
+        sidebar.setFixedWidth(RAIL_WIDTH)
+        sidebar.setAttribute(Qt.WA_StyledBackground, True)
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(8, 14, 8, 12)
+        layout.setContentsMargins(5, 10, 5, 8)
         layout.setSpacing(2)
 
-        icons = IconProvider.instance(24)
+        icons = IconProvider.instance(20)
 
-        nav_items = [
-            ("chat", "聊天"),
-            ("history", "历史"),
-            ("persona", "角色"),
-            ("data", "数据"),
-            ("settings", "设置"),
-        ]
+        # 角色头像位 —— 显示当前角色, 点击开角色抽屉
+        # 头像环用角色专属色(令牌层), 不用旧主题的 neon_cyan
+        self._rail_avatar = AvatarLabel("", resolved_tokens()["primary"], 30)
+        self._rail_avatar.setObjectName("GlassRailItem")
+        self._rail_avatar.setCursor(Qt.PointingHandCursor)
+        self._rail_avatar.setToolTip("角色")
+        self._rail_avatar.mousePressEvent = lambda e: self._on_nav_persona(None)
+        layout.addWidget(self._rail_avatar, 0, Qt.AlignHCenter)
+
+        nav_items = [("history", "历史"), ("memory", "记忆"), ("settings", "设置")]
 
         self._nav_buttons = {}
         self._nav_labels = {}
         for key, tooltip in nav_items:
             btn = QPushButton()
-            btn.setFixedSize(56, 52)
+            btn.setFixedSize(36, 36)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setToolTip(tooltip)
             btn.setCheckable(True)
-            btn.setChecked(key == "chat")
-            btn.setObjectName(f"nav_{key}")
-            btn.setIconSize(QSize(24, 24))
-
-            # 默认图标
-            icon_method = getattr(icons, key)
-            btn.setIcon(icon_method(active=(key == "chat")))
-            btn.setStyleSheet(self._get_nav_btn_style(t))
-
-            if key == "chat":
-                btn.clicked.connect(lambda checked, b=btn: self._on_nav_chat(b))
-            elif key == "history":
+            btn.setObjectName("GlassRailItem")
+            btn.setIconSize(QSize(20, 20))
+            btn.setIcon(getattr(icons, key)(active=False))
+            if key == "history":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_history(b))
-            elif key == "persona":
-                btn.clicked.connect(lambda checked, b=btn: self._on_nav_persona(b))
-            elif key == "data":
-                btn.clicked.connect(lambda checked, b=btn: self._on_nav_data(b))
+            elif key == "memory":
+                btn.clicked.connect(lambda checked, b=btn: self._on_nav_memory(b))
             elif key == "settings":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_settings(b))
-
             self._nav_buttons[key] = btn
-            layout.addWidget(btn)
+            layout.addWidget(btn, 0, Qt.AlignHCenter)
 
         layout.addStretch()
 
-        # 新建会话按钮 — 带 tooltip
-        new_btn = QPushButton()
-        new_btn.setFixedSize(56, 52)
-        new_btn.setCursor(Qt.PointingHandCursor)
-        new_btn.setToolTip("新建会话")
-        new_btn.setIconSize(QSize(24, 24))
-        new_btn.setIcon(icons.plus())
-        new_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                color: {t.text_hint};
-                border: none;
-                border-radius: 12px;
-            }}
-            QPushButton:hover {{
-                background: {color_alpha(t.neon_cyan, 8)};
-            }}
-        """)
-        new_btn.clicked.connect(self._new_session_from_sidebar)
-        layout.addWidget(new_btn)
+        # ⋯ 溢出: 数据仪表盘 + 新建会话(spec §4.1「⋯ 收纳低频入口」)
+        self._rail_more = QPushButton("⋯")
+        self._rail_more.setFixedSize(36, 36)
+        self._rail_more.setCursor(Qt.PointingHandCursor)
+        self._rail_more.setToolTip("更多")
+        self._rail_more.setObjectName("GlassRailItem")
+        self._rail_more.setFont(sans_font(14))
+        more_menu = QMenu(self._rail_more)
+        more_menu.addAction("数据仪表盘", self._on_nav_data)
+        more_menu.addAction("新建会话", self._new_session_from_sidebar)
+        self._rail_more.setMenu(more_menu)
+        layout.addWidget(self._rail_more, 0, Qt.AlignHCenter)
 
         return sidebar
-
-    def _get_nav_btn_style(self, t):
-        """返回侧边栏导航按钮样式 — 现代图标风格"""
-        return f"""
-            QPushButton {{
-                background: transparent;
-                color: {t.text_hint};
-                border: none;
-                border-radius: 12px;
-                padding: 4px;
-            }}
-            QPushButton:hover {{
-                background: {color_alpha(t.neon_cyan, 8)};
-            }}
-            QPushButton:checked {{
-                background: {t.sidebar_active};
-                border-left: 3px solid {t.sidebar_indicator};
-            }}
-        """
 
     # ── 角色装饰头部 ──────────────────────────────
 
@@ -563,7 +527,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._persona_header.update()
 
     def _on_nav_chat(self, btn):
-        """导航到聊天视图 — 关闭所有面板，显示聊天"""
+        """导航到聊天视图 — 关闭所有面板，显示聊天
+
+        注意: P3A-3 起 Rail 不再有"聊天"按钮, 本方法改由遮罩/Esc 路径调用(P3A-4 接线)。
+        它同时是"收掉全部抽屉"的唯一正统入口 —— _reset_nav_except("chat") 在新项集下
+        会取消勾选所有按钮(没有 key 匹配 "chat"), 语义正好。
+        """
         self._reset_nav_except("chat")
         self._hide_settings()
         self._hide_history()
@@ -588,6 +557,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._hide_history()
         self._hide_data_panel()
         self._show_persona_panel()
+
+    def _on_nav_memory(self, btn):
+        """记忆抽屉 —— 实现见 Task 5"""
+        pass
 
     def _on_nav_settings(self, btn):
         """导航到设置 — 打开设置面板并切换到外观页"""
@@ -1293,12 +1266,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.settings_panel.apply_theme()
         t = theme()
         self._titlebar.setStyleSheet(get_titlebar_style())
-        self._sidebar.setStyleSheet(f"""
-            QWidget#sidebar {{
-                background: {t.sidebar_bg};
-                border: none;
-            }}
-        """)
+        self._sidebar.setStyleSheet("")   # 样式交给 glass_qss(契约 #GlassRail)
         self.setStyleSheet(f"""
             QMainWindow {{ background: transparent; }}
             QWidget#centralWidget {{
@@ -1313,11 +1281,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self._persona_panel.hide()
             self._persona_panel.deleteLater()
             del self._persona_panel
-        # 更新侧边栏导航按钮样式
-        for key, btn in self._nav_buttons.items():
-            if key == "settings":
-                continue
-            btn.setStyleSheet(self._get_nav_btn_style(t))
+        # 图标栏样式由 glass_qss 的 #GlassRail* 契约提供, 无需逐个下发按钮样式;
+        # 但要重刷整棵树, 否则 QSS 不会按新令牌重新解析(见 glass_decor.apply_glass)
+        from .glass_decor import apply_glass
+        apply_glass(self._sidebar)
 
         # 更新角色头部样式
         if hasattr(self, '_persona_header') and self._persona_header.isVisible():

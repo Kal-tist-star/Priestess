@@ -11,7 +11,7 @@ from PyQt5.QtCore import Qt, QRectF, QPointF
 from PyQt5.QtGui import (
     QPainter, QPen, QColor, QPainterPath, QBrush, QFont, QPixmap, QIcon
 )
-from .styles import theme
+from .styles import theme, resolved_tokens
 
 
 def _make_icon(paint_fn, size=24) -> QIcon:
@@ -193,6 +193,59 @@ def _paint_data_active(p: QPainter, r: QRectF):
         p.setBrush(Qt.NoBrush)
 
 
+def _paint_memory(p: QPainter, r: QRectF):
+    """层叠卡片 — 两张错位的卡片(记忆条目), 前层带一条内容线
+
+    取色走令牌层(新代码不许再从旧 Theme 取色): 默认态 = text_hint。
+    尺寸按 r 的比例算, 20px(图标栏)与 24px 下都留得住 2px 描边的余量。
+    """
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+
+    s = min(r.width(), r.height())
+    m = s * 0.16          # 外边距
+    off = s * 0.16        # 后层卡片朝右上错开的量
+    card_w = r.width() - 2 * m - off
+    card_h = r.height() - 2 * m - off
+    radius = s * 0.12
+
+    # 后层卡片(被前层压住左下角)
+    p.drawRoundedRect(QRectF(r.x() + m + off, r.y() + m, card_w, card_h), radius, radius)
+    # 前层卡片
+    p.drawRoundedRect(QRectF(r.x() + m, r.y() + m + off, card_w, card_h), radius, radius)
+    # 前层内容线 —— 落在后层下缘之下, 不与后层轮廓交叉
+    ly = r.y() + m + off + card_h * 0.82
+    p.drawLine(QPointF(r.x() + m + card_w * 0.18, ly),
+               QPointF(r.x() + m + card_w * 0.82, ly))
+
+
+def _paint_memory_active(p: QPainter, r: QRectF):
+    """层叠卡片 — 主色描边(active 口径: 主色, 与其它 active 图标一致)"""
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+
+    s = min(r.width(), r.height())
+    m = s * 0.16
+    off = s * 0.16
+    card_w = r.width() - 2 * m - off
+    card_h = r.height() - 2 * m - off
+    radius = s * 0.12
+
+    p.drawRoundedRect(QRectF(r.x() + m + off, r.y() + m, card_w, card_h), radius, radius)
+    p.drawRoundedRect(QRectF(r.x() + m, r.y() + m + off, card_w, card_h), radius, radius)
+    ly = r.y() + m + off + card_h * 0.82
+    p.drawLine(QPointF(r.x() + m + card_w * 0.18, ly),
+               QPointF(r.x() + m + card_w * 0.82, ly))
+
+
 def _paint_settings(p: QPainter, r: QRectF):
     """齿轮 — 圆形 + 四根辐条"""
     t = theme()
@@ -291,6 +344,7 @@ class IconProvider:
                 "history": (_paint_history, _paint_history_active),
                 "persona": (_paint_persona, _paint_persona_active),
                 "data": (_paint_data, _paint_data_active),
+                "memory": (_paint_memory, _paint_memory_active),
                 "settings": (_paint_settings, _paint_settings_active),
             }
             if key == "plus":
@@ -304,6 +358,7 @@ class IconProvider:
     def history(self, active=False):    return self._get("history", active)
     def persona(self, active=False):    return self._get("persona", active)
     def data(self, active=False):       return self._get("data", active)
+    def memory(self, active=False):     return self._get("memory", active)
     def settings(self, active=False):   return self._get("settings", active)
     def plus(self):                     return self._get("plus")
 
