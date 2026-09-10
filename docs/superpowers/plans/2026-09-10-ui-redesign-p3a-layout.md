@@ -1079,6 +1079,18 @@ git commit -m "feat(ui): P3A-5 接上记忆视图(孤儿→图标栏入口) + �
 
 **⚠️ 本任务还要出一张整窗总览图**（P3A-5 的 16 张里没有），并在交图前**自己先看一眼深色下的文字可读性** —— P3A-5 就是交了一张"深色下 82% 面积是白底、文字对比度 1.04:1"的图而没人看（提交信息里也未提及），靠规格审查才发现。
 
+**⚠️ 出预览时的三个已实测坑（P3A-5 质量审查）:**
+1. **必须先 `show()` + 跑一轮事件循环，再触发导航**，否则抽屉几何全错：实测未 show 就 `_on_nav_memory(None)` → 内容面 `QRect(46, 78, 340, 672)`，正确值是 `(48, 123, 340, 627)`；且随后 `show()` **不会**自动纠正（只有重开抽屉才变对）。成因是 `_drawer_anchor()` 依赖布局激活后的真实控件几何。出图会看到抽屉压住角色头部、下缘超出可视区。
+2. **用真实 config 构造 `MainWindow` 会带一串真实副作用**：`__init__` 里 `QTimer.singleShot` 排了 `_check_api_health`(2s) / `_auto_start_wechat`(3s) / `_db_health_check`(3s) / `_update_realtime_info`(5s) 与常驻 `_realtime_timer`；真实 config 的 `game_mode_enabled` 默认 True 会起 ScreenService 常驻线程（对**真实桌面**截图 + OCR），并会写真实的 `data/chats.db` / `data/memories`。按 `tests/test_smoke_glass.py` 的 fixture 口径逐个换空实现 + 显式关游戏模式 + 数据路径指 tmp。
+3. 窗口是 `FramelessWindowHint + WA_TranslucentBackground`，整窗 `grab()` **带 alpha、四角透明** —— 存图前先合成到不透明底，否则角上发透明/发黑。
+
+**收尾顺带项（P3A-5 质量审查判"可放行"，故并入本任务）:**
+- `glass_decor.py` 里 `#GlassScroll` 那段机制注释**按实测口径订正**：缺陷值是**调色板 Window 色**（默认 `#efefef`，与模式无关）而非 Base；且"写给视口的选择器"其实**也有效**（原注释说无效是错的，两个审查员结论相反，区分条件是**状态在 polish 期建立** —— 写进样式表有效，builder 时机直接 `vp.setStyleSheet` 会被冲回）。规则本身保留（与全仓既有写法一致）。
+- `glass_decor.py` 模块 docstring 的契约表里，`GlassScroll` 条目补上"规则里的 `background` 是硬要求：视口缺它就会吃调色板 Window 底变白板"。
+- **记忆 refresher 的断言升级**：现在只钉 `_memory_view.persona_name == "流萤"`，而变异"只改名不重取数据"**全绿通过**（127 passed）。改成在沙箱记忆目录里给新角色写一份可辨别的记忆，断言刷新后**视图里真的出现该内容**（或 spy `MemoryService._load` 被以新角色名调用）。
+- 视口门禁里历史分支的硬编码 `#efefef` 改成比对 `viewport.palette().window().color()`（字面量绑死在"当前调色板默认值"上，将来调色板被主题化会静默失效）。
+- （可选）`main_window.py:783` "必须在 builder 之后下发" 的注释经实测**不是硬要求**（挪到 builder 前结果相同），属陈旧机制描述。
+
 - [ ] **Step 1: 写预览脚本**
 
 创建 `scripts/preview_main.py`：
