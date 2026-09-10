@@ -909,6 +909,9 @@ P3A-3 把 Rail 的内联样式删掉、改走 `#GlassRail` 契约后，暴露了
 
 4. **（顺带）双分隔线 + 旧令牌残留** —— `init_ui` 里 Rail 之后还有一个 `sidebar_divider`（`QFrame`，取色自旧 `theme().divider`），而 `#GlassRail` 已自带 `border-right: 1px`，视觉上是两条线。删掉 `sidebar_divider` 及其布局插入。
 
+5. **【P3A-3 实测报出的机制缺陷】图标永不随主题/角色刷新** —— `IconProvider` 的缓存键是 `f"{key}_{active}_{size}"`，**不含模式与角色色**；而 `_create_sidebar` 取图标发生在 `init_ui()` 里，早于 `apply_theme()→set_theme_mode()` 与 `_update_persona_ui()→set_persona_accent()`。后果：**浅色用户启动时拿到的是深色墨画的位图，且此后切主题/切角色都不会重画**（`_reset_nav_except` 命中的是同一份缓存）。修法二选一：把模式+角色并入缓存键，或在重刷时 `IconProvider` 的 `_cache.clear()`（后者更简单，且与上面第 1 条的"启动玻璃接线"天然合并——同一次全量刷新里做完）。
+   断言：切到浅色后重新取图标，其墨色应等于浅色令牌的 `text_hint`（而不是启动时那份深色的）。
+
 每一条都要有对应断言（至少 1 与 3 可断言：Rail 的 `styleSheet()` 非空且含 `#GlassRail`；`_reset_nav_except` 后按钮的 `iconSize()` 与图标实际尺寸一致）。
 
 - [ ] **Step 7: 清理确认 + 跑测试**
@@ -1175,5 +1178,7 @@ writing-plans skill 的要求是「每个 Task 给出可直接执行的完整代
 
 - **P3A（本文件）** — 布局骨架。产出可运行、可验收的新布局（Rail + 抽屉 + 断点 + 记忆视图），自身完整。
 - **P3B（待写）** — 聊天区与输入行换皮：气泡走 `GlassAiBubble`/`GlassUserBubble` 契约（`bubble_me_stops` 渐变 130°、`bubble_me_text`；AI 气泡 = `bg_card` + 角色色 22% 描边）；统一 `_add_message` / `_add_message_at_top` / `display_stream_start` 三处重复实现；修 `src/utils/markdown_renderer.py:35` 的 `is_dark = t.scanline_enabled` **死分支**（两套主题该值都是 `False` → 深色下 markdown 一直按浅色取色）与其**全硬编码色值**；输入行工具组按 `layout_breakpoints.visible_input_tools()` 落地；Esc / Ctrl+1..4 快捷键。
+
+**P3B 需一并决定：`Ctrl+P` 的开合语义。** P3A-3 修掉了一个潜伏崩溃——`main_window.py:234` 原本是 `lambda: self._nav_buttons["persona"].toggle()`，而新 Rail 的 `_nav_buttons` 只有 `history/memory/settings`，按下 `Ctrl+P` 必然 `KeyError`。当时改为 `lambda: self._on_nav_persona(None)`（恒开）。差异是"抽屉已开时再按 Ctrl+P 不会关"。P3A-3 时判为可接受（抽屉另有遮罩点击与关闭按钮两条关闭路径，且新 Rail 已无 persona 按钮需要同步勾选态）；重接快捷键时一并定夺是否恢复 toggle。
 
 P3B 在 P3A 合并后开写。
