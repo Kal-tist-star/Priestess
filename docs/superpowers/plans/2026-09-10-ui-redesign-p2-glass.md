@@ -147,6 +147,38 @@ def test_all_contract_names_present():
         assert f"#{name}" in qss, name
     used = set(re.findall(r"#(Glass\w+)", qss))
     assert used <= set(OBJECT_NAMES), f"契约外选择器: {used - set(OBJECT_NAMES)}"
+
+
+def test_primary_button_readable_in_light_mode():
+    """浅色模式: 主按钮文字(primary)对光斑叠卡面(glow over bg_card) >= 3.0 (4 角色全过)
+
+    深色模式: 光斑必须仍是令牌原值(零回归)。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+
+    def _blend_over(css_rgba: str, bg_hex: str):
+        m = re.fullmatch(r"rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", css_rgba)
+        assert m, css_rgba
+        r, g, b = (int(m.group(i)) for i in (1, 2, 3))
+        a = float(m.group(4))
+        br, bg_, bb = (int(bg_hex[i:i + 2], 16) for i in (1, 3, 5))
+        mix = lambda c, bgc: round(a * c + (1 - a) * bgc)
+        return "#%02x%02x%02x" % (mix(r, br), mix(g, bg_), mix(b, bb))
+
+    for key, a in dt.ACCENTS.items():
+        t = dt.resolve(key, "light")
+        qss = glass_qss(t)
+        glow = re.search(r"#GlassPrimaryBtn \{\s*background: (rgba\([^)]+\))", qss)
+        assert glow, key
+        bg = _blend_over(glow.group(1), dt.LIGHT_BASE.bg_card)
+        ratio = dt.contrast_ratio(t["primary"], bg)
+        assert ratio >= 3.0, f"{key} light 主按钮文字对比不足: {ratio:.2f} (bg {bg})"
+
+    # 深色模式: 光斑保持令牌原值
+    dark_qss = glass_qss(dt.resolve("silver_wolf", "dark"))
+    assert dt.ACCENTS["silver_wolf"].primary_glow in dark_qss
 ```
 
 - [ ] **Step 2: 确认失败**（模块不存在）
@@ -154,23 +186,43 @@ def test_all_contract_names_present():
 - [ ] **Step 3: 实现 `glass_decor.py`**（完整代码）
 
 ```python
-"""玻璃组件样式合成器 — 从令牌层生成 QSS(选择器契约见模块 docstring)
+"""玻璃组件样式合成器 — 从令牌层生成 QSS(选择器契约见下)
 
 Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实现口径。
 所有色值来自 styles.resolved_tokens(), 本模块不得硬编码色值。
-控件认领样式: setObjectName("GlassCard") 等(契约见下)。
-"""
-from . import design_tokens as _dt
+控件认领样式: setObjectName("GlassCard") 等。
 
+选择器契约(OBJECT_NAMES, P3 复用):
+  GlassCard         卡片/分组容器
+  GlassSectionTitle 分组标题
+  GlassPrimaryBtn   主按钮(角色色)
+  GlassSecondaryBtn 次按钮
+  GlassInput        输入框(placeholder 色由 P2-3 经 QPalette 设置, QSS 无法表达)
+  GlassSwitch       勾选框/开关
+  GlassTab          QTabWidget(QTabWidget.setObjectName + QSS 里 #GlassTab::pane / QTabBar)
+  GlassScroll       滚动容器(QScrollArea 等)
+"""
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll")
+
+
+def _rgba_from_hex(hex_color: str, alpha: float) -> str:
+    """#RRGGBB → rgba(r,g,b,alpha); 供浅色光斑/半透明描边派生使用"""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
 
 
 def glass_qss(t: dict) -> str:
     """按令牌合成整页玻璃样式表。t = styles.resolved_tokens()"""
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
+    # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
+    # 深色模式保持令牌原值, 零回归
+    # 光斑 alpha 由对比度门禁定: kelsier 浅色 primary(#86929f) 对白仅 3.17:1,
+    # 叠任何 primary 色调都会吃掉余量 —— 实测上限 alpha=0.05(3.03), 取 0.04 留余量
+    glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.04)
     return f"""
 /* ── 卡片/分组 ── */
 #GlassCard {{
@@ -185,7 +237,7 @@ def glass_qss(t: dict) -> str:
 }}
 /* ── 按钮 ── */
 #GlassPrimaryBtn {{
-    background: {t['primary_glow']};
+    background: {glow};
     color: {p};
     border: 1px solid {p};
     border-radius: {r['button']}px;
@@ -209,7 +261,7 @@ def glass_qss(t: dict) -> str:
     padding: 7px 10px;
     selection-background-color: {p};
 }}
-#GlassInput:focus {{ border: 1px solid {p}; }}
+#GlassInput:focus {{ border: 1px solid {_rgba_from_hex(p, 0.4)}; }}
 /* ── 开关(勾选框即轻量开关) ── */
 #GlassSwitch {{ color: {t['text_primary']}; spacing: 8px; }}
 #GlassSwitch::indicator {{
@@ -239,8 +291,8 @@ def glass_qss(t: dict) -> str:
 """
 
 
-def apply_glass(widget, page: bool = True):
-    """给控件(或其根)施加玻璃样式; page=True 时按当前令牌整页刷新"""
+def apply_glass(widget):
+    """给控件(或其子树)施加玻璃样式; 每次调用按当前角色×模式令牌刷新"""
     from . import styles as _styles
     widget.setStyleSheet(glass_qss(_styles.resolved_tokens()))
 ```
