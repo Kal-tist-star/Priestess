@@ -11,7 +11,7 @@ from PyQt5.QtCore import Qt, QRectF, QPointF
 from PyQt5.QtGui import (
     QPainter, QPen, QColor, QPainterPath, QBrush, QFont, QPixmap, QIcon
 )
-from .styles import theme, resolved_tokens
+from .styles import resolved_tokens
 
 
 def _make_icon(paint_fn, size=24) -> QIcon:
@@ -31,8 +31,8 @@ def _make_icon(paint_fn, size=24) -> QIcon:
 
 def _paint_chat(p: QPainter, r: QRectF):
     """聊天气泡 — 圆角矩形 + 左下小三角"""
-    t = theme()
-    pen = QPen(QColor(t.text_hint), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     p.setPen(pen)
@@ -56,12 +56,12 @@ def _paint_chat(p: QPainter, r: QRectF):
 
 def _paint_chat_active(p: QPainter, r: QRectF):
     """聊天气泡 — 实心"""
-    t = theme()
-    pen = QPen(QColor(t.neon_cyan), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     p.setPen(pen)
-    p.setBrush(QColor(t.neon_cyan).darker(300))
+    p.setBrush(QColor(t["primary"]).darker(300))
 
     m = 3.0
     body = QRectF(r.x() + m, r.y() + m, r.width() - 2 * m, r.height() - 2 * m - 3)
@@ -80,8 +80,8 @@ def _paint_chat_active(p: QPainter, r: QRectF):
 
 def _paint_history(p: QPainter, r: QRectF):
     """时钟 — 圆形 + 时针分针"""
-    t = theme()
-    pen = QPen(QColor(t.text_hint), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -98,14 +98,14 @@ def _paint_history(p: QPainter, r: QRectF):
 
 def _paint_history_active(p: QPainter, r: QRectF):
     """时钟 — 实心"""
-    t = theme()
-    pen = QPen(QColor(t.neon_cyan), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
 
     cx, cy = r.center().x(), r.center().y()
     radius = min(r.width(), r.height()) / 2 - 3
-    p.setBrush(QColor(t.neon_cyan).darker(300))
+    p.setBrush(QColor(t["primary"]).darker(300))
     p.drawEllipse(QPointF(cx, cy), radius, radius)
     p.setBrush(Qt.NoBrush)
 
@@ -115,8 +115,8 @@ def _paint_history_active(p: QPainter, r: QRectF):
 
 def _paint_persona(p: QPainter, r: QRectF):
     """用户 — 圆形头 + 弧形身体"""
-    t = theme()
-    pen = QPen(QColor(t.text_hint), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -137,8 +137,8 @@ def _paint_persona(p: QPainter, r: QRectF):
 
 def _paint_persona_active(p: QPainter, r: QRectF):
     """用户 — 实心"""
-    t = theme()
-    pen = QPen(QColor(t.neon_cyan), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -146,7 +146,7 @@ def _paint_persona_active(p: QPainter, r: QRectF):
     cx = r.center().x()
     head_r = min(r.width(), r.height()) / 5
     head_y = r.y() + head_r + 3
-    p.setBrush(QColor(t.neon_cyan).darker(300))
+    p.setBrush(QColor(t["primary"]).darker(300))
     p.drawEllipse(QPointF(cx, head_y), head_r, head_r)
     p.setBrush(Qt.NoBrush)
 
@@ -160,8 +160,8 @@ def _paint_persona_active(p: QPainter, r: QRectF):
 
 def _paint_data(p: QPainter, r: QRectF):
     """柱状图 — 三根不同高度的柱"""
-    t = theme()
-    pen = QPen(QColor(t.text_hint), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -177,8 +177,8 @@ def _paint_data(p: QPainter, r: QRectF):
 
 def _paint_data_active(p: QPainter, r: QRectF):
     """柱状图 — 实心"""
-    t = theme()
-    pen = QPen(QColor(t.neon_cyan), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
 
@@ -188,7 +188,7 @@ def _paint_data_active(p: QPainter, r: QRectF):
     for i, h_ratio in enumerate(heights):
         bx = r.x() + 4 + i * (bw + 1)
         bh = (r.height() - 6) * h_ratio
-        p.setBrush(QColor(t.neon_cyan).darker(300))
+        p.setBrush(QColor(t["primary"]).darker(300))
         p.drawRoundedRect(QRectF(bx, bottom - bh, bw - 1, bh), 2, 2)
         p.setBrush(Qt.NoBrush)
 
@@ -248,8 +248,8 @@ def _paint_memory_active(p: QPainter, r: QRectF):
 
 def _paint_settings(p: QPainter, r: QRectF):
     """齿轮 — 圆形 + 四根辐条"""
-    t = theme()
-    pen = QPen(QColor(t.text_hint), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -272,8 +272,8 @@ def _paint_settings(p: QPainter, r: QRectF):
 
 def _paint_settings_active(p: QPainter, r: QRectF):
     """齿轮 — 实心"""
-    t = theme()
-    pen = QPen(QColor(t.neon_cyan), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
 
@@ -281,7 +281,7 @@ def _paint_settings_active(p: QPainter, r: QRectF):
     inner_r = min(r.width(), r.height()) / 4 - 1
     outer_r = inner_r + 3
 
-    p.setBrush(QColor(t.neon_cyan).darker(300))
+    p.setBrush(QColor(t["primary"]).darker(300))
     p.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
     p.setBrush(Qt.NoBrush)
 
@@ -296,8 +296,8 @@ def _paint_settings_active(p: QPainter, r: QRectF):
 
 def _paint_plus(p: QPainter, r: QRectF):
     """加号 — 十字在圆内"""
-    t = theme()
-    pen = QPen(QColor(t.text_hint), 2)
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -392,14 +392,15 @@ class IconWidget(QWidget):
             "history": (_paint_history, _paint_history_active),
             "persona": (_paint_persona, _paint_persona_active),
             "data": (_paint_data, _paint_data_active),
+            "memory": (_paint_memory, _paint_memory_active),
             "settings": (_paint_settings, _paint_settings_active),
             "plus": (_paint_plus, _paint_plus),
         }
         fn = paint_map[self._key][1] if self._active else paint_map[self._key][0]
 
         if self._hover and not self._active:
-            t = theme()
-            pen = QPen(QColor(t.text_secondary), 2)
+            t = resolved_tokens()
+            pen = QPen(QColor(t["text_secondary"]), 2)
             pen.setCapStyle(Qt.RoundCap)
             pen.setJoinStyle(Qt.RoundJoin)
         else:

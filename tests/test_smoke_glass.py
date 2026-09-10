@@ -45,6 +45,34 @@ def _pixel(widget, x, y):
     return QColor(widget.grab().toImage().pixel(x, y)).name()
 
 
+def _opaque_pixels(icon, size=20):
+    """图标真正落墨的像素数
+
+    QIcon.isNull() 只判"有没有 pixmap" —— _make_icon 把一张全透明 QPixmap 包成
+    QIcon 时它照样是"非空"的, 所以画空了的图标能骗过 isNull 断言(变异实测存活)。
+    """
+    img = icon.pixmap(size, size).toImage()
+    return sum(1 for y in range(img.height()) for x in range(img.width())
+               if img.pixelColor(x, y).alpha() > 0)
+
+
+def _stroke_color(icon, size=24):
+    """描边墨色 = alpha 最高的那个像素的 RGB
+
+    抗锯齿会沿笔画派生一圈过渡色(都是往透明黑方向混出来的), 只有笔画芯部才是
+    纯墨色; 取 alpha 最高的像素即可拿到未经混合的原色。
+    """
+    img = icon.pixmap(size, size).toImage()
+    ink, alpha = None, -1
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = img.pixelColor(x, y)
+            if c.alpha() > alpha:
+                ink, alpha = c, c.alpha()
+    assert alpha > 0, "图标是空白的"
+    return ink.name()
+
+
 def test_panel_claims_every_contract(panel):
     """面板认领的 objectName 必须合法, 且该有的契约一个不少
 
@@ -296,11 +324,70 @@ def test_rail_is_46px_and_claims_contract(main_window):
     assert set(main_window._nav_buttons) == {"history", "memory", "settings"}
     for key, btn in main_window._nav_buttons.items():
         assert btn.objectName() == "GlassRailItem", key
-        assert not btn.icon().isNull(), f"{key} 图标为空(缺图标会退化成空白按钮)"
         assert btn.width() == 36 and btn.height() == 36, key
+        # 口径是"真落了墨"而非 isNull: 画空了的图标同样能通过 isNull(见 _opaque_pixels)
+        assert _opaque_pixels(btn.icon(), 20) > 0, f"{key} 图标是空白的"
 
-    # memory 图标必须真存在 —— 缺了不报错, 只是按钮空白(故单独钉一条)
+    # memory 图标必须真存在 —— _create_sidebar 用 getattr(icons, key)(...) 无兜底,
+    # 缺了会在构造期直接 AttributeError; 画空了则要靠像素口径才抓得住
     from src.gui.icons import IconProvider
     icons = IconProvider.instance(20)
-    assert not icons.memory().isNull()
-    assert not icons.memory(active=True).isNull()
+    assert _opaque_pixels(icons.memory(), 20) > 0
+    assert _opaque_pixels(icons.memory(active=True), 20) > 0
+
+
+def test_rail_width_is_imported_not_hardcoded():
+    """Rail 宽度必须来自 layout_breakpoints, 不得写死 46
+
+    不能靠 `width() == RAIL_WIDTH` 判定 —— RAIL_WIDTH 就是 46, 恒等。
+    也不能只查"本模块有没有 RAIL_WIDTH = ... 赋值": `setFixedWidth(RAIL_WIDTH)`
+    → `setFixedWidth(46)` 这号变异根本不产生赋值语句, 只查赋值实测全绿(存活)。
+    所以直接查调用点实参: 不得出现 setFixedWidth(46), 且必须有一处吃 RAIL_WIDTH。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "src", "gui", "main_window.py")
+    src = open(path, encoding="utf-8").read()
+    assert "from .layout_breakpoints import RAIL_WIDTH" in src
+    tree = ast.parse(src)
+
+    # 反向: 自己赋值 RAIL_WIDTH 会遮蔽导入
+    assigned = {n.targets[0].id for n in ast.walk(tree)
+                if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+    assert "RAIL_WIDTH" not in assigned, "main_window 自己写死了 RAIL_WIDTH"
+
+    # 正向+反向: setFixedWidth 不得吃字面量 46, 且必须有一处吃 RAIL_WIDTH
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "setFixedWidth" and n.args]
+    literal_46 = [n for n in calls
+                  if isinstance(n.args[0], ast.Constant) and n.args[0].value == 46]
+    assert not literal_46, "Rail 宽度被写死成 46 了(应传 RAIL_WIDTH)"
+    assert any(isinstance(n.args[0], ast.Name) and n.args[0].id == "RAIL_WIDTH"
+               for n in calls), "没有任何 setFixedWidth 吃 RAIL_WIDTH"
+
+
+def test_icon_ink_comes_from_the_token_layer():
+    """12 个图标的两态墨色必须取令牌层 —— 新旧色板混用会在同一栏里显形
+
+    规格审查实测(深色): memory 是令牌层的 #8b949e, 而 history/settings 还是旧
+    Theme 的 #4a3870 —— 同一个 Rail 里两种墨色。浅色下旧色板更不搭(它没有浅色档)。
+    所以这里把"每个 key × 深浅两模式 × 两态"都钉死, 顺带封住 B 那条变异。
+    """
+    from src.gui import styles
+    from src.gui.icons import IconProvider
+
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            t = styles.resolved_tokens()
+            # 用新实例而不是 instance(): 单例缓存只按 key/active/size 索引, 不含
+            # 模式 —— 切模式后拿到的还是上一模式画好的位图, 断言会假过/假败
+            icons = IconProvider(24)
+            for key in ("chat", "history", "persona", "data", "memory", "settings"):
+                assert _stroke_color(getattr(icons, key)()) == t["text_hint"], \
+                    f"{mode}/{key} 非激活墨色不是令牌层的 text_hint"
+                assert _stroke_color(getattr(icons, key)(active=True)) == t["primary"], \
+                    f"{mode}/{key} 激活墨色不是令牌层的 primary"
+    finally:
+        styles.set_theme_mode("dark")
