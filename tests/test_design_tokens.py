@@ -281,6 +281,13 @@ def test_styles_api_persona_and_mode():
     # GUI 侧流动的中文显示名必须可直接用
     styles.set_persona_accent("凯尔希")
     assert styles.resolved_tokens()["persona"] == "kelsier"
+    # 模式非法值回落分支(变异①的封口)
+    styles.set_theme_mode("sepia")
+    assert styles.get_theme_mode() == "dark"       # 状态本身已回落(resolve 的二次兜底不算数)
+    assert styles.resolved_tokens()["mode"] == "dark"
+    styles.set_theme_mode([])                     # 不可哈希同样回落而非抛错
+    assert styles.get_theme_mode() == "dark"
+    assert styles.resolved_tokens()["mode"] == "dark"
     # 复原, 避免影响其它测试
     styles.set_persona_accent("silver_wolf")
     styles.set_theme_mode("dark")

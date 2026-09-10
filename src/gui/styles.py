@@ -42,9 +42,9 @@ def get_persona_accent() -> str:
 
 
 def set_theme_mode(mode: str):
-    """切换深色/浅色（非法值回落到 dark）"""
+    """切换深色/浅色（非法值回落到 dark; 非 str/不可哈希同样回落, 与 resolve 边界一致）"""
     global _theme_mode
-    _theme_mode = mode if mode in _dt.BASES else _dt.DEFAULT_MODE
+    _theme_mode = mode if isinstance(mode, str) and mode in _dt.BASES else _dt.DEFAULT_MODE
 
 
 def get_theme_mode() -> str:
