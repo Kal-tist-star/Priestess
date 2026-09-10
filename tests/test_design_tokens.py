@@ -204,7 +204,7 @@ def test_resolve_merges_base_and_accent():
 def test_puresis_overrides_background_only():
     t_p = dt.resolve("puresis", "dark")
     t_w = dt.resolve("silver_wolf", "dark")
-    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体
+    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体(仅深色)
     assert t_w["bg_start"] == "#0b0f16"      # 其余角色不受影响
     t_pl = dt.resolve("puresis", "light")
     assert t_pl["bg_start"] == "#f2f4f9" and t_pl["bg_end"] == "#e9ecf5"  # 浅色不得套用紫黑变体
@@ -259,7 +259,7 @@ def test_hex_input_guard():
     两者传入若不报错即为静默错误。
     """
     import pytest
-    for bad in ("#fff", "#a98cf", "#a98cf08", "ABCDEF", "rgba(255,255,255,0.06)"):
+    for bad in ("#fff", "#a98cf", "#a98cf08", "ABCDEF", "rgba(255,255,255,0.06)", "#a98cf0\n"):
         with pytest.raises(ValueError):
             dt.contrast_ratio(bad, "#ffffff")
 
@@ -267,3 +267,37 @@ def test_hex_input_guard():
 def test_contrast_midtone_anchor():
     """中间调锚点: 对 sRGB 线性化与亮度系数都敏感(2.73 冒烟测试抓不到的公式漂移在这里会现形)"""
     assert round(dt.contrast_ratio("#767676", "#ffffff"), 2) == 4.54
+
+
+def test_styles_api_persona_and_mode():
+    from src.gui import styles
+    assert styles.get_persona_accent() == "silver_wolf"
+    styles.set_persona_accent("flare")
+    assert styles.resolved_tokens()["primary"] == "#2ee6d6"
+    styles.set_theme_mode("light")
+    assert styles.resolved_tokens()["mode"] == "light"
+    styles.set_persona_accent("nobody")       # 非法 → 回落
+    assert styles.resolved_tokens()["persona"] == "silver_wolf"
+    # GUI 侧流动的中文显示名必须可直接用
+    styles.set_persona_accent("凯尔希")
+    assert styles.resolved_tokens()["persona"] == "kelsier"
+    # 复原, 避免影响其它测试
+    styles.set_persona_accent("silver_wolf")
+    styles.set_theme_mode("dark")
+
+
+def test_legacy_theme_untouched():
+    """兼容性: 旧 API 仍可用且返回旧主题对象"""
+    from src.gui import styles
+    t = styles.theme()
+    assert hasattr(t, "primary") and hasattr(t, "bubble_ai")
+
+
+def test_set_persona_accent_reports_fallback(caplog):
+    """M5: 回落必须是可见的(debug 日志), 不改变 resolve() 契约"""
+    import logging
+    from src.gui import styles
+    with caplog.at_level(logging.DEBUG):
+        styles.set_persona_accent("nobody")
+    assert any("回落" in r.getMessage() for r in caplog.records)
+    styles.set_persona_accent("silver_wolf")

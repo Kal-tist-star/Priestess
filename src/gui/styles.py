@@ -16,6 +16,47 @@ from PyQt5.QtGui import QFont, QFontDatabase, QColor
 
 
 # ============================================================
+#  新令牌层接入 (P1) — 旧 Theme/COLORS 全部保留, 此处只加新 API
+# ============================================================
+import logging
+
+from . import design_tokens as _dt
+
+_persona_accent = _dt.DEFAULT_PERSONA
+_theme_mode = _dt.DEFAULT_MODE
+
+_accent_logger = logging.getLogger(__name__)
+
+
+def set_persona_accent(key: str):
+    """切换角色专属色; 接受 slug 或中文显示名; 未命中回落默认角色(回落记 debug 日志, M5)"""
+    global _persona_accent
+    resolved = _dt.resolve_accent(key)
+    if isinstance(key, str) and key not in _dt.ACCENTS and key != resolved.label:
+        _accent_logger.debug("set_persona_accent(%r) 未命中, 回落 %s", key, resolved.key)
+    _persona_accent = resolved.key
+
+
+def get_persona_accent() -> str:
+    return _persona_accent
+
+
+def set_theme_mode(mode: str):
+    """切换深色/浅色（非法值回落到 dark）"""
+    global _theme_mode
+    _theme_mode = mode if mode in _dt.BASES else _dt.DEFAULT_MODE
+
+
+def get_theme_mode() -> str:
+    return _theme_mode
+
+
+def resolved_tokens() -> dict:
+    """当前角色 × 当前模式 的合成令牌（P2 起各组件从这里取色）"""
+    return _dt.resolve(_persona_accent, _theme_mode)
+
+
+# ============================================================
 #  Theme dataclass — 唯一真相源
 # ============================================================
 
