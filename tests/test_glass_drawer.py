@@ -161,7 +161,12 @@ def test_animated_close_slides_back_and_hides(qapp):
 
 
 def test_open_shows_content_and_backdrop(qapp):
-    """open() 必须真的把内容与遮罩显示出来(而不只是设几何)"""
+    """open() 必须真的把内容与遮罩显示出来(而不只是设几何)
+
+    内容若是先于 host.show() 建的, Qt 的显示级联已经把它显示了 —— 那种顺序
+    下 open() 里的 content.show() 是冗余的, 删掉也全绿。生产顺序(Task 4)是
+    host 已显示之后才建/重建内容, 必须靠 open() 自己 show 出来。
+    """
     from PyQt5.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
@@ -169,6 +174,8 @@ def test_open_shows_content_and_backdrop(qapp):
     content = QWidget(host)
     d = GlassDrawer(host, content, width=330)
     host.show()
+    content.hide()                 # 生产顺序: 内容在 host 已显示后才建/重建,
+                                   # 必须靠 open() 自己 show 出来
     d.open(animate=False)
     assert content.isVisible()
     assert d.backdrop.isVisible()
@@ -176,7 +183,11 @@ def test_open_shows_content_and_backdrop(qapp):
 
 
 def test_close_is_idempotent(qapp):
-    """未开时 close() 必须早退: 不重启动画、不覆盖状态"""
+    """未开时 close() 必须早退: 不重启动画、不覆盖状态
+
+    删掉 close() 的早退 → 第二次 close() 会重建动画, 把正在滑出的内容从
+    当前位置硬拽回终点(先弹回全开再滑走), 所以必须断言动画对象没被换掉。
+    """
     from PyQt5.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
@@ -187,7 +198,13 @@ def test_close_is_idempotent(qapp):
     d.close(); d.close()          # 未开 → 两次都必须安全
     assert not d.is_open
     d.open(animate=False)
+    d.close()
+    assert d._anim is not None
+    first = d._anim
+    d.close()                     # 第二次必须早退, 不重建动画
+    assert d._anim is first, "close() 不幂等: 重启动了动画"
     d.close_now()
+    assert d.backdrop.isHidden(), "close_now 后遮罩仍在, 会吞掉聊天区点击"
     d.close()                     # 已关 → 也必须安全
     assert not d.is_open
     host.close()
@@ -207,6 +224,9 @@ def test_relayout_follows_host_in_both_states(qapp):
     host.resize(1000, 700); d.relayout()
     g = drawer_geometry(1000, 700, 330)
     assert content.x() == g.end_x and content.height() == g.height
+    host.resize(1600, 900); d.relayout()
+    assert d.backdrop.width() == 1600 - RAIL_WIDTH, "relayout 没同步遮罩宽度"
+    assert d.backdrop.height() == 900
 
     d.close_now()
     host.resize(900, 650); d.relayout()
@@ -223,6 +243,7 @@ def test_content_property_returns_the_content(qapp):
     host = QWidget(); content = QWidget(host)
     d = GlassDrawer(host, content, width=330)
     assert d.content is content
+    assert d.backdrop.isHidden(), "构造后遮罩必须是藏着的(否则一上来就吞点击)"
 
 
 def test_rail_width_comes_from_layout_breakpoints():
@@ -260,4 +281,185 @@ def test_backdrop_leaves_the_rail_clickable(qapp):
     d.open(animate=False)
     assert d.backdrop.x() >= RAIL_WIDTH, f"遮罩压住图标栏: x={d.backdrop.x()}"
     assert d.backdrop.width() <= 1200 - RAIL_WIDTH
+    host.close()
+
+
+def test_drawer_geometry_clamps_width_to_available():
+    """抽屉宽度不得超过图标栏右侧的可用空间
+
+    生产上宽度写死 330/420/340; 窗口被拖得比抽屉还窄时不钳, 抽屉会伸出窗口
+    右缘(而且终点恒为图标栏右缘, 越界部分永远收不回来)。
+    """
+    g = drawer_geometry(parent_w=200, parent_h=750, width=330)
+    assert g.width == 200 - RAIL_WIDTH == 154
+    assert g.start_x + g.width == RAIL_WIDTH     # 起点仍完全在可视区外
+    assert g.end_x == RAIL_WIDTH
+    g2 = drawer_geometry(parent_w=20, parent_h=750, width=330)   # 比图标栏还窄
+    assert g2.width == 0
+
+
+def test_construction_leaves_content_hidden(qapp):
+    """构造后内容必须是收起的
+
+    内容若先于 host.show() 建好, Qt 的显示级联会连它一起显示出来 —— 抽屉
+    还关着, 聊天区就先漏出一块内容面。调用方不该被要求"记得 hide()"。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    assert content.isHidden(), "构造后内容没被收起 —— 收起态会漏出内容面"
+    host.close()
+
+
+def test_content_gets_styled_background_attribute(qapp):
+    """内容必须带 WA_StyledBackground
+
+    GlassDrawerSurface 归在 OBJECT_NAMES, 拿不到 CONTAINER_NAMES 那条
+    WA_StyledBackground 不变量; 换成自定义 QWidget 子类承载时 QSS 的
+    background 会被静默丢弃(合成路径实测 #efefef), 而控件自己的 grab()
+    仍显示正确颜色 —— 纯像素断言会被骗过, 只能直接查属性。
+    """
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    assert content.testAttribute(Qt.WA_StyledBackground)
+
+
+def test_close_slides_from_current_position(qapp):
+    """收起必须从"当前位置"起滑, 不能恒从终点起步
+
+    否则滑入到一半(250ms 的 60ms 处, x=-128)点遮罩, 内容会先瞬移到全开位
+    (46)再往左滑 —— 前一段动画白看。旧实现(main_window / history_panel)也是
+    用 self._panel.pos() 作起点的。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    g = drawer_geometry(1200, 750, 330)
+    content.move(-128, g.end_y)          # 模拟滑入到一半
+
+    d.close()
+    assert d._anim is not None
+    assert d._anim.startValue().x() == -128, "收起动画没从当前位置起步"
+    host.close()
+
+
+def test_relayout_does_not_jump_mid_animation(qapp):
+    """展开途中 relayout 不得把内容硬拽到终点
+
+    Task 4 的 resizeEvent → relayout() 是活路径, 窗口一拖就抖。位置交给动画
+    自己推进, relayout 只更新尺寸; 收起态才需要按新几何回到起点。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    g = drawer_geometry(1200, 750, 330)
+    content.move(-128, g.end_y)          # 模拟滑入到一半
+
+    host.resize(1000, 700); d.relayout()
+    g2 = drawer_geometry(1000, 700, 330)
+    assert content.x() == -128, "relayout 把动画途中的内容硬拽到了终点"
+    assert content.height() == g2.height
+    assert d.backdrop.width() == 1000 - RAIL_WIDTH
+
+    d.close_now()
+    d.relayout()                          # 收起态: 必须回到新几何的起点
+    assert content.x() == g2.start_x
+    assert content.isHidden(), "relayout 把收起的内容又显示出来了"
+    host.close()
+
+
+def test_dispose_removes_backdrop_and_content(qapp):
+    """dispose() 要把挂在 host 上的遮罩与内容都拆掉
+
+    Task 4 每次重建内容都新建 content + 新建 GlassDrawer, 而遮罩的父是 host:
+    只 deleteLater() 抽屉的话, 每点一次导航就多留一个全窗隐形遮罩(实测 4 次
+    重建累积 4 个), 会话内无限增长。
+    """
+    from PyQt5 import sip
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    bd = d.backdrop                # 提前抓住引用: C++ 对象销毁后属性不一定还在
+    host.show()
+    d.open(animate=False)
+    assert len(host.findChildren(QWidget, "GlassDrawerBackdrop")) == 1
+
+    d.dispose()
+    d.dispose()                    # 重复调用必须安全
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    assert host.findChildren(QWidget, "GlassDrawerBackdrop") == [], "遮罩仍挂在 host 上"
+    assert sip.isdeleted(bd), "遮罩的 C++ 对象没被销毁"
+    assert sip.isdeleted(content), "内容的 C++ 对象没被销毁"
+    host.close()
+
+
+def test_public_methods_survive_deleted_content(qapp):
+    """内容被销毁后, 四个公开方法必须安全早退而不是抛异常
+
+    危险路径: resizeEvent → relayout() 是在 Qt 虚拟函数里调的, 未捕获的
+    RuntimeError 会让 PyQt5 直接 abort 整个进程(Task 4 每次重建内容都会遇到)。
+    """
+    from PyQt5 import sip
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    content.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert sip.isdeleted(content), "前置条件: 内容已被销毁"
+
+    d.open(animate=False)          # 四个都不许抛
+    d.close()
+    d.close_now()
+    d.relayout()
+    host.close()
+
+
+def test_dispose_survives_already_deleted_content(qapp):
+    """内容已被销毁时 dispose() 也必须安全(它内部会碰 content)"""
+    from PyQt5 import sip
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    content.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert sip.isdeleted(content)
+
+    d.dispose()                    # 不许抛
+    d.dispose()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     host.close()

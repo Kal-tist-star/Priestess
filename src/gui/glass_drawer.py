@@ -10,7 +10,7 @@ QPropertyAnimation", 宽度各写各的(330/420/340), titlebar 高度也各写�
 """
 from typing import NamedTuple
 
-from PyQt5.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation
+from PyQt5.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt
 from PyQt5.QtWidgets import QWidget
 
 from .layout_breakpoints import RAIL_WIDTH   # 单一来源, 不要再写死 46
@@ -42,9 +42,12 @@ def drawer_geometry(parent_w, parent_h, width) -> DrawerGeom:
 
     起点在图标栏左侧(完全移出可视区), 终点贴图标栏右缘 —— 这样滑出后
     既不压住图标栏, 也不盖住标题栏与角色头部。
+    宽度按图标栏右侧的可用空间收缩: 生产宽度是写死的 330/420/340, 窗口被拖得
+    比抽屉还窄时不钳, 抽屉会伸出窗口右缘, 而终点恒为图标栏右缘 —— 越界部分
+    永远收不回来。
     """
     top = drawer_top()
-    w = int(width)
+    w = max(0, min(int(width), int(parent_w) - RAIL_WIDTH))
     h = max(int(parent_h) - top, 0)      # 窗口过矮时钳到 0, 负高度会画出错乱矩形
     return DrawerGeom(w, h, RAIL_WIDTH - w, top, RAIL_WIDTH, top)
 
@@ -86,6 +89,13 @@ class GlassDrawer(QObject):
         self._width = int(width)
         self._anim = None
         self._open = False
+        # 收起态先藏好: 内容若早于 host.show() 建好, Qt 的显示级联会连它一起
+        # 显示出来 —— 抽屉还没开, 聊天区就先漏出一块内容面。调用方不必记得 hide()。
+        self._content.hide()
+        # 自定义 QWidget 子类不设这个属性时, QSS 的 background 根本不绘制。
+        # glass_decor 的 CONTAINER_NAMES 只覆盖容器契约, GlassDrawerSurface 在
+        # OBJECT_NAMES 里拿不到那条不变量, 只能在这里补。
+        self._content.setAttribute(Qt.WA_StyledBackground, True)
         self.backdrop = _Backdrop(self, host)
 
     # ── 状态 ──────────────────────────────────────────
@@ -105,6 +115,8 @@ class GlassDrawer(QObject):
         动画要事件循环驱动, 而 `grab()` 前没有事件循环, 否则抽屉停在起点,
         截图里什么都看不到。
         """
+        if not self._content_alive():
+            return
         g = drawer_geometry(self._host.width(), self._host.height(), self._width)
         self.backdrop.sync_to_host()
         self.backdrop.show()
@@ -123,15 +135,22 @@ class GlassDrawer(QObject):
         self._open = True
 
     def close(self):
+        if not self._content_alive():
+            return
         if not self._open:
             return
         g = drawer_geometry(self._host.width(), self._host.height(), self._width)
         self._open = False
-        self._anim = self._animate(g.end_x, g.start_x, g.start_y, SLIDE_OUT_MS,
+        # 起点取"当前位置": 滑入到一半就点遮罩时, 恒用 g.end_x 会让内容先瞬移
+        # 到全开位再滑走(旧实现 main_window/history_panel 也是用 panel.pos())。
+        p = self._content.pos()
+        self._anim = self._animate(p.x(), g.start_x, p.y(), SLIDE_OUT_MS,
                                    QEasingCurve.InCubic, on_done=self._finish_close)
 
     def close_now(self):
         """立即收起(无动画) —— 切主题/销毁前的强制复位"""
+        if not self._content_alive():
+            return
         self._open = False
         self._anim = None
         self.backdrop.hide()
@@ -139,12 +158,41 @@ class GlassDrawer(QObject):
 
     def relayout(self):
         """窗口尺寸变化后重新摆位; 收起状态下只更新尺寸不显示"""
+        if not self._content_alive():
+            return
         g = drawer_geometry(self._host.width(), self._host.height(), self._width)
         self.backdrop.sync_to_host()
-        x = g.end_x if self._open else g.start_x
+        # 展开态: 终点恒为图标栏右缘, 与父窗口尺寸无关 —— 所以位置交给动画自己
+        # 推进(动画途中硬拽到终点会抖); 收起态才按新几何回到起点。
+        x = self._content.pos().x() if self._open else g.start_x
         self._content.setGeometry(x, g.start_y, g.width, g.height)
 
+    def dispose(self):
+        """彻底拆除: 内容和遮罩都挂在 host 上, 单 deleteLater() 抽屉不够。
+
+        Task 4 每次重建抽屉内容都要调它 —— 否则每点一次导航就多留一个
+        (RAIL_WIDTH, 0, W, H) 的全窗隐形遮罩, 会话内无限累积。
+        可重复调用; 内容已被销毁时也不抛。
+        """
+        self._open = False
+        self._anim = None
+        self.backdrop.hide()
+        self.backdrop.deleteLater()
+        if self._content_alive():
+            self._content.hide()
+            self._content.deleteLater()
+        self.deleteLater()
+
     # ── 内部 ──────────────────────────────────────────
+    def _content_alive(self) -> bool:
+        """内容控件是否还在 —— 它可能已被 deleteLater()。
+
+        危险路径: resizeEvent → relayout(), 这是在 Qt 虚拟函数里调的,
+        抛未捕获异常会让 PyQt5 直接 abort 整个进程。
+        """
+        from PyQt5 import sip
+        return not sip.isdeleted(self._content)
+
     def _finish_close(self):
         self.backdrop.hide()
         self._content.hide()
