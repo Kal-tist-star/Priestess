@@ -323,7 +323,8 @@ from typing import NamedTuple
 from PyQt5.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt
 from PyQt5.QtWidgets import QWidget
 
-RAIL_WIDTH = 46            # 图标栏宽度, 与 layout_breakpoints.RAIL_WIDTH 同值
+from .layout_breakpoints import RAIL_WIDTH   # 单一来源, 不要再写死 46
+
 HEADER_TITLEBAR_H = 42     # QWidget#titleBar 固定高(main_window.py:243)
 PERSONA_HEADER_H = 78      # QWidget#personaHeader 固定高(main_window.py:459)
 
