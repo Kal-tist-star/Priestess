@@ -27,10 +27,10 @@ def test_primary_values_pinned():
     assert dt.ACCENTS["flare"].primary == "#2ee6d6"
     assert dt.ACCENTS["kelsier"].primary == "#b9c2c9"
     assert dt.ACCENTS["puresis"].primary == "#a98cf0"
-    # 浅色加深版(凯尔希为对比度修正后的值, 见 spec §9)
+    # 浅色加深版(凯尔希/流萤为对比度修正后的值: 对 bg_end 达标, 见 spec §9)
     assert dt.ACCENTS["silver_wolf"].light_primary == "#4f5bd5"
-    assert dt.ACCENTS["flare"].light_primary == "#0e9d90"
-    assert dt.ACCENTS["kelsier"].light_primary == "#86929f"
+    assert dt.ACCENTS["flare"].light_primary == "#0d9589"
+    assert dt.ACCENTS["kelsier"].light_primary == "#7b8692"
     assert dt.ACCENTS["puresis"].light_primary == "#6a48c8"
 
 
@@ -313,10 +313,11 @@ def test_bases_pinned_and_gates_derived():
     assert dt.LIGHT_BASE.text_primary == "#23272f"
     assert dt.LIGHT_BASE.text_secondary == "#4b5563"
     assert dt.LIGHT_BASE.text_hint == "#7a8698"
-    # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=bg_card)
+    # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=三锚点)
     for key, a in dt.ACCENTS.items():
         assert dt.contrast_ratio(a.primary, dt.DARK_BASE.bg_end) >= 3.0, key
-        assert dt.contrast_ratio(a.light_primary, dt.LIGHT_BASE.bg_card) >= 3.0, key
+        for bg in (dt.LIGHT_BASE.bg_card, dt.LIGHT_BASE.bg_start, dt.LIGHT_BASE.bg_end):
+            assert dt.contrast_ratio(a.light_primary, bg) >= 3.0, f"{key} on {bg}"
 
 
 def test_text_hierarchy_readable():

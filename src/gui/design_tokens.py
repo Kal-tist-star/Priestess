@@ -106,7 +106,7 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
     "flare": PersonaAccent(
         key="flare", label="流萤",
         primary="#2ee6d6", primary_glow="rgba(46,230,214,0.22)",
-        light_primary="#0e9d90",
+        light_primary="#0d9589",   # 对比度修正: 对 bg_card/bg_start/bg_end 3.70/3.36/3.13 (原 #0e9d90 对 bg_end 仅 2.85)
         secondary="#d0b070", tertiary=None,
         bubble_me_stops=("#1f8f86", "#3fc9b8"), bubble_me_text="#03221f",
         emphasis_stops=("#2ee6d6", "#e9f8f5"),
@@ -117,7 +117,7 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
     "kelsier": PersonaAccent(
         key="kelsier", label="凯尔希",
         primary="#b9c2c9", primary_glow="rgba(185,194,201,0.22)",
-        light_primary="#86929f",   # 对比度修正: 对白底 3.17:1 (原 #8b98a5 仅 2.94)
+        light_primary="#7b8692",   # 对比度修正: 对 bg_card/bg_start/bg_end 3.71/3.37/3.14 (原 #86929f 对 bg_end 仅 2.68, 仅白底达标)
         secondary="#2fae7a", tertiary="#c9a961",
         bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
         emphasis_stops=("#8b98a5", "#c9d2d9"),
