@@ -22,7 +22,7 @@ def test_extreme_and_invalid_widths():
     """极端值与非法输入必须有确定行为(宁窄勿宽: 宽档会多显示按钮, 猜错就溢出)"""
     assert lb.layout_mode(0) == lb.MODE_NARROW
     assert lb.layout_mode(10 ** 6) == lb.MODE_WIDE
-    for bad in (None, [], 8.5):
+    for bad in (None, [], 8.5, float("inf"), float("nan")):
         assert lb.layout_mode(bad) == lb.MODE_NARROW, bad
     # 数字字符串按数字处理(配置项/命令行可能传字符串)
     assert lb.layout_mode("800") == lb.MODE_MID
@@ -38,6 +38,16 @@ def test_input_tools_collapse_only_in_narrow():
 
 
 def test_constants_are_spec_values():
-    """spec §4.1/§4.2 的定值"""
+    """spec §4.1/§4.2 的定值
+
+    档位必须钉字面量: 全用 lb.MODE_* 符号比较时, 把 MODE_MID 改成 "MID"
+    也能全绿(规格审查实测) —— 而这些字符串是跨模块契约(resizeEvent 与
+    P3B 的输入行都要按它们分支)。
+    """
     assert lb.RAIL_WIDTH == 46
     assert lb.CHAT_MAX_WIDTH == 760
+    assert lb.WIDE_MIN == 1200
+    assert lb.MID_MIN == 800
+    assert lb.MODE_WIDE == "wide"
+    assert lb.MODE_MID == "mid"
+    assert lb.MODE_NARROW == "narrow"

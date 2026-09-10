@@ -31,7 +31,7 @@ def layout_mode(width) -> str:
     """
     try:
         w = int(width)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return MODE_NARROW
     if w >= WIDE_MIN:
         return MODE_WIDE
