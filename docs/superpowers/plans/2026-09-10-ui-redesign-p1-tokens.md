@@ -551,7 +551,7 @@ def relative_luminance(hex_color: str) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 ```
 
-然后追加 `resolve` 实现：
+然后追加 `resolve` 实现，并**把 `resolve` 加入 `__all__`**（与 `resolve_accent` 同为公开 API）：
 
 ```python
 DEFAULT_PERSONA = "silver_wolf"
