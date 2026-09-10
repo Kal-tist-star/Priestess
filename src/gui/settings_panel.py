@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
 from PyQt5.QtGui import QFont, QColor, QPainter, QPen, QPainterPath, QBrush
 
-from .styles import theme, mono_font, color_alpha, get_sidebar_nav_style
+from .styles import mono_font, resolved_tokens
 from .splash_screen import _try_mono_font
 
 
@@ -36,6 +36,8 @@ class SettingsPanel(QWidget):
         self._connect_signals()
         self.apply_theme()
         self.hide()
+        from .glass_decor import apply_glass
+        apply_glass(self)
 
     def _build_ui(self):
         self.setObjectName("settingsPanel")
@@ -47,7 +49,7 @@ class SettingsPanel(QWidget):
         # ── 左侧导航 ──
         self._nav = QListWidget()
         self._nav.setFixedWidth(80)
-        self._nav.setObjectName("panelNav")
+        self._nav.setObjectName("GlassSecondaryBtn")
         for label in ["模型", "角色", "语音", "外观", "云端"]:
             self._nav.addItem(QListWidgetItem(label))
         self._nav.setCurrentRow(0)
@@ -56,6 +58,7 @@ class SettingsPanel(QWidget):
 
         # ── 右侧：标题栏 + 页面栈 ──
         right = QWidget()
+        right.setObjectName("GlassCard")
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(0)
@@ -67,14 +70,17 @@ class SettingsPanel(QWidget):
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(14, 0, 8, 0)
         title = QLabel("◆ SETTINGS")
-        title.setFont(mono_font(12))
-        title.setObjectName("panelTitle")
+        title_font = mono_font(12)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        title.setObjectName("GlassSectionTitle")
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(26, 26)
         close_btn.setFont(mono_font(10))
-        close_btn.setObjectName("panelCloseBtn")
+        close_btn.setObjectName("GlassSecondaryBtn")
+        close_btn.setStyleSheet("padding: 0;")
         close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.clicked.connect(self.close_requested.emit)
         hlay.addWidget(close_btn)
@@ -83,7 +89,7 @@ class SettingsPanel(QWidget):
         # 分隔线
         div = QFrame()
         div.setFixedHeight(2)
-        div.setObjectName("panelDivider")
+        div.setObjectName("GlassCard")
         right_lay.addWidget(div)
 
         # 页面栈
@@ -189,16 +195,16 @@ class SettingsPanel(QWidget):
     # ══════════════════════════════════════════════════════
     def _add_form_row(self, parent_layout, label_text, widget, hint=""):
         """添加一个表单行：标签 → 控件 → 提示，用独立容器包裹防止遮挡"""
-        t = theme()
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
+        container.setObjectName("GlassCard")
+        container.setStyleSheet("padding: 8px;")
         row_lay = QVBoxLayout(container)
         row_lay.setContentsMargins(0, 0, 0, 0)
         row_lay.setSpacing(4)
 
         # 标签
         lbl = QLabel(label_text)
-        lbl.setObjectName("settingLabel")
+        lbl.setObjectName("GlassSectionTitle")
         lbl.setWordWrap(True)
         lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         row_lay.addWidget(lbl)
@@ -228,12 +234,12 @@ class SettingsPanel(QWidget):
 
         t = QLabel("本地模型")
         t.setFont(mono_font(14))
-        t.setObjectName("pageSubtitle")
+        t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
 
         self._model_label = QLabel("未加载")
-        self._model_label.setObjectName("modelInfo")
+        self._model_label.setObjectName("GlassSectionTitle")
         self._model_label.setWordWrap(True)
         lay.addWidget(self._model_label)
 
@@ -248,7 +254,7 @@ class SettingsPanel(QWidget):
         gpu_row.setSpacing(8)
         gpu_row.addWidget(self._gpu_slider, 1)
         self._gpu_val = QLabel("33")
-        self._gpu_val.setObjectName("settingLabel")
+        self._gpu_val.setObjectName("GlassSectionTitle")
         self._gpu_val.setFixedWidth(28)
         self._gpu_val.setAlignment(Qt.AlignCenter)
         self._gpu_slider.valueChanged.connect(lambda v: self._gpu_val.setText(str(v)))
@@ -263,7 +269,7 @@ class SettingsPanel(QWidget):
         self._temp_spin.setRange(0.0, 2.0)
         self._temp_spin.setSingleStep(0.1)
         self._temp_spin.setValue(0.7)
-        self._temp_spin.setObjectName("settingSpin")
+        self._temp_spin.setObjectName("GlassInput")
         self._add_form_row(lay, "Temperature:", self._temp_spin,
                            "值越高回复越随机，值越低回复越确定")
 
@@ -281,17 +287,17 @@ class SettingsPanel(QWidget):
 
         t = QLabel("角色管理")
         t.setFont(mono_font(14))
-        t.setObjectName("pageSubtitle")
+        t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
 
         desc = QLabel("选择你的AI伙伴，点击可切换当前使用的AI人设")
         desc.setWordWrap(True)
-        desc.setObjectName("settingLabel")
+        desc.setObjectName("GlassSectionTitle")
         lay.addWidget(desc)
 
         self._persona_list = QListWidget()
-        self._persona_list.setObjectName("personaList")
+        self._persona_list.setObjectName("GlassInput")
         self._persona_list.setWordWrap(True)
         lay.addWidget(self._persona_list, 1)
 
@@ -308,17 +314,17 @@ class SettingsPanel(QWidget):
 
         t = QLabel("语音设置")
         t.setFont(mono_font(14))
-        t.setObjectName("pageSubtitle")
+        t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
 
         self._tts_check = QCheckBox("启用 TTS")
-        self._tts_check.setObjectName("settingCheck")
+        self._tts_check.setObjectName("GlassSwitch")
         self._add_form_row(lay, "", self._tts_check,
                            "使用系统TTS引擎将文字转为语音输出")
 
         self._gptsovits_check = QCheckBox("启用 GPT-SoVITS")
-        self._gptsovits_check.setObjectName("settingCheck")
+        self._gptsovits_check.setObjectName("GlassSwitch")
         self._add_form_row(lay, "", self._gptsovits_check,
                            "使用GPT-SoVITS模型进行高质量语音克隆")
 
@@ -336,13 +342,13 @@ class SettingsPanel(QWidget):
 
         t = QLabel("外观设置")
         t.setFont(mono_font(14))
-        t.setObjectName("pageSubtitle")
+        t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
 
         self._theme_combo = QComboBox()
         self._theme_combo.addItems(["霓虹黑夜", "浅紫白天"])
-        self._theme_combo.setObjectName("settingCombo")
+        self._theme_combo.setObjectName("GlassInput")
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self._add_form_row(lay, "主题风格:", self._theme_combo,
                            "按 Ctrl+T 可快速切换")
@@ -352,7 +358,7 @@ class SettingsPanel(QWidget):
         self._font_spin.setSingleStep(1)
         self._font_spin.setValue(13)
         self._font_spin.setSuffix(" px")
-        self._font_spin.setObjectName("settingSpin")
+        self._font_spin.setObjectName("GlassInput")
         self._add_form_row(lay, "字体大小:", self._font_spin,
                            "10-24px | 默认13px")
 
@@ -370,32 +376,32 @@ class SettingsPanel(QWidget):
 
         t = QLabel("云端 API")
         t.setFont(mono_font(14))
-        t.setObjectName("pageSubtitle")
+        t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
 
         self._provider_combo = QComboBox()
         self._provider_combo.addItems(["LOCAL", "CLAUDE", "OPENAI", "DEEPSEEK"])
-        self._provider_combo.setObjectName("settingCombo")
+        self._provider_combo.setObjectName("GlassInput")
         self._add_form_row(lay, "API 提供商:", self._provider_combo,
                            "LOCAL为本地模型，其他为云端API")
 
         self._claude_key = QLineEdit()
         self._claude_key.setEchoMode(QLineEdit.Password)
         self._claude_key.setPlaceholderText("sk-ant-api03-...")
-        self._claude_key.setObjectName("settingInput")
+        self._claude_key.setObjectName("GlassInput")
         self._add_form_row(lay, "Claude API Key:", self._claude_key)
 
         self._openai_key = QLineEdit()
         self._openai_key.setEchoMode(QLineEdit.Password)
         self._openai_key.setPlaceholderText("sk-proj-...")
-        self._openai_key.setObjectName("settingInput")
+        self._openai_key.setObjectName("GlassInput")
         self._add_form_row(lay, "OpenAI API Key:", self._openai_key)
 
         self._deepseek_key = QLineEdit()
         self._deepseek_key.setEchoMode(QLineEdit.Password)
         self._deepseek_key.setPlaceholderText("sk-...")
-        self._deepseek_key.setObjectName("settingInput")
+        self._deepseek_key.setObjectName("GlassInput")
         self._add_form_row(lay, "DeepSeek API Key:", self._deepseek_key)
 
         lay.addStretch(1)
@@ -419,117 +425,26 @@ class SettingsPanel(QWidget):
     #  主题
     # ══════════════════════════════════════════════════════
     def apply_theme(self):
-        t = theme()
+        tok = resolved_tokens()
 
-        self.setStyleSheet(f"""
-            QWidget#settingsPanel {{ background: {t.bg_card}; }}
-            QWidget {{ color: {t.text_primary}; }}
-        """)
+        hint_s = f"color: {tok['text_secondary']}; background: transparent;"
+        for w in self.findChildren(QLabel):
+            if w.objectName() == "settingHint":
+                w.setStyleSheet(hint_s)
 
-        hdr = self.findChild(QWidget, "panelHeader")
-        if hdr:
-            hdr.setStyleSheet(f"background: {t.header_bg}; border-bottom: 1px solid {t.divider};")
-        ttl = self.findChild(QLabel, "panelTitle")
-        if ttl:
-            ttl.setStyleSheet(f"color: {t.neon_cyan}; background: transparent; border: none; font-weight: 700;")
-        cb = self.findChild(QPushButton, "panelCloseBtn")
-        if cb:
-            cb.setStyleSheet(f"""
-                QPushButton {{ color: {t.text_secondary}; background: transparent; border: none; border-radius: 6px; }}
-                QPushButton:hover {{ color: {t.neon_pink}; background: {color_alpha(t.neon_pink, 10)}; }}
-            """)
-        dv = self.findChild(QFrame, "panelDivider")
-        if dv:
-            dv.setStyleSheet(f"background: {t.neon_cyan}; border: none; max-height: 1px;")
-
-        self._nav.setStyleSheet(get_sidebar_nav_style())
-        self._stack.setStyleSheet(f"background: {t.bg_card}; border: none;")
-
-        # 角色列表
-        pl = self.findChild(QListWidget, "personaList")
-        if pl:
-            pl.setStyleSheet(f"""
-                QListWidget {{
-                    background: {t.bg_input}; border: 1px solid {t.border};
-                    border-radius: 8px; padding: 4px; outline: none;
-                }}
-                QListWidget::item {{
-                    color: {t.text_primary}; padding: 8px 10px; margin: 2px;
-                    border-radius: 6px; background: transparent; border: none;
-                }}
-                QListWidget::item:selected {{
-                    background: {t.sidebar_active}; color: {t.neon_cyan};
-                }}
-                QListWidget::item:hover {{ background: {color_alpha(t.neon_cyan, 8)}; }}
-            """)
-
-        # 通用控件样式
-        from .styles import get_base_font_size
-        base = get_base_font_size()
-        label_s = f"color: {t.text_primary}; background: transparent; border: none; font-size: {base - 1}px;"
-        hint_s = f"color: {t.text_secondary}; background: transparent; border: none; font-size: {base - 2}px;"
-        input_s = f"""
-            QLineEdit {{
-                background: {t.bg_input}; border: 1px solid {t.border};
-                border-radius: 6px; padding: 6px 10px; color: {t.text_primary}; font-size: {base - 1}px;
-                min-height: 24px;
-            }}
-            QLineEdit:focus {{ border-color: {t.neon_cyan}; }}
-        """
-        combo_s = f"""
-            QComboBox {{
-                background: {t.bg_input}; border: 1px solid {t.border};
-                border-radius: 6px; padding: 6px 10px; color: {t.text_primary}; font-size: {base - 1}px;
-                min-height: 24px;
-            }}
-            QComboBox:hover {{ border-color: {t.neon_cyan}; }}
-            QComboBox QAbstractItemView {{
-                background: {t.bg_card}; color: {t.text_primary};
-                border: 1px solid {t.border}; selection-background-color: {t.bg_hover};
-            }}
-        """
-        spin_s = f"""
-            QDoubleSpinBox {{
-                background: {t.bg_input}; border: 1px solid {t.border};
-                border-radius: 6px; padding: 4px 8px; color: {t.text_primary}; font-size: {base - 1}px;
-                min-height: 24px;
-            }}
-            QDoubleSpinBox:focus {{ border-color: {t.neon_cyan}; }}
-        """
-        check_s = f"""
-            QCheckBox {{ color: {t.text_primary}; background: transparent; spacing: 8px; font-size: {base - 1}px; }}
-            QCheckBox::indicator {{
-                width: 16px; height: 16px; border-radius: 4px;
-                border: 1.5px solid {t.border}; background: {t.bg_input};
-            }}
-            QCheckBox::indicator:checked {{ background: {t.neon_cyan}; border-color: {t.neon_cyan}; }}
-        """
         slider_s = f"""
-            QSlider::groove:horizontal {{ height: 4px; background: {t.border}; border-radius: 2px; }}
+            QSlider::groove:horizontal {{ height: 4px; background: {tok['border']}; border-radius: 2px; }}
             QSlider::handle:horizontal {{
                 width: 14px; height: 14px; margin: -5px 0;
-                background: {t.neon_cyan}; border-radius: 7px;
+                background: {tok['primary']}; border-radius: 7px;
             }}
-            QSlider::sub-page:horizontal {{ background: {t.neon_cyan}; border-radius: 2px; }}
+            QSlider::sub-page:horizontal {{ background: {tok['primary']}; border-radius: 2px; }}
         """
-
-        for w in self.findChildren(QLabel):
-            if w.objectName() == "settingLabel":
-                w.setStyleSheet(label_s)
-            elif w.objectName() == "settingHint":
-                w.setStyleSheet(hint_s)
-            elif w.objectName() in ("pageSubtitle", "modelInfo"):
-                w.setStyleSheet(label_s)
-        for w in self.findChildren(QLineEdit):
-            w.setStyleSheet(input_s)
-        for w in self.findChildren(QComboBox):
-            w.setStyleSheet(combo_s)
-        for w in self.findChildren(QDoubleSpinBox):
-            w.setStyleSheet(spin_s)
-        for w in self.findChildren(QCheckBox):
-            w.setStyleSheet(check_s)
         for w in self.findChildren(QSlider):
             w.setStyleSheet(slider_s)
+
+        from .glass_decor import apply_glass
+        apply_glass(self)
 
     # ══════════════════════════════════════════════════════
     #  滑入/滑出
@@ -576,10 +491,10 @@ class SettingsPanel(QWidget):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        t = theme()
+        tok = resolved_tokens()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        c = QColor(t.neon_cyan)
+        c = QColor(tok["primary"])
         c.setAlpha(6)
         pen = QPen(c)
         pen.setWidth(1)

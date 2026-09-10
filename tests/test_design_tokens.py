@@ -316,6 +316,7 @@ def test_bases_pinned_and_gates_derived():
     # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=三锚点, 最难优先)
     for key, a in dt.ACCENTS.items():
         assert dt.contrast_ratio(a.primary, dt.DARK_BASE.bg_end) >= 3.0, key
+        # 实测(锚 bg_end): silver_wolf 4.82 / flare 10.86 / kelsier 5.78 / puresis 6.24
         assert dt.contrast_ratio(a.emphasis_stops[0], dt.DARK_BASE.bg_end) >= 3.0, \
             f"{key} dark emphasis_stops[0] on bg_end"
         for bg in (dt.LIGHT_BASE.bg_end, dt.LIGHT_BASE.bg_start, dt.LIGHT_BASE.bg_card):

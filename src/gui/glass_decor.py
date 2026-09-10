@@ -105,11 +105,17 @@ def glass_qss(t: dict) -> str:
 
 def apply_glass(widget):
     """给控件(或其子树)施加玻璃样式; 每次调用按当前角色×模式令牌刷新。
-    placeholder 色经 QPalette 下发(QSS 无法表达, 子控件继承)。"""
+    placeholder 色经 QPalette 逐输入控件下发(本 Qt 版本 palette 不跨层继承)。"""
     from PyQt5.QtGui import QColor, QPalette
+    from PyQt5.QtWidgets import QLineEdit, QTextEdit
     from . import styles as _styles
     t = _styles.resolved_tokens()
     widget.setStyleSheet(glass_qss(t))
-    pal = widget.palette()
-    pal.setColor(QPalette.PlaceholderText, QColor(t["text_hint"]))
-    widget.setPalette(pal)
+    for cls in (QLineEdit, QTextEdit):
+        for w in widget.findChildren(cls):
+            # 先逼出 QSS 首次 polish(它会按 color 规则重算 palette), 否则 show() 时
+            # 的首次 polish 会把下发值冲回 "Text 50% alpha" 派生默认
+            w.ensurePolished()
+            pal = w.palette()
+            pal.setColor(QPalette.PlaceholderText, QColor(t["text_hint"]))
+            w.setPalette(pal)
