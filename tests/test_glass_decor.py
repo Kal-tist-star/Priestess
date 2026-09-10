@@ -170,6 +170,13 @@ def test_key_rules_use_the_expected_token():
         t = dt.resolve("silver_wolf", mode)
         qss = glass_qss(t)
         assert f"background: {t['bg_container']}" in body(qss, "#GlassSurface"), mode
+        # 抽屉内容面: 必须不透明 overlay_bg(同 settingsPanel), 边框与圆角朝图标栏那一侧
+        # (变异实测: border-right→border-left、圆角翻到左上/左下、overlay_bg→bg_card 全绿存活)
+        ds = body(qss, "#GlassDrawerSurface")
+        assert f"background: {t['overlay_bg']}" in ds, mode
+        assert "border-right:" in ds, mode
+        assert f"border-top-right-radius: {t['radius']['drawer']}px" in ds, mode
+        assert f"border-bottom-right-radius: {t['radius']['drawer']}px" in ds, mode
         assert f"background: {t['bg_card']}" in body(qss, "#GlassCard"), mode
         assert f"color: {t['text_secondary']}" in body(qss, "#GlassSecondaryBtn"), mode
         assert f"color: {t['text_primary']}" in body(qss, "#GlassSectionTitle"), mode

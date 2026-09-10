@@ -109,3 +109,155 @@ def test_backdrop_click_closes(qapp):
     d.backdrop.mousePressEvent(ev)
     assert not d.is_open
     host.close()
+
+
+def _run_loop(app, ms):
+    """真的跑一段事件循环 —— 动画只在事件循环里推进, processEvents 不够"""
+    from PyQt5.QtCore import QEventLoop, QTimer
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec_()
+
+
+def test_animated_open_actually_completes(qapp):
+    """动画必须真的走完 —— 这是本组件的核心行为, 却是上一轮最大的盲区
+
+    审查员实测: 不保引用时 QPropertyAnimation 被 sip 当场回收, 位移 = 0,
+    而全量测试依旧全绿(因为其它动画测试只断言起点)。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open()
+    _run_loop(qapp, 400)                    # 250ms 动画 + 余量
+    g = drawer_geometry(1200, 750, 330)
+    assert content.x() == g.end_x, f"动画没走完: x={content.x()} 期望 {g.end_x}"
+    host.close()
+
+
+def test_animated_close_slides_back_and_hides(qapp):
+    """收起动画必须走完, 且 finished 回调要把内容与遮罩都藏掉
+
+    不保引用时 finished 永不触发 → 抽屉与遮罩永久留在屏幕上(状态已 is_open=False,
+    与实际不符), 这是比"滑不回去"更严重的后果。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    d.close()
+    _run_loop(qapp, 400)
+    assert content.isHidden(), "收起后内容仍显示"
+    assert d.backdrop.isHidden(), "收起后遮罩仍显示"
+    host.close()
+
+
+def test_open_shows_content_and_backdrop(qapp):
+    """open() 必须真的把内容与遮罩显示出来(而不只是设几何)"""
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    assert content.isVisible()
+    assert d.backdrop.isVisible()
+    host.close()
+
+
+def test_close_is_idempotent(qapp):
+    """未开时 close() 必须早退: 不重启动画、不覆盖状态"""
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.close(); d.close()          # 未开 → 两次都必须安全
+    assert not d.is_open
+    d.open(animate=False)
+    d.close_now()
+    d.close()                     # 已关 → 也必须安全
+    assert not d.is_open
+    host.close()
+
+
+def test_relayout_follows_host_in_both_states(qapp):
+    """relayout 跟随 host 尺寸: 展开态贴终点, 收起态停起点且保持隐藏"""
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+
+    d.open(animate=False)
+    host.resize(1000, 700); d.relayout()
+    g = drawer_geometry(1000, 700, 330)
+    assert content.x() == g.end_x and content.height() == g.height
+
+    d.close_now()
+    host.resize(900, 650); d.relayout()
+    g2 = drawer_geometry(900, 650, 330)
+    assert content.x() == g2.start_x and content.height() == g2.height
+    assert content.isHidden(), "relayout 把收起的内容又显示出来了"
+    host.close()
+
+
+def test_content_property_returns_the_content(qapp):
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    assert d.content is content
+
+
+def test_rail_width_comes_from_layout_breakpoints():
+    """RAIL_WIDTH 必须导入, 不得在本模块写死(规格明文禁止)
+
+    注意不能用 `gd.RAIL_WIDTH is lb.RAIL_WIDTH` 判定 —— CPython 小整数驻留,
+    写死 46 也会是同一个对象。只能查 AST 有没有赋值。
+    """
+    import ast
+    from src.gui import glass_drawer as gd
+    from src.gui import layout_breakpoints as lb
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "src", "gui", "glass_drawer.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    assigned = {n.targets[0].id for n in ast.walk(tree)
+                if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+    assert "RAIL_WIDTH" not in assigned, "glass_drawer 又自己写死了 RAIL_WIDTH"
+    assert gd.RAIL_WIDTH == lb.RAIL_WIDTH == 46
+
+
+def test_backdrop_leaves_the_rail_clickable(qapp):
+    """遮罩不得覆盖图标栏 —— 否则抽屉开着时点图标栏会被吃掉, 切面板要点两次
+
+    _on_nav_settings 本身写了"先收其他面板再开自己"以支持一次点击直达;
+    遮罩若盖住图标栏就把它废掉了。顺带也让图标栏区域的窗口拖拽不被吞。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    assert d.backdrop.x() >= RAIL_WIDTH, f"遮罩压住图标栏: x={d.backdrop.x()}"
+    assert d.backdrop.width() <= 1200 - RAIL_WIDTH
+    host.close()
