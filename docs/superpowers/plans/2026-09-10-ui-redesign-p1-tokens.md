@@ -654,6 +654,14 @@ def test_styles_api_persona_and_mode():
     # GUI 侧流动的中文显示名必须可直接用
     styles.set_persona_accent("凯尔希")
     assert styles.resolved_tokens()["persona"] == "kelsier"
+    # 模式非法值回落分支(变异①的封口; 注意须读 get_theme_mode 本身 —— resolve() 有二次兜底,
+    # 只断言 resolved_tokens()["mode"] 会是空断言)
+    styles.set_theme_mode("sepia")
+    assert styles.get_theme_mode() == "dark"       # 状态本身已回落(resolve 的二次兜底不算数)
+    assert styles.resolved_tokens()["mode"] == "dark"
+    styles.set_theme_mode([])                      # 不可哈希同样回落而非抛错
+    assert styles.get_theme_mode() == "dark"
+    assert styles.resolved_tokens()["mode"] == "dark"
     # 复原, 避免影响其它测试
     styles.set_persona_accent("silver_wolf")
     styles.set_theme_mode("dark")
@@ -713,9 +721,9 @@ def get_persona_accent() -> str:
 
 
 def set_theme_mode(mode: str):
-    """切换深色/浅色（非法值回落到 dark）"""
+    """切换深色/浅色（非法值回落到 dark; 非 str/不可哈希同样回落, 与 resolve 边界一致）"""
     global _theme_mode
-    _theme_mode = mode if mode in _dt.BASES else _dt.DEFAULT_MODE
+    _theme_mode = mode if isinstance(mode, str) and mode in _dt.BASES else _dt.DEFAULT_MODE
 
 
 def get_theme_mode() -> str:
@@ -731,6 +739,11 @@ def resolved_tokens() -> dict:
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
 Expected: `26 passed`
+
+> **本任务同批修复（来自 P1-3 收口复核的 3 条 Minor）**:
+> ①`resolve()` 中重复的 mode 条件结构化：`mode_key = mode if isinstance(mode, str) and mode in BASES else DEFAULT_MODE; base = BASES[mode_key]`，返回字典用 `"mode": mode_key`（消除"标签与底座各判各的"脱钩风险）
+> ②`test_hex_input_guard` 的 bad 元组末尾加 `"#a98cf0\n"`（尾随换行必须被拒绝）
+> ③`test_puresis_overrides_background_only` 中注释改为 `# 紫黑星空变体(仅深色)`（与计划口径一致）
 
 - [ ] **Step 5: 全量回归（确认旧界面逻辑未被碰坏）**
 
