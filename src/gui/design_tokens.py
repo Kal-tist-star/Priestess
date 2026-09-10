@@ -1,9 +1,22 @@
 """设计令牌层 — 深空玻璃重设计（纯数据, 无 Qt 依赖）
 
 规格来源: docs/superpowers/specs/2026-09-10-ui-redesign-design.md
+
+颜色格式契约（消费方必读）:
+  - "#RRGGBB"  → 可交给 QColor / 需要具体色的场景
+  - "rgba(...)" → 仅用于 QSS 字符串插值; QColor("rgba(...)") 无效且不报错,
+    直接使用会静默画成黑色。需要带 alpha 的 QColor 时, 用 styles.color_alpha()
+    从 #hex 主色派生。
+  - 常量容器(BASES/ACCENTS/RADIUS/FONT_SIZES)为只读(MappingProxyType),
+    禁止就地修改。
 """
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Dict, Optional, Tuple
+
+__all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
+           "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
+           "BUBBLE_ME_ANGLE"]
 
 
 @dataclass(frozen=True)
@@ -96,10 +109,10 @@ ACCENTS: Dict[str, PersonaAccent] = {
         light_bubble_me_stops=("#18a99c", "#5fd8cb"),
         light_emphasis_stops=("#0e9d90", "#8fe8dd"),
     ),
-    "kaltsit": PersonaAccent(
-        key="kaltsit", label="凯尔希",
+    "kelsier": PersonaAccent(
+        key="kelsier", label="凯尔希",
         primary="#b9c2c9", primary_glow="rgba(185,194,201,0.22)",
-        light_primary="#8b98a5",
+        light_primary="#86929f",   # 对比度修正: 对白底 3.17:1 (原 #8b98a5 仅 2.94)
         secondary="#2fae7a", tertiary="#c9a961",
         bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
         emphasis_stops=("#8b98a5", "#c9d2d9"),
@@ -121,6 +134,11 @@ ACCENTS: Dict[str, PersonaAccent] = {
 }
 
 # ── 形状常量（spec §3.4）──
-RADIUS = {"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16}
+BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
+RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
-FONT_SIZES = {"body": 15, "sub": 13, "hint": 11}
+FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
+
+# 只读化: 供消费方共享, 禁止就地修改
+BASES = MappingProxyType(BASES)
+ACCENTS = MappingProxyType(ACCENTS)

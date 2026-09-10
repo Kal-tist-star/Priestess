@@ -14,17 +14,87 @@ def test_bases_exist_and_differ():
         assert getattr(dt.DARK_BASE, field) != getattr(dt.LIGHT_BASE, field)
 
 
-def test_four_accents_present():
-    assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kaltsit", "puresis"}
+def test_four_accents_present_with_project_slugs():
+    # 键与项目 slug 一致(kelsier, 非 kaltsit)
+    assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kelsier", "puresis"}
+    # 显示名齐全 —— 接入层按 label 做中文名容错映射时依赖它
+    assert {a.label for a in dt.ACCENTS.values()} == {"银狼", "流萤", "凯尔希", "普瑞赛斯"}
+
+
+def test_primary_values_pinned():
     assert dt.ACCENTS["silver_wolf"].primary == "#6f7bff"
     assert dt.ACCENTS["flare"].primary == "#2ee6d6"
-    assert dt.ACCENTS["kaltsit"].primary == "#b9c2c9"
+    assert dt.ACCENTS["kelsier"].primary == "#b9c2c9"
     assert dt.ACCENTS["puresis"].primary == "#a98cf0"
+    # 浅色加深版(凯尔希为对比度修正后的值, 见 spec §9)
+    assert dt.ACCENTS["silver_wolf"].light_primary == "#4f5bd5"
+    assert dt.ACCENTS["flare"].light_primary == "#0e9d90"
+    assert dt.ACCENTS["kelsier"].light_primary == "#86929f"
+    assert dt.ACCENTS["puresis"].light_primary == "#6a48c8"
 
 
-def test_every_accent_complete():
+def test_identity_fields_pinned():
+    """角色身份区分字段(非 primary 部分)定点钉死, 防复制粘贴串色"""
+    w, f, k, p = (dt.ACCENTS[s] for s in ("silver_wolf", "flare", "kelsier", "puresis"))
+    assert w.secondary == "#4dd2ff" and w.tertiary == "#e2e8f0"
+    assert f.secondary == "#d0b070" and f.tertiary is None
+    assert k.secondary == "#2fae7a" and k.tertiary == "#c9a961"
+    assert p.secondary == "#ffffff" and p.tertiary is None
+    assert w.emphasis_stops == ("#6f7bff", "#9fa8ff")
+    assert f.emphasis_stops == ("#2ee6d6", "#e9f8f5")
+    assert p.emphasis_stops == ("#a98cf0", "#ffffff")
+    assert w.light_bubble_me_stops == ("#4f5bd5", "#7b6ff0")
+    assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
+    assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
+    assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
+
+
+def test_only_puresis_has_bg_override():
+    assert [key for key, a in dt.ACCENTS.items() if a.bg_override] == ["puresis"]
+    assert dt.ACCENTS["puresis"].bg_override == ("#0d0820", "#171034")
+
+
+def test_every_accent_complete_and_key_consistent():
     for key, a in dt.ACCENTS.items():
+        assert a.key == key
         assert a.bubble_me_stops[0].startswith("#") and a.bubble_me_stops[1].startswith("#")
         assert a.emphasis_stops[0].startswith("#") and a.emphasis_stops[1].startswith("#")
         assert a.light_primary.startswith("#")
+        assert a.primary_glow.startswith("rgba(")  # 契约: glow 恒为 rgba
         assert a.label
+
+
+def test_shape_constants_pinned():
+    assert dt.RADIUS == {"card": 12, "bubble": 14, "bubble_tail": 4,
+                         "button": 9, "input": 9, "drawer": 16}
+    assert dt.SPACING == (4, 8, 12, 16, 24, 32)
+    assert dt.FONT_SIZES == {"body": 15, "sub": 13, "hint": 11}
+    assert dt.BUBBLE_ME_ANGLE == 130
+
+
+def test_color_format_contract():
+    """格式契约: 色值只能是 #RRGGBB 或 rgba(...); 并钉死各底座中为 rgba 的字段
+
+    注: 两套底座的格式分布不对称是规格本意 —— 深色 surface/border 为半透明 rgba
+    玻璃, 浅色为不透明 hex(spec §3.2: surface #ffffff + 边框 #e3e7f0)。
+    """
+    is_hex = lambda c: isinstance(c, str) and c.startswith("#") and len(c) == 7
+    is_rgba = lambda c: isinstance(c, str) and c.startswith("rgba(")
+
+    for base in (dt.DARK_BASE, dt.LIGHT_BASE):
+        # 不得出现第三种写法(QColor 对非法色串会静默画成黑色)
+        for name, value in vars(base).items():
+            assert is_hex(value) or is_rgba(value), f"{name}={value!r} 格式非法"
+        # #RRGGBB 可交 QColor
+        assert is_hex(base.bg_start) and is_hex(base.bg_end) and is_hex(base.overlay_bg)
+        assert is_hex(base.text_primary) and is_hex(base.text_hint)
+
+    # rgba 字段集合钉死(深色为玻璃质感, 浅色仅阴影)
+    assert {n for n, v in vars(dt.DARK_BASE).items() if is_rgba(v)} == {
+        "bg_card", "bg_hover", "bg_input", "border", "border_soft",
+        "scrollbar_bg", "scrollbar_thumb", "overlay_shadow"}
+    assert {n for n, v in vars(dt.LIGHT_BASE).items() if is_rgba(v)} == {"overlay_shadow"}
+
+    for a in dt.ACCENTS.values():
+        assert is_hex(a.primary) and is_hex(a.secondary) and is_hex(a.light_primary)
+        assert is_rgba(a.primary_glow)
