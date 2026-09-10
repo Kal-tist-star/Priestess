@@ -249,6 +249,12 @@ def apply_glass(widget, page: bool = True):
 
 - [ ] **Step 5: 提交** `feat(ui): P2-2 玻璃QSS合成器(选择器契约/令牌取色零硬编码)`
 
+> **本任务收尾（P2-2 规格/质量审查带出，先于 Step 4 一并落地）**:
+> ① 删除未用导入 `_dt`；docstring 的 placeholder 声明改为"由 P2-3 经 QPalette 设置"（QSS 无法表达）
+> ② 浅色光斑派生：`glow = t["primary_glow"] if dark else _rgba_from_hex(p, alpha)`；alpha 以"4 角色浅色主按钮对比度 ≥3.0"为准选定（实测上限受凯尔希压至 0.05，取 0.04 留余量）；`#GlassInput:focus` 边框改 40% 角色色（spec §5）
+> ③ 新增 `test_primary_button_readable_in_light_mode`（光斑叠卡面 compositing + 对比度门禁；深色模式断言光斑保持令牌原值）
+> ④ 浅色 `light_primary` 对**页面底**达标：逐角色实测三锚点（bg_card/bg_start/bg_end），kelsier 等不达标者压暗（保色相）；`test_bases_pinned_and_gates_derived` 浅色角色门禁从单锚点扩为三锚点
+
 ---
 
 ### Task 3: 设置页试点换皮 + 离屏预览
