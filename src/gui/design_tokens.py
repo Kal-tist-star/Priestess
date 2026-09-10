@@ -138,7 +138,7 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
 # ── 形状常量（spec §3.4）──
 BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
 BG_ANGLE = 140           # 主底渐变角度(唯一真相源)
-EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 对四角色两模式浅端均 >=3.0
+EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 浅端 >=3.0(实测最低5.69); 全停靠点最低 3.08(普瑞赛斯浅色 #6a48c8)
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})

@@ -339,13 +339,13 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
 # ── 形状常量（spec §3.4）──
 BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
 BG_ANGLE = 140           # 主底渐变角度(唯一真相源)
-EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 对四角色两模式浅端均 >=3.0
+EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 浅端 >=3.0(实测最低5.69); 全停靠点最低 3.08(普瑞赛斯浅色 #6a48c8)
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
 ```
 
-> 实现注：`BASES`/`ACCENTS` 先用普通 dict 构建（便于阅读），**在本文件常量区末尾**统一用 `MappingProxyType` 包一层只读视图再赋回同名变量（即上面代码块最后两行的做法）；`resolve()`（Task 3）返回的 dict 中直接引用这些只读对象。
+> 实现注：`BASES`/`ACCENTS` 就地用 `MappingProxyType({...})` 包装字面量（如上代码块）；`resolve()`（Task 3）返回的 dict 中直接引用这些只读对象。
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -432,7 +432,7 @@ def contrast_ratio(hex_a: str, hex_b: str) -> float:
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
 Expected: `15 passed`
-（若有断言 `<3.0`：调对应色值后重跑，直至全过——**不要放宽断言**。已知需要调整的两处：①普瑞赛斯 `bubble_me_stops` 亮端 `#a98cf0` 对白字 2.73；②凯尔希 `light_bubble_me_stops` 亮端 `#93a2ae` 对白字 2.62——保持色相压暗亮端即可，改完同步更新钉死断言与 spec §9）
+（若有断言 `<3.0`：调对应色值后重跑，直至全过——**不要放宽断言**。已知需要调整的两处：①普瑞赛斯 `bubble_me_stops` 亮端 `#a98cf0` 对白字 2.73；②凯尔希 `light_bubble_me_stops` 亮端 `#93a2ae` 对白字 2.62——保持色相压暗亮端即可。**量化提示**：白字 ≥3.0 要求停靠点亮度 ≤0.30，上述两点亮度为 0.3346/0.3508，需压暗约一档（非微调），实质是压缩渐变两端亮度跨度。改完同步更新 Task 1 的钉死断言与 spec §9。同时顺手做本任务内的两个 Minor 修复：①`test_accent_format_full_scan` 增加 None 白名单守卫（`{v is None 的字段名} <= {"tertiary", "bg_override"}`），修正 docstring 的过度承诺；②`test_readonly_containers` 中对 frozen 的断言改用局部构造实例，避免变异场景下污染模块级对象）
 
 - [ ] **Step 5: Commit**
 
