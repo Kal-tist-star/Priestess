@@ -47,13 +47,19 @@
 - 例外规则（仅此一条）：**普瑞赛斯**激活时底色改用紫黑变体 `#0d0820→#171034`（立绘本体即紫黑星空）；其余三个角色共用上方基础深底，底色不随角色变化。
 - `surface`：`rgba(255,255,255,0.06)` + 边框 `rgba(255,255,255,0.12)`；圆角 12
 - `surface.hi`（悬停/选中）：`rgba(255,255,255,0.10)`
+- `surface.lo`（抽屉内的页面容器，比卡片低一档）：`rgba(255,255,255,0.06)` —— **与 `surface` 同值即可**：深色是半透明面，逐层叠加会自然提亮（容器 `#1b1f25` → 卡片 `#282c32`），不需要另设值，也保证了深色零回归。
 - `overlay`（抽屉）：`#0d1117` 不透明 + 阴影 `0 8px 32px rgba(0,0,0,0.4)` + 圆角 16
 
 ### 3.2 层次（浅色）
 - `bg.base`：`linear-gradient(140deg, #f2f4f9, #e9ecf5)`
 - `surface`：`#ffffff` + 边框 `#e3e7f0` + 微影 `0 2px 8px rgba(30,40,90,0.06)`
-- `overlay`：`#ffffff` + 更强的影
+- `surface.lo`（抽屉内的页面容器）：`#f7f8fc` —— **浅色必须实设此值**：浅色是不透明面，叠多少层都是白；容器与卡片同为 `#ffffff` 时实测差值 = 0，卡片只剩 1px 边框可辨（P2-3d 修正）。
+- `overlay`（抽屉）：`#f7f8fc` + 更强的影 —— 原为 `#ffffff`，与 `surface` 撞同色，属同一缺陷（P2-3c 修正）。
 - 点缀色在浅色下**自动加深一档**（如银狼 `#6f7bff → #4f5bd5`）保证对比度 ≥ 3:1。
+
+> 命名对照（P2 落地时确定的代码名，本文档沿用设计侧叫法）：
+> `surface` ↔ 代码 `bg_card`；`surface.hi` ↔ `bg_hover`；`surface.lo` ↔ `bg_container`；
+> `overlay` ↔ `overlay_bg`；`bg.base` ↔ `bg_start`/`bg_end`。
 
 ### 3.3 文字
 - 主 15px / 次 13px / 弱 11px；系统字体栈（微软雅黑/Inter）；等宽仅点缀。
@@ -105,7 +111,8 @@
 | 主/次按钮 | 主=角色色 16% 底 + 角色色文字/边；次=白 6% 底 |
 | 图标栏项 | 40×40 圆角 10；激活=角色色 18% 底 + 左缘 2px 角色色条 |
 | 角色列表项 | 头像 20 + 名称；选中=角色色 14% 底 + 12px 柔光 |
-| 抽屉 | overlay 底 + 顶部标题行 + 内部列表；sliding 250ms |
+| 抽屉 | `overlay` 底（**必须不透明**，否则下层内容透上来与抽屉文字重叠）+ 顶部标题行 + 内部页面容器（`surface.lo`，比卡片低一档）；sliding 250ms |
+| 抽屉导航列表 | 列表项必须自带 `::item` 系列规则，否则选中态退回 Qt 原生 Highlight 蓝 `#308cc6`（与角色色无关，P2-3c 实测）；选中=角色色 3px 左指示条 + 角色色光斑底，行高由 `::item` padding 撑开（漏写则塌到 17px） |
 | Toast | 底部居中、overlay 底、角色色左缘条 |
 | 设置页 | 复用抽屉/卡片语言；双列分组卡片；开关=角色色 |
 | 启动闪屏 | 纯色底 + 角色像素徽记（沿用现有 splash 结构，仅换皮） |
@@ -123,7 +130,11 @@
 - 角色色切换的过渡：仅对支持动画的容器做 250ms 颜色过渡；QSS 全量切换是瞬时的（可接受），后续如需平滑再增加"两帧过渡"优化（范围外）。
 
 ### 6.2 组件层
-- `sw_decor.py`：保留 `PixelLabel/PixelButton/StatusDot/NeonDivider` 等像素件用于 logo/徽记场景；新增或替换为玻璃件 `GlassCard / GlassButton / GlassInput / RailItem / GlassDrawer`（新文件 `glass_decor.py`）。
+- `sw_decor.py`：保留 `PixelLabel/PixelButton/StatusDot/NeonDivider` 等像素件用于 logo/徽记场景；玻璃件由新文件 `glass_decor.py` 承载 —— `glass_qss(t)` 生成整页样式表，`apply_glass(widget)` 施加到控件子树。
+  **已落地的识别契约**（`setObjectName` 即认领；P3/P4 复用，见 `glass_decor.OBJECT_NAMES`）：
+  `GlassSurface / GlassCard / GlassSectionTitle / GlassPrimaryBtn / GlassSecondaryBtn / GlassInput / GlassSwitch / GlassTab / GlassScroll / GlassSlider / GlassNav`
+  **容器契约**（非 `Glass*` 前缀，按既有 objectName 认领，见 `CONTAINER_NAMES`）：`settingsPanel`（抽屉根）、`panelHeader`（抽屉标题条）。
+  ⚠️ **实现硬约束**：自定义 `QWidget` 子类不设 `WA_StyledBackground` 时，样式表里的 `background` **根本不绘制** —— 抽屉根节点曾因此全透、下层聊天气泡透上来（P2-3c 实测）。`apply_glass` 已对根节点与容器契约统一设置。`glass_qss` 保持零 Qt 依赖（Qt import 放在函数内），故可无 `QApplication` 测试。
 - 删除/停用：扫描线 `ScanlineOverlay`、六边形网格 `bg_grid` 的默认启用（保留代码但从主界面路由中移除，减少视觉噪音）。
 - 气泡渲染在 `chat_widgets.py` 内改样式 + 角色色参数化。
 

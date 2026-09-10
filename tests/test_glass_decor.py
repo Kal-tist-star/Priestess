@@ -163,12 +163,12 @@ def test_key_rules_use_the_expected_token():
         assert m, f"规则缺失: {sel}"
         return m.group(1)
 
-    # 必须双模式都跑: 深色下 surface 与 bg_card 同值, 只查深色时"用错令牌"看不出来
-    # (变异测试实测: 把 #GlassSurface 的 surface 换成 bg_card 全绿存活)
+    # 必须双模式都跑: 深色下 bg_container 与 bg_card 同值, 只查深色时"用错令牌"
+    # 看不出来(变异测试实测: 把 #GlassSurface 的 bg_container 换成 bg_card 全绿存活)
     for mode in ("dark", "light"):
         t = dt.resolve("silver_wolf", mode)
         qss = glass_qss(t)
-        assert f"background: {t['surface']}" in body(qss, "#GlassSurface"), mode
+        assert f"background: {t['bg_container']}" in body(qss, "#GlassSurface"), mode
         assert f"background: {t['bg_card']}" in body(qss, "#GlassCard"), mode
         assert f"color: {t['text_secondary']}" in body(qss, "#GlassSecondaryBtn"), mode
         assert f"color: {t['text_primary']}" in body(qss, "#GlassSectionTitle"), mode

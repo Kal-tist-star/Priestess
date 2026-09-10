@@ -63,7 +63,7 @@ QWidget#settingsPanel {{
 /* ── 页面容器表面 ── 比卡片低一档。深色与 bg_card 同值(逐层叠加提亮, 零回归);
    浅色必须比卡片暗, 否则容器与卡片同为 #ffffff, 卡片只剩 1px 边框可辨。 */
 #GlassSurface {{
-    background: {t['surface']};
+    background: {t['bg_container']};
     border: 1px solid {t['border']};
     border-radius: {r['card']}px;
 }}
@@ -188,12 +188,20 @@ def apply_glass(widget):
     # 自定义 QWidget 子类不设这个属性时, 样式表里的 background 根本不会绘制
     # (品红探针实测: 抽屉根节点全透, 下层聊天气泡直接透上来)。旧代码的
     # QWidget#settingsPanel 规则就是这么一条死规则 —— 当时靠不透明卡片挡住才没穿帮。
-    # 容器契约里命名的子控件同理(panelHeader 也是裸 QWidget), 一并补上。
+    # 容器契约里命名的子控件也一并补上: 今天 panelHeader 恰好是裸 QWidget 实例
+    # (Qt 自己会画 QSS 背景, 不设也正常), 但 P3 若换成自定义 QWidget 子类做容器,
+    # 不设就会重踩上面这个全透的坑。属预防性设置, 由 test_smoke_glass 钉住不变量。
     widget.setAttribute(Qt.WA_StyledBackground, True)
     for name in CONTAINER_NAMES:
         for w in widget.findChildren(QWidget, name):
             w.setAttribute(Qt.WA_StyledBackground, True)
     widget.setStyleSheet(glass_qss(t))
+    # 首次 polish 之前改样式表, 改动对根节点背景不生效(实测: 构造→切浅色→首帧
+    # 仍渲染深色 #0d1117; 先渲染一帧再切就正常)。unpolish/polish 强制重解析,
+    # 让"调用 apply_glass 后样式即当前"成为确定性契约(P3 会大量新建玻璃件)。
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
     for cls in (QLineEdit, QTextEdit):
         for w in widget.findChildren(cls):
             pal = w.palette()

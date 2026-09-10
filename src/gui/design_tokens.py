@@ -34,10 +34,11 @@ class BasePalette:
     bg_input: str
     overlay_bg: str       # 抽屉/浮层底
     overlay_shadow: str
-    # 页面容器表面(抽屉内承载卡片的那一层, 比卡片低一档)。
+    # 页面容器层(抽屉内承载卡片的那一层, 比卡片低一档) —— spec 称 surface.lo。
+    # 注意别与 spec 的 `surface` 混淆: 那个对应本类的 bg_card(卡片底)。
     # 深色取与 bg_card 同值: 半透明白纱靠逐层叠加自然提亮, 无需另设值(零回归);
     # 浅色必须另给一个比 #ffffff 暗一档的值, 否则容器与卡片同色, 卡片只剩边框可辨。
-    surface: str
+    bg_container: str
     text_primary: str
     text_secondary: str
     text_hint: str
@@ -74,7 +75,7 @@ DARK_BASE = BasePalette(
     bg_card="rgba(255,255,255,0.06)", bg_hover="rgba(255,255,255,0.10)",
     bg_input="rgba(255,255,255,0.06)",
     overlay_bg="#0d1117", overlay_shadow="rgba(0,0,0,0.40)",
-    surface="rgba(255,255,255,0.06)",   # = bg_card, 保持深色逐像素不变
+    bg_container="rgba(255,255,255,0.06)",   # = bg_card, 保持深色逐像素不变
     text_primary="#e6edf3", text_secondary="#b6c2cf", text_hint="#8b949e",
     border="rgba(255,255,255,0.12)", border_soft="rgba(255,255,255,0.08)",
     scrollbar_bg="rgba(255,255,255,0.04)", scrollbar_thumb="rgba(255,255,255,0.16)",
@@ -89,7 +90,7 @@ LIGHT_BASE = BasePalette(
     # P2-3c: 抽屉底必须比卡片(bg_card=#ffffff)暗一档, 否则卡片只剩 1px 边框可辨。
     # 抬升阶梯: 画布 bg_start #f2f4f9 < 抽屉 overlay_bg #f7f8fc < 卡片 #ffffff
     overlay_bg="#f7f8fc", overlay_shadow="rgba(30,40,90,0.16)",
-    surface="#f7f8fc",                  # 与抽屉同档, 但比卡片 #ffffff 暗 → 卡片浮起
+    bg_container="#f7f8fc",             # 与抽屉同档, 但比卡片 #ffffff 暗 → 卡片浮起
     text_primary="#23272f", text_secondary="#4b5563", text_hint="#7a8698",
     border="#e3e7f0", border_soft="#eceff5",
     scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",
@@ -218,7 +219,7 @@ def resolve(persona_key: str, mode: str) -> dict:
         "bg_start": bg_start, "bg_end": bg_end,
         "bg_card": base.bg_card, "bg_hover": base.bg_hover, "bg_input": base.bg_input,
         "overlay_bg": base.overlay_bg, "overlay_shadow": base.overlay_shadow,
-        "surface": base.surface,
+        "bg_container": base.bg_container,
         "text_primary": base.text_primary, "text_secondary": base.text_secondary,
         "text_hint": base.text_hint,
         "border": base.border, "border_soft": base.border_soft,
