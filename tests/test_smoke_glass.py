@@ -548,15 +548,24 @@ def _click(widget, app):
     app.sendEvent(widget, ev)
 
 
+def _realize(win, app):
+    """真正显示窗口并跑一轮事件循环 —— 布局没激活时子控件几何全是 0,
+    mapTo 算出来的锚点没有意义(实测: 未 show 时 personaHeader.y() == 0)"""
+    win.show()
+    app.processEvents()
+
+
 def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
     """三个抽屉必须共用一套几何: 让开标题栏+角色头部, 终点贴图标栏右缘
 
     历史 bug: titlebar_h 写死 45/46 且没算角色头部 78px —— 滑出后盖住角色头部;
     终点又写 0, 压住 46px 图标栏。三处各写各的, 才有"某一处又写死"的空间。
+    锚点值由真实控件现算(见 test_drawer_anchors_on_real_widgets), 不写死魔数。
     """
-    from src.gui.glass_drawer import drawer_geometry, drawer_top
-    from src.gui.layout_breakpoints import RAIL_WIDTH
+    from src.gui.glass_drawer import drawer_geometry
 
+    _realize(main_window, qapp)
+    left, top = main_window._drawer_anchor()
     for attr, opener, width in _DRAWERS:
         getattr(main_window, opener)(None)
         d = getattr(main_window, attr, None)
@@ -564,18 +573,61 @@ def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
         assert d.is_open, f"{attr} 没打开"
         assert d.content.objectName() == "GlassDrawerSurface"
         _pump(qapp, 400)                       # 等滑入动画走完
-        assert d.content.y() == drawer_top() == 120, \
-            f"{attr} 顶边没让开标题栏+角色头部(y={d.content.y()})"
-        assert d.content.x() == RAIL_WIDTH == drawer_geometry(
-            main_window.width(), main_window.height(), width).end_x, \
-            f"{attr} 压住图标栏(x={d.content.x()})"
-        assert d.content.height() == main_window.height() - drawer_top()
+        g = drawer_geometry(main_window.width(), main_window.height(), width, left, top)
+        c = d.content
+        assert (c.x(), c.y(), c.width(), c.height()) == (g.end_x, g.end_y, g.width, g.height), \
+            f"{attr} 几何与共用规则不符: {(c.x(), c.y(), c.width(), c.height())} != " \
+            f"{(g.end_x, g.end_y, g.width, g.height)}"
         # 三个抽屉互斥: 后开的那个必须把前面的收掉
         for other, _, _ in _DRAWERS:
             if other == attr:
                 continue
             o = getattr(main_window, other, None)
             assert o is None or not o.is_open, f"{attr} 打开时 {other} 还开着"
+
+
+def test_drawer_anchors_on_real_widgets(main_window, qapp):
+    """抽屉必须贴住角色头部下缘与图标栏右缘 —— 锚点取真实控件位置, 不写死魔数
+
+    常量锚点(42+78 / RAIL_WIDTH)漏了两处真实像素:
+      ① 标题栏与角色头部之间那道 NeonDivider(3px) → 抽屉压住角色头部最后 3px;
+      ② main_layout 左右各 2px 的边距 → 抽屉盖掉图标栏右缘 2px。
+    期望值用 mapTo 现算(写死 123/48 只是把魔数换个地方), 并反向钉住"不能露缝"。
+    """
+    from src.gui.glass_drawer import drawer_top
+    from src.gui.layout_breakpoints import RAIL_WIDTH
+
+    _realize(main_window, qapp)
+    hdr, rail = main_window._persona_header, main_window._sidebar
+    want_top = hdr.mapTo(main_window, hdr.rect().bottomLeft()).y() + 1
+    want_left = rail.mapTo(main_window, rail.rect().topRight()).x() + 1
+    assert want_top > drawer_top() and want_left > RAIL_WIDTH, \
+        "前置: 常量锚点与实测一致(说明 NeonDivider 或左右边距没了), 本测试失去意义"
+
+    for attr, opener, _w in _DRAWERS:
+        getattr(main_window, opener)(None)
+        _pump(qapp, 400)
+        c = getattr(main_window, attr).content
+        assert c.geometry().top() == want_top, \
+            f"{attr} 压住角色头部(顶边 {c.geometry().top()}, 应为 {want_top})"
+        assert c.geometry().left() == want_left, \
+            f"{attr} 盖住图标栏(左缘 {c.geometry().left()}, 应为 {want_left})"
+
+
+def test_drawer_widths_match_the_spec(main_window, qapp):
+    """三只抽屉的宽度是规格常量(330/420/340) —— 之前没有任何断言钉住它
+
+    规格审查实测: 把 _DRAWER_WIDTHS["_persona_drawer"] 从 330 改成 300, 几何测试
+    仍全绿(start_y/end_x 与宽度无关) —— 宽度是唯一没被钉住的规格常量。这里拿
+    字面量对照, 不做"实现的值跟实现比"(那样改错时两边一起变, 照样绿)。
+    """
+    spec = {"_persona_drawer": 330, "_data_drawer": 420, "_history_drawer": 340}
+    for attr, opener, _w in _DRAWERS:
+        getattr(main_window, opener)(None)
+        _pump(qapp, 400)
+        c = getattr(main_window, attr).content
+        assert c.width() == spec[attr], \
+            f"{attr} 宽度 {c.width()} != 规格 {spec[attr]}"
 
 
 def test_drawer_rebuild_disposes_the_old_one(main_window, qapp):

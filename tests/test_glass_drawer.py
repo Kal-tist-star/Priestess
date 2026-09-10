@@ -33,6 +33,37 @@ def test_drawer_geometry_starts_off_screen_ends_right_of_rail():
     assert g.start_x + g.width <= RAIL_WIDTH
 
 
+def test_geometry_accepts_measured_anchors(qapp):
+    """left/top 可传实测锚点, 且 open()/relayout() 都要透传
+
+    常量锚点(RAIL_WIDTH / 42+78)漏算了标题栏与角色头部之间那道 NeonDivider 的
+    3px 与 main_layout 左右各 2px 的边距: 实测会压住角色头部最后 3px、盖掉图标栏
+    右缘 2px。主窗口因此传真实控件位置(实测 123 / 48)。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer, drawer_geometry
+
+    g = drawer_geometry(1200, 750, 330, 48, 123)
+    assert (g.start_x, g.end_x, g.start_y, g.height) == (48 - 330, 48, 123, 750 - 123)
+    # 宽度钳制按"左侧可用空间"算, 不能退回 RAIL_WIDTH
+    assert drawer_geometry(200, 750, 330, 48, 123).width == 200 - 48
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330, left=48, top=123)
+    host.show()
+    d.open(animate=False)
+    assert (content.x(), content.y(), content.height()) == (48, 123, 627)
+
+    # 收起态下 relayout 必须按新锚点回到起点(窗口缩放后锚点会变)
+    d.close_now()
+    host.resize(1000, 700); d.relayout(48, 123)
+    assert (content.x(), content.y(), content.height()) == (48 - 330, 123, 577)
+    d.relayout(60, 200)
+    assert (content.x(), content.y(), content.height()) == (60 - 330, 200, 500)
+    host.close()
+
+
 def test_drawer_geometry_survives_tiny_window():
     """窗口比抽屉还矮时高度不得为负(负高度会让 Qt 画出错乱矩形)"""
     g = drawer_geometry(parent_w=900, parent_h=100, width=330)

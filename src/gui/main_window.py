@@ -641,10 +641,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         super().resizeEvent(event)
         from .layout_breakpoints import layout_mode
         self._layout_mode = layout_mode(self.width())
+        # 锚点也要重取: 窗口尺寸变了, 图标栏右缘与角色头部下缘都会动
+        left, top = self._drawer_anchor()
         for attr in ("_persona_drawer", "_data_drawer", "_history_drawer"):
             d = getattr(self, attr, None)
             if d is not None:
-                d.relayout()
+                d.relayout(left, top)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -697,6 +699,21 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _drawer_width(self, attr: str) -> int:
         return self._DRAWER_WIDTHS[attr]
 
+    def _drawer_anchor(self):
+        """抽屉该贴住的两条边 —— 取**真实控件位置**而非常量。
+
+        常量(42+78 / RAIL_WIDTH)算不出: ① 标题栏与角色头部之间那道
+        NeonDivider 的 3px; ② main_layout 左右各 2px 的边距。实测常量会让
+        抽屉压住角色头部最后 3px、盖掉图标栏右缘 2px(规格审查实测)。
+        前提: 窗口显示过一次(布局激活后子控件才有真几何; 生产上抽屉都是
+        用户点出来的, 那时窗口早显示着)。
+        """
+        rail = self._sidebar
+        left = rail.mapTo(self, rail.rect().topRight()).x() + 1
+        hdr = self._persona_header
+        top = hdr.mapTo(self, hdr.rect().bottomLeft()).y() + 1
+        return left, top
+
     def _drawer(self, attr: str, width: int) -> "GlassDrawer":
         """按属性名取/建抽屉(三个面板共用一份开合逻辑)"""
         from .glass_drawer import GlassDrawer
@@ -704,7 +721,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if d is None:
             content = QWidget(self)
             content.setObjectName("GlassDrawerSurface")
-            d = GlassDrawer(self, content, width)
+            left, top = self._drawer_anchor()
+            d = GlassDrawer(self, content, width, left=left, top=top)
             self._watch_drawer_backdrop(d)
             setattr(self, attr, d)
         return d

@@ -37,7 +37,7 @@ def drawer_top() -> int:
     return HEADER_TITLEBAR_H + PERSONA_HEADER_H
 
 
-def drawer_geometry(parent_w, parent_h, width) -> DrawerGeom:
+def drawer_geometry(parent_w, parent_h, width, left=None, top=None) -> DrawerGeom:
     """算出抽屉的尺寸与起止位置。
 
     起点在图标栏左侧(完全移出可视区), 终点贴图标栏右缘 —— 这样滑出后
@@ -45,11 +45,16 @@ def drawer_geometry(parent_w, parent_h, width) -> DrawerGeom:
     宽度按图标栏右侧的可用空间收缩: 生产宽度是写死的 330/420/340, 窗口被拖得
     比抽屉还窄时不钳, 抽屉会伸出窗口右缘, 而终点恒为图标栏右缘 —— 越界部分
     永远收不回来。
+
+    left/top 为 None 时用常量默认值(RAIL_WIDTH / 42+78); 主窗口应传**实测锚点** ——
+    常量算不出标题栏与角色头部之间那道 NeonDivider(3px), 也算不出 main_layout
+    左右各 2px 的边距: 实测会压住角色头部最后 3px、盖掉图标栏右缘 2px。
     """
-    top = drawer_top()
-    w = max(0, min(int(width), int(parent_w) - RAIL_WIDTH))
+    top = drawer_top() if top is None else int(top)
+    left = RAIL_WIDTH if left is None else int(left)
+    w = max(0, min(int(width), int(parent_w) - left))
     h = max(int(parent_h) - top, 0)      # 窗口过矮时钳到 0, 负高度会画出错乱矩形
-    return DrawerGeom(w, h, RAIL_WIDTH - w, top, RAIL_WIDTH, top)
+    return DrawerGeom(w, h, left - w, top, left, top)
 
 
 class _Backdrop(QWidget):
@@ -82,11 +87,16 @@ class _Backdrop(QWidget):
 class GlassDrawer(QObject):
     """把一个已有的内容控件变成覆盖式抽屉(不改内容控件实现)"""
 
-    def __init__(self, host: QWidget, content: QWidget, width: int, parent=None):
+    def __init__(self, host: QWidget, content: QWidget, width: int, parent=None,
+                 left=None, top=None):
         super().__init__(parent or host)
         self._host = host
         self._content = content
         self._width = int(width)
+        # 贴住的两条边(host 坐标系); None = 用模块常量。调用方(主窗口)应传实测
+        # 锚点, 见 drawer_geometry。窗口尺寸变化后锚点会变 —— 用 relayout(left, top) 更新。
+        self._left = left
+        self._top = top
         self._anim = None
         self._open = False
         # 收起态先藏好: 内容若早于 host.show() 建好, Qt 的显示级联会连它一起
@@ -117,7 +127,8 @@ class GlassDrawer(QObject):
         """
         if not self._content_alive():
             return
-        g = drawer_geometry(self._host.width(), self._host.height(), self._width)
+        g = drawer_geometry(self._host.width(), self._host.height(), self._width,
+                            self._left, self._top)
         self.backdrop.sync_to_host()
         self.backdrop.show()
         self.backdrop.raise_()
@@ -145,7 +156,8 @@ class GlassDrawer(QObject):
         if not self._content_alive():
             self._anim = None
             return
-        g = drawer_geometry(self._host.width(), self._host.height(), self._width)
+        g = drawer_geometry(self._host.width(), self._host.height(), self._width,
+                            self._left, self._top)
         # 起点取"当前位置": 滑入到一半就点遮罩时, 恒用 g.end_x 会让内容先瞬移
         # 到全开位再滑走(旧实现 main_window/history_panel 也是用 panel.pos())。
         self._anim = self._animate(self._content.pos().x(), g.start_x, g.start_y,
@@ -164,11 +176,20 @@ class GlassDrawer(QObject):
         if self._content_alive():
             self._content.hide()
 
-    def relayout(self):
-        """窗口尺寸变化后重新摆位; 收起状态下只更新尺寸不显示"""
+    def relayout(self, left=None, top=None):
+        """窗口尺寸变化后重新摆位; 收起状态下只更新尺寸不显示
+
+        left/top 传 None 时沿用建抽屉时存的锚点(位置没动过就还是那两条边);
+        窗口缩放会改变实测锚点, 所以主窗口的 resizeEvent 要重新取一次传进来。
+        """
+        if left is not None:
+            self._left = left
+        if top is not None:
+            self._top = top
         if not self._content_alive():
             return
-        g = drawer_geometry(self._host.width(), self._host.height(), self._width)
+        g = drawer_geometry(self._host.width(), self._host.height(), self._width,
+                            self._left, self._top)
         self.backdrop.sync_to_host()
         # 展开态: 终点恒为图标栏右缘, 与父窗口尺寸无关 —— 所以位置交给动画自己
         # 推进(动画途中硬拽到终点会抖); 收起态才按新几何回到起点。
