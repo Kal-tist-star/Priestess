@@ -42,6 +42,7 @@ def test_identity_fields_pinned():
     assert p.secondary == "#ffffff" and p.tertiary is None
     assert w.emphasis_stops == ("#6f7bff", "#9fa8ff")
     assert f.emphasis_stops == ("#2ee6d6", "#e9f8f5")
+    assert k.emphasis_stops == ("#8b98a5", "#c9d2d9")
     assert p.emphasis_stops == ("#a98cf0", "#ffffff")
     assert w.light_bubble_me_stops == ("#4f5bd5", "#7b6ff0")
     assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
