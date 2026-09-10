@@ -96,7 +96,8 @@ def test_chat_max_width_is_spec_value():
 ```bash
 "/c/Program Files/Python312/python.exe" -m pytest tests/test_layout_breakpoints.py -q
 ```
-Expected: FAIL — `ModuleNotFoundError: No module named 'src.gui.layout_breakpoints'`
+Expected: FAIL — `ImportError: cannot import name 'layout_breakpoints' from 'src.gui'`
+（`src/gui` 是带 `__init__.py` 的包，所以报 ImportError 而非 ModuleNotFoundError；失败原因就是要找的模块不存在）
 
 - [ ] **Step 3: 写最小实现**
 
@@ -146,9 +147,15 @@ def layout_mode(width) -> str:
 
 
 def visible_input_tools(mode: str) -> tuple:
-    """该档位下输入行应显示的工具按钮(顺序即界面顺序)"""
-    return _NARROW_TOOLS if mode == MODE_NARROW else _ALL_TOOLS
+    """该档位下输入行应显示的工具按钮(顺序即界面顺序)。
+
+    白名单写法(而非 `if mode == NARROW else ALL`): 未知档位必须按最保守处理,
+    与 layout_mode 的"宁窄勿宽"取向一致 —— 猜到宽档会让工具组溢出输入行。
+    """
+    return _ALL_TOOLS if mode in (MODE_WIDE, MODE_MID) else _NARROW_TOOLS
 ```
+
+> 定稿修正：本计划初稿此处写的是 `return _NARROW_TOOLS if mode == MODE_NARROW else _ALL_TOOLS`，与上面的测试断言 `visible_input_tools("whatever") == ("mic","send")` 直接矛盾（那样写未知档位会返回全量）。实现时以测试为准改为白名单写法，本文件已同步。
 
 - [ ] **Step 4: 跑测试确认通过**
 
