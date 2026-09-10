@@ -31,10 +31,10 @@ def glass_qss(t: dict) -> str:
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
     # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
-    # 深色模式保持令牌原值, 零回归
-    # 光斑 alpha 由对比度门禁定: kelsier 浅色 primary(#86929f) 对白仅 3.17:1,
-    # 叠任何 primary 色调都会吃掉余量 —— 实测上限 alpha=0.05(3.03), 取 0.04 留余量
-    glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.04)
+    # 深色模式保持令牌原值, 零回归。
+    # 浅色光斑上限实测(b725562 后, 对 bg_card): flare 0.17 / kelsier 0.19,
+    # 取 0.10 留余量并保持可见
+    glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.10)
     return f"""
 /* ── 卡片/分组 ── */
 #GlassCard {{
@@ -73,7 +73,7 @@ def glass_qss(t: dict) -> str:
     padding: 7px 10px;
     selection-background-color: {p};
 }}
-#GlassInput:focus {{ border: 1px solid {_rgba_from_hex(p, 0.4)}; }}
+#GlassInput:focus {{ border: 1px solid {p}; }}
 /* ── 开关(勾选框即轻量开关) ── */
 #GlassSwitch {{ color: {t['text_primary']}; spacing: 8px; }}
 #GlassSwitch::indicator {{

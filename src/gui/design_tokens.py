@@ -112,7 +112,7 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
         emphasis_stops=("#2ee6d6", "#e9f8f5"),
         bg_override=None,
         light_bubble_me_stops=("#18a99c", "#5fd8cb"),
-        light_emphasis_stops=("#0e9d90", "#8fe8dd"),
+        light_emphasis_stops=("#0d9589", "#8fe8dd"),   # 起点与 light_primary 同步(三锚点 3.70/3.36/3.13); 原 #0e9d90 对 bg_end 仅 2.85
     ),
     "kelsier": PersonaAccent(
         key="kelsier", label="凯尔希",

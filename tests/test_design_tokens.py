@@ -51,7 +51,7 @@ def test_identity_fields_pinned():
     assert p.light_bubble_me_stops == ("#6a48c8", "#8f6fd8")  # 亮端对比度修正(见 §9)
     assert k.light_emphasis_stops == ("#5f6f7a", "#86929f")
     assert w.light_emphasis_stops == ("#4f5bd5", "#8a7cf0")
-    assert f.light_emphasis_stops == ("#0e9d90", "#8fe8dd")
+    assert f.light_emphasis_stops == ("#0d9589", "#8fe8dd")
     assert p.light_emphasis_stops == ("#6a48c8", "#c9b6ff")
     # 用户气泡渐变与文字色(四角色全钉, 防串色)
     assert w.bubble_me_stops == ("#4a3fd0", "#6f7bff") and w.bubble_me_text == "#ffffff"
@@ -313,11 +313,14 @@ def test_bases_pinned_and_gates_derived():
     assert dt.LIGHT_BASE.text_primary == "#23272f"
     assert dt.LIGHT_BASE.text_secondary == "#4b5563"
     assert dt.LIGHT_BASE.text_hint == "#7a8698"
-    # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=三锚点)
+    # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=三锚点, 最难优先)
     for key, a in dt.ACCENTS.items():
         assert dt.contrast_ratio(a.primary, dt.DARK_BASE.bg_end) >= 3.0, key
-        for bg in (dt.LIGHT_BASE.bg_card, dt.LIGHT_BASE.bg_start, dt.LIGHT_BASE.bg_end):
-            assert dt.contrast_ratio(a.light_primary, bg) >= 3.0, f"{key} on {bg}"
+        for bg in (dt.LIGHT_BASE.bg_end, dt.LIGHT_BASE.bg_start, dt.LIGHT_BASE.bg_card):
+            r = dt.contrast_ratio(a.light_primary, bg)
+            assert r >= 3.0, f"{key} light_primary on {bg}: {r:.2f}"
+            r = dt.contrast_ratio(a.light_emphasis_stops[0], bg)
+            assert r >= 3.0, f"{key} light_emphasis_stops[0] on {bg}: {r:.2f}"
 
 
 def test_text_hierarchy_readable():

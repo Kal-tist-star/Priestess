@@ -6,22 +6,29 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def test_qss_uses_accent_from_tokens():
-    from src.gui import design_tokens as dt
-    from src.gui.glass_decor import glass_qss
-    t = dt.resolve("flare", "dark")
-    qss = glass_qss(t)
-    assert t["primary"] in qss                      # 角色色进入样式
-    assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
-    # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
+    """双组合(flare/dark + kelsier/light)覆盖 hex 与 rgba 两个盲区"""
     import re
-    hexes = set(re.findall(r"#[0-9a-fA-F]{6}", qss))
-    allowed = set()
-    for v in t.values():
-        if isinstance(v, str) and v.startswith("#"):
-            allowed.add(v)
-        if isinstance(v, tuple):
-            allowed.update(x for x in v if isinstance(x, str))
-    assert hexes <= allowed, f"硬编码色: {hexes - allowed}"
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import _rgba_from_hex, glass_qss
+    for persona, mode in (("flare", "dark"), ("kelsier", "light")):
+        t = dt.resolve(persona, mode)
+        qss = glass_qss(t)
+        assert t["primary"] in qss                  # 角色色进入样式
+        assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
+        # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
+        hexes = set(re.findall(r"#[0-9a-fA-F]{6}", qss))
+        allowed = set()
+        for v in t.values():
+            if isinstance(v, str) and v.startswith("#"):
+                allowed.add(v)
+            if isinstance(v, tuple):
+                allowed.update(x for x in v if isinstance(x, str))
+        assert hexes <= allowed, f"{persona}/{mode} 硬编码色: {hexes - allowed}"
+        # rgba 盲区: 派生色只允许 token 现值 + 本模块实际派生的那一档 alpha
+        found_rgba = set(re.findall(r"rgba\([^)]*\)", qss))
+        allowed_rgba = {v for v in t.values() if isinstance(v, str) and v.startswith("rgba(")} \
+                     | {_rgba_from_hex(t["primary"], 0.10)}
+        assert found_rgba <= allowed_rgba, f"{persona}/{mode} 硬编码 rgba: {found_rgba - allowed_rgba}"
 
 
 def test_qss_light_mode_differs():
