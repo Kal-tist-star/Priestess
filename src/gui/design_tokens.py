@@ -12,6 +12,7 @@
   卡片阴影不纳入令牌: 深色卡片无阴影(靠边框), 浅色卡片微影
   0 2px 8px rgba(30,40,90,0.06) —— 见 spec §3.2/§3.4。
 """
+import re as _re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
@@ -19,7 +20,7 @@ from typing import Mapping, Optional, Tuple
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
            "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT",
-           "relative_luminance", "contrast_ratio"]
+           "relative_luminance", "contrast_ratio", "resolve_accent"]
 
 
 @dataclass(frozen=True)
@@ -151,12 +152,18 @@ def _srgb_to_linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
+_HEX6 = _re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
 def _hex_rgb(hex_color: str) -> Tuple[float, float, float]:
+    if not _HEX6.match(hex_color):
+        raise ValueError(f"仅支持 #RRGGBB 格式: {hex_color!r}")
     h = hex_color.lstrip("#")
     return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
 def relative_luminance(hex_color: str) -> float:
+    """WCAG 相对亮度(输入须为 #RRGGBB, 否则 ValueError)"""
     r, g, b = (_srgb_to_linear(c) for c in _hex_rgb(hex_color))
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
@@ -166,3 +173,54 @@ def contrast_ratio(hex_a: str, hex_b: str) -> float:
     la, lb = relative_luminance(hex_a), relative_luminance(hex_b)
     lo, hi = min(la, lb), max(la, lb)
     return (hi + 0.05) / (lo + 0.05)
+
+
+# ── 主题合成（P1-3: 供 GUI 侧按 角色 x 模式 取最终令牌）──
+DEFAULT_PERSONA = "silver_wolf"
+DEFAULT_MODE = "dark"
+
+
+def resolve_accent(key_or_label: str) -> PersonaAccent:
+    """接受 slug(silver_wolf/…) 或中文显示名(银狼/…); 均未命中回落默认角色。
+
+    项目存在两套 id 空间(GUI 侧流动中文名, 语音侧流 slug), 容错收在这一个边界上。
+    """
+    if key_or_label in ACCENTS:
+        return ACCENTS[key_or_label]
+    for accent in ACCENTS.values():
+        if accent.label == key_or_label:
+            return accent
+    return ACCENTS[DEFAULT_PERSONA]
+
+
+def resolve(persona_key: str, mode: str) -> dict:
+    """合成最终令牌: 底座字段 + 角色点缀字段(按模式挑选), 非法输入回落默认"""
+    accent = resolve_accent(persona_key)
+    base = BASES.get(mode) or BASES[DEFAULT_MODE]
+    is_light = base is LIGHT_BASE
+    bg_start, bg_end = base.bg_start, base.bg_end
+    if accent.bg_override and not is_light:
+        bg_start, bg_end = accent.bg_override
+    return {
+        "persona": accent.key, "mode": ("light" if is_light else "dark"),
+        "label": accent.label,
+        # 底座
+        "bg_start": bg_start, "bg_end": bg_end,
+        "bg_card": base.bg_card, "bg_hover": base.bg_hover, "bg_input": base.bg_input,
+        "overlay_bg": base.overlay_bg, "overlay_shadow": base.overlay_shadow,
+        "text_primary": base.text_primary, "text_secondary": base.text_secondary,
+        "text_hint": base.text_hint,
+        "border": base.border, "border_soft": base.border_soft,
+        "scrollbar_bg": base.scrollbar_bg, "scrollbar_thumb": base.scrollbar_thumb,
+        "error": base.error, "success": base.success, "warning": base.warning,
+        # 角色点缀
+        "primary": accent.light_primary if is_light else accent.primary,
+        "primary_glow": accent.primary_glow,
+        "secondary": accent.secondary, "tertiary": accent.tertiary,
+        "bubble_me_stops": accent.light_bubble_me_stops if is_light else accent.bubble_me_stops,
+        "bubble_me_text": accent.bubble_me_text,
+        "emphasis_stops": accent.light_emphasis_stops if is_light else accent.emphasis_stops,
+        "emphasis_text": EMPHASIS_TEXT,
+        # 形状
+        "radius": RADIUS, "spacing": SPACING, "font_sizes": FONT_SIZES,
+    }

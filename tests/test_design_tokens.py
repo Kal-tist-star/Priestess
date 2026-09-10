@@ -190,3 +190,73 @@ def test_bubble_text_readable_on_both_stops():
             for stop in stops:
                 ratio = dt.contrast_ratio(a.bubble_me_text, stop)
                 assert ratio >= 3.0, f"{key} {a.bubble_me_text} on {stop}: {ratio:.2f}"
+
+
+def test_resolve_merges_base_and_accent():
+    t = dt.resolve("silver_wolf", "dark")
+    assert t["primary"] == "#6f7bff"
+    assert t["bg_start"] == "#0b0f16"
+    assert t["mode"] == "dark"
+    assert t["persona"] == "silver_wolf"
+
+
+def test_puresis_overrides_background_only():
+    t_p = dt.resolve("puresis", "dark")
+    t_w = dt.resolve("silver_wolf", "dark")
+    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体
+    assert t_w["bg_start"] == "#0b0f16"      # 其余角色不受影响
+
+
+def test_light_mode_swaps_base_and_primary():
+    t = dt.resolve("silver_wolf", "light")
+    assert t["bg_start"] == "#f2f4f9"
+    assert t["primary"] == "#4f5bd5"
+    assert t["bubble_me_stops"] == ("#4f5bd5", "#7b6ff0")
+
+
+def test_resolve_accepts_chinese_label():
+    """GUI 侧流动的是中文显示名, 必须可直接传入"""
+    assert dt.resolve("凯尔希", "dark")["persona"] == "kelsier"
+    assert dt.resolve("银狼", "dark")["primary"] == "#6f7bff"
+    assert dt.resolve_accent("流萤").key == "flare"
+
+
+def test_unknown_inputs_fall_back():
+    t = dt.resolve("nobody", "sepia")
+    assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
+    assert dt.resolve_accent("不存在") .key == "silver_wolf"
+
+
+def test_resolve_keyset_pinned():
+    """返回键集合钉死: 新增令牌字段却忘记在 resolve() 透传, 会在此处暴露"""
+    expected = {
+        "persona", "mode", "label",
+        "bg_start", "bg_end", "bg_card", "bg_hover", "bg_input",
+        "overlay_bg", "overlay_shadow",
+        "text_primary", "text_secondary", "text_hint",
+        "border", "border_soft", "scrollbar_bg", "scrollbar_thumb",
+        "error", "success", "warning",
+        "primary", "primary_glow", "secondary", "tertiary",
+        "bubble_me_stops", "bubble_me_text",
+        "emphasis_stops", "emphasis_text",
+        "radius", "spacing", "font_sizes",
+    }
+    assert set(dt.resolve("silver_wolf", "dark")) == expected
+    assert set(dt.resolve("puresis", "light")) == expected
+
+
+def test_hex_input_guard():
+    """对比度工具只接受 #RRGGBB; 非法格式必须响亮失败(静默给错答案更糟)
+
+    背景: color_hex_alpha() 会产出 #RRGGBBAA(8位), rgba(...) 也在本模块格式契约内,
+    两者传入若不报错即为静默错误。
+    """
+    import pytest
+    for bad in ("#fff", "#a98cf", "#a98cf08", "ABCDEF", "rgba(255,255,255,0.06)"):
+        with pytest.raises(ValueError):
+            dt.contrast_ratio(bad, "#ffffff")
+
+
+def test_contrast_midtone_anchor():
+    """中间调锚点: 对 sRGB 线性化与亮度系数都敏感(2.73 冒烟测试抓不到的公式漂移在这里会现形)"""
+    assert round(dt.contrast_ratio("#767676", "#ffffff"), 2) == 4.54
