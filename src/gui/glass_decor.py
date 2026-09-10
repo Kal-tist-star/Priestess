@@ -9,22 +9,32 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassSectionTitle 分组标题
   GlassPrimaryBtn   主按钮(角色色)
   GlassSecondaryBtn 次按钮
-  GlassInput        输入框(含 placeholder 说明: 用 text_hint 色, 见 QSS)
+  GlassInput        输入框(placeholder 色由 P2-3 经 QPalette 设置, QSS 无法表达)
   GlassSwitch       勾选框/开关
   GlassTab          QTabWidget(QTabWidget.setObjectName + QSS 里 #GlassTab::pane / QTabBar)
   GlassScroll       滚动容器(QScrollArea 等)
 """
-from . import design_tokens as _dt
-
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll")
+
+
+def _rgba_from_hex(hex_color: str, alpha: float) -> str:
+    """#RRGGBB → rgba(r,g,b,alpha); 供浅色光斑/半透明描边派生使用"""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
 
 
 def glass_qss(t: dict) -> str:
     """按令牌合成整页玻璃样式表。t = styles.resolved_tokens()"""
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
+    # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
+    # 深色模式保持令牌原值, 零回归
+    # 光斑 alpha 由对比度门禁定: kelsier 浅色 primary(#86929f) 对白仅 3.17:1,
+    # 叠任何 primary 色调都会吃掉余量 —— 实测上限 alpha=0.05(3.03), 取 0.04 留余量
+    glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.04)
     return f"""
 /* ── 卡片/分组 ── */
 #GlassCard {{
@@ -39,7 +49,7 @@ def glass_qss(t: dict) -> str:
 }}
 /* ── 按钮 ── */
 #GlassPrimaryBtn {{
-    background: {t['primary_glow']};
+    background: {glow};
     color: {p};
     border: 1px solid {p};
     border-radius: {r['button']}px;
@@ -63,7 +73,7 @@ def glass_qss(t: dict) -> str:
     padding: 7px 10px;
     selection-background-color: {p};
 }}
-#GlassInput:focus {{ border: 1px solid {p}; }}
+#GlassInput:focus {{ border: 1px solid {_rgba_from_hex(p, 0.4)}; }}
 /* ── 开关(勾选框即轻量开关) ── */
 #GlassSwitch {{ color: {t['text_primary']}; spacing: 8px; }}
 #GlassSwitch::indicator {{
