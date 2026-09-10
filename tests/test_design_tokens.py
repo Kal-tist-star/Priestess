@@ -347,3 +347,38 @@ def test_emphasis_text_readable_on_all_stops():
             for stop in stops:
                 r = dt.contrast_ratio(dt.EMPHASIS_TEXT, stop)
                 assert r >= 3.0, f"{key} {dt.EMPHASIS_TEXT} on {stop}: {r:.2f}"
+
+
+def test_set_theme_bridges_token_mode():
+    """旧 set_theme() 必须同步令牌层模式(P2-3c 必修项)
+
+    两套状态(styles._current 与 _theme_mode)不桥接时, Ctrl+T 切浅色后玻璃组件
+    仍按深色令牌出图 —— 旧版设置面板原本跟随主题, 属回归。同理角色切换必须走
+    set_persona_accent, 否则角色专属色永远停在默认值。
+    """
+    from src.gui import styles
+    try:
+        styles.set_theme("day")
+        assert styles.get_theme_mode() == "light"
+        assert styles.resolved_tokens()["mode"] == "light"
+        styles.set_theme("night")
+        assert styles.get_theme_mode() == "dark"
+        assert styles.resolved_tokens()["mode"] == "dark"
+        styles.set_theme("随便什么值")          # 非 day 一律按 night, 沿用旧语义
+        assert styles.get_theme_mode() == "dark"
+    finally:
+        styles.set_theme("night")
+        styles.set_persona_accent("silver_wolf")
+
+
+def test_light_elevation_ladder():
+    """浅色抬升阶梯: 画布底 < 抽屉底 < 卡片底
+
+    P2-3c: 浅色 bg_card(#ffffff) 与抽屉底同为纯白时, 卡片与容器同色,
+    只剩 1px 边框可辨(实测两处像素均为 #ffffff)。深色不存在该问题:
+    其 bg_card 是半透明白纱, 会在抽屉底之上提亮。
+    """
+    lum = dt.relative_luminance
+    lb = dt.LIGHT_BASE
+    assert lum(lb.bg_start) < lum(lb.overlay_bg) < lum(lb.bg_card), \
+        f"浅色阶梯断裂: bg_start={lb.bg_start} overlay_bg={lb.overlay_bg} bg_card={lb.bg_card}"

@@ -18,7 +18,7 @@ from PyQt5.QtGui import QIcon, QFont, QColor, QPainter, QPen, QLinearGradient, Q
 
 from .styles import (
     theme, mono_font, sans_font, set_theme, get_global_stylesheet, get_menu_style,
-    get_sidebar_nav_style, get_titlebar_style, color_alpha,
+    get_sidebar_nav_style, get_titlebar_style, color_alpha, set_persona_accent,
 )
 from .sw_decor import NeonDivider, StatusDot, ParticleSystem, NeonBadge
 from .icons import IconProvider
@@ -1652,6 +1652,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._persona_label.setText(f"// {persona_name}")
         self.chat_view._current_persona = persona_name
         self._update_persona_header(persona_name)
+        # P2-3c: 令牌层角色专属色跟随; 未命中会回落默认角色并在 styles 里记 debug
+        set_persona_accent(persona_name)
+        if hasattr(self, 'settings_panel') and self.settings_panel.is_expanded:
+            self.settings_panel.apply_theme()
         # 桌面宠物同步人设
         if hasattr(self, 'pet_overlay'):
             self.pet_overlay.set_persona(persona_name)

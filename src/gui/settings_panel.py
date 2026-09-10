@@ -49,7 +49,7 @@ class SettingsPanel(QWidget):
         # ── 左侧导航 ──
         self._nav = QListWidget()
         self._nav.setFixedWidth(80)
-        self._nav.setObjectName("GlassSecondaryBtn")
+        self._nav.setObjectName("GlassNav")
         for label in ["模型", "角色", "语音", "外观", "云端"]:
             self._nav.addItem(QListWidgetItem(label))
         self._nav.setCurrentRow(0)
@@ -247,7 +247,7 @@ class SettingsPanel(QWidget):
         self._gpu_slider = QSlider(Qt.Horizontal)
         self._gpu_slider.setRange(0, 50)
         self._gpu_slider.setValue(33)
-        self._gpu_slider.setObjectName("settingSlider")
+        self._gpu_slider.setObjectName("GlassSlider")
 
         gpu_row = QHBoxLayout()
         gpu_row.setContentsMargins(0, 0, 0, 0)
@@ -432,16 +432,7 @@ class SettingsPanel(QWidget):
             if w.objectName() == "settingHint":
                 w.setStyleSheet(hint_s)
 
-        slider_s = f"""
-            QSlider::groove:horizontal {{ height: 4px; background: {tok['border']}; border-radius: 2px; }}
-            QSlider::handle:horizontal {{
-                width: 14px; height: 14px; margin: -5px 0;
-                background: {tok['primary']}; border-radius: 7px;
-            }}
-            QSlider::sub-page:horizontal {{ background: {tok['primary']}; border-radius: 2px; }}
-        """
-        for w in self.findChildren(QSlider):
-            w.setStyleSheet(slider_s)
+        # 滑块样式已收进 glass_decor 的 #GlassSlider 契约(P2-3c), 此处不再内联
 
         from .glass_decor import apply_glass
         apply_glass(self)

@@ -44,19 +44,148 @@ def test_qss_light_mode_differs():
 
 
 def test_all_contract_names_present():
-    """8 个选择器契约名必须都出现在生成的 QSS 里(P3 复用契约, 防漏)
+    """契约名必须都出现在生成的 QSS 里(P3 复用契约, 防漏)
 
     双向核对: 正向 每个契约名都得有样式(漏写样式); 反向 QSS 里不得有契约外
-    的 Glass* 选择器(防私增/防 OBJECT_NAMES 被删项后检查集静默缩小)。
+    的 #id 选择器(防私增/防 OBJECT_NAMES 被删项后检查集静默缩小)。
+
+    反向检查已从 `#Glass\\w+` 放宽到任意 `#id`: P2-3c 引入的容器契约
+    (settingsPanel/panelHeader) 不带 Glass 前缀, 旧正则对它们完全失明。
     """
     import re
     from src.gui import design_tokens as dt
-    from src.gui.glass_decor import OBJECT_NAMES, glass_qss
+    from src.gui.glass_decor import CONTAINER_NAMES, OBJECT_NAMES, glass_qss
     qss = glass_qss(dt.resolve("silver_wolf", "dark"))
-    for name in OBJECT_NAMES:
+    for name in OBJECT_NAMES + CONTAINER_NAMES:
         assert f"#{name}" in qss, name
-    used = set(re.findall(r"#(Glass\w+)", qss))
-    assert used <= set(OBJECT_NAMES), f"契约外选择器: {used - set(OBJECT_NAMES)}"
+    # 先剥掉色值再收集 #id —— 否则 #ffffff 之类会被当成选择器
+    stripped = re.sub(r"#[0-9a-fA-F]{3,8}\b", "", qss)
+    used = set(re.findall(r"#([A-Za-z_]\w*)", stripped))
+    allowed = set(OBJECT_NAMES) | set(CONTAINER_NAMES)
+    assert used <= allowed, f"契约外选择器: {used - allowed}"
+
+
+def test_required_subrules_present():
+    """每条已知子规则必须逐字存在
+
+    P2-3c 封口: 原 test_all_contract_names_present 只看 "#GlassX" 是否出现,
+    父规则在就绿 —— 删掉 :focus / ::indicator:checked / ::item:selected 这类
+    子规则不会让它变红(变异测试 13 处中 7 处存活, 子规则删除是主因之一)。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+    qss = glass_qss(dt.resolve("silver_wolf", "dark"))
+    required = [
+        "#GlassCard", "#GlassSectionTitle",
+        "#GlassPrimaryBtn", "#GlassPrimaryBtn:hover",
+        "#GlassSecondaryBtn", "#GlassSecondaryBtn:hover",
+        "#GlassInput", "#GlassInput:focus", "#GlassInput QAbstractItemView",
+        "#GlassSwitch", "#GlassSwitch::indicator", "#GlassSwitch::indicator:checked",
+        "#GlassTab::pane", "#GlassTab QTabBar::tab", "#GlassTab QTabBar::tab:selected",
+        "#GlassScroll QScrollBar:vertical", "#GlassScroll QScrollBar::handle:vertical",
+        "#GlassScroll QScrollBar::add-line", "#GlassScroll QScrollBar::sub-line",
+        "#GlassSlider::groove:horizontal", "#GlassSlider::handle:horizontal",
+        "#GlassSlider::sub-page:horizontal",
+        "#GlassNav", "#GlassNav::item", "#GlassNav::item:hover",
+        "#GlassNav::item:selected",
+        "QWidget#settingsPanel", "#panelHeader",
+    ]
+    # 必须要求选择器后面紧跟 "{" 或 "," —— 纯子串检查会被前缀碰撞骗过:
+    # "#GlassTab QTabBar::tab:selected" 里含有 "#GlassTab QTabBar::tab",
+    # 于是把父规则整条删掉测试依然全绿(变异测试实测漏网)。
+    missing = [s for s in required if not re.search(re.escape(s) + r"\s*[,{]", qss)]
+    assert not missing, f"子规则缺失: {missing}"
+
+
+def test_geometry_values_are_derived_or_whitelisted():
+    """几何量门禁: border-radius 只能取 radius 令牌或明确列出的派生值
+
+    P2-3c 封口: 颜色早有门禁, 几何量此前零防护 —— 变异测试里把 GlassCard
+    圆角写死成 8px 全绿存活。两个方向都查: 不得出现未授权数值; 令牌必须真被消费。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+    # 派生值: 滚动条槽/条 4, 开关指示器 5, 滑块柄 7(取 14px 手柄之半), groove 2
+    DERIVED = {2, 4, 5, 7}
+    for mode in ("dark", "light"):
+        t = dt.resolve("silver_wolf", mode)
+        qss = glass_qss(t)
+        allowed = set(t["radius"].values()) | DERIVED
+        found = {int(m) for m in re.findall(r"border-radius:\s*(\d+)px", qss)}
+        assert found <= allowed, f"{mode} 圆角出现未授权数值: {sorted(found - allowed)}"
+        for key in ("card", "button", "input"):
+            assert f"border-radius: {t['radius'][key]}px" in qss, \
+                f"{mode} radius[{key}] 令牌未被消费"
+
+
+def test_non_radius_geometry_is_whitelisted():
+    """非圆角几何量(padding/width/height/margin)只能取白名单内的值
+
+    P2-3c 封口: 变异"滚动条 width 8px→20px"、"主按钮 padding 7px 16px→40px"
+    此前全绿存活。圆角不在此列 —— 它由上一条以更严的口径单独把关(否则滚动条
+    width 的 8px 会把"GlassCard 圆角写死 8px"合法化)。
+    要改这里说明你在动设计系统的间距/尺寸, 请连同规格一并更新。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+    ALLOWED = {"0", "2px", "4px", "5px", "6px", "7px", "8px", "10px",
+               "12px", "14px", "16px", "24px", "-5px"}
+    PROPS = ("padding", "width", "height", "margin", "min-height")
+    for mode in ("dark", "light"):
+        qss = glass_qss(dt.resolve("silver_wolf", mode))
+        bad = set()
+        for prop in PROPS:
+            # (?<![-\w]) 防 "height" 命中 "min-height" 的尾巴
+            for m in re.finditer(rf"(?<![-\w]){prop}:\s*([^;]+);", qss):
+                for val in re.findall(r"-?\d+px|-?\d+", m.group(1)):
+                    if val not in ALLOWED:
+                        bad.add(f"{prop}: {val}")
+        assert not bad, f"{mode} 未授权几何量: {sorted(bad)}"
+
+
+def test_key_rules_use_the_expected_token():
+    """关键项必须取"预期那个"令牌, 而不是仅仅"某个"令牌
+
+    P2-3c 封口: 变异"次按钮文字 text_secondary→text_primary"此前全绿存活。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+
+    def body(qss, sel):
+        m = re.search(re.escape(sel) + r"\s*\{([^}]*)\}", qss)
+        assert m, f"规则缺失: {sel}"
+        return m.group(1)
+
+    t = dt.resolve("silver_wolf", "dark")
+    qss = glass_qss(t)
+    assert f"background: {t['bg_card']}" in body(qss, "#GlassCard")
+    assert f"color: {t['text_secondary']}" in body(qss, "#GlassSecondaryBtn")
+    assert f"color: {t['text_primary']}" in body(qss, "#GlassSectionTitle")
+    assert f"color: {t['text_primary']}" in body(qss, "#GlassSwitch")
+    assert f"background: {t['bg_input']}" in body(qss, "#GlassInput")
+    assert f"color: {t['text_secondary']}" in body(qss, "#GlassNav::item")
+    assert f"color: {t['primary']}" in body(qss, "#GlassNav::item:selected")
+    # 抽屉根节点必须用不透明的 overlay_bg
+    panel_body = body(qss, "QWidget#settingsPanel")
+    assert f"background: {t['overlay_bg']}" in panel_body
+    assert "rgba" not in panel_body.split("background:")[1].split(";")[0], \
+        "抽屉底半透明 —— 下层聊天气泡会透上来(P2-3c 实测回归)"
+
+
+def test_drawer_and_header_are_themed_in_both_modes():
+    """抽屉与标题条在深浅两色下都必须有色 —— 缺失即透明穿帮"""
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+    for mode in ("dark", "light"):
+        t = dt.resolve("silver_wolf", mode)
+        qss = glass_qss(t)
+        assert re.search(r"QWidget#settingsPanel\s*\{[^}]*background:\s*[^;]+;", qss), mode
+        assert re.search(r"#panelHeader\s*\{[^}]*background:\s*[^;]+;", qss), mode
 
 
 def test_primary_button_readable_in_light_mode():

@@ -81,7 +81,9 @@ LIGHT_BASE = BasePalette(
     bg_start="#f2f4f9", bg_end="#e9ecf5",
     bg_card="#ffffff", bg_hover="#f4f6fb",
     bg_input="#f2f3f8",
-    overlay_bg="#ffffff", overlay_shadow="rgba(30,40,90,0.16)",
+    # P2-3c: 抽屉底必须比卡片(bg_card=#ffffff)暗一档, 否则卡片只剩 1px 边框可辨。
+    # 抬升阶梯: 画布 bg_start #f2f4f9 < 抽屉 overlay_bg #f7f8fc < 卡片 #ffffff
+    overlay_bg="#f7f8fc", overlay_shadow="rgba(30,40,90,0.16)",
     text_primary="#23272f", text_secondary="#4b5563", text_hint="#7a8698",
     border="#e3e7f0", border_soft="#eceff5",
     scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",

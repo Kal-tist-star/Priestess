@@ -213,9 +213,14 @@ _current: Theme = THEME_NIGHT
 
 
 def set_theme(theme_name: str):
-    """切换主题: 'day' / 'night'"""
+    """切换主题: 'day' / 'night'
+
+    P2-3c: 同步令牌层模式。旧 _current 与令牌层是两套状态, 不桥接的话
+    Ctrl+T 切浅色后玻璃组件仍按深色令牌出图(旧版面板原本是跟随的 → 是回归)。
+    """
     global _current
     _current = THEME_DAY if theme_name == "day" else THEME_NIGHT
+    set_theme_mode("light" if _current is THEME_DAY else "dark")
 
 
 def theme() -> Theme:

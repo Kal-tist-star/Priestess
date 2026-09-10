@@ -13,10 +13,21 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassSwitch       勾选框/开关
   GlassTab          QTabWidget(QTabWidget.setObjectName + QSS 里 #GlassTab::pane / QTabBar)
   GlassScroll       滚动容器(QScrollArea 等)
+  GlassSlider       滑块(QSlider)
+  GlassNav          导航列表(QListWidget/QListView) —— 列表项必须自带 ::item
+                    规则, 否则选中态会退回 Qt 原生 Highlight 蓝(#308cc6),
+                    与角色专属色无关(P2-3c 实测踩过)
+
+容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
+  QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
+  #panelHeader           抽屉标题条
 """
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
-                "GlassTab", "GlassScroll")
+                "GlassTab", "GlassScroll", "GlassSlider", "GlassNav")
+
+# 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
+CONTAINER_NAMES = ("settingsPanel", "panelHeader")
 
 
 def _rgba_from_hex(hex_color: str, alpha: float) -> str:
@@ -36,6 +47,17 @@ def glass_qss(t: dict) -> str:
     # 取 0.10 留余量并保持可见
     glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.10)
     return f"""
+/* ── 抽屉/浮层容器 ──
+   P2-3c: 必须用不透明 overlay_bg。抽屉是覆盖在主窗口聊天区之上的,
+   留透明会让下层聊天气泡直接透上来与设置文字重叠(已实测复现)。 */
+QWidget#settingsPanel {{
+    background: {t['overlay_bg']};
+    border-left: 1px solid {t['border']};
+}}
+#panelHeader {{
+    background: {t['bg_hover']};
+    border-bottom: 1px solid {t['border']};
+}}
 /* ── 卡片/分组 ── */
 #GlassCard {{
     background: {t['bg_card']};
@@ -74,6 +96,16 @@ def glass_qss(t: dict) -> str:
     selection-background-color: {p};
 }}
 #GlassInput:focus {{ border: 1px solid {p}; }}
+/* combo 下拉弹窗不是 combo 本身, 得靠后代选择器(QAbstractItemView);
+   不写这条时弹窗用 palette 默认值 —— 深色面板里会弹出一块亮白浮层 */
+#GlassInput QAbstractItemView {{
+    background: {t['overlay_bg']};
+    color: {t['text_primary']};
+    border: 1px solid {t['border']};
+    selection-background-color: {p};
+    selection-color: {t['emphasis_text']};
+    outline: 0;
+}}
 /* ── 开关(勾选框即轻量开关) ── */
 #GlassSwitch {{ color: {t['text_primary']}; spacing: 8px; }}
 #GlassSwitch::indicator {{
@@ -92,6 +124,33 @@ def glass_qss(t: dict) -> str:
     border-bottom: 2px solid transparent;
 }}
 #GlassTab QTabBar::tab:selected {{ color: {p}; border-bottom: 2px solid {p}; }}
+/* ── 导航列表 ── */
+#GlassNav {{
+    background: transparent;
+    border: none;
+    outline: 0;
+}}
+#GlassNav::item {{
+    color: {t['text_secondary']};
+    padding: 10px 12px;
+    border-left: 3px solid transparent;
+}}
+#GlassNav::item:hover {{ color: {t['text_primary']}; background: {t['bg_hover']}; }}
+/* 选中态沿用主按钮配方(光斑底 + 角色色文字), 已过浅色对比度门禁 */
+#GlassNav::item:selected {{
+    color: {p};
+    background: {glow};
+    border-left: 3px solid {p};
+}}
+/* ── 滑块 ── */
+#GlassSlider::groove:horizontal {{
+    height: 4px; background: {t['border']}; border-radius: 2px;
+}}
+#GlassSlider::handle:horizontal {{
+    width: 14px; height: 14px; margin: -5px 0;
+    background: {p}; border-radius: 7px;
+}}
+#GlassSlider::sub-page:horizontal {{ background: {p}; border-radius: 2px; }}
 /* ── 滚动条 ── */
 #GlassScroll QScrollBar:vertical {{
     background: {t['scrollbar_bg']}; width: 8px; border-radius: 4px;
@@ -105,17 +164,29 @@ def glass_qss(t: dict) -> str:
 
 def apply_glass(widget):
     """给控件(或其子树)施加玻璃样式; 每次调用按当前角色×模式令牌刷新。
-    placeholder 色经 QPalette 逐输入控件下发(本 Qt 版本 palette 不跨层继承)。"""
+    placeholder 色经 QPalette 逐输入控件下发(本 Qt 版本 palette 不跨层继承)。
+
+    注意: 首次 show() 的 polish 会把下发值冲回 "Text 50% alpha" 派生默认, 且
+    ensurePolished() 挡不住(A/B 实测两组结果一致)。真正的解法是 show() 之后再
+    调一次本函数 —— 设置面板的 slide_in() 已如此。
+    函数内 import 是刻意的: 让 glass_qss 保持零 Qt 依赖, 可无 QApplication 测试。
+    """
+    from PyQt5.QtCore import Qt
     from PyQt5.QtGui import QColor, QPalette
-    from PyQt5.QtWidgets import QLineEdit, QTextEdit
+    from PyQt5.QtWidgets import QLineEdit, QTextEdit, QWidget
     from . import styles as _styles
     t = _styles.resolved_tokens()
+    # 自定义 QWidget 子类不设这个属性时, 样式表里的 background 根本不会绘制
+    # (品红探针实测: 抽屉根节点全透, 下层聊天气泡直接透上来)。旧代码的
+    # QWidget#settingsPanel 规则就是这么一条死规则 —— 当时靠不透明卡片挡住才没穿帮。
+    # 容器契约里命名的子控件同理(panelHeader 也是裸 QWidget), 一并补上。
+    widget.setAttribute(Qt.WA_StyledBackground, True)
+    for name in CONTAINER_NAMES:
+        for w in widget.findChildren(QWidget, name):
+            w.setAttribute(Qt.WA_StyledBackground, True)
     widget.setStyleSheet(glass_qss(t))
     for cls in (QLineEdit, QTextEdit):
         for w in widget.findChildren(cls):
-            # 先逼出 QSS 首次 polish(它会按 color 规则重算 palette), 否则 show() 时
-            # 的首次 polish 会把下发值冲回 "Text 50% alpha" 派生默认
-            w.ensurePolished()
             pal = w.palette()
             pal.setColor(QPalette.PlaceholderText, QColor(t["text_hint"]))
             w.setPalette(pal)
