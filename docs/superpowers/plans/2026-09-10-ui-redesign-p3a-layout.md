@@ -887,6 +887,30 @@ Expected: FAIL — `assert 45 == 120`（若 `drawer_top()` 尚未被这三处使
 
 并在 `__init__` 里初始化 `self._layout_mode = layout_mode(self.width())`。
 
+- [ ] **Step 6b: 补主窗口的"启动玻璃接线"（P3A-3 实测报出的三处可见缺陷）**
+
+P3A-3 把 Rail 的内联样式删掉、改走 `#GlassRail` 契约后，暴露了三处**它不能自己修**的时机问题（它在 `_create_sidebar` 里调 `apply_glass` 会把"默认角色+默认模式"的色烘进去，因为令牌层的角色/模式要到 `__init__` 末尾才初始化）。这三处归本任务，因为它们都是"主窗口何时做玻璃刷新"的问题：
+
+1. **启动后 Rail 完全没有样式** —— `_propagate_theme` 只在 `theme_changed` 信号里被调用，而该信号只由 `_on_theme_switch` 发出；`__init__`/`main.py` 的启动路径都不触发。实测构造完后 `_sidebar.styleSheet()` 是 `''`：没有底、没有右缘分隔线，**直到用户切一次主题才出现**。
+   修法：在 `__init__` 里，**`_update_persona_ui` 之后**（此时角色色与模式都已初始化）补一次玻璃全量刷新：
+
+```python
+        # 启动玻璃接线: _create_sidebar 阶段令牌层尚未初始化(角色/模式在 __init__
+        # 末尾才设), 所以 Rail 的 #GlassRail* 样式必须在这里补一次; 否则要等用户
+        # 切一次主题才出现(P3A-3 实测 _sidebar.styleSheet() 启动后为 '')
+        from .glass_decor import apply_glass
+        apply_glass(self._sidebar)
+```
+
+2. **头像环色与实际角色不符** —— 头像在 `_create_sidebar` 里建，环色取的是当时的 `resolved_tokens()["primary"]`（默认角色）；实测开局是 `#4f5bd5`，而真实会话角色的 primary 是 `#a98cf0`，且**没有任何路径会刷新它**（`_update_persona_ui` 与 `_propagate_theme` 都不碰 `_rail_avatar`）。
+   修法：在 `_update_persona_ui` 末尾加一行重建头像环色（`AvatarLabel` 的颜色若无法直接改，就重建该控件或按其 API 设置），并在 `_propagate_theme` 里一并刷新。
+
+3. **勾选态图标会糊** —— `_reset_nav_except`（`main_window.py:609-618`）仍取 `IconProvider.instance(24)`，而 Rail 按钮是 `setIconSize(20, 20)`：首次点导航后，勾选态图标是 24px 位图缩到 20 显示，与初始的 20px 原生图标不一致。一行修法：那处 `instance(24)` → `instance(20)`。
+
+4. **（顺带）双分隔线 + 旧令牌残留** —— `init_ui` 里 Rail 之后还有一个 `sidebar_divider`（`QFrame`，取色自旧 `theme().divider`），而 `#GlassRail` 已自带 `border-right: 1px`，视觉上是两条线。删掉 `sidebar_divider` 及其布局插入。
+
+每一条都要有对应断言（至少 1 与 3 可断言：Rail 的 `styleSheet()` 非空且含 `#GlassRail`；`_reset_nav_except` 后按钮的 `iconSize()` 与图标实际尺寸一致）。
+
 - [ ] **Step 7: 清理确认 + 跑测试**
 
 ```bash
