@@ -187,6 +187,14 @@ def test_key_rules_use_the_expected_token():
         assert f"background: {t['bg_input']}" in body(qss, "#GlassInput"), mode
         assert f"color: {t['text_secondary']}" in body(qss, "#GlassNav::item"), mode
         assert f"color: {t['primary']}" in body(qss, "#GlassNav::item:selected"), mode
+        # 图标栏: 分隔线必须在右缘(镜像到左边就成了朝聊天区的一条散线), 选中态的
+        # 左缘条必须是角色色 —— 变异"border-right→border-left""角色色→光斑色"实测存活。
+        # 必须连值一起钉: 只查 "border-right:" 属性名的话, 把值改成非法串
+        # (如 "1px x solid", Qt 会整条丢弃 → 分隔线消失)依然全绿(变异实测存活)。
+        rail = body(qss, "#GlassRail")
+        assert f"background: {t['bg_container']}" in rail, mode
+        assert "border-right: 1px solid" in rail, mode
+        assert f"border-left: 2px solid {t['primary']}" in body(qss, "#GlassRailItem:checked"), mode
         # 抽屉根节点必须用不透明的 overlay_bg
         panel_body = body(qss, "QWidget#settingsPanel")
         assert f"background: {t['overlay_bg']}" in panel_body, mode

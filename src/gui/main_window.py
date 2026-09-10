@@ -35,6 +35,12 @@ from ..services.notification_service import NotificationService
 from ..utils.path_utils import project_root
 from .history_panel import HistoryPanelMixin
 
+# 图标栏图标的原生绘制尺寸。必须与按钮的 setIconSize 同源 —— P3A-3 质量审查实测:
+# _reset_nav_except 曾硬写 instance(24) 而按钮是 20, 于是首次点任意导航键, 三个
+# 图标全被换成"24px 画好再缩到 20"的另一套位图(6 key×2 态×2 模式全部不同),
+# 描边立刻变粗变糊; 附带 20↔24 反复重建 provider, 缓存整体丢弃。
+RAIL_ICON_PX = 20
+
 
 class MainWindow(HistoryPanelMixin, QMainWindow):
     """主窗口 — 侧边栏 + 聊天区 + 浮动面板 + 粒子背景 + 霓虹呼吸边框"""
@@ -347,7 +353,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.setContentsMargins(5, 10, 5, 8)
         layout.setSpacing(2)
 
-        icons = IconProvider.instance(20)
+        icons = IconProvider.instance(RAIL_ICON_PX)
 
         # 角色头像位 —— 显示当前角色, 点击开角色抽屉
         # 头像环用角色专属色(令牌层), 不用旧主题的 neon_cyan
@@ -369,7 +375,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             btn.setToolTip(tooltip)
             btn.setCheckable(True)
             btn.setObjectName("GlassRailItem")
-            btn.setIconSize(QSize(20, 20))
+            btn.setIconSize(QSize(RAIL_ICON_PX, RAIL_ICON_PX))
             btn.setIcon(getattr(icons, key)(active=False))
             if key == "history":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_history(b))
@@ -390,7 +396,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._rail_more.setObjectName("GlassRailItem")
         self._rail_more.setFont(sans_font(14))
         more_menu = QMenu(self._rail_more)
-        more_menu.addAction("数据仪表盘", self._on_nav_data)
+        # 必须包一层 lambda: QMenu.addAction(text, callable) 对 bound method 传
+        # **0 个实参**, 直接给 self._on_nav_data 会 TypeError(_on_nav_data 要 btn),
+        # 装 app 自带 logger hook 时表现为"面板永不打开", 默认 hook 下直接 abort
+        # 整个进程。且删掉 Rail 的数据按钮后, 这里是数据仪表盘唯一入口。
+        more_menu.addAction("数据仪表盘", lambda: self._on_nav_data(None))
         more_menu.addAction("新建会话", self._new_session_from_sidebar)
         self._rail_more.setMenu(more_menu)
         layout.addWidget(self._rail_more, 0, Qt.AlignHCenter)
@@ -581,7 +591,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     def _reset_nav_except(self, active_key):
         """重置除active_key外的所有导航按钮状态，并交换图标"""
-        icons = IconProvider.instance(24)
+        icons = IconProvider.instance(RAIL_ICON_PX)
         for key, btn in self._nav_buttons.items():
             is_active = (key == active_key)
             btn.setChecked(is_active)

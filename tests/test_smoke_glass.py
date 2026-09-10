@@ -56,6 +56,18 @@ def _opaque_pixels(icon, size=20):
                if img.pixelColor(x, y).alpha() > 0)
 
 
+def _icon_signature(icon, size=20):
+    """位图指纹: 不透明像素的 (x, y, rgba) 全集
+
+    两个 key 指向同一字形时指纹完全相同 —— paint_map 里指错字形不会报错,
+    也不会画空白, 只有指纹能发现"memory 其实是 data"。
+    """
+    img = icon.pixmap(size, size).toImage()
+    return frozenset((x, y, img.pixelColor(x, y).rgba())
+                     for y in range(img.height()) for x in range(img.width())
+                     if img.pixelColor(x, y).alpha() > 0)
+
+
 def _stroke_color(icon, size=24):
     """描边墨色 = alpha 最高的那个像素的 RGB
 
@@ -249,17 +261,23 @@ def test_drawer_border_separates_panel_from_content(panel):
 #  图标栏(Rail)骨架 —— P3A-3 在真实主窗口上的验收
 # ══════════════════════════════════════════════════════════════
 
+# main_window fixture 在构造期记录的 resolved_tokens()["primary"] 序列(只由该 fixture 写)
+_CONSTRUCT_TOKEN_PRIMARIES = []
+
 @pytest.fixture
 def main_window(qapp, tmp_path, monkeypatch):
     """真实主窗口(离屏) —— 只在验收骨架时用, 不做交互
 
-    能安全构造的原因: __init__ 全程同步执行的部分不碰网络与外部进程(健康检查/
-    微信桥接/实时信息都是 QTimer.singleShot 延迟触发)。但那些延迟回调一旦真的
-    跑起来就是真副作用(起微信桥接线程、打网络、拉天气), 而测试会话的时长必然
-    跨过它们的触发点 —— 所以这里把延迟入口换成空实现, 断言的只是控件骨架。
+    能安全构造的原因: __init__ 同步执行的部分不碰网络与外部进程, 健康检查/微信
+    桥接/实时信息/库体检都是 QTimer.singleShot 延迟触发。但那些延迟回调一旦真的
+    跑起来就是真副作用(起微信桥接线程、打网络、拉天气、写 tmp 之外的 db_state.json),
+    而测试会话的时长必然跨过它们的触发点 —— 所以逐个换成空实现。
+
+    注意 findChildren(QTimer) 只停得掉挂在窗口下的子定时器, **管不到
+    QTimer.singleShot 的静态定时器** —— 延迟回调只能靠上面这组 monkeypatch 挡。
 
     不能调 close(): closeEvent 会弹模态 QMessageBox, 离屏下会把测试会话挂死。
-    收尾改为 hide + 停掉全部 QTimer + 停屏服务线程 + deleteLater。
+    收尾改为 hide + 停子定时器 + 停屏服务线程 + deleteLater。
     """
     import json
     from PyQt5.QtCore import QTimer
@@ -278,11 +296,28 @@ def main_window(qapp, tmp_path, monkeypatch):
                         lambda *a, **k: _ConfigManager(str(tmp_path / "settings.json")))
     monkeypatch.setattr(_chat_manager, "StorageService",
                         lambda *a, **k: _StorageService(str(tmp_path / "chats.db")))
-    for name in ("_auto_start_wechat", "_check_api_health", "_update_realtime_info"):
+    # _db_health_check 必须挡: 它经 project_root() 拼 <项目根>/data/cache/db_state.json
+    # —— 不在 tmp 沙箱内; 且该文件超过 7 天时会起真实线程去重写它(日期相关的沙箱逃逸,
+    # 实测它确实在会话里跑过: 日志"数据库健康: 0.0MB, 9表")。
+    for name in ("_auto_start_wechat", "_check_api_health", "_update_realtime_info",
+                 "_db_health_check"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
+    # 记录构造期 resolved_tokens() 实际返回的角色色 —— 头像环的断言只能钉
+    # "那一刻真的返回了什么"(构造期旧 set_theme 会把模式反复翻动 d/l/d/l, 见
+    # test_rail 里那条断言)。_create_sidebar 是 main_window 里第一个调用点。
+    _CONSTRUCT_TOKEN_PRIMARIES.clear()
+    _real_resolved = _mw.resolved_tokens
+
+    def _spy_resolved():
+        tokens = _real_resolved()
+        _CONSTRUCT_TOKEN_PRIMARIES.append(tokens["primary"])
+        return tokens
+
+    monkeypatch.setattr(_mw, "resolved_tokens", _spy_resolved)
+
     win = _mw.MainWindow()
-    # 定时器全部停掉: 本测试只查构造出来的静态骨架, 不需要它们跑
+    # 子定时器全停: 本测试只查构造出来的静态骨架, 不需要它们跑
     for timer in win.findChildren(QTimer):
         timer.stop()
     # 哨: 屏幕监控线程不得存在于测试里(它会对真实桌面做 OCR)
@@ -312,7 +347,9 @@ def test_rail_is_46px_and_claims_contract(main_window):
     键集里没有 "chat": Rail 不再有聊天按钮(回聊天走遮罩/Esc, P3A-4 接线),
     "persona" 也不再是按钮 —— 角色入口是头像, 所以这里同时钉住键集。
     """
+    from PyQt5.QtCore import QSize
     from src.gui.layout_breakpoints import RAIL_WIDTH
+    from src.gui.main_window import RAIL_ICON_PX
 
     assert RAIL_WIDTH == 46
     assert main_window._sidebar.objectName() == "GlassRail"
@@ -320,11 +357,19 @@ def test_rail_is_46px_and_claims_contract(main_window):
 
     # 角色入口是头像位, 点击开角色抽屉
     assert main_window._rail_avatar.objectName() == "GlassRailItem"
+    # 头像环色必须取自令牌层。钉"构造那一刻 resolved_tokens() 真返回的值", 不钉
+    # 测试里现算的值 —— 构造期旧 set_theme 会把令牌模式反复翻动(实测 dark/light
+    # 交替), 现算的值与构造时不是同一个, 会假红。
+    # 局限: AvatarLabel 的圆环描边当下写死旧 neon_cyan(paintEvent), 这个构造参数
+    # 只影响填充 —— 本断言钉的是"Rail 传进去的是令牌色"这一口径。
+    assert _CONSTRUCT_TOKEN_PRIMARIES, "构造期没有记录到 resolved_tokens() 调用"
+    assert main_window._rail_avatar._bg_color == _CONSTRUCT_TOKEN_PRIMARIES[0]
 
     assert set(main_window._nav_buttons) == {"history", "memory", "settings"}
     for key, btn in main_window._nav_buttons.items():
         assert btn.objectName() == "GlassRailItem", key
         assert btn.width() == 36 and btn.height() == 36, key
+        assert btn.iconSize() == QSize(RAIL_ICON_PX, RAIL_ICON_PX), key
         # 口径是"真落了墨"而非 isNull: 画空了的图标同样能通过 isNull(见 _opaque_pixels)
         assert _opaque_pixels(btn.icon(), 20) > 0, f"{key} 图标是空白的"
 
@@ -334,6 +379,57 @@ def test_rail_is_46px_and_claims_contract(main_window):
     icons = IconProvider.instance(20)
     assert _opaque_pixels(icons.memory(), 20) > 0
     assert _opaque_pixels(icons.memory(active=True), 20) > 0
+
+
+def test_rail_icons_keep_one_size_after_nav_reset(main_window):
+    """切导航键换图标后, 仍必须是 Rail 那套 20px 原生位图
+
+    _reset_nav_except 曾用 IconProvider.instance(24): 首次点任意导航键, 三个图标
+    全被换成"24px 画好再缩到 20"的另一套位图(实测 6 key×2 态×2 模式全部不同,
+    如 history 默认态不透明像素 154→188), 描边立刻变粗变糊; 附带 20↔24 反复
+    重建 provider, 缓存整体丢弃。
+    availableSizes() 查的是 QIcon 里实际装了哪个尺寸的位图, 显示层缩放骗不过它。
+    """
+    from PyQt5.QtCore import QSize
+    from src.gui.main_window import RAIL_ICON_PX
+
+    main_window._reset_nav_except("history")
+    for key, btn in main_window._nav_buttons.items():
+        assert btn.icon().availableSizes() == [QSize(RAIL_ICON_PX, RAIL_ICON_PX)], key
+        assert btn.iconSize() == QSize(RAIL_ICON_PX, RAIL_ICON_PX), key
+
+
+def test_rail_more_menu_entries_are_live(main_window):
+    """⋯ 菜单两项必须真的接上 —— 死入口不报错, 只是静默什么都不做
+
+    QMenu.addAction(text, callable) 对 bound method 传 **0 个实参**, 所以
+    `addAction("数据仪表盘", self._on_nav_data)` 直接 TypeError: 实测装 app 自带
+    logger hook 时"面板永不打开", 默认 hook 下会 abort 整个进程(EXIT=127)。
+    且删掉 Rail 的数据按钮后, 这里是数据仪表盘唯一入口。
+
+    只 trigger「数据仪表盘」——「新建会话」走 _confirm_new_session() → 模态
+    QMessageBox.exec_(), 一 trigger 就把测试会话挂死, 故只验文本与可调用性。
+    """
+    actions = main_window._rail_more.menu().actions()
+    assert [a.text() for a in actions] == ["数据仪表盘", "新建会话"]
+    # 注意: 不要断言 callable(action) —— PyQt5 的 QAction 实测不可调用(callable 为
+    # False), 触发只能走 trigger()。这里改为断言两项都可用。
+    assert all(a.isEnabled() for a in actions)
+
+    assert not hasattr(main_window, "_data_panel")   # 触发成功才会建面板
+    actions[0].trigger()
+    assert hasattr(main_window, "_data_panel"), "⋯「数据仪表盘」是死入口(点了没反应)"
+
+    # 「新建会话」不能真 trigger: 它走 _confirm_new_session() → 模态
+    # QMessageBox.exec_(), 一 trigger 就把测试会话挂死。改为钉住它能被 addAction
+    # 直接接上 —— 处理器必须除 self 外零参, 否则会重蹈 _on_nav_data 那个 TypeError
+    # (QMenu.addAction(text, callable) 对 bound method 只传 0 个实参)。
+    import inspect
+    params = list(inspect.signature(
+        type(main_window)._new_session_from_sidebar).parameters.values())
+    required = [p for p in params if p.default is p.empty]
+    assert required == [params[0]], \
+        f"「新建会话」处理器需要额外实参 {[p.name for p in required[1:]]} —— addAction 只传 0 个, 会 TypeError"
 
 
 def test_rail_width_is_imported_not_hardcoded():
@@ -365,6 +461,25 @@ def test_rail_width_is_imported_not_hardcoded():
     assert not literal_46, "Rail 宽度被写死成 46 了(应传 RAIL_WIDTH)"
     assert any(isinstance(n.args[0], ast.Name) and n.args[0].id == "RAIL_WIDTH"
                for n in calls), "没有任何 setFixedWidth 吃 RAIL_WIDTH"
+
+
+def test_each_icon_key_draws_its_own_glyph():
+    """每个 key 必须画自己的字形 —— paint_map 指错不报错, 只会画成别人
+
+    变异"memory 指向 _paint_data"此前存活: 两个 key 都非空、都不是空白。
+    用位图指纹(不透明像素的 (x, y, rgba) 全集)两两区分。
+    """
+    from src.gui import styles
+    from src.gui.icons import IconProvider
+
+    styles.set_theme_mode("dark")
+    icons = IconProvider(24)
+    keys = ("chat", "history", "persona", "data", "memory", "settings")
+    sigs = {k: _icon_signature(getattr(icons, k)()) for k in keys}
+    blank = [k for k, s in sigs.items() if not s]
+    assert not blank, f"空白图标: {blank}"
+    dup = [k for k in keys if list(sigs.values()).count(sigs[k]) > 1]
+    assert not dup, f"这些 key 画成了同一个字形: {dup}"
 
 
 def test_icon_ink_comes_from_the_token_layer():

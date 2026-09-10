@@ -912,6 +912,18 @@ P3A-3 把 Rail 的内联样式删掉、改走 `#GlassRail` 契约后，暴露了
 5. **【P3A-3 实测报出的机制缺陷】图标永不随主题/角色刷新** —— `IconProvider` 的缓存键是 `f"{key}_{active}_{size}"`，**不含模式与角色色**；而 `_create_sidebar` 取图标发生在 `init_ui()` 里，早于 `apply_theme()→set_theme_mode()` 与 `_update_persona_ui()→set_persona_accent()`。后果：**浅色用户启动时拿到的是深色墨画的位图，且此后切主题/切角色都不会重画**（`_reset_nav_except` 命中的是同一份缓存）。修法二选一：把模式+角色并入缓存键，或在重刷时 `IconProvider` 的 `_cache.clear()`（后者更简单，且与上面第 1 条的"启动玻璃接线"天然合并——同一次全量刷新里做完）。
    断言：切到浅色后重新取图标，其墨色应等于浅色令牌的 `text_hint`（而不是启动时那份深色的）。
 
+6. **【P3A-3 质量审查实测】切角色不刷新 Rail** —— `_update_persona_ui`（`:1618`）只 `set_persona_accent` + 刷设置面板，实测切银狼→流萤后 sidebar 的 QSS **逐字节相同**：`#GlassRailItem:checked` 会一直用旧角色色，直到下次 Ctrl+T。修法与第 1 条的启动接线合并——在 `_update_persona_ui` 里也对 `self._sidebar` 调一次 `apply_glass`。
+
+7. **【纠正上面第 2 条的修法】头像环色不是"改调用点"就能修的** —— `AvatarLabel.paintEvent`（`chat_widgets.py:110-115`）的**圆环写死了 `theme().neon_cyan`**，构造参数只影响填充色。所以第 2 条的修法必须包含：把 `paintEvent` 里的环色改走令牌（或让 `AvatarLabel` 持有环色属性）。另外该头像当前是**空圆**（`_text=''`、`_pixmap=None`），注释写着"显示当前角色"但并没接人设图——本任务至少让它接上 `AvatarLabel.get_avatar_path()`（角色切换路径 `:519` 已有现成用法）。
+
+8. **【P3A-3 质量审查实测】抽屉打开时 Rail 没有任何激活提示** —— `_reset_nav_except("data"/"persona")` 会把三个按钮全部取消勾选，而 ⋯ 按钮不可 check、头像是 `QLabel`（不在 `_nav_buttons` 里）→ Rail 显示"什么都没开"。本任务需定夺 ⋯ / 头像的激活态口径（例如给 ⋯ 按钮加 `setCheckable(True)` 并在数据抽屉打开时勾上；头像用一个环色高亮态）。
+
+9. **【P3A-3 质量审查实测】`_on_nav_settings` 不调 `_hide_history()`** —— 与其他两个 nav 处理器不对称（改动前即如此）。抽屉/遮罩重构时把 hide 集合对称化，否则"历史开着点设置"会留下历史抽屉。
+
+10. **【P3A-3 质量审查实测】⋯ 菜单没有样式** —— `_rail_more` 的 `QMenu` 从不下发样式，而其他菜单都会 `setStyleSheet(get_menu_style())`（`chat_view.py:737` / `history_panel.py:213` / `main_window.py:1697`），浅色模式下它会脱离配色。
+
+11. **【测试卫生】主窗口冒烟的收尾实际什么都没释放**（P3A-3 质量审查实测）—— `deleteLater()+processEvents()` 后 `sip.isdeleted(win) == False`（无事件循环，DeferredDelete 不派发），每个冒烟测试泄漏一整棵 MainWindow；`pet_overlay` 是无父顶层（`parent() is None`，其 8s `_emotion_timer` 在收尾后继续跳）；`AvatarLabel._shared_timer` 是类级 100ms 定时器（收尾后仍 active、`_instances` 仍握着头像）。本任务新增断言的测试若沿用该 fixture，需一并把收尾做干净（停 `pet_overlay` 的定时器、清 `AvatarLabel._instances`、必要时跑一轮事件循环让 DeferredDelete 真的派发）。
+
 每一条都要有对应断言（至少 1 与 3 可断言：Rail 的 `styleSheet()` 非空且含 `#GlassRail`；`_reset_nav_except` 后按钮的 `iconSize()` 与图标实际尺寸一致）。
 
 - [ ] **Step 7: 清理确认 + 跑测试**
