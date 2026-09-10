@@ -1,0 +1,512 @@
+# UI 重设计 · P1 令牌层 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 落地 UI 重设计的第一阶段——纯 Python 设计令牌层（深/浅双主题底座 + 四角色专属色），并提供 `styles.py` 上的切换 API，旧界面保持原样（零视觉回归）。
+
+**Architecture:** 新建 `src/gui/design_tokens.py`（无 Qt 依赖的纯数据 + 工具函数），`styles.py` 作为消费层新增 `set_persona_accent / set_theme_mode / resolved_tokens` API；既有 `Theme/COLORS/get_*_style` 全部不动，后续阶段再逐组件迁移。
+
+**Tech Stack:** Python 3.12 · dataclasses · pytest（现有测试在 `tests/`，运行命令 `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`）
+
+**设计源:** `docs/superpowers/specs/2026-09-10-ui-redesign-design.md`（§2.1 配色定盘、§3 令牌规格）
+
+---
+
+## File Structure
+
+- Create: `src/gui/design_tokens.py` — 令牌数据与合并逻辑（纯 Python，无 Qt）
+- Create: `tests/test_design_tokens.py` — 令牌单元测试
+- Modify: `src/gui/styles.py` — 文件头部新增导入与新 API（旧内容不动）
+- Modify: `模块清单.md` — 记录新模块（最终任务）
+
+---
+
+### Task 1: 令牌数据骨架（底座 + 角色色）
+
+**Files:**
+- Create: `src/gui/design_tokens.py`
+- Test: `tests/test_design_tokens.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python
+"""设计令牌层测试（纯 Python，不依赖 Qt）"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from src.gui import design_tokens as dt
+
+
+def test_bases_exist_and_differ():
+    assert dt.DARK_BASE.bg_start == "#0b0f16"
+    assert dt.LIGHT_BASE.bg_start == "#f2f4f9"
+    for field in ("bg_start", "bg_end", "bg_card", "text_primary", "border"):
+        assert getattr(dt.DARK_BASE, field) != getattr(dt.LIGHT_BASE, field)
+
+
+def test_four_accents_present():
+    assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kaltsit", "puresis"}
+    assert dt.ACCENTS["silver_wolf"].primary == "#6f7bff"
+    assert dt.ACCENTS["flare"].primary == "#2ee6d6"
+    assert dt.ACCENTS["kaltsit"].primary == "#b9c2c9"
+    assert dt.ACCENTS["puresis"].primary == "#a98cf0"
+
+
+def test_every_accent_complete():
+    for key, a in dt.ACCENTS.items():
+        assert a.bubble_me_stops[0].startswith("#") and a.bubble_me_stops[1].startswith("#")
+        assert a.emphasis_stops[0].startswith("#") and a.emphasis_stops[1].startswith("#")
+        assert a.light_primary.startswith("#")
+        assert a.label
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: FAIL with `ModuleNotFoundError: No module named 'src.gui.design_tokens'`
+
+- [ ] **Step 3: Write minimal implementation**
+
+```python
+"""设计令牌层 — 深空玻璃重设计（纯数据, 无 Qt 依赖）
+
+规格来源: docs/superpowers/specs/2026-09-10-ui-redesign-design.md
+"""
+from dataclasses import dataclass
+from typing import Dict, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class BasePalette:
+    """主题底座（深/浅两套）"""
+    bg_start: str
+    bg_end: str
+    bg_card: str          # surface: 卡片/气泡底
+    bg_hover: str         # surface.hi
+    bg_input: str
+    overlay_bg: str       # 抽屉/浮层底
+    overlay_shadow: str
+    text_primary: str
+    text_secondary: str
+    text_hint: str
+    border: str
+    border_soft: str
+    scrollbar_bg: str
+    scrollbar_thumb: str
+    error: str
+    success: str
+    warning: str
+
+
+@dataclass(frozen=True)
+class PersonaAccent:
+    """角色专属色（切换角色时全 UI 联动的部分）"""
+    key: str
+    label: str
+    primary: str              # 深色模式主点缀色
+    primary_glow: str         # 柔光（低透明度的 primary）
+    light_primary: str        # 浅色模式加深版（对比度保障）
+    secondary: str            # 次级点缀（挑染/眼部色等）
+    tertiary: Optional[str]   # 第三色（金微线/星点等，可空）
+    bubble_me_stops: Tuple[str, str]       # 用户气泡 130° 渐变
+    bubble_me_text: str                     # 气泡文字色
+    emphasis_stops: Tuple[str, str]         # 强调件（按钮/徽记）渐变
+    bg_override: Optional[Tuple[str, str]]  # 底色变体（仅普瑞赛斯使用）
+    light_bubble_me_stops: Tuple[str, str]
+    light_emphasis_stops: Tuple[str, str]
+
+
+# ── 深色底座（spec §3.1）──
+DARK_BASE = BasePalette(
+    bg_start="#0b0f16", bg_end="#151c2c",
+    bg_card="rgba(255,255,255,0.06)", bg_hover="rgba(255,255,255,0.10)",
+    bg_input="rgba(255,255,255,0.06)",
+    overlay_bg="#0d1117", overlay_shadow="rgba(0,0,0,0.40)",
+    text_primary="#e6edf3", text_secondary="#b6c2cf", text_hint="#8b949e",
+    border="rgba(255,255,255,0.12)", border_soft="rgba(255,255,255,0.08)",
+    scrollbar_bg="rgba(255,255,255,0.04)", scrollbar_thumb="rgba(255,255,255,0.16)",
+    error="#ff5f72", success="#3fd08a", warning="#e8b34b",
+)
+
+# ── 浅色底座（spec §3.2）──
+LIGHT_BASE = BasePalette(
+    bg_start="#f2f4f9", bg_end="#e9ecf5",
+    bg_card="#ffffff", bg_hover="#f4f6fb",
+    bg_input="#f2f3f8",
+    overlay_bg="#ffffff", overlay_shadow="rgba(30,40,90,0.16)",
+    text_primary="#23272f", text_secondary="#4b5563", text_hint="#8a93a6",
+    border="#e3e7f0", border_soft="#eceff5",
+    scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",
+    error="#d93a52", success="#1e9e63", warning="#b97f18",
+)
+
+BASES: Dict[str, BasePalette] = {"dark": DARK_BASE, "light": LIGHT_BASE}
+
+# ── 角色专属色（spec §2.1, 经用户逐角色确认）──
+ACCENTS: Dict[str, PersonaAccent] = {
+    "silver_wolf": PersonaAccent(
+        key="silver_wolf", label="银狼",
+        primary="#6f7bff", primary_glow="rgba(111,123,255,0.25)",
+        light_primary="#4f5bd5",
+        secondary="#4dd2ff", tertiary="#e2e8f0",
+        bubble_me_stops=("#4a3fd0", "#6f7bff"), bubble_me_text="#ffffff",
+        emphasis_stops=("#6f7bff", "#9fa8ff"),
+        bg_override=None,
+        light_bubble_me_stops=("#4f5bd5", "#7b6ff0"),
+        light_emphasis_stops=("#4f5bd5", "#8a7cf0"),
+    ),
+    "flare": PersonaAccent(
+        key="flare", label="流萤",
+        primary="#2ee6d6", primary_glow="rgba(46,230,214,0.22)",
+        light_primary="#0e9d90",
+        secondary="#d0b070", tertiary=None,
+        bubble_me_stops=("#1f8f86", "#3fc9b8"), bubble_me_text="#03221f",
+        emphasis_stops=("#2ee6d6", "#e9f8f5"),
+        bg_override=None,
+        light_bubble_me_stops=("#18a99c", "#5fd8cb"),
+        light_emphasis_stops=("#0e9d90", "#8fe8dd"),
+    ),
+    "kaltsit": PersonaAccent(
+        key="kaltsit", label="凯尔希",
+        primary="#b9c2c9", primary_glow="rgba(185,194,201,0.22)",
+        light_primary="#8b98a5",
+        secondary="#2fae7a", tertiary="#c9a961",
+        bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
+        emphasis_stops=("#8b98a5", "#c9d2d9"),
+        bg_override=None,
+        light_bubble_me_stops=("#5f6f7a", "#93a2ae"),
+        light_emphasis_stops=("#8b98a5", "#c9d2d9"),
+    ),
+    "puresis": PersonaAccent(
+        key="puresis", label="普瑞赛斯",
+        primary="#a98cf0", primary_glow="rgba(169,140,240,0.25)",
+        light_primary="#6a48c8",
+        secondary="#ffffff", tertiary=None,
+        bubble_me_stops=("#5b3fb0", "#a98cf0"), bubble_me_text="#ffffff",
+        emphasis_stops=("#a98cf0", "#ffffff"),
+        bg_override=("#0d0820", "#171034"),
+        light_bubble_me_stops=("#6a48c8", "#a98cf0"),
+        light_emphasis_stops=("#6a48c8", "#c9b6ff"),
+    ),
+}
+
+# ── 形状常量（spec §3.4）──
+RADIUS = {"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16}
+SPACING = (4, 8, 12, 16, 24, 32)
+FONT_SIZES = {"body": 15, "sub": 13, "hint": 11}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: `3 passed`
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/gui/design_tokens.py tests/test_design_tokens.py
+git commit -m "feat(ui): 设计令牌层骨架(深/浅底座+四角色专属色)"
+```
+
+---
+
+### Task 2: 对比度工具与可读性保障
+
+**Files:**
+- Modify: `src/gui/design_tokens.py`（文件末尾追加）
+- Modify: `tests/test_design_tokens.py`（追加测试）
+
+- [ ] **Step 1: Write the failing test**（追加到 `tests/test_design_tokens.py` 末尾）
+
+```python
+def test_contrast_known_pairs():
+    # 白对黑 = 21
+    assert round(dt.contrast_ratio("#ffffff", "#000000")) == 21
+    # 相邻灰对比低
+    assert dt.contrast_ratio("#888888", "#8a8a8a") < 1.2
+
+
+def test_accent_primary_readable_on_dark_card():
+    """深色模式下, 角色主色对"卡片底"的对比度 >= 3（点缀色可用性下限）"""
+    for key, a in dt.ACCENTS.items():
+        ratio = dt.contrast_ratio(a.primary, "#151c2c")
+        assert ratio >= 3.0, f"{key} 深色主色对比不足: {ratio:.2f}"
+
+
+def test_accent_light_primary_readable_on_light_card():
+    for key, a in dt.ACCENTS.items():
+        ratio = dt.contrast_ratio(a.light_primary, "#ffffff")
+        assert ratio >= 3.0, f"{key} 浅色主色对比不足: {ratio:.2f}"
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: FAIL with `AttributeError: module 'src.gui.design_tokens' has no attribute 'contrast_ratio'`
+
+- [ ] **Step 3: Write minimal implementation**（追加到 `design_tokens.py` 末尾）
+
+```python
+def _srgb_to_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _hex_rgb(hex_color: str) -> Tuple[float, float, float]:
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def relative_luminance(hex_color: str) -> float:
+    r, g, b = (_srgb_to_linear(c) for c in _hex_rgb(hex_color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(hex_a: str, hex_b: str) -> float:
+    """WCAG 对比度, 1.0 ~ 21.0"""
+    la, lb = relative_luminance(hex_a), relative_luminance(hex_b)
+    lo, hi = min(la, lb), max(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: `6 passed`
+（若某角色 `<3.0`：调该角色 `primary`/`light_primary` 提亮/加深后重跑，直至全过——**不要放宽断言**）
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/gui/design_tokens.py tests/test_design_tokens.py
+git commit -m "feat(ui): 令牌层对比度工具+四角色可读性校验"
+```
+
+---
+
+### Task 3: 主题合成 `resolve()`（底座 × 角色 × 模式）
+
+**Files:**
+- Modify: `src/gui/design_tokens.py`（追加）
+- Modify: `tests/test_design_tokens.py`（追加）
+
+- [ ] **Step 1: Write the failing test**（追加）
+
+```python
+def test_resolve_merges_base_and_accent():
+    t = dt.resolve("silver_wolf", "dark")
+    assert t["primary"] == "#6f7bff"
+    assert t["bg_start"] == "#0b0f16"
+    assert t["mode"] == "dark"
+    assert t["persona"] == "silver_wolf"
+
+
+def test_puresis_overrides_background_only():
+    t_p = dt.resolve("puresis", "dark")
+    t_w = dt.resolve("silver_wolf", "dark")
+    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体
+    assert t_w["bg_start"] == "#0b0f16"      # 其余角色不受影响
+
+
+def test_light_mode_swaps_base_and_primary():
+    t = dt.resolve("silver_wolf", "light")
+    assert t["bg_start"] == "#f2f4f9"
+    assert t["primary"] == "#4f5bd5"
+    assert t["bubble_me_stops"] == ("#4f5bd5", "#7b6ff0")
+
+
+def test_unknown_inputs_fall_back():
+    t = dt.resolve("nobody", "sepia")
+    assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: FAIL with `AttributeError: ... has no attribute 'resolve'`
+
+- [ ] **Step 3: Write minimal implementation**（追加）
+
+```python
+DEFAULT_PERSONA = "silver_wolf"
+DEFAULT_MODE = "dark"
+
+
+def resolve(persona_key: str, mode: str) -> dict:
+    """合成最终令牌: 底座字段 + 角色点缀字段(按模式挑选), 非法输入回落默认"""
+    accent = ACCENTS.get(persona_key) or ACCENTS[DEFAULT_PERSONA]
+    base = BASES.get(mode) or BASES[DEFAULT_MODE]
+    is_light = base is LIGHT_BASE
+    bg_start, bg_end = base.bg_start, base.bg_end
+    if accent.bg_override and not is_light:
+        bg_start, bg_end = accent.bg_override
+    return {
+        "persona": accent.key, "mode": ("light" if is_light else "dark"),
+        "label": accent.label,
+        # 底座
+        "bg_start": bg_start, "bg_end": bg_end,
+        "bg_card": base.bg_card, "bg_hover": base.bg_hover, "bg_input": base.bg_input,
+        "overlay_bg": base.overlay_bg, "overlay_shadow": base.overlay_shadow,
+        "text_primary": base.text_primary, "text_secondary": base.text_secondary,
+        "text_hint": base.text_hint,
+        "border": base.border, "border_soft": base.border_soft,
+        "scrollbar_bg": base.scrollbar_bg, "scrollbar_thumb": base.scrollbar_thumb,
+        "error": base.error, "success": base.success, "warning": base.warning,
+        # 角色点缀
+        "primary": accent.light_primary if is_light else accent.primary,
+        "primary_glow": accent.primary_glow,
+        "secondary": accent.secondary, "tertiary": accent.tertiary,
+        "bubble_me_stops": accent.light_bubble_me_stops if is_light else accent.bubble_me_stops,
+        "bubble_me_text": accent.bubble_me_text,
+        "emphasis_stops": accent.light_emphasis_stops if is_light else accent.emphasis_stops,
+        # 形状
+        "radius": RADIUS, "spacing": SPACING, "font_sizes": FONT_SIZES,
+    }
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: `10 passed`
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/gui/design_tokens.py tests/test_design_tokens.py
+git commit -m "feat(ui): 令牌合成 resolve()(含普瑞赛斯底色变体与回落)"
+```
+
+---
+
+### Task 4: `styles.py` 接入 API（旧界面零回归）
+
+**Files:**
+- Modify: `src/gui/styles.py`（仅在文件头部追加，不改动既有内容）
+- Test: `tests/test_design_tokens.py`（追加）
+
+- [ ] **Step 1: Write the failing test**（追加）
+
+```python
+def test_styles_api_persona_and_mode():
+    from src.gui import styles
+    assert styles.get_persona_accent() == "silver_wolf"
+    styles.set_persona_accent("flare")
+    assert styles.resolved_tokens()["primary"] == "#2ee6d6"
+    styles.set_theme_mode("light")
+    assert styles.resolved_tokens()["mode"] == "light"
+    styles.set_persona_accent("nobody")       # 非法 → 回落
+    assert styles.resolved_tokens()["persona"] == "silver_wolf"
+    # 复原, 避免影响其它测试
+    styles.set_theme_mode("dark")
+
+
+def test_legacy_theme_untouched():
+    """兼容性: 旧 API 仍可用且返回旧主题对象"""
+    from src.gui import styles
+    t = styles.theme()
+    assert hasattr(t, "primary") and hasattr(t, "bubble_ai")
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: FAIL with `AttributeError: module 'src.gui.styles' has no attribute 'get_persona_accent'`
+
+- [ ] **Step 3: Write minimal implementation**
+
+在 `src/gui/styles.py` **顶部 import 区之后**追加（不动其他任何内容）：
+
+```python
+# ============================================================
+#  新令牌层接入 (P1) — 旧 Theme/COLORS 全部保留, 此处只加新 API
+# ============================================================
+from . import design_tokens as _dt
+
+_persona_accent = _dt.DEFAULT_PERSONA
+_theme_mode = _dt.DEFAULT_MODE
+
+
+def set_persona_accent(key: str):
+    """切换角色专属色（非法 key 回落到默认角色）"""
+    global _persona_accent
+    _persona_accent = key if key in _dt.ACCENTS else _dt.DEFAULT_PERSONA
+
+
+def get_persona_accent() -> str:
+    return _persona_accent
+
+
+def set_theme_mode(mode: str):
+    """切换深色/浅色（非法值回落到 dark）"""
+    global _theme_mode
+    _theme_mode = mode if mode in _dt.BASES else _dt.DEFAULT_MODE
+
+
+def get_theme_mode() -> str:
+    return _theme_mode
+
+
+def resolved_tokens() -> dict:
+    """当前角色 × 当前模式 的合成令牌（P2 起各组件从这里取色）"""
+    return _dt.resolve(_persona_accent, _theme_mode)
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
+Expected: `12 passed`
+
+- [ ] **Step 5: 全量回归（确认旧界面逻辑未被碰坏）**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
+Expected: `31 passed`（原 19 + 新 12）
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/gui/styles.py tests/test_design_tokens.py
+git commit -m "feat(ui): styles.py 接入令牌 API(角色/模式切换), 旧主题零改动"
+```
+
+---
+
+### Task 5: 模块清单与记忆同步（收尾）
+
+**Files:**
+- Modify: `模块清单.md`（第三节 GUI 表格追加一行）
+
+- [ ] **Step 1: 更新模块清单**
+
+在 `模块清单.md` 的「四、GUI / 桌宠 / 游戏」表格中追加一行：
+
+```markdown
+| `src/gui/design_tokens.py` | ✅ 新增(P1) | 重设计令牌层: 深/浅底座 + 四角色专属色 + resolve 合成; styles.py 暴露 set_persona_accent/set_theme_mode |
+```
+
+- [ ] **Step 2: 运行测试确认无回归**
+
+Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
+Expected: `31 passed`
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add 模块清单.md
+git commit -m "docs: 模块清单补充设计令牌层"
+```
+
+---
+
+## Self-Review 记录
+
+- **Spec 覆盖**：本计划仅覆盖 spec 的 **P1 令牌** 阶段（§3 全部令牌 + §2.1 配色定盘 + §6.1 令牌层）。spec 其余章节（§4 布局、§5 组件、§6.2-6.4、P2-P5）**故意不在本计划内**，将分别产出后续计划（见下）。
+- **占位符扫描**：无 TBD/TODO；每个代码步骤均为完整可执行代码。
+- **类型一致性**：`PersonaAccent` 字段名（`light_primary / bubble_me_stops / emphasis_stops / bg_override`）在 Task 1 定义、Task 3/4 使用一致；`resolve()` 键名与测试断言一致。
+
+## 后续阶段（各自独立成计划，待 P1 落地后编写）
+
+- **P2 玻璃组件**：`glass_decor.py`（GlassCard/GlassButton/GlassInput/RailItem/GlassDrawer）+ 设置页试点迁移；此时 `get_*_style` 系列开始从 `resolved_tokens()` 取色。
+- **P3 主窗口**：Rail(46px) + 抽屉化三个滑板 + 输入工具组 + 聊天气泡新皮 + 800/1200px 断点。
+- **P4 周边**：splash / toast / 宠物底色 / 历史与记忆视图。
+- **P5 清理**：停用扫描线/网格默认渲染、旧霓虹组件引用收敛、文档与截图对照。
