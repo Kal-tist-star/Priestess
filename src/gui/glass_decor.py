@@ -104,6 +104,12 @@ def glass_qss(t: dict) -> str:
 
 
 def apply_glass(widget):
-    """给控件(或其子树)施加玻璃样式; 每次调用按当前角色×模式令牌刷新"""
+    """给控件(或其子树)施加玻璃样式; 每次调用按当前角色×模式令牌刷新。
+    placeholder 色经 QPalette 下发(QSS 无法表达, 子控件继承)。"""
+    from PyQt5.QtGui import QColor, QPalette
     from . import styles as _styles
-    widget.setStyleSheet(glass_qss(_styles.resolved_tokens()))
+    t = _styles.resolved_tokens()
+    widget.setStyleSheet(glass_qss(t))
+    pal = widget.palette()
+    pal.setColor(QPalette.PlaceholderText, QColor(t["text_hint"]))
+    widget.setPalette(pal)

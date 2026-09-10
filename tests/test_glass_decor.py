@@ -1,4 +1,7 @@
-"""玻璃 QSS 合成器测试(纯字符串生成, 可无 QApplication 运行)"""
+"""玻璃 QSS 合成器测试(纯字符串生成, 可无 QApplication 运行)
+
+已知盲区: 三位 hex 与命名色（当前 QSS 不产出）
+"""
 import os
 import sys
 
@@ -25,7 +28,7 @@ def test_qss_uses_accent_from_tokens():
                 allowed.update(x for x in v if isinstance(x, str))
         assert hexes <= allowed, f"{persona}/{mode} 硬编码色: {hexes - allowed}"
         # rgba 盲区: 派生色只允许 token 现值 + 本模块实际派生的那一档 alpha
-        found_rgba = set(re.findall(r"rgba\([^)]*\)", qss))
+        found_rgba = set(re.findall(r"rgba?\([^)]*\)", qss))
         allowed_rgba = {v for v in t.values() if isinstance(v, str) and v.startswith("rgba(")} \
                      | {_rgba_from_hex(t["primary"], 0.10)}
         assert found_rgba <= allowed_rgba, f"{persona}/{mode} 硬编码 rgba: {found_rgba - allowed_rgba}"
@@ -77,7 +80,7 @@ def test_primary_button_readable_in_light_mode():
     for key, a in dt.ACCENTS.items():
         t = dt.resolve(key, "light")
         qss = glass_qss(t)
-        glow = re.search(r"#GlassPrimaryBtn \{\s*background: (rgba\([^)]+\))", qss)
+        glow = re.search(r"#GlassPrimaryBtn \{\s*background: (rgba?\([^)]+\))", qss)
         assert glow, key
         bg = _blend_over(glow.group(1), dt.LIGHT_BASE.bg_card)
         ratio = dt.contrast_ratio(t["primary"], bg)

@@ -1,4 +1,7 @@
-"""设置界面 - 高级质感设计"""
+"""设置界面 - 高级质感设计
+
+本页样式经 glass_decor.glass_qss(令牌)统一接管；仅图标/特殊渲染保留自绘色。
+"""
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -13,10 +16,8 @@ from PyQt5.QtWidgets import QGraphicsDropShadowEffect
 import qasync
 
 from .styles import (
-    COLORS, FONTS, get_theme_colors, theme, mono_font, sans_font,
-    get_neon_button_style, get_glass_input_style, get_gaming_checkbox_style,
-    get_gaming_tab_style, get_scrollable_style, get_progress_bar_style,
-    get_slider_style,
+    FONTS, get_theme_colors, theme, mono_font, sans_font,
+    get_progress_bar_style, get_slider_style,
 )
 
 
@@ -27,28 +28,18 @@ class SettingCard(QFrame):
         super().__init__()
         self.theme = theme
         c = get_theme_colors(theme)
-        self.setObjectName("settingCard")
-        self.setStyleSheet(f"""
-            QFrame#settingCard {{
-                background: {c['bg_card']};
-                border: 1px solid {c['border']};
-                border-radius: 12px;
-                padding: 16px 20px;
-                margin: 4px 0;
-            }}
-        """)
+        self.setObjectName("GlassCard")
+        self.setStyleSheet("padding: 16px 20px; margin: 4px 0;")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
         if title:
             title_label = QLabel(title)
-            title_label.setObjectName("settingLabel")
+            title_label.setObjectName("GlassSectionTitle")
             title_label.setStyleSheet(f"""
                 font-size: {FONTS()['sizes']['base']};
                 font-weight: {FONTS()['weights']['semibold']};
-                color: {c['text_primary']};
-                background: transparent;
             """)
             layout.addWidget(title_label)
 
@@ -76,6 +67,8 @@ class SettingsView(QWidget):
         self.theme = self.config_manager.config.theme if hasattr(self.config_manager.config, 'theme') else "dark"
         self.init_ui()
         self.load_settings()
+        from .glass_decor import apply_glass
+        apply_glass(self)
 
     @property
     def _c(self):
@@ -103,11 +96,10 @@ class SettingsView(QWidget):
         header_layout.setContentsMargins(20, 0, 20, 0)
 
         title = QLabel("设置")
+        title.setObjectName("GlassSectionTitle")
         title.setStyleSheet(f"""
             font-size: {FONTS()['sizes']['h2']};
             font-weight: {FONTS()['weights']['bold']};
-            color: {c['text_primary']};
-            background: transparent;
         """)
         header_layout.addWidget(title)
         header_layout.addStretch()
@@ -116,6 +108,7 @@ class SettingsView(QWidget):
 
         # Tab 设置
         self.tab = QTabWidget()
+        self.tab.setObjectName("GlassTab")
         self._style_tab(c)
 
         self.tab.addTab(self._create_scrollable(self._create_api_tab()), "API")
@@ -146,14 +139,14 @@ class SettingsView(QWidget):
         footer_layout.addStretch()
 
         self.footer_btns = []
-        for btn_text, handler, style in [
-            ("测试连接", self.test_connection, get_neon_button_style("secondary")),
-            ("恢复默认", self.reset_settings, get_neon_button_style("danger")),
-            ("保存设置", self.save_settings, get_neon_button_style("primary"))
+        for btn_text, handler, obj_name in [
+            ("测试连接", self.test_connection, "GlassPrimaryBtn"),
+            ("恢复默认", self.reset_settings, "GlassSecondaryBtn"),
+            ("保存设置", self.save_settings, "GlassPrimaryBtn")
         ]:
             btn = QPushButton(btn_text)
             btn.clicked.connect(handler)
-            btn.setStyleSheet(style)
+            btn.setObjectName(obj_name)
             btn.setCursor(Qt.PointingHandCursor)
             self.footer_btns.append(btn)
             footer_layout.addWidget(btn)
@@ -163,15 +156,15 @@ class SettingsView(QWidget):
     def _style_tab(self, c):
         self.tab.tabBar().setExpanding(True)
         self.tab.tabBar().setUsesScrollButtons(False)
-        self.tab.setStyleSheet(get_gaming_tab_style())
 
     def _create_scrollable(self, widget):
         """包裹widget到可滚动区域"""
         scroll = QScrollArea()
+        scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet(get_scrollable_style())
+        scroll.setStyleSheet("border: none; background: transparent;")
         container = QWidget()
         container.setStyleSheet("background: transparent;")
         layout = QVBoxLayout(container)
@@ -185,26 +178,17 @@ class SettingsView(QWidget):
         """创建设置卡片容器"""
         c = self._c
         card = QFrame(parent)
-        card.setObjectName("settingCard")
-        card.setStyleSheet(f"""
-            QFrame#settingCard {{
-                background: {c['bg_card']};
-                border: 1px solid {c['border']};
-                border-radius: 10px;
-                padding: 16px;
-                margin: 3px 0;
-            }}
-        """)
+        card.setObjectName("GlassCard")
+        card.setStyleSheet("padding: 16px; margin: 3px 0;")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         if title:
             tl = QLabel(title)
+            tl.setObjectName("GlassSectionTitle")
             tl.setStyleSheet(f"""
                 font-size: {FONTS()['sizes']['md']};
                 font-weight: {FONTS()['weights']['bold']};
-                color: {c['text_primary']};
-                background: transparent;
             """)
             layout.addWidget(tl)
         if hint:
@@ -218,12 +202,6 @@ class SettingsView(QWidget):
             """)
             layout.addWidget(hl)
         return card, layout
-
-    def _input_style(self):
-        return get_glass_input_style()
-
-    def _checkbox_style(self):
-        return get_gaming_checkbox_style()
 
     def _row(self, label, widget, hint=""):
         """创建一行设置"""
@@ -257,19 +235,18 @@ class SettingsView(QWidget):
     def _create_api_tab(self):
         """API设置选项卡"""
         tab, layout = self._create_tab_widget()
-        input_style = self._input_style()
 
         # Claude
         card, cl = self._card("Claude API", "用于Claude Sonnet/Opus模型")
         self.claude_key_input = QLineEdit()
         self.claude_key_input.setEchoMode(QLineEdit.Password)
         self.claude_key_input.setPlaceholderText("sk-ant-...")
-        self.claude_key_input.setStyleSheet(input_style)
+        self.claude_key_input.setObjectName("GlassInput")
         cl.addLayout(self._row("API密钥", self.claude_key_input))
 
         self.claude_model_combo = QComboBox()
         self.claude_model_combo.addItems(["claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022", "claude-3-opus-20240229", "claude-3-haiku-20240307"])
-        self.claude_model_combo.setStyleSheet(input_style)
+        self.claude_model_combo.setObjectName("GlassInput")
         cl.addLayout(self._row("模型", self.claude_model_combo))
         layout.addWidget(card)
 
@@ -278,12 +255,12 @@ class SettingsView(QWidget):
         self.openai_key_input = QLineEdit()
         self.openai_key_input.setEchoMode(QLineEdit.Password)
         self.openai_key_input.setPlaceholderText("sk-...")
-        self.openai_key_input.setStyleSheet(input_style)
+        self.openai_key_input.setObjectName("GlassInput")
         ol.addLayout(self._row("API密钥", self.openai_key_input))
 
         self.openai_model_combo = QComboBox()
         self.openai_model_combo.addItems(["gpt-4o", "gpt-4-turbo", "gpt-4", "gpt-3.5-turbo"])
-        self.openai_model_combo.setStyleSheet(input_style)
+        self.openai_model_combo.setObjectName("GlassInput")
         ol.addLayout(self._row("模型", self.openai_model_combo))
         layout.addWidget(card)
 
@@ -292,12 +269,12 @@ class SettingsView(QWidget):
         self.deepseek_key_input = QLineEdit()
         self.deepseek_key_input.setEchoMode(QLineEdit.Password)
         self.deepseek_key_input.setPlaceholderText("sk-...")
-        self.deepseek_key_input.setStyleSheet(input_style)
+        self.deepseek_key_input.setObjectName("GlassInput")
         dl.addLayout(self._row("API密钥", self.deepseek_key_input))
 
         self.deepseek_model_combo = QComboBox()
         self.deepseek_model_combo.addItems(["deepseek-v4-pro", "deepseek-v4-flash"])
-        self.deepseek_model_combo.setStyleSheet(input_style)
+        self.deepseek_model_combo.setObjectName("GlassInput")
         dl.addLayout(self._row("模型", self.deepseek_model_combo))
         layout.addWidget(card)
 
@@ -305,7 +282,7 @@ class SettingsView(QWidget):
         card, pl = self._card("默认提供商")
         self.default_provider_combo = QComboBox()
         self.default_provider_combo.addItems(["Claude", "OpenAI", "DeepSeek"])
-        self.default_provider_combo.setStyleSheet(input_style)
+        self.default_provider_combo.setObjectName("GlassInput")
         pl.addLayout(self._row("默认使用", self.default_provider_combo))
         layout.addWidget(card)
 
@@ -315,13 +292,11 @@ class SettingsView(QWidget):
     def _create_chat_tab(self):
         """聊天设置选项卡"""
         tab, layout = self._create_tab_widget()
-        input_style = self._input_style()
-        cb_style = self._checkbox_style()
 
         # 基本
         card, bl = self._card("基本设置")
         self.default_persona_combo = QComboBox()
-        self.default_persona_combo.setStyleSheet(input_style)
+        self.default_persona_combo.setObjectName("GlassInput")
         bl.addLayout(self._row("默认人设", self.default_persona_combo))
         layout.addWidget(card)
 
@@ -329,27 +304,27 @@ class SettingsView(QWidget):
         card, dl = self._card("显示选项")
 
         self.show_timestamps_check = QCheckBox("显示时间戳")
-        self.show_timestamps_check.setStyleSheet(cb_style)
+        self.show_timestamps_check.setObjectName("GlassSwitch")
         dl.addWidget(self.show_timestamps_check)
 
         self.typing_effect_check = QCheckBox("打字机效果")
-        self.typing_effect_check.setStyleSheet(cb_style)
+        self.typing_effect_check.setObjectName("GlassSwitch")
         dl.addWidget(self.typing_effect_check)
 
         self.auto_scroll_check = QCheckBox("自动滚动到底部")
-        self.auto_scroll_check.setStyleSheet(cb_style)
+        self.auto_scroll_check.setObjectName("GlassSwitch")
         dl.addWidget(self.auto_scroll_check)
         layout.addWidget(card)
 
         # 游戏模式
         card, gl = self._card("游戏模式", "游戏模式下回复更简洁")
         self.game_mode_check = QCheckBox("启用游戏模式")
-        self.game_mode_check.setStyleSheet(cb_style)
+        self.game_mode_check.setObjectName("GlassSwitch")
         gl.addWidget(self.game_mode_check)
 
         self.game_hotkey_input = QLineEdit()
         self.game_hotkey_input.setPlaceholderText("例如: Ctrl+G")
-        self.game_hotkey_input.setStyleSheet(input_style)
+        self.game_hotkey_input.setObjectName("GlassInput")
         gl.addLayout(self._row("切换热键", self.game_hotkey_input))
         layout.addWidget(card)
 
@@ -359,24 +334,23 @@ class SettingsView(QWidget):
     def _create_ui_tab(self):
         """界面设置选项卡"""
         tab, layout = self._create_tab_widget()
-        input_style = self._input_style()
 
         # 主题
         card, tl = self._card("主题")
         self.theme_combo = QComboBox()
         self.theme_combo.addItems(["深色", "浅色"])
-        self.theme_combo.setStyleSheet(input_style)
+        self.theme_combo.setObjectName("GlassInput")
         tl.addLayout(self._row("界面主题", self.theme_combo))
 
         self.font_size_spin = QSpinBox()
         self.font_size_spin.setRange(10, 24)
         self.font_size_spin.setSuffix(" px")
-        self.font_size_spin.setStyleSheet(input_style)
+        self.font_size_spin.setObjectName("GlassInput")
         tl.addLayout(self._row("字体大小", self.font_size_spin))
 
         self.language_combo = QComboBox()
         self.language_combo.addItems(["简体中文", "English"])
-        self.language_combo.setStyleSheet(input_style)
+        self.language_combo.setObjectName("GlassInput")
         tl.addLayout(self._row("语言", self.language_combo))
         layout.addWidget(card)
 
@@ -385,13 +359,13 @@ class SettingsView(QWidget):
         self.window_width_spin = QSpinBox()
         self.window_width_spin.setRange(800, 2560)
         self.window_width_spin.setSuffix(" px")
-        self.window_width_spin.setStyleSheet(input_style)
+        self.window_width_spin.setObjectName("GlassInput")
         wl.addLayout(self._row("宽度", self.window_width_spin))
 
         self.window_height_spin = QSpinBox()
         self.window_height_spin.setRange(600, 1440)
         self.window_height_spin.setSuffix(" px")
-        self.window_height_spin.setStyleSheet(input_style)
+        self.window_height_spin.setObjectName("GlassInput")
         wl.addLayout(self._row("高度", self.window_height_spin))
         layout.addWidget(card)
 
@@ -401,18 +375,16 @@ class SettingsView(QWidget):
     def _create_voice_tab(self):
         """语音设置选项卡"""
         tab, layout = self._create_tab_widget()
-        input_style = self._input_style()
-        cb_style = self._checkbox_style()
         c = self._c
 
         # 全局开关
         card, gl = self._card("语音合成", "使用 edge-tts 在线语音引擎（需联网，免费高音质）")
         self.tts_enabled_check = QCheckBox("启用语音合成")
-        self.tts_enabled_check.setStyleSheet(cb_style)
+        self.tts_enabled_check.setObjectName("GlassSwitch")
         gl.addWidget(self.tts_enabled_check)
 
         self.auto_speak_check = QCheckBox("自动朗读 AI 回复")
-        self.auto_speak_check.setStyleSheet(cb_style)
+        self.auto_speak_check.setObjectName("GlassSwitch")
         gl.addWidget(self.auto_speak_check)
         layout.addWidget(card)
 
@@ -426,7 +398,7 @@ class SettingsView(QWidget):
             "zh-CN-XiaoxiaoNeural (温暖亲切 ⭐推荐)",
             "zh-CN-XiaoyiNeural   (活泼明快)",
         ])
-        self.voice_combo.setStyleSheet(input_style)
+        self.voice_combo.setObjectName("GlassInput")
         vl.addLayout(self._row("语音角色", self.voice_combo,
                                "当前可用中文女声（共2种）"))
 
@@ -444,7 +416,7 @@ class SettingsView(QWidget):
         self.rate_slider.setRange(-50, 50)
         self.rate_slider.setValue(0)
         self.rate_slider.setSuffix("%")
-        self.rate_slider.setStyleSheet(input_style)
+        self.rate_slider.setObjectName("GlassInput")
         self.rate_slider.setFixedWidth(100)
         rate_row.addWidget(rate_label)
         rate_row.addWidget(self.rate_slider)
@@ -495,7 +467,7 @@ class SettingsView(QWidget):
         # GPT-SoVITS 高音质语音克隆
         card, gcl = self._card("GPT-SoVITS 语音克隆", "基于 GPT-SoVITS v2 的角色原声克隆，支持情绪和语气（GPU 加速，需约 5GB 磁盘）")
         self.gpt_sovits_check = QCheckBox("启用 GPT-SoVITS 语音克隆（需 GPU，效果最佳）")
-        self.gpt_sovits_check.setStyleSheet(cb_style)
+        self.gpt_sovits_check.setObjectName("GlassSwitch")
         gcl.addWidget(self.gpt_sovits_check)
 
         gpt_status = QLabel(
@@ -535,20 +507,18 @@ class SettingsView(QWidget):
     def _create_advanced_tab(self):
         """高级设置选项卡"""
         tab, layout = self._create_tab_widget()
-        input_style = self._input_style()
-        cb_style = self._checkbox_style()
 
         # 网络
         card, nl = self._card("网络")
         self.max_retries_spin = QSpinBox()
         self.max_retries_spin.setRange(1, 10)
-        self.max_retries_spin.setStyleSheet(input_style)
+        self.max_retries_spin.setObjectName("GlassInput")
         nl.addLayout(self._row("最大重试", self.max_retries_spin))
 
         self.timeout_spin = QSpinBox()
         self.timeout_spin.setRange(10, 120)
         self.timeout_spin.setSuffix(" 秒")
-        self.timeout_spin.setStyleSheet(input_style)
+        self.timeout_spin.setObjectName("GlassInput")
         nl.addLayout(self._row("请求超时", self.timeout_spin))
         layout.addWidget(card)
 
@@ -556,11 +526,11 @@ class SettingsView(QWidget):
         card, ll = self._card("日志")
         self.log_level_combo = QComboBox()
         self.log_level_combo.addItems(["INFO", "DEBUG", "WARNING", "ERROR"])
-        self.log_level_combo.setStyleSheet(input_style)
+        self.log_level_combo.setObjectName("GlassInput")
         ll.addLayout(self._row("日志级别", self.log_level_combo))
 
         self.analytics_check = QCheckBox("发送匿名使用统计")
-        self.analytics_check.setStyleSheet(cb_style)
+        self.analytics_check.setObjectName("GlassSwitch")
         ll.addWidget(self.analytics_check)
         layout.addWidget(card)
 
@@ -572,18 +542,8 @@ class SettingsView(QWidget):
         cache_info.setStyleSheet(f"font-size: {FONTS()['sizes']['sm']}; color: {c['text_hint']}; background: transparent;")
         cl.addWidget(cache_info)
         clear_btn = QPushButton("清除缓存")
-        clear_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                color: {COLORS['error']};
-                border: 1px solid {COLORS['error']};
-                border-radius: 8px;
-                padding: 8px 16px;
-                font-size: {FONTS()['sizes']['sm']};
-                max-width: 120px;
-            }}
-            QPushButton:hover {{ background: #FFF0F0; }}
-        """)
+        clear_btn.setObjectName("GlassSecondaryBtn")
+        clear_btn.setStyleSheet(f"font-size: {FONTS()['sizes']['sm']}; max-width: 120px;")
         clear_btn.clicked.connect(self.clear_cache)
         cl.addWidget(clear_btn)
         layout.addWidget(card)
@@ -624,70 +584,8 @@ class SettingsView(QWidget):
         if self.status_label:
             self.status_label.setStyleSheet(f"color: {c['text_hint']}; font-size: {FONTS()['sizes']['sm']}; background: transparent;")
 
-        # 底部按钮 (恢复默认按钮使用主题色)
-        if len(self.footer_btns) >= 3:
-            self.footer_btns[1].setStyleSheet(f"""
-                background: transparent;
-                color: {c['text_secondary']};
-                border: 1px solid {c['border']};
-                border-radius: 8px;
-                padding: 8px 20px;
-                font-size: {FONTS()['sizes']['sm']};
-            """)
-
-        # 重新设置所有输入控件样式
-        input_style = self._input_style()
-        for le in self.findChildren(QLineEdit):
-            le.setStyleSheet(input_style)
-        for cb in self.findChildren(QComboBox):
-            cb.setStyleSheet(input_style)
-        for sb in self.findChildren(QSpinBox):
-            sb.setStyleSheet(input_style)
-
-        # 重新设置所有复选框样式
-        cb_style = self._checkbox_style()
-        for chk in self.findChildren(QCheckBox):
-            chk.setStyleSheet(cb_style)
-
-        # 重设所有 settingCard 样式
-        for card in self.findChildren(QFrame, "settingCard"):
-            card.setStyleSheet(f"""
-                QFrame#settingCard {{
-                    background: {c['bg_card']};
-                    border: 1px solid {c['border']};
-                    border-radius: 12px;
-                    padding: 20px;
-                    margin: 6px 0;
-                }}
-            """)
-
-        # 重设 scroll areas
-        for sa in self.findChildren(QScrollArea):
-            sa.setStyleSheet(f"""
-                QScrollArea {{
-                    border: none;
-                    background: {c['bg_primary']};
-                }}
-                QScrollArea > QWidget > QWidget {{
-                    background: transparent;
-                }}
-                QScrollArea > QWidget {{
-                    background: transparent;
-                }}
-                QScrollBar:vertical {{
-                    background: transparent;
-                    width: 6px;
-                    margin: 0;
-                }}
-                QScrollBar::handle:vertical {{
-                    background: {c['border']};
-                    border-radius: 3px;
-                    min-height: 30px;
-                }}
-                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-                    height: 0;
-                }}
-            """)
+        from .glass_decor import apply_glass
+        apply_glass(self)
 
     def load_settings(self):
         """加载设置"""
