@@ -491,3 +491,32 @@ def test_close_now_hides_backdrop_after_content_deleted(qapp):
     assert not d.is_open
     assert d.backdrop.isHidden(), "内容被外部销毁后 close_now 留下了一块活的遮罩"
     host.close()
+
+
+def test_close_hides_backdrop_after_content_deleted(qapp):
+    """点空白关闭(close)在内容被外部销毁后也必须收掉状态与遮罩
+
+    close() 若在死内容分支整体早退, 遮罩会变成一块活的点击吞噬层: (600,400)
+    仍命中 GlassDrawerBackdrop, is_open 也永远报 True, "点空白关闭"失效且聊天区
+    收不到鼠标事件 —— 只有 close_now()/dispose() 能解。
+    """
+    from PyQt5 import sip
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer
+
+    host = QWidget(); host.resize(1200, 750)
+    content = QWidget(host)
+    d = GlassDrawer(host, content, width=330)
+    host.show()
+    d.open(animate=False)
+    assert d.is_open and d.backdrop.isVisible()
+    content.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert sip.isdeleted(content), "前置条件: 内容已被销毁"
+
+    d.close()                      # 不许抛
+    assert not d.is_open
+    assert d.backdrop.isHidden(), "内容被外部销毁后 close() 留下了一块活的遮罩"
+    assert host.childAt(600, 400) is not d.backdrop, "聊天区仍被遮罩命中测试吞掉"
+    host.close()

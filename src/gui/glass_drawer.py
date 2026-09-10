@@ -135,17 +135,22 @@ class GlassDrawer(QObject):
         self._open = True
 
     def close(self):
-        if not self._content_alive():
-            return
         if not self._open:
             return
-        g = drawer_geometry(self._host.width(), self._host.height(), self._width)
+        # 状态与遮罩先无条件收 —— 与 close_now() 同一条取舍。内容若已被外部
+        # 销毁, 早退会让遮罩变成一块活的点击吞噬层(点空白关闭失效, 聊天区
+        # 收不到鼠标事件), 且 is_open 永远报 True。
         self._open = False
+        self.backdrop.hide()
+        if not self._content_alive():
+            self._anim = None
+            return
+        g = drawer_geometry(self._host.width(), self._host.height(), self._width)
         # 起点取"当前位置": 滑入到一半就点遮罩时, 恒用 g.end_x 会让内容先瞬移
         # 到全开位再滑走(旧实现 main_window/history_panel 也是用 panel.pos())。
-        p = self._content.pos()
-        self._anim = self._animate(p.x(), g.start_x, p.y(), SLIDE_OUT_MS,
-                                   QEasingCurve.InCubic, on_done=self._finish_close)
+        self._anim = self._animate(self._content.pos().x(), g.start_x, g.start_y,
+                                   SLIDE_OUT_MS, QEasingCurve.InCubic,
+                                   on_done=self._finish_close)
 
     def close_now(self):
         """立即收起(无动画) —— 切主题/销毁前的强制复位"""
@@ -175,7 +180,10 @@ class GlassDrawer(QObject):
 
         Task 4 每次重建抽屉内容都要调它 —— 否则每点一次导航就多留一个
         (RAIL_WIDTH, 0, W, H) 的全窗隐形遮罩, 会话内无限累积。
-        可重复调用; 内容已被销毁时也不抛。
+        同一事件循环轮次内可重复调用, 内容已被销毁时也不抛。DeferredDelete 处理
+        掉之后(抽屉与遮罩的 C++ 对象已销毁): open()/close()/relayout() 仍会安全
+        早退, 而 close_now()/dispose() 会抛 RuntimeError(它们要碰遮罩) —— 调用方
+        到那时本就该丢掉引用(Task 4 是 delattr)。
         """
         self._open = False
         self._anim = None
