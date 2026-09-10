@@ -12,14 +12,13 @@
 """
 
 from dataclasses import dataclass
+import logging
 from PyQt5.QtGui import QFont, QFontDatabase, QColor
 
 
 # ============================================================
 #  新令牌层接入 (P1) — 旧 Theme/COLORS 全部保留, 此处只加新 API
 # ============================================================
-import logging
-
 from . import design_tokens as _dt
 
 _persona_accent = _dt.DEFAULT_PERSONA
@@ -29,10 +28,13 @@ _accent_logger = logging.getLogger(__name__)
 
 
 def set_persona_accent(key: str):
-    """切换角色专属色; 接受 slug 或中文显示名; 未命中回落默认角色(回落记 debug 日志, M5)"""
+    """切换角色专属色; 接受 slug 或中文显示名; 未命中回落默认角色并记 debug 日志(M5)。
+
+    注意: 传入中文名时容器内保存的是 slug(如 "凯尔希" -> "kelsier")。
+    """
     global _persona_accent
     resolved = _dt.resolve_accent(key)
-    if isinstance(key, str) and key not in _dt.ACCENTS and key != resolved.label:
+    if not (isinstance(key, str) and (key in _dt.ACCENTS or key == resolved.label)):
         _accent_logger.debug("set_persona_accent(%r) 未命中, 回落 %s", key, resolved.key)
     _persona_accent = resolved.key
 

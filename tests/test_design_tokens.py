@@ -278,8 +278,9 @@ def test_styles_api_persona_and_mode():
     assert styles.resolved_tokens()["mode"] == "light"
     styles.set_persona_accent("nobody")       # 非法 → 回落
     assert styles.resolved_tokens()["persona"] == "silver_wolf"
-    # GUI 侧流动的中文显示名必须可直接用
+    # GUI 侧流动的中文显示名必须可直接用; 容器内保存归一化 slug
     styles.set_persona_accent("凯尔希")
+    assert styles.get_persona_accent() == "kelsier"
     assert styles.resolved_tokens()["persona"] == "kelsier"
     # 模式非法值回落分支(变异①的封口)
     styles.set_theme_mode("sepia")
@@ -294,10 +295,10 @@ def test_styles_api_persona_and_mode():
 
 
 def test_legacy_theme_untouched():
-    """兼容性: 旧 API 仍可用且返回旧主题对象"""
+    """兼容性: 旧 API 仍可用且返回旧主题对象(钉 2 个值防误改, 不做整表快照)"""
     from src.gui import styles
     t = styles.theme()
-    assert hasattr(t, "primary") and hasattr(t, "bubble_ai")
+    assert t.primary == "#00e5ff" and t.bubble_ai == "#2a1d50"
 
 
 def test_set_persona_accent_reports_fallback(caplog):
