@@ -9,14 +9,16 @@
     从 #hex 主色派生。
   - 常量容器(BASES/ACCENTS/RADIUS/FONT_SIZES)为只读(MappingProxyType),
     禁止就地修改。
+  卡片阴影不纳入令牌: 深色卡片无阴影(靠边框), 浅色卡片微影
+  0 2px 8px rgba(30,40,90,0.06) —— 见 spec §3.2/§3.4。
 """
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Dict, Optional, Tuple
+from typing import Mapping, Optional, Tuple
 
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
-           "BUBBLE_ME_ANGLE"]
+           "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT"]
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,7 @@ class PersonaAccent:
     bubble_me_stops: Tuple[str, str]       # 用户气泡 130° 渐变
     bubble_me_text: str                     # 气泡文字色
     emphasis_stops: Tuple[str, str]         # 强调件（按钮/徽记）渐变
-    bg_override: Optional[Tuple[str, str]]  # 底色变体（仅普瑞赛斯使用）
+    bg_override: Optional[Tuple[str, str]]  # 底色变体（仅普瑞赛斯；仅深色模式生效，浅色忽略）
     light_bubble_me_stops: Tuple[str, str]
     light_emphasis_stops: Tuple[str, str]
 
@@ -83,10 +85,10 @@ LIGHT_BASE = BasePalette(
     error="#d93a52", success="#1e9e63", warning="#b97f18",
 )
 
-BASES: Dict[str, BasePalette] = {"dark": DARK_BASE, "light": LIGHT_BASE}
+BASES: Mapping[str, BasePalette] = MappingProxyType({"dark": DARK_BASE, "light": LIGHT_BASE})
 
 # ── 角色专属色（spec §2.1, 经用户逐角色确认）──
-ACCENTS: Dict[str, PersonaAccent] = {
+ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
     "silver_wolf": PersonaAccent(
         key="silver_wolf", label="银狼",
         primary="#6f7bff", primary_glow="rgba(111,123,255,0.25)",
@@ -118,7 +120,7 @@ ACCENTS: Dict[str, PersonaAccent] = {
         emphasis_stops=("#8b98a5", "#c9d2d9"),
         bg_override=None,
         light_bubble_me_stops=("#5f6f7a", "#93a2ae"),
-        light_emphasis_stops=("#8b98a5", "#c9d2d9"),
+        light_emphasis_stops=("#5f6f7a", "#86929f"),   # 浅色加深版(原 #8b98a5 对白底仅 2.94 不达标)
     ),
     "puresis": PersonaAccent(
         key="puresis", label="普瑞赛斯",
@@ -131,14 +133,12 @@ ACCENTS: Dict[str, PersonaAccent] = {
         light_bubble_me_stops=("#6a48c8", "#a98cf0"),
         light_emphasis_stops=("#6a48c8", "#c9b6ff"),
     ),
-}
+})
 
 # ── 形状常量（spec §3.4）──
 BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
+BG_ANGLE = 140           # 主底渐变角度(唯一真相源)
+EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 对四角色两模式浅端均 >=3.0
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
-
-# 只读化: 供消费方共享, 禁止就地修改
-BASES = MappingProxyType(BASES)
-ACCENTS = MappingProxyType(ACCENTS)

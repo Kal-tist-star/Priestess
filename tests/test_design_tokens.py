@@ -48,7 +48,7 @@ def test_identity_fields_pinned():
     assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
     assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
     assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
-    assert k.light_emphasis_stops == ("#8b98a5", "#c9d2d9")
+    assert k.light_emphasis_stops == ("#5f6f7a", "#86929f")
     assert w.light_emphasis_stops == ("#4f5bd5", "#8a7cf0")
     assert f.light_emphasis_stops == ("#0e9d90", "#8fe8dd")
     assert p.light_emphasis_stops == ("#6a48c8", "#c9b6ff")
@@ -80,6 +80,8 @@ def test_shape_constants_pinned():
     assert dt.SPACING == (4, 8, 12, 16, 24, 32)
     assert dt.FONT_SIZES == {"body": 15, "sub": 13, "hint": 11}
     assert dt.BUBBLE_ME_ANGLE == 130
+    assert dt.BG_ANGLE == 140
+    assert dt.EMPHASIS_TEXT == "#0b0f16"
 
 
 def test_color_format_contract():
@@ -108,3 +110,50 @@ def test_color_format_contract():
     for a in dt.ACCENTS.values():
         assert is_hex(a.primary) and is_hex(a.secondary) and is_hex(a.light_primary)
         assert is_rgba(a.primary_glow)
+
+
+def test_readonly_containers():
+    import dataclasses
+    import pytest
+    for container in (dt.BASES, dt.ACCENTS, dt.RADIUS, dt.FONT_SIZES):
+        with pytest.raises(TypeError):
+            container["x"] = 1
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        dt.DARK_BASE.bg_start = "#000000"
+
+
+def test_accent_format_full_scan():
+    """accent 色值字段全扫描(None 与元组元素均覆盖), 防止新增色字段时漏检
+
+    注: key/label 是身份元数据(str), 非色值, 须排除; 新增的色值字段会自动被扫描覆盖,
+    新增的非色字段则会因本断言失败而强制显式登记到 NON_COLOR(即有意识地漏检)。
+    """
+    NON_COLOR = {"key", "label"}
+    is_hex = lambda c: isinstance(c, str) and c.startswith("#") and len(c) == 7
+    is_rgba = lambda c: isinstance(c, str) and c.startswith("rgba(")
+
+    def ok(v):
+        if v is None:
+            return True
+        if isinstance(v, tuple):
+            return all(is_hex(x) or is_rgba(x) for x in v)
+        return is_hex(v) or is_rgba(v)
+
+    for a in dt.ACCENTS.values():
+        fields = vars(a)
+        assert NON_COLOR <= set(fields), "NON_COLOR 含未知字段"
+        for name, value in fields.items():
+            if name in NON_COLOR:
+                continue
+            assert ok(value), f"{a.key}.{name}={value!r} 格式非法"
+
+
+def test_primary_glow_derives_from_primary():
+    """glow 必须是由 primary 派生的 rgba(同 RGB, alpha∈(0,1)) —— 不变量而非硬钉"""
+    import re
+    for a in dt.ACCENTS.values():
+        m = re.fullmatch(r"rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", a.primary_glow)
+        assert m, f"{a.key} glow 非法: {a.primary_glow}"
+        derived = "#%02x%02x%02x" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        assert derived == a.primary, f"{a.key}: glow {derived} != primary {a.primary}"
+        assert 0 < float(m.group(4)) < 1
