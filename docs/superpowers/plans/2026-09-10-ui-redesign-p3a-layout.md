@@ -551,11 +551,20 @@ git commit -m "feat(ui): P3A-2 GlassDrawer 组件 + 抽屉几何纯函数(修遮
 ### Task 3: Rail 窄化 72→46 + 按 spec 重排 + 契约换皮
 
 **Files:**
+- Modify: `src/gui/icons.py` — **新增 `memory` 图标**（见下）
 - Modify: `src/gui/main_window.py:334-435`（`_create_sidebar` 与 `_get_nav_btn_style`）
 - Modify: `src/gui/main_window.py:1296-1301`（`_propagate_theme` 里的 sidebar 段落）
 - Modify: `src/gui/main_window.py:1316-1320`（`_propagate_theme` 的按钮样式循环）
 - Modify: `src/gui/glass_decor.py`（`GlassRail` / `GlassRailItem` 契约）
 - Test: `tests/test_glass_decor.py`（补子规则断言）
+
+**⚠️ 必须先加 `memory` 图标（开工前实测确认）:** `IconProvider` 现有方法只有 `chat / history / persona / data / settings / plus`，**没有 `memory`**。而 `_reset_nav_except`（`main_window.py:609-618`）对每个 nav key 做 `getattr(icons, key, None)` —— 缺图标不会报错，但"记忆"按钮会是**空白**。在 `icons.py` 里按既有模式（`_paint_X` + `_paint_X_active` 一对，参考 `_paint_data` / `_paint_data_active` 在 `:161` / `:178`）补一对，并在 `IconProvider` 上加：
+
+```python
+    def memory(self, active=False):     return self._get("memory", active)
+```
+
+图元建议：用"层叠卡片"或"书本"意象与 `data`（柱状图）区分开，尺寸/线宽/`active` 配色照抄 `_paint_data` 的写法（`active` 版换主色描边）。同时在 `_get` 的注册表（`:286`）里加上 `("memory", _paint_memory, _paint_memory_active)`。
 
 **要改成的样子（spec §4.1 + 用户决策）:**
 
