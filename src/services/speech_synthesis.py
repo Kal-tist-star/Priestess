@@ -6,10 +6,18 @@ import time
 import tempfile
 import asyncio
 import json
+import queue
 import threading
 import subprocess
+import uuid as _uuid
+
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
 
 from ..utils.logger import get_logger
+from ..utils.path_utils import project_root
 
 logger = get_logger(__name__)
 
@@ -28,6 +36,7 @@ class SpeechSynthesisMixin:
 
         self.speaking_status.emit(True)
         self._stop_event.clear()
+        self._player.reset_stop()
         threading.Thread(
             target=self._speak_sync, args=(text, persona_name),
             daemon=True,
@@ -53,21 +62,94 @@ class SpeechSynthesisMixin:
         self._player.stop()
         self.speaking_status.emit(False)
 
+    # ── 朗读主流程 ──
+
     def _speak_sync(self, text: str, persona_name: str = None):
-        """逐句 TTS：并行生成 → 顺序播放（大幅缩短句间停顿）
+        """引擎路由: 银狼 -> GPT-SoVITS -> CosyVoice -> edge-tts; 其他角色 -> CosyVoice -> edge-tts
 
-        引擎路由: 银狼 -> GPT-SoVITS few-shot(情感更丰富) -> CosyVoice -> edge-tts
-                 其他角色 -> CosyVoice -> edge-tts
+        状态复位统一放在最外层 finally, 保证回退链任何阶段都不会提前解锁 is_speaking。
         """
-        gs = getattr(self, '_gpt_sovits_service', None)
-        if gs is not None and gs.supports(persona_name) and gs.is_ready():
-            if self._speak_gpt(text, persona_name):
-                return  # GPT-SoVITS 成功即止; 失败继续走 CosyVoice
-        cv = getattr(self, '_cosyvoice_service', None)
-        if cv is not None and cv.is_ready():
-            self._speak_cosyvoice(text, persona_name)
-            return
+        try:
+            gs = getattr(self, '_gpt_sovits_service', None)
+            cv = getattr(self, '_cosyvoice_service', None)
+            if gs is not None and gs.supports(persona_name) and gs.is_ready():
+                if self._speak_cloned(text, persona_name, gs):
+                    return
+            if cv is not None and cv.is_ready():
+                if self._speak_cloned(text, persona_name, cv):
+                    return
+            self._warn_engine_fallback_once()
+            self._speak_edge(text, persona_name)
+        except Exception as e:
+            self._emit_error(f'语音失败: {e}')
+        finally:
+            self._janitor_tts_cache()
+            with self._lock:
+                self.is_speaking = False
+            self.speaking_status.emit(False)
 
+    def _speak_cloned(self, text: str, persona_name: str, svc) -> bool:
+        """克隆引擎逐句朗读: 后台线程顺序合成 + 本线程顺序播放(边合成下一句边播当前句)。
+
+        返回 True 表示至少成功播放过一句; False 交给上层回退下一个引擎。
+        """
+        sentences = [s for s, _ in self._split_sentences(text)]
+        if not sentences:
+            return True
+
+        q: "queue.Queue" = queue.Queue()
+        abort = threading.Event()
+
+        def produce():
+            ok = 0
+            for i, sentence in enumerate(sentences):
+                if self._stop_event.is_set() or abort.is_set():
+                    break
+                try:
+                    path = svc.synthesize(sentence, persona_name)
+                except Exception:
+                    path = None
+                if path:
+                    ok += 1
+                q.put((i, path))
+                # 连续两句都没合出来 → 判定引擎不可用, 让上层尽快回退
+                if ok == 0 and i >= 1:
+                    abort.set()
+                    break
+            q.put(None)
+
+        producer = threading.Thread(target=produce, daemon=True)
+        producer.start()
+
+        played = 0
+        try:
+            while True:
+                item = q.get()
+                if item is None:
+                    break
+                if self._stop_event.is_set():
+                    break  # 直接退出, 未播放文件交给缓存清理
+                _, path = item
+                if path:
+                    try:
+                        if self._player.play_file(path, blocking=True):
+                            played += 1
+                    finally:
+                        self._unlink(path)
+        finally:
+            abort.set()
+            # 非阻塞排掉队列里已生成的残留文件
+            while True:
+                try:
+                    item = q.get_nowait()
+                except queue.Empty:
+                    break
+                if item and item[1]:
+                    self._unlink(item[1])
+        return played > 0
+
+    def _speak_edge(self, text: str, persona_name: str = None):
+        """edge-tts 回退: 并行生成所有句子的 MP3 → 顺序播放"""
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         tmp_files = {}  # index → path
@@ -81,7 +163,6 @@ class SpeechSynthesisMixin:
             if not sentences:
                 return
 
-            # 并行生成所有句子的 MP3
             def _gen_one(idx, sentence, emotion):
                 if self._stop_event.is_set():
                     return None, None
@@ -107,79 +188,55 @@ class SpeechSynthesisMixin:
                     if path:
                         tmp_files[idx] = path
 
-            # 按顺序播放
             for i in range(len(sentences)):
                 if self._stop_event.is_set():
                     break
                 path = tmp_files.get(i)
                 if path:
                     self._player.play_file(path, blocking=True)
-                    try:
-                        os.unlink(path)
-                    except Exception:
-                        pass
 
         except ImportError:
             self._emit_error('缺少 edge-tts 模块')
-        except Exception as e:
-            self._emit_error(f'语音失败: {e}')
         finally:
             for path in tmp_files.values():
-                try:
-                    if os.path.exists(path):
-                        os.unlink(path)
-                except Exception:
-                    pass
-            with self._lock:
-                self.is_speaking = False
-            self.speaking_status.emit(False)
+                self._unlink(path)
 
-    def _speak_gpt(self, text: str, persona_name: str = None) -> bool:
-        """用 GPT-SoVITS few-shot 逐句合成并播放; 播放过至少一句返回 True"""
-        gs = self._gpt_sovits_service
-        played_any = False
+    # ── 辅助 ──
+
+    def _warn_engine_fallback_once(self):
+        """两个克隆引擎都不可用时提示一次(否则用户不知道为何音色不对)"""
+        if getattr(self, '_fallback_warned', False):
+            return
+        self._fallback_warned = True
+        self._emit_error('语音服务未启动(9881/9885)，已回退系统语音，银狼专属音色不可用')
+
+    @staticmethod
+    def _unlink(path):
         try:
-            sentences = [s for s, _ in self._split_sentences(text)]
-            for sentence in sentences:
-                if self._stop_event.is_set():
-                    break
-                path = gs.synthesize(sentence, persona_name)
-                if path:
-                    played_any = True
-                    self._player.play_file(path, blocking=True)
+            if path and os.path.exists(path):
+                os.unlink(path)
+        except Exception:
+            pass
+
+    def _janitor_tts_cache(self, max_age_s: int = 7200):
+        """清理 TTS 缓存目录的过期残留(播放超时/中断遗留), 10 分钟最多跑一次"""
+        now = time.time()
+        if now - getattr(self, '_last_janitor', 0) < 600:
+            return
+        self._last_janitor = now
+        for name in ('cosyvoice', 'gpt_sovits', 'tts'):
+            d = project_root() / 'cache' / name
+            try:
+                if not d.is_dir():
+                    continue
+                for f in d.iterdir():
                     try:
-                        os.unlink(path)
+                        if f.is_file() and now - f.stat().st_mtime > max_age_s:
+                            f.unlink()
                     except Exception:
                         pass
-        except Exception as e:
-            self._emit_error(f'语音失败: {e}')
-        finally:
-            with self._lock:
-                self.is_speaking = False
-            self.speaking_status.emit(False)
-        return played_any
-
-    def _speak_cosyvoice(self, text: str, persona_name: str = None):
-        """用 CosyVoice 零样本克隆逐句合成并播放"""
-        cv = self._cosyvoice_service
-        try:
-            sentences = [s for s, _ in self._split_sentences(text)]
-            for sentence in sentences:
-                if self._stop_event.is_set():
-                    break
-                path = cv.synthesize(sentence, persona_name)
-                if path:
-                    self._player.play_file(path, blocking=True)
-                    try:
-                        os.unlink(path)
-                    except Exception:
-                        pass
-        except Exception as e:
-            self._emit_error(f'语音失败: {e}')
-        finally:
-            with self._lock:
-                self.is_speaking = False
-            self.speaking_status.emit(False)
+            except Exception:
+                pass
 
     def _split_sentences(self, text: str) -> list:
         """把文本拆成句子，每句附带情绪标签

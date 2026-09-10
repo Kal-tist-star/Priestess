@@ -5,9 +5,9 @@ from PyQt5.QtWidgets import (
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox,
     QCheckBox, QPushButton, QGroupBox, QLabel,
     QTabWidget, QScrollArea, QFrame, QMessageBox,
-    QSizePolicy, QProgressBar
+    QSizePolicy
 )
-from PyQt5.QtCore import Qt, pyqtSignal, QThread
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QFont, QColor
 from PyQt5.QtWidgets import QGraphicsDropShadowEffect
 import qasync
@@ -513,53 +513,20 @@ class SettingsView(QWidget):
         """)
         gcl.addWidget(gpt_status)
 
-        gpt_download_btn = QPushButton("下载 GPT-SoVITS 模型")
-        gpt_download_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {COLORS['violet']};
-                color: white;
-                border: none;
-                border-radius: 8px;
-                padding: 8px 16px;
-                font-size: {FONTS()['sizes']['sm']};
-                max-width: 200px;
-            }}
-            QPushButton:hover {{ opacity: 0.9; }}
-        """)
-        gpt_download_btn.clicked.connect(self._download_gpt_sovits_model)
-        gcl.addWidget(gpt_download_btn)
-
-        # 下载进度条
-        self.gpt_progress_bar = QProgressBar()
-        self.gpt_progress_bar.setRange(0, 100)
-        self.gpt_progress_bar.setValue(0)
-        self.gpt_progress_bar.setVisible(False)
-        self.gpt_progress_bar.setFixedHeight(6)
-        self.gpt_progress_bar.setTextVisible(False)
-        self.gpt_progress_bar.setStyleSheet(f"""
-            QProgressBar {{
-                background: {c['bg_input']};
-                border: none;
-                border-radius: 3px;
-            }}
-            QProgressBar::chunk {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 {COLORS['violet']}, stop:1 {COLORS['violet_glow']});
-                border-radius: 3px;
-            }}
-        """)
-        gcl.addWidget(self.gpt_progress_bar)
-
-        # 下载状态文本
-        self.gpt_download_label = QLabel("")
-        self.gpt_download_label.setVisible(False)
-        self.gpt_download_label.setWordWrap(True)
-        self.gpt_download_label.setStyleSheet(f"""
+        gpt_note = QLabel(
+            "语音引擎由外部服务提供（本应用自动检测、按角色路由）：\n"
+            "• 银狼 → GPT-SoVITS few-shot（端口 9881）\n"
+            "• 其他角色 → CosyVoice 零样本（端口 9885）\n"
+            "服务未启动时自动回退系统语音。启动方式见项目 README。"
+        )
+        gpt_note.setWordWrap(True)
+        gpt_note.setStyleSheet(f"""
             font-size: {FONTS()['sizes']['xs']};
             color: {c['text_hint']};
             background: transparent;
+            padding: 4px 0;
         """)
-        gcl.addWidget(self.gpt_download_label)
+        gcl.addWidget(gpt_note)
         layout.addWidget(card)
 
         layout.addStretch()
@@ -903,58 +870,6 @@ class SettingsView(QWidget):
             self.status_label.setText("✅ 连接成功" if success else "❌ 连接失败")
         except Exception as e:
             self.status_label.setText(f"❌ 错误: {str(e)}")
-
-    def _download_gpt_sovits_model(self):
-        """后台下载 GPT-SoVITS 预训练模型（使用 QThread）"""
-        # 防止重复点击
-        if hasattr(self, '_dl_thread') and self._dl_thread and self._dl_thread.isRunning():
-            return
-
-        self.gpt_progress_bar.setVisible(True)
-        self.gpt_download_label.setVisible(True)
-        self.gpt_progress_bar.setValue(0)
-        self.gpt_download_label.setText("连接下载服务器…")
-        self.gpt_progress_bar.setRange(0, 0)
-
-        from ..services.gpt_sovits_service import GPTSoVITS_Service
-        self._gpt_svc = GPTSoVITS_Service()
-
-        # 将服务对象移到工作线程，信号自动跨线程投递（QueuedConnection）
-        self._dl_thread = QThread(self)
-        self._gpt_svc.moveToThread(self._dl_thread)
-
-        # 连接信号（工作线程 → 主线程）
-        self._gpt_svc.download_progress.connect(self._on_gpt_download_progress)
-        self._gpt_svc.download_status_msg.connect(self._on_gpt_download_status)
-        self._gpt_svc.error_occurred.connect(self._on_gpt_download_error)
-        self._gpt_svc.download_finished.connect(self._on_download_finished)
-
-        # 线程启动时执行下载
-        self._dl_thread.started.connect(self._gpt_svc.download_models)
-        self._dl_thread.start()
-
-    def _on_download_finished(self, success: bool):
-        """下载完成/失败回调（在主线程执行）"""
-        if hasattr(self, '_dl_thread') and self._dl_thread:
-            self._dl_thread.quit()
-            self._dl_thread.wait(2000)
-
-    def _on_gpt_download_progress(self, current, total):
-        """更新进度条"""
-        if total > 0:
-            self.gpt_progress_bar.setRange(0, 100)
-            self.gpt_progress_bar.setValue(current)
-        else:
-            # total=0 表示不确定进度（marquee 模式）
-            self.gpt_progress_bar.setRange(0, 0)
-
-    def _on_gpt_download_status(self, msg):
-        """更新下载状态文字"""
-        self.gpt_download_label.setText(msg)
-
-    def _on_gpt_download_error(self, msg):
-        """下载出错时也显示"""
-        self.gpt_download_label.setText(f"⚠️ {msg}")
 
     def clear_cache(self):
         """清除缓存"""

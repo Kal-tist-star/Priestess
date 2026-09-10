@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
     QScrollArea, QFrame, QLabel, QSizePolicy, QGraphicsDropShadowEffect,
     QMenu, QWidgetAction, QTextBrowser,
 )
-from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve
+from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve, QEvent
 from PyQt5.QtGui import (
     QFont, QColor, QPainter, QPainterPath, QPixmap,
     QLinearGradient, QBrush, QPen, QRadialGradient,
@@ -53,6 +53,7 @@ class ChatView(QWidget):
     persona_switch_requested = pyqtSignal(str)
     wechat_toggled = pyqtSignal()
     wechat_revoke_requested = pyqtSignal()
+    speak_stop_requested = pyqtSignal()
 
     def __init__(self, chat_manager, config_manager, parent=None):
         super().__init__(parent)
@@ -108,6 +109,7 @@ class ChatView(QWidget):
         self.call_status_label = PixelLabel("", "#00e5ff", 10)
         self.call_status_label.setAlignment(Qt.AlignCenter)
         self.call_status_label.hide()
+        self.call_status_label.installEventFilter(self)  # 朗读中点击可中止
         layout.addWidget(self.call_status_label)
 
         # ── 思考动画 + 停止按钮 ──
@@ -1246,6 +1248,15 @@ class ChatView(QWidget):
         self._stream_row = None
         self._stream_text = ""
 
+    def eventFilter(self, obj, event):
+        """朗读中点击状态标签 → 请求中止朗读"""
+        if (obj is self.call_status_label
+                and event.type() == QEvent.MouseButtonPress
+                and self.call_state == CallState.SPEAKING):
+            self.speak_stop_requested.emit()
+            return True
+        return super().eventFilter(obj, event)
+
     def set_call_state(self, state: CallState):
         self.call_state = state
         if state == CallState.IDLE:
@@ -1262,7 +1273,8 @@ class ChatView(QWidget):
         elif state == CallState.SPEAKING:
             self.waveform_widget.show()
             self.call_status_label.show()
-            self.call_status_label.setText("准备语音...")
+            self.call_status_label.setText("朗读中 · 点击停止")
+            self.call_status_label.setCursor(Qt.PointingHandCursor)
 
     def sync_if_needed(self):
         """检查数据库是否有新消息（微信端写入的），有则刷新显示

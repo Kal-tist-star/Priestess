@@ -9,6 +9,7 @@
 """
 
 import os
+import threading
 
 import requests
 from PyQt5.QtCore import QObject, pyqtSignal
@@ -24,9 +25,11 @@ _REFERENCE_DIR = project_root() / "data" / "reference_audio"
 # 只有银狼训练了 few-shot 权重；其他角色走 CosyVoice
 _FT_PERSONAS = {"银狼"}
 
-# 微调权重（ASCII 路径 — 服务端 URL 参数中文会乱码，见 启动GPT-SoVITS服务.bat 的复制步骤）
-_FT_GPT_WEIGHTS = "D:/sw_ft/silver_wolf-e4.ckpt"
-_FT_SOVITS_WEIGHTS = "D:/sw_ft/silver_wolf_e8_s1480.pth"
+# 微调权重目录（必须是 ASCII 路径 — 服务端 URL 参数中文会乱码）。
+# 可用环境变量 GPT_SOVITS_FT_DIR 覆盖；如目录下权重缺失则回退零样本权重。
+_FT_DIR = os.environ.get("GPT_SOVITS_FT_DIR", "D:/sw_ft").rstrip("/")
+_FT_GPT_WEIGHTS = f"{_FT_DIR}/silver_wolf-e4.ckpt"
+_FT_SOVITS_WEIGHTS = f"{_FT_DIR}/silver_wolf_e8_s1480.pth"
 
 # 银狼的参考组合（v1_multi_aux，试听定稿）：voice.wav 主参考 + 3 条辅参考
 _PERSONA_REFS = {
@@ -46,6 +49,7 @@ class GptSovitsService(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._ft_loaded = False
+        self._swap_lock = threading.Lock()
 
     def supports(self, persona_name: str) -> bool:
         """该人设是否配置了 few-shot 权重"""
@@ -53,31 +57,41 @@ class GptSovitsService(QObject):
 
     def is_ready(self) -> bool:
         try:
-            requests.get(f"{_API_BASE}/tts", timeout=2)
+            requests.get(f"{_API_BASE}/tts", timeout=(2, 5))
             return True
         except Exception:
             return False
 
     def _ensure_finetuned(self) -> bool:
-        """热切换到微调权重（幂等）；失败返回 False（调用方回退 CosyVoice）"""
-        if self._ft_loaded:
-            return True
-        try:
-            for endpoint, path in (
-                ("set_gpt_weights", _FT_GPT_WEIGHTS),
-                ("set_sovits_weights", _FT_SOVITS_WEIGHTS),
-            ):
-                r = requests.get(
-                    f"{_API_BASE}/{endpoint}", params={"weights_path": path}, timeout=60,
-                )
-                if "success" not in r.text:
-                    logger.warning(f"{endpoint} 失败: {r.text[:120]}")
-                    return False
-            self._ft_loaded = True
-            return True
-        except Exception as e:
-            logger.warning(f"加载微调权重失败: {e}")
-            return False
+        """热切换到微调权重（幂等）；失败返回 False（调用方回退 CosyVoice）
+
+        任何合成失败都会清掉 _ft_loaded —— 服务重启后权重会回到预训练默认值,
+        靠这一步在下一次朗读时自动重新切换。
+        """
+        with self._swap_lock:
+            if self._ft_loaded:
+                return True
+            if not (os.path.exists(_FT_GPT_WEIGHTS) and os.path.exists(_FT_SOVITS_WEIGHTS)):
+                logger.warning(f"微调权重不存在({_FT_DIR}), 银狼将使用零样本权重")
+                self._ft_loaded = True  # 权重缺失也直接走零样本, 不再重试切换
+                return True
+            try:
+                for endpoint, path in (
+                    ("set_gpt_weights", _FT_GPT_WEIGHTS),
+                    ("set_sovits_weights", _FT_SOVITS_WEIGHTS),
+                ):
+                    r = requests.get(
+                        f"{_API_BASE}/{endpoint}", params={"weights_path": path},
+                        timeout=(3, 120),
+                    )
+                    if "success" not in r.text:
+                        logger.warning(f"{endpoint} 失败: {r.text[:120]}")
+                        return False
+                self._ft_loaded = True
+                return True
+            except Exception as e:
+                logger.warning(f"加载微调权重失败: {e}")
+                return False
 
     def synthesize(self, text: str, persona_name: str = None) -> str:
         """合成语音，返回 WAV 文件路径；失败返回 None"""
@@ -107,7 +121,8 @@ class GptSovitsService(QObject):
             "repetition_penalty": 1.35,
         }
         try:
-            resp = requests.post(f"{_API_BASE}/tts", json=payload, timeout=120)
+            # connect 超时 3s(服务不在即快速失败), read 超时放宽到 180s(CPU 长句推理)
+            resp = requests.post(f"{_API_BASE}/tts", json=payload, timeout=(3, 180))
             if resp.status_code == 200 and len(resp.content) > 100:
                 out_dir = project_root() / "cache" / "gpt_sovits"
                 out_dir.mkdir(parents=True, exist_ok=True)
@@ -118,4 +133,6 @@ class GptSovitsService(QObject):
             self.error_occurred.emit(f"GPT-SoVITS 合成失败: HTTP {resp.status_code}")
         except Exception as e:
             self.error_occurred.emit(f"GPT-SoVITS 合成失败: {e}")
+        # 失败 → 权重状态存疑(可能服务刚重启回默认权重), 下次重新校验切换
+        self._ft_loaded = False
         return None

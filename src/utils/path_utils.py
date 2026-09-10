@@ -13,6 +13,11 @@ def project_root() -> Path:
     dirname/parents 导致路径错误。
     """
     if getattr(sys, 'frozen', False):
+        # PyInstaller 6.x: 打包资源在 sys._MEIPASS (dist/Puresis/_internal),
+        # 旧版 5.x 则与 exe 同目录; 以实际含 data/ 的一侧为准
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass and (Path(meipass) / 'data').exists():
+            return Path(meipass)
         return Path(sys.executable).parent
     # path_utils.py 位于 src/utils/ 下，parents[2] = 项目根
     return Path(__file__).resolve().parents[2]
