@@ -99,6 +99,12 @@ def test_emphasis_text_readable_on_all_stops():
 
 ```python
 """玻璃 QSS 合成器测试(纯字符串生成, 可无 QApplication 运行)"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 def test_qss_uses_accent_from_tokens():
     from src.gui import design_tokens as dt
     from src.gui.glass_decor import glass_qss
@@ -107,7 +113,6 @@ def test_qss_uses_accent_from_tokens():
     assert t["primary"] in qss                      # 角色色进入样式
     assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
     # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
-    # 白名单: rgba(0,0,0 / 透明与阴影类常量允许
     import re
     hexes = set(re.findall(r"#[0-9a-fA-F]{6}", qss))
     allowed = set()
@@ -126,6 +131,22 @@ def test_qss_light_mode_differs():
     light = glass_qss(dt.resolve("silver_wolf", "light"))
     assert dark != light
     assert dt.LIGHT_BASE.bg_card in light
+
+
+def test_all_contract_names_present():
+    """8 个选择器契约名必须都出现在生成的 QSS 里(P3 复用契约, 防漏)
+
+    双向核对: 正向 每个契约名都得有样式(漏写样式); 反向 QSS 里不得有契约外
+    的 Glass* 选择器(防私增/防 OBJECT_NAMES 被删项后检查集静默缩小)。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import OBJECT_NAMES, glass_qss
+    qss = glass_qss(dt.resolve("silver_wolf", "dark"))
+    for name in OBJECT_NAMES:
+        assert f"#{name}" in qss, name
+    used = set(re.findall(r"#(Glass\w+)", qss))
+    assert used <= set(OBJECT_NAMES), f"契约外选择器: {used - set(OBJECT_NAMES)}"
 ```
 
 - [ ] **Step 2: 确认失败**（模块不存在）
