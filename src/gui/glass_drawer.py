@@ -60,9 +60,9 @@ def drawer_geometry(parent_w, parent_h, width, left=None, top=None) -> DrawerGeo
 class _Backdrop(QWidget):
     """点一下即关闭的透明遮罩; 位于抽屉之下。
 
-    **不覆盖图标栏**(从 RAIL_WIDTH 起): 否则抽屉开着时点图标栏会被遮罩吃掉,
-    用户得点两次才能从"历史"切到"设置" —— 而 _on_nav_settings 本身写的
-    "先收其他面板再开自己"正是为了支持一次点击直达。顺带也让图标栏区域的
+    **不覆盖图标栏**(从锚点起, 默认 RAIL_WIDTH): 否则抽屉开着时点图标栏会被
+    遮罩吃掉, 用户得点两次才能从"历史"切到"设置" —— 而 _on_nav_settings 本身
+    写的"先收其他面板再开自己"正是为了支持一次点击直达。顺带也让图标栏区域的
     窗口拖拽不被吞掉。
     """
 
@@ -73,10 +73,11 @@ class _Backdrop(QWidget):
         self.setObjectName("GlassDrawerBackdrop")
         self.hide()
 
-    def sync_to_host(self):
-        """铺满 host, 但让开图标栏那一条"""
-        self.setGeometry(RAIL_WIDTH, 0,
-                         max(self._host.width() - RAIL_WIDTH, 0),
+    def sync_to_host(self, left=None):
+        """铺满 host, 但让开图标栏那一条(左缘与抽屉内容面同一锚点)"""
+        left = RAIL_WIDTH if left is None else int(left)
+        self.setGeometry(left, 0,
+                         max(self._host.width() - left, 0),
                          self._host.height())
 
     def mousePressEvent(self, event):
@@ -94,7 +95,8 @@ class GlassDrawer(QObject):
         self._content = content
         self._width = int(width)
         # 贴住的两条边(host 坐标系); None = 用模块常量。调用方(主窗口)应传实测
-        # 锚点, 见 drawer_geometry。窗口尺寸变化后锚点会变 —— 用 relayout(left, top) 更新。
+        # 锚点, 见 drawer_geometry。锚点与窗口尺寸无关(定高 + 固定边距), 用
+        # relayout(left, top) 可重新指定, 属防御性接口。
         self._left = left
         self._top = top
         self._anim = None
@@ -129,7 +131,7 @@ class GlassDrawer(QObject):
             return
         g = drawer_geometry(self._host.width(), self._host.height(), self._width,
                             self._left, self._top)
-        self.backdrop.sync_to_host()
+        self.backdrop.sync_to_host(self._left)
         self.backdrop.show()
         self.backdrop.raise_()
         self._content.setGeometry(g.start_x, g.start_y, g.width, g.height)
@@ -179,8 +181,9 @@ class GlassDrawer(QObject):
     def relayout(self, left=None, top=None):
         """窗口尺寸变化后重新摆位; 收起状态下只更新尺寸不显示
 
-        left/top 传 None 时沿用建抽屉时存的锚点(位置没动过就还是那两条边);
-        窗口缩放会改变实测锚点, 所以主窗口的 resizeEvent 要重新取一次传进来。
+        left/top 传 None 时沿用建抽屉时存的锚点(位置没动过就还是那两条边)。
+        缩放本身不改变锚点(实测与尺寸无关), 主窗口重取只是防御布局改动 ——
+        这里真正要更新的东西是宽高与遮罩范围。
         """
         if left is not None:
             self._left = left
@@ -190,7 +193,7 @@ class GlassDrawer(QObject):
             return
         g = drawer_geometry(self._host.width(), self._host.height(), self._width,
                             self._left, self._top)
-        self.backdrop.sync_to_host()
+        self.backdrop.sync_to_host(self._left)
         # 展开态: 终点恒为图标栏右缘, 与父窗口尺寸无关 —— 所以位置交给动画自己
         # 推进(动画途中硬拽到终点会抖); 收起态才按新几何回到起点。
         x = self._content.pos().x() if self._open else g.start_x

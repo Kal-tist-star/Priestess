@@ -55,7 +55,7 @@ def test_geometry_accepts_measured_anchors(qapp):
     d.open(animate=False)
     assert (content.x(), content.y(), content.height()) == (48, 123, 627)
 
-    # 收起态下 relayout 必须按新锚点回到起点(窗口缩放后锚点会变)
+    # 收起态下 relayout 必须按新锚点回到起点(锚点与尺寸无关, 但可重新指定)
     d.close_now()
     host.resize(1000, 700); d.relayout(48, 123)
     assert (content.x(), content.y(), content.height()) == (48 - 330, 123, 577)

@@ -550,9 +550,24 @@ def _click(widget, app):
 
 def _realize(win, app):
     """真正显示窗口并跑一轮事件循环 —— 布局没激活时子控件几何全是 0,
-    mapTo 算出来的锚点没有意义(实测: 未 show 时 personaHeader.y() == 0)"""
+    mapTo 算出来的锚点没有意义(实测: 未 show 时 personaHeader.y() == 0)。
+    顺带激活窗口, 好让 QTest 的按键走得到窗口级快捷键。"""
+    from PyQt5.QtWidgets import QApplication
     win.show()
     app.processEvents()
+    QApplication.setActiveWindow(win)
+    app.processEvents()
+
+
+def _anchors(win):
+    """抽屉该贴住的两条边(算法与实现无关: 图标栏右缘+1 / 角色头部下缘+1)
+
+    不调 main_window._drawer_anchor() —— 拿被测实现当期望值是重言式, 锚点错了
+    两边一起错。
+    """
+    rail, hdr = win._sidebar, win._persona_header
+    return (rail.mapTo(win, rail.rect().topRight()).x() + 1,
+            hdr.mapTo(win, hdr.rect().bottomLeft()).y() + 1)
 
 
 def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
@@ -565,7 +580,7 @@ def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
     from src.gui.glass_drawer import drawer_geometry
 
     _realize(main_window, qapp)
-    left, top = main_window._drawer_anchor()
+    left, top = _anchors(main_window)
     for attr, opener, width in _DRAWERS:
         getattr(main_window, opener)(None)
         d = getattr(main_window, attr, None)
@@ -578,12 +593,17 @@ def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
         assert (c.x(), c.y(), c.width(), c.height()) == (g.end_x, g.end_y, g.width, g.height), \
             f"{attr} 几何与共用规则不符: {(c.x(), c.y(), c.width(), c.height())} != " \
             f"{(g.end_x, g.end_y, g.width, g.height)}"
-        # 三个抽屉互斥: 后开的那个必须把前面的收掉
+        # 三个抽屉互斥: 后开的那个必须把前面的收掉(且内容面与遮罩都要藏起来,
+        # 只 is_open=False 而遮罩还铺着 = 隐形点击吞噬层)
         for other, _, _ in _DRAWERS:
             if other == attr:
                 continue
             o = getattr(main_window, other, None)
-            assert o is None or not o.is_open, f"{attr} 打开时 {other} 还开着"
+            if o is None:
+                continue
+            assert not o.is_open, f"{attr} 打开时 {other} 还开着"
+            assert o.content.isHidden() and o.backdrop.isHidden(), \
+                f"{attr} 打开时 {other} 还露着(内容/遮罩没藏)"
 
 
 def test_drawer_anchors_on_real_widgets(main_window, qapp):
@@ -815,6 +835,80 @@ def test_avatar_ring_comes_from_the_token_layer(qapp):
     finally:
         AvatarLabel._instances.clear()
         styles.set_persona_accent("silver_wolf")
+
+
+def test_persona_card_click_switches_persona(main_window, qapp):
+    """点角色卡片必须真的切角色 —— 淡出动画不保引用会被当场 GC
+
+    QPropertyAnimation(effect, b"opacity") 的 effect 是 **target 不是 parent**:
+    它没有 C++ 父, 局部变量一出栈就被回收, finished 永不触发 —— 于是 persona_id
+    不变、_persona_header 上永久留着一个 opacity effect。
+    (glass_drawer._animate 里那句"必须留住返回值"是同一个坑。)
+    """
+    cm = main_window.chat_manager
+    current = cm.current_session.persona_id
+    others = [p.name for p in main_window.persona_manager.get_all_personas()
+              if p.name != current]
+    assert others, "前置: 至少要有第二个角色"
+    target = others[0]
+
+    main_window._on_persona_card_clicked(target)
+    assert cm.current_session.persona_id == current, "前置: 切换是异步的(等淡出走完)"
+
+    _pump(qapp, 800)                      # 100ms 淡出 + 180ms 淡入 + 余量
+    assert cm.current_session.persona_id == target, "点卡片没切角色(淡出动画被 GC 了)"
+    assert main_window._persona_label.text() == f"// {target}"
+    assert main_window._persona_header.graphicsEffect() is None, \
+        "淡入结束后没摘掉 opacity effect —— 动画没跑完"
+
+
+def test_ctrl_h_opens_the_history_drawer(main_window, qapp):
+    """Ctrl+H 必须真的打开历史抽屉
+
+    QAbstractButton.toggle() 只发 toggled 不发 clicked —— 旧写法按下去按钮变勾选,
+    但抽屉根本没建、图标还是 inactive 那份(_reset_nav_except 没跑)。P3A-3 修过的
+    Ctrl+P 是同一个坑。
+    """
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+
+    _realize(main_window, qapp)
+    QTest.keyClick(main_window, Qt.Key_H, Qt.ControlModifier)
+    _pump(qapp, 400)
+
+    d = getattr(main_window, "_history_drawer", None)
+    assert d is not None, "Ctrl+H 没打开历史抽屉(按键只把按钮 toggle 了一下)"
+    assert d.is_open and d.content.isVisible()
+    assert main_window._nav_buttons["history"].isChecked()
+
+
+def test_resize_relayouts_drawers_and_updates_mode(main_window, qapp):
+    """窗口缩放必须重排开着的抽屉 + 更新断点档位
+
+    审查变异实测: 挖掉 resizeEvent 里的 d.relayout(...), 全量仍全绿 —— 该路径零覆盖。
+    遮罩不跟着铺满时, 新露出的那块点下去落到 chat_view, "点空白关抽屉"就失效了。
+    """
+    from src.gui.layout_breakpoints import layout_mode
+
+    _realize(main_window, qapp)
+    main_window._on_nav_data(None)
+    _pump(qapp, 400)
+    d = main_window._data_drawer
+    left, top = _anchors(main_window)
+    assert d.backdrop.x() == left, "开抽屉时遮罩左缘就没跟内容面同一口径"
+
+    for w, h in ((1000, 700), (1500, 900)):
+        main_window.resize(w, h)
+        _pump(qapp, 200)
+        left, top = _anchors(main_window)
+        assert d.content.height() == main_window.height() - top, \
+            f"{main_window.width()}x{main_window.height()} 后抽屉高度没跟着窗口"
+        assert d.content.x() == left
+        assert d.backdrop.x() == left and d.backdrop.width() == main_window.width() - left, \
+            "遮罩没铺满窗口 —— 新露出的那块点不进去, 点空白关不掉抽屉"
+        assert main_window._layout_mode == layout_mode(main_window.width())
+
+    assert layout_mode(1000) == "mid" and layout_mode(1500) == "wide"   # 档位真换过
 
 
 def test_rail_has_one_divider_and_a_styled_more_menu(main_window):

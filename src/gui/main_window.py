@@ -234,8 +234,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         # Ctrl+T 快捷键切换主题
         QShortcut(Qt.CTRL + Qt.Key_T, self, self._toggle_theme)
-        # Ctrl+H 快捷键切换历史
-        QShortcut(Qt.CTRL + Qt.Key_H, self, lambda: self._nav_buttons["history"].toggle())
+        # Ctrl+H 快捷键切换历史 —— 必须走 _on_nav_history 而不是 btn.toggle():
+        # QAbstractButton.toggle() 只发 toggled 不发 clicked, 旧写法按下去只会把
+        # 按钮勾上, 抽屉根本不建、图标也还是 inactive 那份(_reset_nav_except 没跑)。
+        QShortcut(Qt.CTRL + Qt.Key_H, self,
+                  lambda: self._on_nav_history(self._nav_buttons["history"]))
         # Ctrl+N 新建会话
         QShortcut(Qt.CTRL + Qt.Key_N, self, self._new_session_from_sidebar)
         # Ctrl+F 搜索消息
@@ -558,9 +561,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """
         self._reset_nav_except("chat")
         self._hide_settings()
-        self._hide_history()
-        self._hide_persona_panel()
-        self._hide_data_panel()
+        self._hide_other_drawers(None)
         self.chat_view.show()
         self.chat_view.sync_if_needed()  # 同步微信端新消息
         self.chat_view.input_field.setFocus()
@@ -569,16 +570,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """导航到历史记录 — 显示会话列表"""
         self._reset_nav_except("history")
         self._hide_settings()
-        self._hide_persona_panel()
-        self._hide_data_panel()
+        self._hide_other_drawers("_history_drawer")
         self._show_history()
 
     def _on_nav_persona(self, btn):
         """导航到角色管理 — 显示角色切换面板"""
         self._reset_nav_except("persona")
         self._hide_settings()
-        self._hide_history()
-        self._hide_data_panel()
+        self._hide_other_drawers("_persona_drawer")
         self._show_persona_panel()
 
     def _on_nav_memory(self, btn):
@@ -589,9 +588,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """导航到设置 — 打开设置面板并切换到外观页"""
         self._reset_nav_except("settings")
         # 与另外两个导航键对称: 否则"历史开着点设置"会留下历史抽屉
-        self._hide_history()
-        self._hide_persona_panel()
-        self._hide_data_panel()
+        self._hide_other_drawers(None)
         self.chat_view.show()
         if not self.settings_panel.is_expanded:
             self.settings_panel.slide_in(self.rect())
@@ -601,8 +598,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """导航到数据仪表盘"""
         self._reset_nav_except("data")
         self._hide_settings()
-        self._hide_history()
-        self._hide_persona_panel()
+        self._hide_other_drawers("_data_drawer")
         self._show_data_panel()
 
     def _reset_nav_except(self, active_key):
@@ -641,9 +637,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         super().resizeEvent(event)
         from .layout_breakpoints import layout_mode
         self._layout_mode = layout_mode(self.width())
-        # 锚点也要重取: 窗口尺寸变了, 图标栏右缘与角色头部下缘都会动
+        # 实测锚点与窗口尺寸无关(900x600 ~ 3000x1500 都是 (48, 123): 图标栏右缘由
+        # 固定边距决定、角色头部是定高), 重取只是防御布局改动; 这里真正要更新的是
+        # 抽屉的宽高与遮罩的铺满范围
         left, top = self._drawer_anchor()
-        for attr in ("_persona_drawer", "_data_drawer", "_history_drawer"):
+        for attr in self._DRAWER_WIDTHS:
             d = getattr(self, attr, None)
             if d is not None:
                 d.relayout(left, top)
@@ -705,6 +703,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         常量(42+78 / RAIL_WIDTH)算不出: ① 标题栏与角色头部之间那道
         NeonDivider 的 3px; ② main_layout 左右各 2px 的边距。实测常量会让
         抽屉压住角色头部最后 3px、盖掉图标栏右缘 2px(规格审查实测)。
+        结果与窗口尺寸无关(定高 + 固定边距), 900x600 ~ 3000x1500 都是 (48, 123)。
         前提: 窗口显示过一次(布局激活后子控件才有真几何; 生产上抽屉都是
         用户点出来的, 那时窗口早显示着)。
         """
@@ -733,6 +732,19 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         抽屉后 Rail 上还留着一个勾着的键。"""
         drawer.backdrop.installEventFilter(self)
         self._drawer_backdrops.add(drawer.backdrop)
+
+    def _hide_other_drawers(self, active_attr):
+        """收掉除 active_attr 之外的所有抽屉(active_attr=None = 全收)
+
+        抽屉集合只有 _DRAWER_WIDTHS 一处真相 —— 五个导航方法原先各手写三行
+        hide, 加一只抽屉要改五处 + resizeEvent, 漏一处就是"两只抽屉同时开着"。
+        """
+        for attr in self._DRAWER_WIDTHS:
+            if attr == active_attr:
+                continue
+            d = getattr(self, attr, None)
+            if d is not None:
+                d.close()
 
     def _dispose_drawer(self, attr: str):
         """拆掉一只抽屉 —— 必须走 dispose(): 内容与遮罩的父都是 host,
@@ -967,7 +979,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._refresh_persona_list()
 
     def _animate_persona_transition(self, persona_name: str):
-        """角色切换过渡动画：头部淡出 → 切换数据 → 头部淡入"""
+        """角色切换过渡动画：头部淡出 → 切换数据 → 头部淡入
+
+        两只动画必须挂到 self 上保引用: QPropertyAnimation(target, b"prop") 的
+        target 是 **动画的目标不是父对象**, 它没有 C++ 父 —— 局部变量一出栈就被
+        GC 连 C++ 对象一起销毁, finished 永不触发, 于是角色永远切不过去
+        (glass_drawer._animate 里同一个坑: "必须留住返回值")。
+        """
         effect = QGraphicsOpacityEffect(self._persona_header)
         self._persona_header.setGraphicsEffect(effect)
 
@@ -982,6 +1000,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         fade_in.setStartValue(0.0)
         fade_in.setEndValue(1.0)
         fade_in.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._persona_fade_out = fade_out
+        self._persona_fade_in = fade_in
 
         def on_faded_out():
             session = self.chat_manager.switch_persona(persona_name)
