@@ -48,6 +48,7 @@ def test_identity_fields_pinned():
     assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
     assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
     assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
+    assert k.light_emphasis_stops == ("#8b98a5", "#c9d2d9")
 
 
 def test_only_puresis_has_bg_override():
