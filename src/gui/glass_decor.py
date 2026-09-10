@@ -18,6 +18,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassNav          导航列表(QListWidget/QListView) —— 列表项必须自带 ::item
                     规则, 否则选中态会退回 Qt 原生 Highlight 蓝(#308cc6),
                     与角色专属色无关(P2-3c 实测踩过)
+  GlassDrawerSurface 左栏抽屉承载的页面 —— 与右侧设置面板同为不透明 overlay_bg,
+                    并给朝图标栏的那一侧加圆角(GlassDrawer 用)
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
@@ -26,7 +28,7 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll", "GlassSlider", "GlassNav",
-                "GlassSurface")
+                "GlassSurface", "GlassDrawerSurface")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader")
@@ -59,6 +61,15 @@ QWidget#settingsPanel {{
 #panelHeader {{
     background: {t['bg_hover']};
     border-bottom: 1px solid {t['border']};
+}}
+/* 抽屉内容面(左栏抽屉承载的页面) —— 与右侧设置面板同为不透明 overlay_bg:
+   它同样覆盖在聊天区之上, 半透明会让下层聊天气泡透上来与文字重叠。
+   圆角只加朝图标栏的那一侧, 贴图标栏右缘展开时才不会有方角戳出去。 */
+#GlassDrawerSurface {{
+    background: {t['overlay_bg']};
+    border-right: 1px solid {t['border']};
+    border-top-right-radius: {r['drawer']}px;
+    border-bottom-right-radius: {r['drawer']}px;
 }}
 /* ── 页面容器表面 ── 比卡片低一档。深色与 bg_card 同值(逐层叠加提亮, 零回归);
    浅色必须比卡片暗, 否则容器与卡片同为 #ffffff, 卡片只剩 1px 边框可辨。 */
