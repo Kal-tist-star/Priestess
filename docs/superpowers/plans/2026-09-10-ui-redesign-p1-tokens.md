@@ -46,26 +46,96 @@ def test_bases_exist_and_differ():
         assert getattr(dt.DARK_BASE, field) != getattr(dt.LIGHT_BASE, field)
 
 
-def test_four_accents_present():
-    assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kaltsit", "puresis"}
+def test_four_accents_present_with_project_slugs():
+    # 键与项目 slug 一致(kelsier, 非 kaltsit)
+    assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kelsier", "puresis"}
+    # 显示名齐全 —— 接入层按 label 做中文名容错映射时依赖它
+    assert {a.label for a in dt.ACCENTS.values()} == {"银狼", "流萤", "凯尔希", "普瑞赛斯"}
+
+
+def test_primary_values_pinned():
     assert dt.ACCENTS["silver_wolf"].primary == "#6f7bff"
     assert dt.ACCENTS["flare"].primary == "#2ee6d6"
-    assert dt.ACCENTS["kaltsit"].primary == "#b9c2c9"
+    assert dt.ACCENTS["kelsier"].primary == "#b9c2c9"
     assert dt.ACCENTS["puresis"].primary == "#a98cf0"
+    # 浅色加深版(凯尔希为对比度修正后的值, 见 spec §9)
+    assert dt.ACCENTS["silver_wolf"].light_primary == "#4f5bd5"
+    assert dt.ACCENTS["flare"].light_primary == "#0e9d90"
+    assert dt.ACCENTS["kelsier"].light_primary == "#86929f"
+    assert dt.ACCENTS["puresis"].light_primary == "#6a48c8"
 
 
-def test_every_accent_complete():
+def test_identity_fields_pinned():
+    """角色身份区分字段(非 primary 部分)定点钉死, 防复制粘贴串色"""
+    w, f, k, p = (dt.ACCENTS[s] for s in ("silver_wolf", "flare", "kelsier", "puresis"))
+    assert w.secondary == "#4dd2ff" and w.tertiary == "#e2e8f0"
+    assert f.secondary == "#d0b070" and f.tertiary is None
+    assert k.secondary == "#2fae7a" and k.tertiary == "#c9a961"
+    assert p.secondary == "#ffffff" and p.tertiary is None
+    assert w.emphasis_stops == ("#6f7bff", "#9fa8ff")
+    assert f.emphasis_stops == ("#2ee6d6", "#e9f8f5")
+    assert p.emphasis_stops == ("#a98cf0", "#ffffff")
+    assert w.light_bubble_me_stops == ("#4f5bd5", "#7b6ff0")
+    assert f.light_bubble_me_stops == ("#18a99c", "#5fd8cb")
+    assert k.light_bubble_me_stops == ("#5f6f7a", "#93a2ae")
+    assert p.light_bubble_me_stops == ("#6a48c8", "#a98cf0")
+
+
+def test_only_puresis_has_bg_override():
+    assert [key for key, a in dt.ACCENTS.items() if a.bg_override] == ["puresis"]
+    assert dt.ACCENTS["puresis"].bg_override == ("#0d0820", "#171034")
+
+
+def test_every_accent_complete_and_key_consistent():
     for key, a in dt.ACCENTS.items():
+        assert a.key == key
         assert a.bubble_me_stops[0].startswith("#") and a.bubble_me_stops[1].startswith("#")
         assert a.emphasis_stops[0].startswith("#") and a.emphasis_stops[1].startswith("#")
         assert a.light_primary.startswith("#")
+        assert a.primary_glow.startswith("rgba(")  # 契约: glow 恒为 rgba
         assert a.label
+
+
+def test_shape_constants_pinned():
+    assert dt.RADIUS == {"card": 12, "bubble": 14, "bubble_tail": 4,
+                         "button": 9, "input": 9, "drawer": 16}
+    assert dt.SPACING == (4, 8, 12, 16, 24, 32)
+    assert dt.FONT_SIZES == {"body": 15, "sub": 13, "hint": 11}
+    assert dt.BUBBLE_ME_ANGLE == 130
+
+
+def test_color_format_contract():
+    """格式契约: 色值只能是 #RRGGBB 或 rgba(...); 并钉死各底座中为 rgba 的字段
+
+    注: 两套底座的格式分布不对称是规格本意 —— 深色 surface/border 为半透明 rgba
+    玻璃, 浅色为不透明 hex(spec §3.2: surface #ffffff + 边框 #e3e7f0)。
+    """
+    is_hex = lambda c: isinstance(c, str) and c.startswith("#") and len(c) == 7
+    is_rgba = lambda c: isinstance(c, str) and c.startswith("rgba(")
+
+    for base in (dt.DARK_BASE, dt.LIGHT_BASE):
+        # 不得出现第三种写法(QColor 对非法色串会静默画成黑色)
+        for name, value in vars(base).items():
+            assert is_hex(value) or is_rgba(value), f"{name}={value!r} 格式非法"
+        # #RRGGBB 可交 QColor
+        assert is_hex(base.bg_start) and is_hex(base.bg_end) and is_hex(base.overlay_bg)
+        assert is_hex(base.text_primary) and is_hex(base.text_hint)
+
+    # rgba 字段集合钉死(深色为玻璃质感, 浅色仅阴影)
+    assert {n for n, v in vars(dt.DARK_BASE).items() if is_rgba(v)} == {
+        "bg_card", "bg_hover", "bg_input", "border", "border_soft",
+        "scrollbar_bg", "scrollbar_thumb", "overlay_shadow"}
+    assert {n for n, v in vars(dt.LIGHT_BASE).items() if is_rgba(v)} == {"overlay_shadow"}
+
+    for a in dt.ACCENTS.values():
+        assert is_hex(a.primary) and is_hex(a.secondary) and is_hex(a.light_primary)
+        assert is_rgba(a.primary_glow)
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: FAIL with `ModuleNotFoundError: No module named 'src.gui.design_tokens'`
+Expected: FAIL（模块缺失导致的收集错误，报 `ImportError: cannot import name 'design_tokens'` 或 `ModuleNotFoundError: No module named 'src.gui.design_tokens'` 均可）
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -73,9 +143,22 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'src.gui.design_tokens
 """设计令牌层 — 深空玻璃重设计（纯数据, 无 Qt 依赖）
 
 规格来源: docs/superpowers/specs/2026-09-10-ui-redesign-design.md
+
+颜色格式契约（消费方必读）:
+  - "#RRGGBB"  → 可交给 QColor / 需要具体色的场景
+  - "rgba(...)" → 仅用于 QSS 字符串插值; QColor("rgba(...)") 无效且不报错,
+    直接使用会静默画成黑色。需要带 alpha 的 QColor 时, 用 styles.color_alpha()
+    从 #hex 主色派生。
+  - 常量容器(BASES/ACCENTS/RADIUS/FONT_SIZES)为只读(MappingProxyType),
+    禁止就地修改。
 """
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Dict, Optional, Tuple
+
+__all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
+           "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
+           "BUBBLE_ME_ANGLE"]
 
 
 @dataclass(frozen=True)
@@ -168,10 +251,10 @@ ACCENTS: Dict[str, PersonaAccent] = {
         light_bubble_me_stops=("#18a99c", "#5fd8cb"),
         light_emphasis_stops=("#0e9d90", "#8fe8dd"),
     ),
-    "kaltsit": PersonaAccent(
-        key="kaltsit", label="凯尔希",
+    "kelsier": PersonaAccent(
+        key="kelsier", label="凯尔希",
         primary="#b9c2c9", primary_glow="rgba(185,194,201,0.22)",
-        light_primary="#8b98a5",
+        light_primary="#86929f",   # 对比度修正: 对白底 3.17:1 (原 #8b98a5 仅 2.94)
         secondary="#2fae7a", tertiary="#c9a961",
         bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
         emphasis_stops=("#8b98a5", "#c9d2d9"),
@@ -193,15 +276,22 @@ ACCENTS: Dict[str, PersonaAccent] = {
 }
 
 # ── 形状常量（spec §3.4）──
-RADIUS = {"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16}
+BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
+RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
-FONT_SIZES = {"body": 15, "sub": 13, "hint": 11}
+FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
+
+# 只读化(BASES/ACCENTS 在各自定义处收尾时包一层 MappingProxyType, 见下方说明)
+BASES = MappingProxyType(BASES)
+ACCENTS = MappingProxyType(ACCENTS)
 ```
+
+> 实现注：`BASES`/`ACCENTS` 先用普通 dict 构建（便于阅读），**在本文件常量区末尾**统一用 `MappingProxyType` 包一层只读视图再赋回同名变量（即上面代码块最后两行的做法）；`resolve()`（Task 3）返回的 dict 中直接引用这些只读对象。
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `3 passed`
+Expected: `8 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -273,7 +363,7 @@ def contrast_ratio(hex_a: str, hex_b: str) -> float:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `6 passed`
+Expected: `11 passed`
 （若某角色 `<3.0`：调该角色 `primary`/`light_primary` 提亮/加深后重跑，直至全过——**不要放宽断言**）
 
 - [ ] **Step 5: Commit**
@@ -316,9 +406,17 @@ def test_light_mode_swaps_base_and_primary():
     assert t["bubble_me_stops"] == ("#4f5bd5", "#7b6ff0")
 
 
+def test_resolve_accepts_chinese_label():
+    """GUI 侧流动的是中文显示名, 必须可直接传入"""
+    assert dt.resolve("凯尔希", "dark")["persona"] == "kelsier"
+    assert dt.resolve("银狼", "dark")["primary"] == "#6f7bff"
+    assert dt.resolve_accent("流萤").key == "flare"
+
+
 def test_unknown_inputs_fall_back():
     t = dt.resolve("nobody", "sepia")
     assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
+    assert dt.resolve_accent("不存在") .key == "silver_wolf"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -333,9 +431,22 @@ DEFAULT_PERSONA = "silver_wolf"
 DEFAULT_MODE = "dark"
 
 
+def resolve_accent(key_or_label: str) -> PersonaAccent:
+    """接受 slug(silver_wolf/…) 或中文显示名(银狼/…); 均未命中回落默认角色。
+
+    项目存在两套 id 空间(GUI 侧流动中文名, 语音侧流 slug), 容错收在这一个边界上。
+    """
+    if key_or_label in ACCENTS:
+        return ACCENTS[key_or_label]
+    for accent in ACCENTS.values():
+        if accent.label == key_or_label:
+            return accent
+    return ACCENTS[DEFAULT_PERSONA]
+
+
 def resolve(persona_key: str, mode: str) -> dict:
     """合成最终令牌: 底座字段 + 角色点缀字段(按模式挑选), 非法输入回落默认"""
-    accent = ACCENTS.get(persona_key) or ACCENTS[DEFAULT_PERSONA]
+    accent = resolve_accent(persona_key)
     base = BASES.get(mode) or BASES[DEFAULT_MODE]
     is_light = base is LIGHT_BASE
     bg_start, bg_end = base.bg_start, base.bg_end
@@ -368,7 +479,7 @@ def resolve(persona_key: str, mode: str) -> dict:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `10 passed`
+Expected: `16 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -397,7 +508,11 @@ def test_styles_api_persona_and_mode():
     assert styles.resolved_tokens()["mode"] == "light"
     styles.set_persona_accent("nobody")       # 非法 → 回落
     assert styles.resolved_tokens()["persona"] == "silver_wolf"
+    # GUI 侧流动的中文显示名必须可直接用
+    styles.set_persona_accent("凯尔希")
+    assert styles.resolved_tokens()["persona"] == "kelsier"
     # 复原, 避免影响其它测试
+    styles.set_persona_accent("silver_wolf")
     styles.set_theme_mode("dark")
 
 
@@ -428,9 +543,9 @@ _theme_mode = _dt.DEFAULT_MODE
 
 
 def set_persona_accent(key: str):
-    """切换角色专属色（非法 key 回落到默认角色）"""
+    """切换角色专属色; 接受 slug 或中文显示名; 未命中回落默认角色"""
     global _persona_accent
-    _persona_accent = key if key in _dt.ACCENTS else _dt.DEFAULT_PERSONA
+    _persona_accent = _dt.resolve_accent(key).key
 
 
 def get_persona_accent() -> str:
@@ -455,12 +570,12 @@ def resolved_tokens() -> dict:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/test_design_tokens.py -q`
-Expected: `12 passed`
+Expected: `18 passed`
 
 - [ ] **Step 5: 全量回归（确认旧界面逻辑未被碰坏）**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
-Expected: `31 passed`（原 19 + 新 12）
+Expected: `37 passed`（原 19 + 新 18）
 
 - [ ] **Step 6: Commit**
 
@@ -487,7 +602,7 @@ git commit -m "feat(ui): styles.py 接入令牌 API(角色/模式切换), 旧主
 - [ ] **Step 2: 运行测试确认无回归**
 
 Run: `"/c/Program Files/Python312/python.exe" -m pytest tests/ -q`
-Expected: `31 passed`
+Expected: `37 passed`
 
 - [ ] **Step 3: Commit**
 
