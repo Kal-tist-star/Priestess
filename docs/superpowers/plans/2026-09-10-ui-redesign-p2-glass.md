@@ -106,22 +106,29 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def test_qss_uses_accent_from_tokens():
-    from src.gui import design_tokens as dt
-    from src.gui.glass_decor import glass_qss
-    t = dt.resolve("flare", "dark")
-    qss = glass_qss(t)
-    assert t["primary"] in qss                      # 角色色进入样式
-    assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
-    # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
+    """双组合(flare/dark + kelsier/light)覆盖 hex 与 rgba 两个盲区"""
     import re
-    hexes = set(re.findall(r"#[0-9a-fA-F]{6}", qss))
-    allowed = set()
-    for v in t.values():
-        if isinstance(v, str) and v.startswith("#"):
-            allowed.add(v)
-        if isinstance(v, tuple):
-            allowed.update(x for x in v if isinstance(x, str))
-    assert hexes <= allowed, f"硬编码色: {hexes - allowed}"
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import _rgba_from_hex, glass_qss
+    for persona, mode in (("flare", "dark"), ("kelsier", "light")):
+        t = dt.resolve(persona, mode)
+        qss = glass_qss(t)
+        assert t["primary"] in qss                  # 角色色进入样式
+        assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
+        # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
+        hexes = set(re.findall(r"#[0-9a-fA-F]{6}", qss))
+        allowed = set()
+        for v in t.values():
+            if isinstance(v, str) and v.startswith("#"):
+                allowed.add(v)
+            if isinstance(v, tuple):
+                allowed.update(x for x in v if isinstance(x, str))
+        assert hexes <= allowed, f"{persona}/{mode} 硬编码色: {hexes - allowed}"
+        # rgba 盲区: 派生色只允许 token 现值 + 本模块实际派生的那一档 alpha
+        found_rgba = set(re.findall(r"rgba\([^)]*\)", qss))
+        allowed_rgba = {v for v in t.values() if isinstance(v, str) and v.startswith("rgba(")} \
+                     | {_rgba_from_hex(t["primary"], 0.10)}
+        assert found_rgba <= allowed_rgba, f"{persona}/{mode} 硬编码 rgba: {found_rgba - allowed_rgba}"
 
 
 def test_qss_light_mode_differs():
@@ -219,10 +226,10 @@ def glass_qss(t: dict) -> str:
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
     # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
-    # 深色模式保持令牌原值, 零回归
-    # 光斑 alpha 由对比度门禁定: kelsier 浅色 primary(#86929f) 对白仅 3.17:1,
-    # 叠任何 primary 色调都会吃掉余量 —— 实测上限 alpha=0.05(3.03), 取 0.04 留余量
-    glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.04)
+    # 深色模式保持令牌原值, 零回归。
+    # 浅色光斑上限实测(b725562 后, 对 bg_card): flare 0.17 / kelsier 0.19,
+    # 取 0.10 留余量并保持可见
+    glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.10)
     return f"""
 /* ── 卡片/分组 ── */
 #GlassCard {{
@@ -261,7 +268,7 @@ def glass_qss(t: dict) -> str:
     padding: 7px 10px;
     selection-background-color: {p};
 }}
-#GlassInput:focus {{ border: 1px solid {_rgba_from_hex(p, 0.4)}; }}
+#GlassInput:focus {{ border: 1px solid {p}; }}
 /* ── 开关(勾选框即轻量开关) ── */
 #GlassSwitch {{ color: {t['text_primary']}; spacing: 8px; }}
 #GlassSwitch::indicator {{
