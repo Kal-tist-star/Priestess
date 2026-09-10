@@ -1,0 +1,126 @@
+"""设计令牌层 — 深空玻璃重设计（纯数据, 无 Qt 依赖）
+
+规格来源: docs/superpowers/specs/2026-09-10-ui-redesign-design.md
+"""
+from dataclasses import dataclass
+from typing import Dict, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class BasePalette:
+    """主题底座（深/浅两套）"""
+    bg_start: str
+    bg_end: str
+    bg_card: str          # surface: 卡片/气泡底
+    bg_hover: str         # surface.hi
+    bg_input: str
+    overlay_bg: str       # 抽屉/浮层底
+    overlay_shadow: str
+    text_primary: str
+    text_secondary: str
+    text_hint: str
+    border: str
+    border_soft: str
+    scrollbar_bg: str
+    scrollbar_thumb: str
+    error: str
+    success: str
+    warning: str
+
+
+@dataclass(frozen=True)
+class PersonaAccent:
+    """角色专属色（切换角色时全 UI 联动的部分）"""
+    key: str
+    label: str
+    primary: str              # 深色模式主点缀色
+    primary_glow: str         # 柔光（低透明度的 primary）
+    light_primary: str        # 浅色模式加深版（对比度保障）
+    secondary: str            # 次级点缀（挑染/眼部色等）
+    tertiary: Optional[str]   # 第三色（金微线/星点等，可空）
+    bubble_me_stops: Tuple[str, str]       # 用户气泡 130° 渐变
+    bubble_me_text: str                     # 气泡文字色
+    emphasis_stops: Tuple[str, str]         # 强调件（按钮/徽记）渐变
+    bg_override: Optional[Tuple[str, str]]  # 底色变体（仅普瑞赛斯使用）
+    light_bubble_me_stops: Tuple[str, str]
+    light_emphasis_stops: Tuple[str, str]
+
+
+# ── 深色底座（spec §3.1）──
+DARK_BASE = BasePalette(
+    bg_start="#0b0f16", bg_end="#151c2c",
+    bg_card="rgba(255,255,255,0.06)", bg_hover="rgba(255,255,255,0.10)",
+    bg_input="rgba(255,255,255,0.06)",
+    overlay_bg="#0d1117", overlay_shadow="rgba(0,0,0,0.40)",
+    text_primary="#e6edf3", text_secondary="#b6c2cf", text_hint="#8b949e",
+    border="rgba(255,255,255,0.12)", border_soft="rgba(255,255,255,0.08)",
+    scrollbar_bg="rgba(255,255,255,0.04)", scrollbar_thumb="rgba(255,255,255,0.16)",
+    error="#ff5f72", success="#3fd08a", warning="#e8b34b",
+)
+
+# ── 浅色底座（spec §3.2）──
+LIGHT_BASE = BasePalette(
+    bg_start="#f2f4f9", bg_end="#e9ecf5",
+    bg_card="#ffffff", bg_hover="#f4f6fb",
+    bg_input="#f2f3f8",
+    overlay_bg="#ffffff", overlay_shadow="rgba(30,40,90,0.16)",
+    text_primary="#23272f", text_secondary="#4b5563", text_hint="#8a93a6",
+    border="#e3e7f0", border_soft="#eceff5",
+    scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",
+    error="#d93a52", success="#1e9e63", warning="#b97f18",
+)
+
+BASES: Dict[str, BasePalette] = {"dark": DARK_BASE, "light": LIGHT_BASE}
+
+# ── 角色专属色（spec §2.1, 经用户逐角色确认）──
+ACCENTS: Dict[str, PersonaAccent] = {
+    "silver_wolf": PersonaAccent(
+        key="silver_wolf", label="银狼",
+        primary="#6f7bff", primary_glow="rgba(111,123,255,0.25)",
+        light_primary="#4f5bd5",
+        secondary="#4dd2ff", tertiary="#e2e8f0",
+        bubble_me_stops=("#4a3fd0", "#6f7bff"), bubble_me_text="#ffffff",
+        emphasis_stops=("#6f7bff", "#9fa8ff"),
+        bg_override=None,
+        light_bubble_me_stops=("#4f5bd5", "#7b6ff0"),
+        light_emphasis_stops=("#4f5bd5", "#8a7cf0"),
+    ),
+    "flare": PersonaAccent(
+        key="flare", label="流萤",
+        primary="#2ee6d6", primary_glow="rgba(46,230,214,0.22)",
+        light_primary="#0e9d90",
+        secondary="#d0b070", tertiary=None,
+        bubble_me_stops=("#1f8f86", "#3fc9b8"), bubble_me_text="#03221f",
+        emphasis_stops=("#2ee6d6", "#e9f8f5"),
+        bg_override=None,
+        light_bubble_me_stops=("#18a99c", "#5fd8cb"),
+        light_emphasis_stops=("#0e9d90", "#8fe8dd"),
+    ),
+    "kaltsit": PersonaAccent(
+        key="kaltsit", label="凯尔希",
+        primary="#b9c2c9", primary_glow="rgba(185,194,201,0.22)",
+        light_primary="#8b98a5",
+        secondary="#2fae7a", tertiary="#c9a961",
+        bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
+        emphasis_stops=("#8b98a5", "#c9d2d9"),
+        bg_override=None,
+        light_bubble_me_stops=("#5f6f7a", "#93a2ae"),
+        light_emphasis_stops=("#8b98a5", "#c9d2d9"),
+    ),
+    "puresis": PersonaAccent(
+        key="puresis", label="普瑞赛斯",
+        primary="#a98cf0", primary_glow="rgba(169,140,240,0.25)",
+        light_primary="#6a48c8",
+        secondary="#ffffff", tertiary=None,
+        bubble_me_stops=("#5b3fb0", "#a98cf0"), bubble_me_text="#ffffff",
+        emphasis_stops=("#a98cf0", "#ffffff"),
+        bg_override=("#0d0820", "#171034"),
+        light_bubble_me_stops=("#6a48c8", "#a98cf0"),
+        light_emphasis_stops=("#6a48c8", "#c9b6ff"),
+    ),
+}
+
+# ── 形状常量（spec §3.4）──
+RADIUS = {"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16}
+SPACING = (4, 8, 12, 16, 24, 32)
+FONT_SIZES = {"body": 15, "sub": 13, "hint": 11}
