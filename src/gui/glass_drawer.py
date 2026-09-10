@@ -149,12 +149,15 @@ class GlassDrawer(QObject):
 
     def close_now(self):
         """立即收起(无动画) —— 切主题/销毁前的强制复位"""
-        if not self._content_alive():
-            return
         self._open = False
         self._anim = None
+        # 遮罩永远收, 只有内容的操作才做存活判断: 内容若被外部销毁(未走
+        # dispose()), 连遮罩一起早退会留下一块 (RAIL_WIDTH,0,W,H) 的隐形
+        # 点击吞噬层 —— 点它只会走 mousePressEvent → close() → 早退, 聊天区
+        # 直到下次开合前都是死的。
         self.backdrop.hide()
-        self._content.hide()
+        if self._content_alive():
+            self._content.hide()
 
     def relayout(self):
         """窗口尺寸变化后重新摆位; 收起状态下只更新尺寸不显示"""
