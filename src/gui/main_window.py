@@ -1341,12 +1341,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 border-radius: 8px;
             }}
         """)
-        # 主题变化时销毁角色抽屉，下次打开时重建(颜色按主题烘在内容里)
-        if getattr(self, "_persona_drawer", None) is not None:
-            # 抽屉被销毁, 头像上的激活态要跟着收 —— 否则 Rail 显示"角色抽屉开着",
-            # 而抽屉已经没了(它本就是这个问题的镜像: 见 _reset_nav_except)
-            self._rail_avatar.set_active(False)
-            self._dispose_drawer("_persona_drawer")
+        # 主题变化时把抽屉都拆掉(颜色按主题烘在内容里), 下次打开时重建。
+        # 集合同样只认 _DRAWER_WIDTHS: 加第四只抽屉时这里不用再补一行。
+        if any(getattr(self, a, None) is not None for a in self._DRAWER_WIDTHS):
+            # 抽屉被拆, Rail 上的激活态要一并重算 —— 否则留下悬空的勾选/高亮。
+            # 设置面板不销毁, 它开着就把"设置"这个激活态还给它。
+            self._reset_nav_except("settings" if self.settings_panel.is_expanded else "chat")
+        for attr in self._DRAWER_WIDTHS:
+            self._dispose_drawer(attr)
         # 图标栏样式由 glass_qss 的 #GlassRail* 契约提供, 无需逐个下发按钮样式;
         # 但要重刷整棵树(样式 + 图标墨色), 否则 QSS 不会按新令牌重新解析
         self._refresh_rail()

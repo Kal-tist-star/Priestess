@@ -744,12 +744,18 @@ def test_rail_shows_which_drawer_is_open(main_window):
     assert not main_window._rail_more.isChecked()
     assert not main_window._rail_avatar.active
 
-    # 切主题会销毁角色抽屉 —— 头像的激活态必须跟着收, 不能悬空高亮
+    # 切主题会拆掉所有抽屉(颜色按主题烘在内容里) —— 激活态必须跟着收, 不能悬空
     main_window._on_nav_persona(None)
     assert main_window._rail_avatar.active
     main_window._on_theme_switch("day")
     try:
         assert not main_window._rail_avatar.active, "角色抽屉被主题切换销毁了, 头像仍高亮"
+        assert not hasattr(main_window, "_persona_drawer")
+        main_window._on_nav_data(None)
+        assert main_window._rail_more.isChecked()
+        main_window._on_theme_switch("night")
+        assert not hasattr(main_window, "_data_drawer"), "主题切换没拆掉数据抽屉"
+        assert not main_window._rail_more.isChecked(), "数据抽屉被拆了, ⋯ 仍勾着"
     finally:
         main_window._on_theme_switch("night")
 
