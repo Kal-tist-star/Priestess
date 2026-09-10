@@ -82,7 +82,7 @@ LIGHT_BASE = BasePalette(
     bg_card="#ffffff", bg_hover="#f4f6fb",
     bg_input="#f2f3f8",
     overlay_bg="#ffffff", overlay_shadow="rgba(30,40,90,0.16)",
-    text_primary="#23272f", text_secondary="#4b5563", text_hint="#7f8a9c",
+    text_primary="#23272f", text_secondary="#4b5563", text_hint="#7a8698",
     border="#e3e7f0", border_soft="#eceff5",
     scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",
     error="#d93a52", success="#1e9e63", warning="#b97f18",

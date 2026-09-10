@@ -171,19 +171,6 @@ def test_contrast_known_pairs():
     assert dt.contrast_ratio("#888888", "#8a8a8a") < 1.2
 
 
-def test_accent_primary_readable_on_dark_card():
-    """深色模式下, 角色主色对"卡片底"的对比度 >= 3（点缀色可用性下限）"""
-    for key, a in dt.ACCENTS.items():
-        ratio = dt.contrast_ratio(a.primary, "#151c2c")
-        assert ratio >= 3.0, f"{key} 深色主色对比不足: {ratio:.2f}"
-
-
-def test_accent_light_primary_readable_on_light_card():
-    for key, a in dt.ACCENTS.items():
-        ratio = dt.contrast_ratio(a.light_primary, "#ffffff")
-        assert ratio >= 3.0, f"{key} 浅色主色对比不足: {ratio:.2f}"
-
-
 def test_bubble_text_readable_on_both_stops():
     """气泡文字对渐变两端均 >= 3.0 (AA 大字号底线; 15px 正文理想值 4.5)"""
     for key, a in dt.ACCENTS.items():
@@ -325,7 +312,7 @@ def test_bases_pinned_and_gates_derived():
     assert dt.LIGHT_BASE.bg_end == "#e9ecf5"
     assert dt.LIGHT_BASE.text_primary == "#23272f"
     assert dt.LIGHT_BASE.text_secondary == "#4b5563"
-    assert dt.LIGHT_BASE.text_hint == "#7f8a9c"
+    assert dt.LIGHT_BASE.text_hint == "#7a8698"
     # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=bg_card)
     for key, a in dt.ACCENTS.items():
         assert dt.contrast_ratio(a.primary, dt.DARK_BASE.bg_end) >= 3.0, key
@@ -338,11 +325,12 @@ def test_text_hierarchy_readable():
     for name in ("text_primary", "text_secondary", "text_hint"):
         v = getattr(dt.DARK_BASE, name)
         assert dt.contrast_ratio(v, dt.DARK_BASE.bg_end) >= 3.0, f"dark {name}"
-    # 浅色: text_* 对 bg_card / bg_input (placeholder 属 text_hint, 必须过 3.0)
+    # 浅色: text_* 对 bg_input / bg_card / bg_end 三锚点 (placeholder 属 text_hint, 必须过 3.0)
     for name in ("text_primary", "text_secondary", "text_hint"):
         v = getattr(dt.LIGHT_BASE, name)
         assert dt.contrast_ratio(v, dt.LIGHT_BASE.bg_input) >= 3.0, f"light {name} on input"
         assert dt.contrast_ratio(v, dt.LIGHT_BASE.bg_card) >= 3.0, f"light {name} on card"
+        assert dt.contrast_ratio(v, dt.LIGHT_BASE.bg_end) >= 3.0, f"light {name} on bg_end"
 
 
 def test_emphasis_text_readable_on_all_stops():
