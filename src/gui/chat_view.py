@@ -124,12 +124,18 @@ class ChatView(QWidget):
         self.scroll.setWidget(self.msg_wrap)
         # QScrollArea.setWidget() 会给"被滚动的那个 widget"打开 autoFillBackground
         # (Qt 的既定行为: 滚动内容按不透明处理)。包装层身上零样式表 ⇒ 没有 QSS 去
-        # 接管它的底, 于是它按**调色板 Window 色**整块填 —— 本机 #efefef, 与深浅档
-        # 无关: 消息列两侧会变成白板, 深色档正文对比度掉到 1.04:1 那一档(P3A-5 是
-        # 同一条机制的**第二个**现场: 视口; 这里是第三个: 滚动区的 widget)。
-        # 纯几何层要的就是"什么都不画", 所以认领之后显式关掉。别的滚动区没踩到是
-        # 因为它们的 widget 自己挂着 "background: transparent"(被 QSS 接管的底),
-        # 而这层**不许**有样式表。
+        # 接管它的底, 于是它按**调色板 Window 色**整块填 —— P3A-5 那条机制(视口
+        # 按调色板画底)在**滚动区的 widget** 上的同款现场。
+        #
+        # ⚠️ 实测范围(别把它读成线上缺陷): **裸 ChatView(未挂主窗口)才是白板**
+        # (本机 #efefef, 与深浅档无关); 真主窗口里包装层继承到的 Window 画刷
+        # **alpha=0**(受 main_window 里 content 的 "background: transparent" 影响)
+        # ⇒ autoFill 是**空操作**(把 autoFill 设 True, 真窗口采样像素与基线逐通道
+        # 相同)。这行仍然保留: 纯几何层不该赌"环境调色板恰好透明" —— 裸视图/换宿主
+        # 时它是实打实的白板, 而"什么都不画"本来就该由这层自己声明(门禁在裸视图上
+        # 断它: tests/test_chat_glass.py::test_scroll_viewport_is_transparent_...)。
+        # 别的滚动区没踩到, 是因为它们的 widget 自己挂着 "background: transparent"
+        # (被 QSS 接管的底), 而这层**不许**有样式表。
         self.msg_wrap.setAutoFillBackground(False)
 
         layout.addWidget(self.scroll)

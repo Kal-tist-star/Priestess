@@ -1909,6 +1909,10 @@ def test_scroll_viewport_is_transparent_behind_the_message_column(chat):
     标记色被盖掉 → 红。实测过的两个现场: ①不认领 #GlassScroll → 视口按调色板
     Window 色画; ②包装层没关 autoFillBackground → 滚动区的 widget 按调色板 Window
     色画(QScrollArea.setWidget 会给被滚动的 widget 打开 autoFill)。
+    ②**只在裸视图(本用例)量得到**: 真主窗口里包装层继承到的 Window 画刷 alpha=0
+    (受 content 的 "background: transparent" 影响)⇒ autoFill 是空操作, 那边三条
+    门禁对它无反应。这不是判据失效 —— "纯几何层不该赌环境调色板恰好透明"这条理由
+    只有裸视图能变成读数(换宿主/换平台时它是实打实的白板)。
     """
     from PyQt5.QtCore import QPoint
     from PyQt5.QtGui import QColor, QImage

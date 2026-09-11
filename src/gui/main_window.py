@@ -1109,7 +1109,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # Rail) —— 主窗口**自身**的主题面(chat_view 那几处玻璃根、标题栏、角色头部)
         # 全靠上面那行, 订阅方不会代劳(P3C-1c/1d 删除重复调用时的裁定)。
         # ("七处内联样式表"是 P3C-3/P3C-5 之前的说法: 输入行与滚动区先后改由
-        #  apply_glass 下发契约, chat_view 现在**零**内联样式表。)
+        #  apply_glass 下发契约, 这七处**主题面**已全部走契约。说法收窄成"主题面"
+        #  是必要的 —— chat_view 里仍有别的 setStyleSheet(thinking_row 的透明底/
+        #  里程碑卡片/时间分隔线/贴纸等), 只是都与主题无关、不在本行负责的面上。)
         # 将来若要新增发射点, 先让它也走 apply_theme(); 否则会出现"面板换了、
         # 聊天区/chrome 还是旧皮"的半截主题, 而门禁(只测这一条路径)抓不到。
         self.theme_changed.emit(theme_name)
@@ -1491,7 +1493,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 但要重刷整棵树(样式 + 图标墨色), 否则 QSS 不会按新令牌重新解析
         self._refresh_rail()
 
-        # 主窗口**自身**的主题面(chat_view 的七处样式表 + 标题栏 + 角色头部)
+        # 主窗口**自身**的主题面(chat_view 那几处玻璃根 + 标题栏 + 角色头部)
         # 不在这里刷 —— 归 apply_theme()(P3C-1c/1d 裁定): 切换路径 _on_theme_switch
         # 必先走 apply_theme()(set_theme → apply_theme → theme_changed.emit → 这里),
         # 它是唯一出口。本方法只负责**附属面板/抽屉**这部分: settings_panel 重刷、
@@ -2041,9 +2043,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         from .styles import apply_font_size
         apply_font_size(self.config_manager.config.font_size)
         # ★ 主题刷新的**唯一出口**(P3C-1c): 构造期烘死的两面在这里重发 ——
-        #   ① chat_view 的玻璃根(滚动区那一支 + 输入行, 都走 apply_glass; 该文件
-        #      自 P3C-5 起**零**内联样式表 —— 聊天区底改由 #GlassScroll 契约给,
-        #      见 ChatView.refresh_theme)
+        #   ① chat_view 的玻璃根(滚动区那一支 + 输入行, 都走 apply_glass —— 那七处
+        #      **主题面**已全部改由契约下发, 聊天区底自 P3C-5 起由 #GlassScroll 给;
+        #      该文件里剩下的 setStyleSheet 都与主题无关, 见 ChatView.refresh_theme)
         #   ② 标题栏 + 角色头部(见 _refresh_theme_surfaces)
         # 切换路径 _on_theme_switch 必先走 apply_theme(), 所以 _propagate_theme
         # 不再重复下发(冗余会让"注释掉接线必须变红"的变异基线失效);

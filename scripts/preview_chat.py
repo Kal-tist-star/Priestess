@@ -21,13 +21,21 @@
    的是自然高度, 四角色 × 深浅八张图的坐标才逐一对应。
 
    但溢出后**视口只装得下前几百像素**, 贴纸/长消息会被截掉。所以抓的是
-   `msg_container`(消息列)本身: 它与视口同宽(宽度约束一致 → 折行一致), 高度是
-   整列的自然高。底色先按 `theme().bg_gradient_start` 预填 —— 那正是 QScrollArea
-   视口实际画的色(get_scrollable_style 的 QScrollArea 规则); 脚本还会拿真实
-   `view.grab()` 的采样值跟它交叉核对, 不一致就在终端告警。
+   `msg_container`(消息列)本身: 限宽 760 之后它与视口同宽(VIEW_W=760 → 折行一致),
+   高度是整列的自然高。
 
-3. **外壳与令牌层是两套状态**(与 preview_main 同一条坑)。令牌层(气泡/时间戳
-   契约)只管玻璃件; 聊天区底/输入行仍是旧 `Theme`。这里用 `styles.set_theme()` ——
+   底色(P3C-5 改口径): 滚动区认领 #GlassScroll 之后, 聊天区那片像素是**透出来的
+   主窗口中央渐变**(main_window 给 centralWidget 画的竖直 qlineargradient), 不再是
+   视口自己画的平底。预览沙箱里没有主窗口(也不该建), 所以按那条渐变的**两端色**
+   自己铺 —— 只保证两端色与方向一致, 比例与真机不同(这里跨整列自然高, 真机跨
+   窗口高)。另外 `render()` **必须带 `flags=QWidget.DrawChildren`**: 默认 flags 会
+   先按**调色板 Window 色**把整张图铺一遍, 预填的底会被整块盖掉(P3C-5 出图实测:
+   深色档 91% 面积是亮底)。脚本仍会拿真实 `view.grab()` 的条带采样交叉核对, 但比
+   的是"视口**有没有**在画底"(透明时抓帧兜底就是调色板 Window 色)。
+
+3. **外壳与令牌层是两套状态**(与 preview_main 同一条坑)。令牌层(气泡/输入行
+   契约)只管玻璃件; 聊天区底是**透出来的主窗口中央渐变**, 而那条渐变的定义仍在旧
+   `Theme` 里(main_window 那条 QSS 还没迁令牌)。这里用 `styles.set_theme()` ——
    它内部桥接了 set_theme_mode, 两边一起切。
 
 ────────────────────────────────────────────────────────────────────────
@@ -63,7 +71,7 @@ ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 
 from PyQt5.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
-from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap
+from PyQt5.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication, QLabel, QWidget
 
 OUT_DIR = ROOT / ".superpowers" / "preview"
@@ -250,7 +258,7 @@ def _inner_point(bubble, fx: float, fy: float) -> QPoint:
 
 # ── 自检(终端口径) ──────────────────────────────────────────────────
 
-def _report(view, img, bg_hex, mode) -> tuple:
+def _report(view, img, bg_label, mode) -> tuple:
     """把"该人工看的几件事"先机器量一遍印在终端上; 返回 (报告文本, 用户气泡渐变两端色)
 
     P3A-5 交过一张"深色下 82% 面积是白底"的图, 靠规格审查才发现 —— 这里就是把
@@ -294,6 +302,11 @@ def _report(view, img, bg_hex, mode) -> tuple:
             bad.append(f"深色档 AI 气泡面是亮色 {face}(疑似白板)")
 
     # ③ 时间戳: 面取众数, 墨取令牌 text_hint, 算 WCAG(阈值 3.0, 与 P2 同口径)
+    # P3C-5 登记: 时间戳直接坐在**聊天区底**上, 而那片底现在是主窗口的中央渐变
+    # ⇒ 读数随取样点位置变(浅色档 text_hint #7a8698 对渐变: 最亮端 3.01 → 最暗端
+    # 2.70, 本机实算)。也就是说浅色档这一条会**一直**在阈值附近/之下 —— 它是
+    # 真实读数, **别**靠调阈值或改这里的选择器让它闭嘴: 要动就动令牌的 text_hint
+    # 或 spec §5 的对比度口径(属设计决策)。
     stamps = view.findChildren(QLabel, "GlassBubbleTime")
     if not stamps:
         bad.append("没有 GlassBubbleTime")
@@ -353,7 +366,7 @@ def _report(view, img, bg_hex, mode) -> tuple:
         if frac > 0.30:
             bad.append(f"深色下 {frac:.1%} 面积是亮底(疑似白板)")
 
-    lines.insert(0, f"底 {bg_hex} {img.width()}x{img.height()}")
+    lines.insert(0, f"底 {bg_label} {img.width()}x{img.height()}")
     return " | ".join(lines) + (("   ⚠️ " + "; ".join(bad)) if bad else ""), user_grad
 
 
@@ -409,22 +422,43 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path, sticker: Path):
         f"内容没溢出视图({content.height()} <= {VIEW_H}) —— 消息行会被拉伸、内容垂直居中, "
         f"本图的像素与其他场景不可比")
 
-    bg_hex = styles.theme().bg_gradient_start        # = QScrollArea 视口实际画的底
+    # ── 底: P3C-5 之后视口是透明的, 聊天区那片像素 = 透出来的主窗口中央渐变 ──
+    # 沙箱里没有主窗口(也不该建), 所以按 main_window.apply_theme 给 centralWidget
+    # 画的那条竖直 qlineargradient 的**两端色**自己铺; 比例与真机不同(见 docstring
+    # 口径 2), 两端色与方向一致。
+    lg = styles.theme()
+    bg_label = f"{lg.bg_gradient_start}→{lg.bg_gradient_end}(中央渐变, 按列高铺)"
+
+    # 交叉核对(P3C-5 改口径): 比的不再是"预填色 == 视口画的色"(视口透明后恒假、
+    # 每次告警), 而是"视口**有没有**在画底" —— 透明时抓帧兜底就是**调色板
+    # Window 色**, 所以条带等于它才说明视图自己什么都没画。视口哪天又自己画底
+    # (退回旧皮肤 / 被祖先样式表截断), 条带就是那个色, 这里会响: 预填的中央渐变
+    # 与真实渲染不再一致。
+    default_bg = QApplication.palette().window().color().name()
     real, _ = _dom(_hist(view.grab().toImage(),
                          QRect(view.width() - 12, 0, 6, view.height()), 3))
-    if _delta(real, bg_hex) > 2:
-        print(f"  ⚠️ 视图底色采样 {real} != 预填 {bg_hex} —— 消息列底可能与真实截图不符")
+    if _delta(real, default_bg) > 2:
+        print(f"  ⚠️ 视图底色采样 {real} != 调色板兜底色 {default_bg} —— "
+              f"聊天区视口在自己画底, 预填的中央渐变可能与真实渲染不符")
 
     canvas = QPixmap(content.size())
-    canvas.fill(QColor(bg_hex))
+    canvas.fill(QColor(lg.bg_gradient_start))   # 先定义底色(下面整块被渐变覆盖)
     p = QPainter(canvas)
-    content.render(p, QPoint(0, 0))
+    # ⚠️ flags 必须是 DrawChildren: 默认 flags 会先按**调色板 Window 色**把整张图
+    # 铺一遍(实测: 深色档出图 91% 是亮底), 预填的渐变被整块盖掉。
+    # (P3C-5 之前这条没暴露, 是因为消息列那时是滚动区的 widget, 继承到的 Window
+    #  画刷 alpha=0 —— 铺了也看不见。)
+    lin = QLinearGradient(0, 0, 0, canvas.height())
+    lin.setColorAt(0.0, QColor(lg.bg_gradient_start))
+    lin.setColorAt(1.0, QColor(lg.bg_gradient_end))
+    p.fillRect(canvas.rect(), QBrush(lin))
+    content.render(p, QPoint(0, 0), flags=QWidget.DrawChildren)
     p.end()
     img = canvas.toImage()
 
     out = OUT_DIR / f"chat_{accent.key}_{mode}.png"
     canvas.save(str(out))
-    text, grad = _report(view, img, bg_hex, mode)
+    text, grad = _report(view, img, bg_label, mode)
     print(f"  {out}   {text}")
 
     view.hide()
