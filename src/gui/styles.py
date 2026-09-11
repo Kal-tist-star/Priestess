@@ -249,7 +249,7 @@ SANS_FAMILIES = ("Microsoft YaHei", "Noto Sans SC", "SimHei")
 def mono_font(size: int = 12) -> QFont:
     """等宽代码字体 — JetBrains Mono 优先"""
     # 根据基础字体大小按比例缩放
-    scale = _base_font_size / 13.0
+    scale = _base_font_size / _dt.DESIGN_BASE_PX
     actual_size = max(8, int(size * scale))
     families = _available_families()
     for name in MONO_FAMILIES:
@@ -265,7 +265,7 @@ def mono_font(size: int = 12) -> QFont:
 def sans_font(size: int = 12) -> QFont:
     """无衬线中文字体"""
     # 根据基础字体大小按比例缩放
-    scale = _base_font_size / 13.0
+    scale = _base_font_size / _dt.DESIGN_BASE_PX
     actual_size = max(8, int(size * scale))
     families = _available_families()
     for name in SANS_FAMILIES:
@@ -289,7 +289,13 @@ def sans_font(size: int = 12) -> QFont:
 # ============================================================
 
 def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
-    """聊天区字号唯一出口(px): 令牌设计值 × 用户缩放(相对默认 13)"""
+    """字号换算器(px): 令牌设计值 × 用户缩放(相对 DESIGN_BASE_PX)
+
+    ⚠️ 名字叫 chat_font_px, 但它其实是**带默认档的换算器**, 不是"聊天区字号"常量:
+    调用方传什么设计档, 它就换算那一档(px_font/px_mono_font 与 markdown 正文都走它)。
+    默认档 = FONT_SIZES["sub"](正文档位) —— 因为聊天正文与气泡同档, 不传参时就是
+    "正文那一档的像素值"。要 hint/body 档请显式传令牌值。
+    """
     return _dt.scaled_px(design_px, _base_font_size)
 
 
@@ -819,7 +825,9 @@ COLORS = {
 
 # 字体规格
 # 全局基础字体大小（用户设置）
-_base_font_size = 13
+# 初值 = 设计稿基准(DESIGN_BASE_PX): 两者同值时一切缩放都是恒等映射,
+# 即"默认设置下渲染的就是设计稿像素值"。
+_base_font_size = _dt.DESIGN_BASE_PX
 
 
 def set_base_font_size(size: int):
@@ -836,7 +844,7 @@ def get_base_font_size() -> int:
 def FONTS():
     """动态返回字体配置（根据基础字体大小缩放）"""
     base = _base_font_size
-    scale = base / 13.0
+    scale = base / _dt.DESIGN_BASE_PX
     return {
         "sizes": {
             "h1": f"{int(22 * scale)}px",

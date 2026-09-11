@@ -260,7 +260,7 @@ def test_bubble_fonts_scale_from_one_source():
             styles.set_base_font_size(base)
             want = styles.chat_font_px()
             assert want == dt.scaled_px(t["font_sizes"]["sub"], base), base
-            qss = glass_qss(t, styles.get_base_font_size() / 13)
+            qss = glass_qss(t, styles.get_base_font_size() / dt.DESIGN_BASE_PX)
             u, a = font_px(qss, "#GlassUserBubble"), font_px(qss, "#GlassAiBubble")
             assert u == a == want, \
                 f"base={base}: 用户气泡 {u}px / AI 气泡 {a}px / 出口 {want}px 三处不一致"

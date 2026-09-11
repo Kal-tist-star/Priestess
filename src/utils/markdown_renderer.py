@@ -19,7 +19,13 @@ from html import escape
 
 
 def _get_base_font_size():
-    """聊天正文基础字号(px) —— 走聊天区唯一出口 styles.chat_font_px()
+    """**正文档位**字号(px) —— 走聊天区唯一出口 styles.chat_font_px()
+
+    ⚠️ 返回值语义是"正文档(sub)的像素值", 不再等于"用户设置里的基础字号":
+    它已经过 DESIGN_BASE_PX 缩放。而下面几处拿它当**基准**做相对偏移 ——
+    标题 +5/+3/+1、行内 code -1、另有 -2 的用法 —— 所以本函数一旦换成别的档位
+    (比如 hint), 标题与代码块的字号会跟着整体漂移, 且不会有任何断言变红。
+    要改档位就同时审这两处偏移。
 
     P3C-2: 这个值原先直接取 get_base_font_size()(用户字号原值)。数值一样
     (chat_font_px 就是"令牌 sub 值 × 用户缩放"), 但来源必须收敛成一个出口 ——
@@ -29,6 +35,8 @@ def _get_base_font_size():
         from ..gui.styles import chat_font_px
         return chat_font_px()
     except Exception:
+        # 兜底值只能写字面量: 走到这里正是因为 gui 侧 import 不了,
+        # 再引用 design_tokens.DESIGN_BASE_PX 是把同一根链子再接回去。
         return 13
 
 

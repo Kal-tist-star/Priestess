@@ -22,7 +22,7 @@ __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
            "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT",
            "relative_luminance", "contrast_ratio", "resolve_accent", "resolve",
-           "DEFAULT_PERSONA", "DEFAULT_MODE", "scaled_px"]
+           "DEFAULT_PERSONA", "DEFAULT_MODE", "scaled_px", "DESIGN_BASE_PX"]
 
 
 @dataclass(frozen=True)
@@ -157,19 +157,32 @@ RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button":
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
 
+# 设计稿基准(px) —— 全部字号换算的唯一基准常数。user base == 它时, 缩放是恒等
+# 映射(设计值即像素值), 故既有 13px 契约零漂移。此前这个 13 散在 styles 的
+# 两处 /13.0、FONTS()、glass_decor 的 round(13*scale)、apply_glass 的 /13 与
+# 测试里 —— "一处来源"的任务里最不该有副本的就是它(P3C-2d 收拢)。
+DESIGN_BASE_PX = 13
+
 
 # ── 字号换算（纯 stdlib, 无 Qt）──
 def scaled_px(px: int, base: int) -> int:
-    """设计值 → 实际像素: 按用户字体设置相对默认 13 线性缩放, 下限 8。
+    """设计值 → 实际像素: 按用户字体设置相对 DESIGN_BASE_PX 线性缩放, 下限 8。
 
     只做整数像素, 不走 pt —— 本机 logicalDotsPerInch=120(125% 缩放)时 pt 会被
     ×1.667(而非设计稿假设的 ×1.333), 而 QSS 的 px 不受影响。同一屏上"契约用 px
     + 旧代码用 pt"必然错位(P3C-2 实测: 用户气泡 13px[QSS] / AI 气泡 ≈24px
     [markdown HTML 的 px] / 时间戳 ≈26px[QFont 的 pt] —— 三套尺子)。
 
-    默认 13 是"设计稿基准": base=13 时恒等返回设计值, 故既有 13px 契约零漂移。
+    base == DESIGN_BASE_PX 时恒等返回设计值, 故既有 13px 契约零漂移。
+
+    两处已知的量尺差异(审查登记 M3, 收口时统一):
+      ① 本函数用 round(), 而 pt 口径的 sans_font/mono_font 用 int() 截断 ——
+         非整数倍档位下两条路径会差 1px;
+      ② round() 是银行家舍入(round-half-even): 恰好 .5 时向偶数取整。当前
+         FONT_SIZES 的 13/11/15 与头像字形的 8 在 base 10~24 全档都不会落到 .5,
+         所以暂时无害; 新增非整数设计值时要留意。
     """
-    return max(8, round(px * base / 13))
+    return max(8, round(px * base / DESIGN_BASE_PX))
 
 
 # ── 气泡度量（spec §5, 纯 stdlib 无 Qt）──

@@ -674,9 +674,18 @@ def test_avatar_glyph_uses_px_exit(qapp):
 # 而没带标记 → 本门禁红)。
 _PT_ALLOW_MARK = "pt-ok:"
 
-# 扫描面: 聊天区**承载文字/字形**的文件。chat_view = 流里的气泡与 chrome;
-# chat_widgets = 头像字形(QPainter 自绘, 不经控件字体)。两处都不该再有 pt 口径。
+# 扫描面: **仅这两个文件**。chat_view = 流里的气泡与 chrome; chat_widgets = 头像
+# 字形(QPainter 自绘, 不经控件字体)。别把它当成"聊天区全局门禁" —— 见下 _KNOWN_GAPS。
 _PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py")
+
+# 本门禁**已知未覆盖**的聊天区 pt 文本(审查 I1 实测, 登记而不扩面 —— 扩了会提前
+# 吃掉 T3/T7 的范围):
+#   sw_decor.PixelLabel 三处  —— 思考中 11pt(≈18.3px) / ■ STOP 10pt / 通话状态 10pt
+#                                -> Task 7(声波/思考/通话换色)
+#   radial_menu.py:32          —— mono_font(16)(base=12 下 ≈26px, 就是 ⋯ 菜单)
+#                                -> Task 3
+# 两向检查挡不住它们: 被扫文件里确有 px 出口调用, 检查集非空。
+_KNOWN_GAPS = ("src/gui/sw_decor.py", "src/gui/radial_menu.py")
 
 # 字号出口的两套口径。pt 那套要豁免, px 那套是目标。
 _PT_EXITS = ("mono_font", "sans_font")
@@ -689,23 +698,28 @@ _PT_ALLOWED_SITES = ("src/gui/chat_view.py:self.char_count.setFont",
                      "src/gui/chat_view.py:self.send_btn.setFont")
 
 
-def test_no_pt_fonts_left_in_chat_area():
-    """结构门禁: 聊天区两个文件里不得再出现 mono_font(/sans_font( 调用
+def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
+    """结构门禁(**仅限这两个文件**): chat_view.py / chat_widgets.py 内不得出现
+    未豁免的 mono_font(/sans_font( 调用 —— 在这两个文件里聊天区一律 px 口径
+    (px_font / px_mono_font), 覆盖控件字体**与** QPainter 自绘的字形(头像)。
 
-    P3C-2b/c: 聊天区一律 px 口径(px_font / px_mono_font), 覆盖控件字体**与**
-    QPainter 自绘的字形(头像)。豁免只有输入行三件套(char_count/image_btn/
-    send_btn) —— 它们归 Task 3"输入行换皮", 届时由契约给字号; 这是原任务边界
-    明文划出去的, 不是漏收。豁免必须带同行 `pt-ok:` 标记 + 写明理由, 且只认这
-    三处「文件:目标属性」。
+    ⚠️ 范围就是这么窄, 别按名字外推: 它**不是**"聊天区全局门禁"。`_KNOWN_GAPS`
+    列的两处聊天区可见 pt 文本不在扫描面内(sw_decor.PixelLabel 三处 → Task 7;
+    radial_menu 的 ⋯ 菜单 → Task 3), 本轮刻意不扩面。
+
+    豁免只有输入行三件套(char_count/image_btn/send_btn) —— 它们归 Task 3
+    "输入行换皮", 届时由契约给字号; 这是原任务边界明文划出去的, 不是漏收。
+    豁免必须带同行 `pt-ok:` 标记 + 写明理由, 且只认这三处「文件:目标属性」。
 
     两向都查, 防"检查集静默缩小": 每个被扫文件都必须真的含字体出口调用(px 或 pt),
     否则说明选择器失效或文件被搬走 —— 那种情况下本门禁会全绿地失去意义。
 
     只扫**调用形态**(AST), 不扫字符串: 注释里提一句 mono_font 不该变红
-    (P3B 的 display_stream 门禁踩过这个假阳性)。
+    (P3B 的 display_stream 门禁踩过这个假阳性)。两种调用形态都收: `mono_font(9)`
+    (ast.Name)与 `styles.mono_font(9)`(ast.Attribute) —— 后者是最可能真实出现的写法。
 
-    已知盲区(审查登记 F1): 只匹配 `ast.Name`, 导入别名(`mono_font as _mf`)可绕过。
-    这是启发式而非证明, 收口时再扩。
+    已知盲区(审查登记 F1): 导入别名(`mono_font as _mf`)可绕过 —— 启发式而非证明,
+    收口时再扩(出口名悬挂已由 conftest 的 session 级检查兜住)。
     """
     import ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -713,12 +727,15 @@ def test_no_pt_fonts_left_in_chat_area():
     for rel in _PT_SCAN_FILES:
         lines = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
         tree = ast.parse("\n".join(lines))
+        called = (ast.Name, ast.Attribute)
         calls = [n for n in ast.walk(tree)
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                 and n.func.id in _PT_EXITS + _PX_EXITS]
+                 if isinstance(n, ast.Call) and isinstance(n.func, called)
+                 and (getattr(n.func, "id", None) or getattr(n.func, "attr", None))
+                 in _PT_EXITS + _PX_EXITS]
         assert calls, f"{rel} 里一个字体出口调用都没有 —— 选择器失效/文件搬走了"
         for node in calls:
-            if node.func.id in _PX_EXITS:
+            name = getattr(node.func, "id", None) or node.func.attr
+            if name in _PX_EXITS:
                 continue
             scanned.append(f"{rel}:{node.lineno}")
             line = lines[node.lineno - 1]
@@ -728,7 +745,7 @@ def test_no_pt_fonts_left_in_chat_area():
                          if s.startswith(rel + ":")):
                 bad.append(f"{rel}:{node.lineno} 白名单外的 pt-ok 标记: "
                            f"{line.strip()[:60]}")
-    assert not bad, f"聊天区仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
+    assert not bad, f"这两个文件里仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
     # 非空性: chat_view 的三处豁免必须被扫到 —— 漏扫(比如标记被误删)会让
     # 上面那条循环体整个空转, 门禁假绿
     assert len(scanned) == len(_PT_ALLOWED_SITES), \

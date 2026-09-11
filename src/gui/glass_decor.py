@@ -41,8 +41,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。
-from .design_tokens import (AI_BUBBLE_BORDER_ALPHA, bubble_gradient_line,
-                            scaled_px)
+from .design_tokens import (AI_BUBBLE_BORDER_ALPHA, DESIGN_BASE_PX,
+                            bubble_gradient_line, scaled_px)
 
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
@@ -66,16 +66,18 @@ def _rgba_from_hex(hex_color: str, alpha: float) -> str:
 def glass_qss(t: dict, scale: float = 1.0) -> str:
     """按令牌合成整页玻璃样式表。t = styles.resolved_tokens()
 
-    scale: 用户字号相对设计基准 13 的倍数 —— apply_glass() 传
-    get_base_font_size()/13, 本模块**不 import styles**(保持零 Qt 依赖)。
-    默认必须是 1.0: base=13(默认档)下产出与换皮前逐字相同, 既有门禁
-    (test_glass_decor 断言 font-size: 13px 字面量)才不会漂移。
+    scale: 用户字号相对 DESIGN_BASE_PX 的倍数。**glass_qss 本身不依赖 styles/Qt**
+    (可无 QApplication 直接测试) —— 倍数由 apply_glass() 在自己函数内 import
+    styles 之后算好传进来, 别把那个 import 提到模块级: 那会把本模块的零 Qt
+    可测性弄坏(全仓门禁依赖它)。
+    默认必须是 1.0: base=DESIGN_BASE_PX(默认档)下产出与换皮前逐字相同, 既有
+    门禁(test_glass_decor 断言 font-size: 13px 字面量)才不会漂移。
     """
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
     # 气泡字号: 两条契约走**同一个**数, 且与 styles.chat_font_px() 同源
     # (P3C-2 之前用户气泡恒 13px、AI 气泡的文字却是 markdown HTML 的另一个值)
-    bubble_px = scaled_px(t['font_sizes']['sub'], round(13 * scale))
+    bubble_px = scaled_px(t['font_sizes']['sub'], round(DESIGN_BASE_PX * scale))
     # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
     # 深色模式保持令牌原值, 零回归。
     # 浅色光斑上限实测(b725562 后, 对 bg_card): flare 0.17 / kelsier 0.19,
@@ -321,7 +323,7 @@ def apply_glass(widget):
             w.setAttribute(Qt.WA_StyledBackground, True)
     # 字号缩放由**下发点**算(不向调用方要口径): 与 styles.chat_font_px() 同源,
     # 否则契约侧字号与控件/markdown 侧各说各话(P3C-2 的"三套尺子")。
-    widget.setStyleSheet(glass_qss(t, _styles.get_base_font_size() / 13))
+    widget.setStyleSheet(glass_qss(t, _styles.get_base_font_size() / DESIGN_BASE_PX))
     # 首次 polish 之前改样式表, 改动对根节点背景不生效(实测: 构造→切浅色→首帧
     # 仍渲染深色 #0d1117; 先渲染一帧再切就正常)。unpolish/polish 强制重解析,
     # 让"调用 apply_glass 后样式即当前"成为确定性契约(P3 会大量新建玻璃件)。

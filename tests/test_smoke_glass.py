@@ -1060,7 +1060,8 @@ def test_drawer_content_uses_the_glass_surface_contract(main_window):
         # 旧主题的 bg_gradient_start + 无圆角, 与契约值不同 —— 外观变更, 不是纯重构。
         # P3C-2: 字号随用户设置缩放(本机 config 默认 font_size=12), 期望值按同一个
         # 出口算 —— apply_glass 若不传 scale, 这里量到的是 13px 而期望是 12px, 仍红。
-        assert qss == glass_qss(t, styles.get_base_font_size() / 13), \
+        from src.gui.design_tokens import DESIGN_BASE_PX
+        assert qss == glass_qss(t, styles.get_base_font_size() / DESIGN_BASE_PX), \
             f"{attr} 内容面没走 apply_glass 的整份契约"
 
 

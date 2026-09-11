@@ -171,7 +171,8 @@ class ChatView(QWidget):
 
         # ── 输入行三件套的字号仍是 pt 口径 —— 刻意保留(带 pt-ok 标记), ──
         # ── 它们归 Task 3(输入行换皮), 届时由契约给字号; 由 ──
-        # ── tests/test_chat_glass.py::test_no_pt_fonts_left_in_chat_view 钉住 ──
+        # ── tests/test_chat_glass.py::                                    ──
+        # ── test_no_unexempted_pt_fonts_in_chat_view_and_widgets 钉住      ──
         # ── 字数统计 ──
         self.char_count = QLabel("")
         self.char_count.setFont(mono_font(9))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
