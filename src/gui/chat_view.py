@@ -351,10 +351,31 @@ class ChatView(QWidget):
         super().resizeEvent(event)
 
     def eventFilter(self, obj, event):
-        if obj == self.input_field and event.type() == event.KeyPress:
+        """本控件**唯一**的事件过滤器 —— 这里的重定义曾经吃掉"回车发送"
+
+        历史上此处与文件后半段各定义了一份 `eventFilter`(回车发送 / 朗读中点击中止),
+        Python 后定义者覆盖前者 → 回车那条**从未生效**(实测: 回车只插换行, 发件数 0,
+        输入框剩 '\n测试一'), 而输入框 placeholder 一直写着"Enter 发送"。
+        两份合并为一份; 另加全仓门禁 tests/test_no_shadowed_methods.py: 同一个类里
+        不得重定义同名方法(全仓扫过, 这一处是唯一的)。
+        """
+        # ① 朗读中点击状态标签 → 请求中止朗读
+        if (obj is self.call_status_label
+                and event.type() == QEvent.MouseButtonPress
+                and self.call_state == CallState.SPEAKING):
+            self.speak_stop_requested.emit()
+            return True
+        # ② 输入框回车发送: Shift+回车换行, Ctrl+回车同 spec §快捷键(发送)
+        # getattr 不是防御性写法, 是**必需**: 本过滤器在构造期就装到了
+        # call_status_label 上(:115), 而 input_field 到 :184 才创建 —— 那期间
+        # 到达该标签的 polish/paint 事件会走到这一行, 直接写 `obj is
+        # self.input_field` 会抛 AttributeError(实测构造一次连撞数条, 被日志
+        # 记成"未捕获的异常"; test_chat_glass 里那条 construction_window 用例钉住)。
+        field = getattr(self, "input_field", None)
+        if field is not None and obj is field and event.type() == QEvent.KeyPress:
             if event.key() in (Qt.Key_Return, Qt.Key_Enter):
                 if event.modifiers() & Qt.ShiftModifier:
-                    return False  # Shift+Enter 换行
+                    return False  # 放行 → QTextEdit 自己插换行
                 self._send()
                 return True
         return super().eventFilter(obj, event)
@@ -1014,14 +1035,8 @@ class ChatView(QWidget):
         persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
         self._add_message("assistant", content, persona)
 
-    def eventFilter(self, obj, event):
-        """朗读中点击状态标签 → 请求中止朗读"""
-        if (obj is self.call_status_label
-                and event.type() == QEvent.MouseButtonPress
-                and self.call_state == CallState.SPEAKING):
-            self.speak_stop_requested.emit()
-            return True
-        return super().eventFilter(obj, event)
+    # 注: 朗读中止的那支 eventFilter 已并到本文件靠上的**唯一**那份 eventFilter
+    # (原先这里还有一份同名定义, 把"回车发送"整段覆盖成了死代码)。
 
     def set_call_state(self, state: CallState):
         self.call_state = state

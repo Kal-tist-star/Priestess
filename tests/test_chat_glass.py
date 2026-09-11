@@ -484,3 +484,82 @@ def test_ai_bubble_background_composites_the_card_token(chat):
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
+
+
+# ══════════════════════════════════════════════════════════
+#  键盘: 回车发送(2026-09-12 用户实测报障)
+# ══════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("mods, 应发送, 应留字", [
+    (None, True, False),          # 回车 = 发送并清空
+    ("ctrl", True, False),        # Ctrl+回车 = 发送(spec §快捷键)
+    ("shift", False, True),       # Shift+回车 = 换行
+])
+def test_enter_sends_message(chat, qapp, mods, 应发送, 应留字):
+    """回车必须真能发出去 —— 这里原先有两份同名 eventFilter, 后者把前者覆盖了
+
+    Python 后定义者胜, 所以"回车发送"整段是死代码: 实测回车只插了个换行,
+    发件数 0、输入框剩 '\\n测试一'(而 placeholder 一直写着 "Enter 发送")。
+    QTextEdit 的换行是**控件自身**对未过滤按键的处理, 所以"没发出去"必然
+    伴随文本里多一个 '\\n' —— 断言要把这两件事一起钉住, 只查发件数会漏掉
+    "事件被吞了但也没换行"这种形态。
+    """
+    from PyQt5.QtCore import QEvent, Qt
+    from PyQt5.QtGui import QKeyEvent
+    from PyQt5.QtWidgets import QApplication
+
+    modifier = {"ctrl": Qt.ControlModifier, "shift": Qt.ShiftModifier}.get(mods, Qt.NoModifier)
+    sent = []
+    chat.message_sent.connect(lambda t: sent.append(t))
+
+    chat.input_field.setPlainText("测试文本")
+    QApplication.sendEvent(chat.input_field,
+                           QKeyEvent(QEvent.KeyPress, Qt.Key_Return, modifier))
+    qapp.processEvents()
+
+    left = chat.input_field.toPlainText()
+    if 应发送:
+        assert sent == ["测试文本"], f"回车没发出去(mods={mods}); 输入框剩 {left!r}"
+        assert left == "", f"发送后输入框没清空: {left!r}"
+    else:
+        assert sent == [], f"该换行却发出去了(mods={mods})"
+        assert left.startswith("\n"), f"该换行却既没发送也没换行: {left!r}"
+
+
+def test_event_filter_survives_construction_window(chat):
+    """构造期(过滤器已装 call_status_label, input_field 还没建)不得抛异常
+
+    实测踩过: 合并两份 eventFilter 后, 第二支直接读 self.input_field, 而
+    call_status_label 上的安装(chat_view.py:115) 早于 input_field 创建(:184)
+    —— 构造期到达该标签的 polish/paint 事件会让过滤器抛 AttributeError
+    (PyQt 把它打到 stderr; 在严格的 excepthook 下会直接 abort)。
+    """
+    from PyQt5.QtCore import QEvent
+
+    real = chat.input_field
+    del chat.input_field                    # 复现"那一刻": 属性还没建立
+    try:
+        assert chat.eventFilter(chat.call_status_label,
+                                QEvent(QEvent.Paint)) is False
+    finally:
+        chat.input_field = real
+
+
+def test_call_status_click_still_aborts_speaking(chat, qapp):
+    """合并 eventFilter 时最容易顺手删掉的一支: 朗读中点状态标签 = 中止朗读"""
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QApplication
+    from src.gui.chat_view import CallState
+
+    aborts = []
+    chat.speak_stop_requested.connect(lambda: aborts.append(1))
+
+    chat.call_state = CallState.IDLE
+    QApplication.sendEvent(chat.call_status_label, QEvent(QEvent.MouseButtonPress))
+    qapp.processEvents()
+    assert aborts == [], "没在朗读却发出了中止信号"
+
+    chat.call_state = CallState.SPEAKING
+    QApplication.sendEvent(chat.call_status_label, QEvent(QEvent.MouseButtonPress))
+    qapp.processEvents()
+    assert aborts == [1], "朗读中点击状态标签没能中止朗读(eventFilter 被合并时丢了这支)"
