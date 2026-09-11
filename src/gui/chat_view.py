@@ -23,7 +23,7 @@ from PyQt5.QtGui import (
 )
 
 from .styles import (
-    theme, mono_font, sans_font, resolved_tokens, px_font,
+    theme, mono_font, sans_font, resolved_tokens, px_font, px_mono_font,
     get_neon_button_style, get_glass_input_style, get_menu_style,
     get_scrollable_style, get_input_area_style, color_alpha,
 )
@@ -169,16 +169,19 @@ class ChatView(QWidget):
         self.input_field.installEventFilter(self)
         ia.addWidget(self.input_field, 1)
 
+        # ── 输入行三件套的字号仍是 pt 口径 —— 刻意保留(带 pt-ok 标记), ──
+        # ── 它们归 Task 3(输入行换皮), 届时由契约给字号; 由 ──
+        # ── tests/test_chat_glass.py::test_no_pt_fonts_left_in_chat_view 钉住 ──
         # ── 字数统计 ──
         self.char_count = QLabel("")
-        self.char_count.setFont(mono_font(9))
+        self.char_count.setFont(mono_font(9))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
         self.char_count.setAlignment(Qt.AlignRight | Qt.AlignBottom)
         ia.addWidget(self.char_count)
 
         # ── 图片按钮 ──
         self._pending_image = None  # base64 string
         self.image_btn = QPushButton("◇")
-        self.image_btn.setFont(mono_font(14))
+        self.image_btn.setFont(mono_font(14))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
         self.image_btn.setCursor(Qt.PointingHandCursor)
         self.image_btn.setFixedSize(40, 40)
         self.image_btn.setToolTip("发送图片")
@@ -187,7 +190,7 @@ class ChatView(QWidget):
 
         # ── 发送按钮 ──
         self.send_btn = QPushButton("↑")
-        self.send_btn.setFont(mono_font(14))
+        self.send_btn.setFont(mono_font(14))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setFixedSize(48, 40)
         self.send_btn.clicked.connect(self._send)
@@ -532,13 +535,18 @@ class ChatView(QWidget):
         card_layout.setSpacing(8)
 
         icon_label = QLabel(milestone.get("icon", "🏆"))
-        icon_label.setFont(mono_font(16))
+        # 图标取 body 档(令牌三档里没有图标档, 取最大档以保住"图标大于卡片文字"
+        # 的主次关系 —— 原设计值 16 对文案 10); 单位改 px(P3C-2b)。
+        icon_label.setFont(px_mono_font(FONT_SIZES["body"]))
         icon_label.setStyleSheet("background: transparent; border: none;")
         card_layout.addWidget(icon_label)
 
         text = f"{milestone.get('name', '里程碑')} — {milestone.get('desc', '')}"
         text_label = QLabel(text)
-        text_label.setFont(mono_font(10))
+        # 通知副文本取 hint 档: 它是流里的说明文字, 不得压过消息正文(sub 档;
+        # 改前 mono_font(10) 在本机 base=12 下算得 9pt≈15px, 比 12px 的正文还大
+        # —— 与"时间戳太大"同源)。P3C-2b
+        text_label.setFont(px_mono_font(FONT_SIZES["hint"]))
         text_label.setStyleSheet(f"color: {tok['primary']}; background: transparent; border: none; font-weight: bold;")
         card_layout.addWidget(text_label)
 
@@ -578,7 +586,10 @@ class ChatView(QWidget):
         sep_layout.addWidget(line1)
 
         label = QLabel(time_text)
-        label.setFont(mono_font(9))
+        # 取 hint 档: 它与气泡下方的时间戳是同一族信息(一天里的时刻), 该同档同族;
+        # 改前 mono_font(9) 在本机 base=12 下算得 8pt≈13.3px > 12px 正文 ——
+        # 用户截图里"今天 00:30 比正文大一圈"就是这个。P3C-2b
+        label.setFont(px_mono_font(FONT_SIZES["hint"]))
         label.setStyleSheet(f"color: {tok['text_hint']}; background: transparent; border: none; padding: 0 8px;")
         sep_layout.addWidget(label)
 
@@ -761,8 +772,9 @@ class ChatView(QWidget):
             ts_label = QLabel(msg_time.strftime("%H:%M"))
             ts_label.setObjectName("GlassBubbleTime")   # 色由契约出(取 text_hint)
             # spec §5: 11px —— 走 px 口径(mono_font 的第二个参数是 pt,
-            # 本机 120 DPI 下 11pt 按 120/72 换算 ≈18.3px, 比设计值大 60%)。P3C-2
-            ts_label.setFont(px_font(FONT_SIZES["hint"]))
+            # 本机 120 DPI 下 11pt 按 120/72 换算 ≈18.3px, 比设计值大 60%)。
+            # 家族仍取等宽(P3C-2b 裁定): 用户报的是"太大", 不是想换字体。
+            ts_label.setFont(px_mono_font(FONT_SIZES["hint"]))
 
             ts_row = QHBoxLayout()
             ts_row.setContentsMargins(4, 3, 4, 0)
@@ -1005,7 +1017,9 @@ class ChatView(QWidget):
 
         btn = QPushButton(f"↑ 加载更早的 {remaining} 条消息")
         btn.setCursor(Qt.PointingHandCursor)
-        btn.setFont(mono_font(10))
+        # 取 sub 档: 它是**可点击控件**(要可读性与点击目标), 与消息正文同档;
+        # hint 档是"不抢正文"的说明文字专用档, 给按钮用会偏小。P3C-2b
+        btn.setFont(px_mono_font(FONT_SIZES["sub"]))
         btn.setStyleSheet(f"""
             QPushButton {{
                 background: {color_alpha(tok["primary"], 8)};

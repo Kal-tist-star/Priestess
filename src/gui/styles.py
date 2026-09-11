@@ -240,13 +240,19 @@ def _available_families():
         return set()
 
 
+# 家族候选表(按优先级)。pt 与 px 两套出口共用这两张表 —— 分开写就是两份真相,
+# 改一处漏一处就是"同一个 UI 里两种字体"。
+MONO_FAMILIES = ("JetBrains Mono", "Cascadia Code", "Consolas", "Courier New")
+SANS_FAMILIES = ("Microsoft YaHei", "Noto Sans SC", "SimHei")
+
+
 def mono_font(size: int = 12) -> QFont:
     """等宽代码字体 — JetBrains Mono 优先"""
     # 根据基础字体大小按比例缩放
     scale = _base_font_size / 13.0
     actual_size = max(8, int(size * scale))
     families = _available_families()
-    for name in ["JetBrains Mono", "Cascadia Code", "Consolas", "Courier New"]:
+    for name in MONO_FAMILIES:
         if name in families:
             f = QFont(name, actual_size)
             f.setStyleHint(QFont.Monospace)
@@ -262,7 +268,7 @@ def sans_font(size: int = 12) -> QFont:
     scale = _base_font_size / 13.0
     actual_size = max(8, int(size * scale))
     families = _available_families()
-    for name in ["Microsoft YaHei", "Noto Sans SC", "SimHei"]:
+    for name in SANS_FAMILIES:
         if name in families:
             return QFont(name, actual_size)
     return QFont("sans-serif", actual_size)
@@ -270,11 +276,16 @@ def sans_font(size: int = 12) -> QFont:
 
 # ============================================================
 #  聊天区字号（P3C-2）—— px 口径, 一个出口
-#  ⚠️ 聊天区（气泡/时间戳/其 markdown 正文）一律用这两个, 不再用上面的
-#     sans_font/mono_font: 那两个的第二个参数是 **pt**(QFont 的构造口径),
-#     本机 logicalDotsPerInch=120 时 13pt 按 120/72 换算 ≈21.7px, 与 QSS 的
-#     13px 同屏并排就是一大一小。区外旧代码（main_window/settings_panel 等,
-#     P4/P5 范围）继续用 sans_font/mono_font。
+#  ⚠️ 聊天区（气泡/时间戳/其 markdown 正文/分隔线/里程碑…）一律用这三个,
+#     不再用上面的 sans_font/mono_font: 那两个的第二个参数是 **pt**
+#     (QFont 的构造口径), 本机 logicalDotsPerInch=120 时 13pt 按 120/72 换算
+#     ≈21.7px, 与 QSS 的 13px 同屏并排就是一大一小。区外旧代码
+#     （main_window/settings_panel/memory_view 等, P4/P5 范围）继续用它们。
+#
+#  家族: px_font = 无衬线 / px_mono_font = 等宽。**家族跟随换皮前的选择**,
+#  本轮只换单位不换观感(P3C-2b 裁定): 气泡原本是 sans_font → px_font;
+#  时间戳/分隔线/里程碑/加载更多原本是 mono_font → px_mono_font。
+#  将来设计要改家族是 Task 3/8 的事, 改调用点一行即可。
 # ============================================================
 
 def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
@@ -282,24 +293,37 @@ def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
     return _dt.scaled_px(design_px, _base_font_size)
 
 
+def _px_font(families, fallback: str, design_px: int, style_hint=None) -> QFont:
+    """像素字号 QFont 的共用实现: 家族按候选表取第一个可用的, 否则用兜底项"""
+    size = chat_font_px(design_px)
+    available = _available_families()
+    name = next((n for n in families if n in available), fallback)
+    f = QFont(name)
+    f.setPixelSize(size)
+    if style_hint is not None:
+        f.setStyleHint(style_hint)
+    return f
+
+
 def px_font(design_px: int) -> QFont:
-    """返回**像素字号**的 QFont(不是 pt) —— 与 QSS 的 px 同一把尺子
+    """**像素字号**的无衬线 QFont(不是 pt) —— 与 QSS 的 px 同一把尺子
 
     setPixelSize 而非 setPointSize: QFont(name, size) 的 size 是 pt, 随 DPI
     变化(本机 logicalDotsPerInch=120 → 13pt 按 120/72 换算 ≈21.7px), 而 QSS 的
     font-size: Npx 就是 N 像素, 两者放在同一个气泡上必然对不齐。
     家族解析沿用 _available_families。
     """
-    size = chat_font_px(design_px)
-    families = _available_families()
-    for name in ["Microsoft YaHei", "Noto Sans SC", "SimHei"]:
-        if name in families:
-            f = QFont(name)
-            f.setPixelSize(size)
-            return f
-    f = QFont("sans-serif")
-    f.setPixelSize(size)
-    return f
+    return _px_font(SANS_FAMILIES, "sans-serif", design_px)
+
+
+def px_mono_font(design_px: int) -> QFont:
+    """**像素字号**的等宽 QFont —— 聊天区的 chrome 文字(时间戳/分隔线/里程碑…)
+
+    与 px_font 同一把尺子(也只差家族), 但家族取 MONO_FAMILIES 并带 Monospace
+    风格提示 —— 与 mono_font 的选择口径一致, 故这批控件换皮前后**只有字号**
+    从 pt 变 px, 家族不变(P3C-2b 裁定: 用户报的是"太大", 不是"想换字体")。
+    """
+    return _px_font(MONO_FAMILIES, "Courier New", design_px, QFont.Monospace)
 
 
 # ============================================================

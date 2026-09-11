@@ -554,17 +554,120 @@ def test_chat_text_fonts_are_px_from_one_source(chat, qapp):
             f"用户气泡字体不是像素字号(气泡宽度就是用它量的): "
             f"pixelSize()={ub.font().pixelSize()} pointSize()={ub.font().pointSize()}")
 
-        # ④ 时间戳: 走 px。setPointSize 会让 pixelSize() 恒为 -1 —— 变异信号
+        # ④ 时间戳: 走 px, 且家族取自**等宽**表(P3C-2b: 只换单位不换观感)
+        #    setPointSize 会让 pixelSize() 恒为 -1 —— 变异信号
         ts = chat.findChildren(QLabel, "GlassBubbleTime")[-1]
         assert ts.font().pixelSize() == scaled_px(FONT_SIZES["hint"], base), (
             f"时间戳不是像素字号: pixelSize()={ts.font().pixelSize()} "
             f"pointSize()={ts.font().pointSize()}")
+        # 本机离屏平台家族数为 0 → 解析到兜底项 "Courier New", 它就在等宽表里,
+        # 所以这条在任何机器上都成立(有字体时解析到表内某个等宽字体)
+        assert ts.font().family() in styles.MONO_FAMILIES, (
+            f"时间戳家族不是等宽表里的: {ts.font().family()!r}")
 
         chat.grab()   # 像素/字体断言前先渲染一帧(项目口径)
         assert ub.font().pixelSize() == want, \
             f"渲染后气泡字体与出口不一致: {ub.font().pixelSize()} != {want}"
     finally:
         styles.set_base_font_size(13)
+
+
+def test_chat_stream_chrome_fonts_are_px(chat, qapp):
+    """聊天流里的 chrome 三处(时间分隔线/里程碑/加载更多)也必须是 px 口径
+
+    P3C-2b: 它们与气泡/时间戳是同一个缺陷 —— pt 口径在本机 120 DPI 下被
+    ×1.667, 用户截图里"今天 00:30"肉眼可见比正文大一圈。
+
+    档位(按语义选, 三档 = body/sub/hint):
+      时间分隔线 = hint  —— 它与气泡下方的时间戳是同一族信息(一天里的时刻),
+                            该同档同族; 且必须**不压过**正文(sub)
+      里程碑图标 = body  —— 卡片主视觉(三档里没有图标档, 取相邻的正文档)
+      里程碑文案 = hint  —— 流里的通知副文本, 不得压过消息正文
+      加载更多   = sub   —— 它是**可点击控件**(要可读性与点击目标), 与正文同档;
+                            hint 档是"不抢正文"的说明文字专用档, 给按钮偏小
+    """
+    from datetime import datetime, timedelta
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import QLabel, QPushButton
+    from src.gui import styles
+    from src.gui.design_tokens import FONT_SIZES, scaled_px
+
+    base = 19
+    try:
+        styles.set_base_font_size(base)
+        chat.clear_messages()
+        chat._add_time_separator(datetime.now() - timedelta(days=1))
+        chat._add_milestone_notification({"icon": "🏆", "name": "里程碑", "desc": "测试"})
+        chat._add_load_more_button(5)
+        # 里程碑卡片自带一个 80ms 的滚动定时器; 让它当着活控件跑完, 免得
+        # 留在测试之后对着已销毁的视图回调(PyQt 会往 stderr 抛 RuntimeError)
+        QTest.qWait(120)
+
+        def _pick(pred, cls=QLabel):
+            found = [w for w in chat.findChildren(cls) if pred(w)]
+            assert found, "没找到目标控件(选择器随控件改名会让我失去意义)"
+            return found[-1]
+
+        sep = _pick(lambda w: w.text().startswith("昨天"))
+        icon = _pick(lambda w: w.text() == "🏆")
+        caption = _pick(lambda w: w.text().startswith("里程碑 —"))
+        more = _pick(lambda w: "加载更早" in w.text(), QPushButton)
+
+        for name, widget, tier in (("分隔线", sep, "hint"),
+                                   ("里程碑图标", icon, "body"),
+                                   ("里程碑文案", caption, "hint"),
+                                   ("加载更多", more, "sub")):
+            want = scaled_px(FONT_SIZES[tier], base)
+            assert widget.font().pixelSize() == want, (
+                f"{name} 不是 px 口径的 {tier} 档: "
+                f"pixelSize()={widget.font().pixelSize()} 期望 {want}; "
+                f"pointSize()={widget.font().pointSize()}(=pt 口径残留)")
+            assert widget.font().family() in styles.MONO_FAMILIES, (
+                f"{name} 家族不是等宽表里的: {widget.font().family()!r}")
+    finally:
+        styles.set_base_font_size(13)
+
+
+# pt 口径白名单标记: 必须写在**调用所在行**上(用编辑器把某处改回 mono_font
+# 而没带标记 → 本门禁红)。
+_PT_ALLOW_MARK = "pt-ok:"
+
+# 当前唯一获准保留的三处(输入行三件套) —— 按目标属性钉住, 免得白名单被
+# 顺手扩大成"哪里都能写 pt-ok"。Task 3 换皮后把它们改走, 本表可以一起删。
+_PT_ALLOWED_SITES = ("self.char_count.setFont", "self.image_btn.setFont",
+                     "self.send_btn.setFont")
+
+
+def test_no_pt_fonts_left_in_chat_view():
+    """结构门禁: src/gui/chat_view.py 里不得再出现 mono_font(/sans_font( 调用
+
+    P3C-2b: 聊天区一律 px 口径(px_font / px_mono_font)。豁免只有输入行三件套
+    (char_count/image_btn/send_btn) —— 它们归 Task 3"输入行换皮", 届时由契约
+    给字号; 这是原任务边界明文划出去的, 不是漏收。豁免必须带 `pt-ok:` 标记 +
+    写明理由, 且只认这三处目标属性。
+
+    只扫**调用形态**(AST), 不扫字符串: 注释里提一句 mono_font 不该变红
+    (P3B 的 display_stream 门禁踩过这个假阳性)。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "src", "gui", "chat_view.py")
+    lines = open(path, encoding="utf-8").read().splitlines()
+    tree = ast.parse("\n".join(lines))
+
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id in ("mono_font", "sans_font")]
+    assert calls, "一个 pt 口径调用都没有 —— 选择器失效(改名了?), 本门禁已失去意义"
+
+    bad = []
+    for node in calls:
+        line = lines[node.lineno - 1]
+        if _PT_ALLOW_MARK not in line:
+            bad.append(f"{node.lineno}: {line.strip()[:60]}")
+        elif not any(site in line for site in _PT_ALLOWED_SITES):
+            bad.append(f"{node.lineno}: 白名单外的 pt-ok 标记 —— {line.strip()[:60]}")
+    assert not bad, f"chat_view 里仍有未豁免的 pt 口径字号: {bad}"
 
 
 # ══════════════════════════════════════════════════════════
