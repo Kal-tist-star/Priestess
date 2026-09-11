@@ -2,6 +2,7 @@
 
 import os
 import math
+import weakref
 from typing import Optional
 
 from PyQt5.QtWidgets import QWidget, QLabel
@@ -31,7 +32,7 @@ class AvatarLabel(QLabel):
     # ── 类级共享定时器 ──
     _shared_timer: Optional[QTimer] = None
     _shared_phase: float = 0.0
-    _instances: list = []  # 弱引用在 __del__ 中清理
+    _instances: list = []  # weakref.ref —— 见 _tick_all / _ensure_shared_timer
 
     @classmethod
     def _ensure_shared_timer(cls):
@@ -43,13 +44,29 @@ class AvatarLabel(QLabel):
 
     @classmethod
     def _tick_all(cls):
+        """100ms 心跳: 只刷新可见头像
+
+        ⚠️ 两个守卫都不能省(实测):
+        - `ref()` 为 None: Python 侧已回收
+        - `sip.isdeleted(av)`: Python 包装还活着但 **C++ 对象已被销毁**
+          (切角色/切主题会 clear_messages() 销毁消息控件)。缺这个守卫时,
+          `av.isVisible()` 每 100ms 抛一次 RuntimeError —— 在 Qt 定时器回调里
+          抛未捕获异常, PyQt5 会调 qFatal 中止进程。
+        """
+        from PyQt5 import sip
         cls._shared_phase += 0.08
         if cls._shared_phase > 6.28:
             cls._shared_phase = 0.0
-        # 只刷新可见的头像
-        for av in cls._instances:
+        alive = []
+        for ref in cls._instances:
+            av = ref() if isinstance(ref, weakref.ref) else ref
+            if av is None or sip.isdeleted(av):
+                continue
+            alive.append(ref)
             if av.isVisible():
                 av.update()
+        if len(alive) != len(cls._instances):
+            cls._instances[:] = alive        # 顺手清掉死引用, 表不再只增不减
 
     @staticmethod
     def get_avatar_path(persona_name: str):
@@ -83,15 +100,9 @@ class AvatarLabel(QLabel):
             self._pixmap = None
         self.setStyleSheet("background: transparent; border: none;")
 
-        # 注册到共享定时器
-        AvatarLabel._instances.append(self)
+        # 注册到共享定时器(弱引用: 强引用会让 __del__ 永不触发, 表只增不减)
+        AvatarLabel._instances.append(weakref.ref(self))
         AvatarLabel._ensure_shared_timer()
-
-    def __del__(self):
-        try:
-            AvatarLabel._instances.remove(self)
-        except (ValueError, AttributeError):
-            pass
 
     def ring_color(self) -> str:
         """圆环颜色 —— 未显式指定时跟随令牌层的当前角色色"""

@@ -53,7 +53,7 @@ def chat(qapp, tmp_path, monkeypatch):
     from PyQt5.QtCore import QEvent
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     # 类级共享状态不挂在窗口上: 照 test_smoke_glass 的口径清掉, 否则 100ms 定时器
-    # 会握着历史头像活过整个测试会话(实例表是强引用, __del__ 永不触发)
+    # 会活过整个测试会话对着历史头像空转
     from src.gui.chat_widgets import AvatarLabel
     AvatarLabel._instances.clear()
     if AvatarLabel._shared_timer is not None:
@@ -108,3 +108,36 @@ def test_at_top_renders_stickers(chat, tmp_path, monkeypatch):
     with_pixmap = [w for w in chat.findChildren(QLabel)
                    if w.pixmap() is not None and not w.pixmap().isNull()]
     assert with_pixmap, "顶部插入的消息没有渲染贴纸(parse_stickers 的返回值被丢弃)"
+
+
+def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
+    """头像被销毁后, 类级共享定时器不得对着死对象调用
+
+    AvatarLabel._instances 是**类级强引用表**(注释误写"弱引用"), 强引用让
+    __del__ 永不触发 → 表只增不减; 而共享 100ms 定时器会对表里每个头像调
+    isVisible()。切角色/切主题都会 clear_messages() 销毁头像, 于是每秒 10 次
+    RuntimeError(实测), 且被 logger excepthook 兜住——换掉 hook 就会 abort。
+    """
+    import weakref
+    from PyQt5 import sip
+    from PyQt5.QtCore import QEvent
+    from src.gui.chat_widgets import AvatarLabel
+
+    chat._add_message("user", "一条消息", "银狼")     # 建出头像
+    chat.grab()
+    assert AvatarLabel._instances, "没建出头像, 本测试失去意义"
+
+    chat.clear_messages()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)   # 真的删掉 C++ 对象
+
+    # 直接调 _tick_all —— 定时器回调里抛异常在生产会 abort, 这里必须不抛
+    AvatarLabel._tick_all()
+
+    # 表里不该继续留着已经死掉的对象(否则每拍都白跑一遍、且永不释放)
+    # 表里存的可能是控件本身, 也可能是 weakref.ref —— 两种形态都算死对象
+    def _alive(entry):
+        av = entry() if isinstance(entry, weakref.ref) else entry
+        return av is not None and not sip.isdeleted(av)
+
+    dead = [e for e in AvatarLabel._instances if not _alive(e)]
+    assert not dead, f"_instances 里仍有 {len(dead)} 个已销毁对象"
