@@ -638,7 +638,10 @@ cd "D:/普瑞塞斯/ai_chat_companion" && git add src/gui/chat_view.py tests/tes
 | `t.bubble_user` / `t.bubble_user_text` | 契约 `#GlassUserBubble`（`bubble_me_stops` 渐变 + `bubble_me_text`） |
 | `t.bubble_ai` / `t.bubble_ai_text` / `t.bubble_ai_border` | 契约 `#GlassAiBubble`（`bg_card` + 角色色 22% 描边 + `text_primary`） |
 | `t.text_hint`（时间戳） | 契约 `#GlassBubbleTime` |
-| `t.text_secondary`（用户名，仅 at_top 路径有） | 契约 `#GlassBubbleName` |
+
+> **⚠️ 订正（P3B-3 实测）**：原表里还有一行 `t.text_secondary（用户名，仅 at_top 路径有）→ #GlassBubbleName` —— **该行已作废**。P3B-3 收敛两条渲染路径时，删掉了只有顶部插入路径才有的"用户名头部行"（理由是三者不可兼得：只在顶插显示 → 两条路径控件树不同构、测试必红；两条路径都显示 → 每条日常消息上方多一行用户名、推翻"外观不变"，且 spec §5 的气泡规格里根本没有用户名元素）。**所以不要去找 `name_label` —— 它不存在了。**
+>
+> **连带后果：`GlassBubbleName` 契约失去唯一潜在消费方**（Task 2 建它就是为了那个用户名）。本任务必须**同时删掉它**，否则就是第二条 `#GlassDrawerSurface` 式死契约（规则存在、测试断言规则存在、没有任何控件吃它 —— P3A 计划里点名过的反模式）。删除面：`glass_decor.py` 的 `OBJECT_NAMES` + `glass_qss` 里的 `#GlassBubbleName` 规则 + 模块 docstring 契约表条目 + `tests/test_glass_decor.py::test_required_subrules_present` 的 `required` 列表。**删完顺手 grep 确认全仓零引用。**
 | `t.neon_cyan`（AI 头像填充） | `tok["primary"]` |
 | 硬编码 `#95EC69`（用户头像填充） | `tok["bubble_me_stops"][0]`（"我"的气泡暗端 —— 头像与自己的气泡同色系） |
 
@@ -811,11 +814,10 @@ Expected: FAIL（气泡没有认领契约、仍有内联样式表）
         avatar_fill = tok["bubble_me_stops"][0] if role == "user" else tok["primary"]
         avatar = AvatarLabel(avatar_text, avatar_fill, 34, avatar_path)
 ```
-4. 时间戳与用户名：
+4. 时间戳（**只有这一个** —— 用户名行已在 P3B-3 删除，见上文订正）：
 ```python
             ts_label.setObjectName("GlassBubbleTime")     # 原内联 color 删除
-            ...
-            name_label.setObjectName("GlassBubbleName")
+            ts_label.setFont(mono_font(FONT_SIZES["hint"]))   # spec §5: 11px
 ```
 5. **契约样式的下发**：气泡是动态创建的，`glass_qss` 生成的是字符串；在 `_render_message` 末尾（或 `ChatView.__init__` 里一次性）对消息区下发一次：
 ```python
