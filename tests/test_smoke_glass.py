@@ -1110,22 +1110,30 @@ _VIEWPORT_CONTRACT_DRAWERS = ("_memory_drawer", "_persona_drawer", "_data_drawer
 
 
 def test_drawer_viewport_paints_the_contract_not_the_palette_base(main_window, qapp):
-    """抽屉滚动视口必须是契约底(overlay_bg)且正文可读 —— 不得露出 Qt 调色板 Base
+    """抽屉滚动视口必须是契约底(overlay_bg)且正文可读 —— 不得露出调色板兜底色
 
     规格审查实测(深色): 记忆抽屉 82% 面积是 #efefef, 文字 #e6edf3 → 对比度 1.04:1,
     卡片标题/事实列表/提示全糊在一起(浅色版 13.1:1)。根因: QAbstractScrollArea 让
-    viewport 按调色板 Base 绘制, 而 QSS 的 background 必须写在**滚动区自己**身上
-    —— QStyleSheetStyle 会把它传导给视口; 只写视口选择器**无效**(品红探针实测:
-    `#GlassScroll > QWidget#qt_scrollarea_viewport{background:#ff00ff}` 选择器命中了,
-    视口照样是 #efefef)。所以契约给 #GlassScroll 补背景规则, persona/data 的滚动区
+    viewport 按**调色板 Window 色**绘制(P3A-6 复核: 兜底值是 Window 不是 Base, 与
+    深浅档无关), 而 QSS 的 background 必须写在**滚动区自己**身上 —— QStyleSheetStyle
+    会把它传导给视口。所以契约给 #GlassScroll 补背景规则, persona/data 的滚动区
     也从"内联旧主题 #1a1035"改成认领 #GlassScroll。
+    (函数名里的 palette_base 是 P3A-5 的旧叫法, 保留以免改名增加无谓 churn。)
     """
     from PyQt5.QtGui import QColor
+    from PyQt5.QtWidgets import QApplication
     from src.gui import styles
     from src.gui.design_tokens import contrast_ratio
 
     _realize(main_window, qapp)
     problems = []
+    # 视口的**兜底色** = 应用调色板的 Window 色(实测 #efefef), 在运行时取而不是
+    # 写死字面量 —— 字面量绑死在"当前调色板默认值"上, 将来调色板被主题化(或换
+    # 平台样式)后门禁会静默失效。
+    # 注意不能换成 viewport.palette().window(): QStyleSheetStyle 会把滚动区的 QSS
+    # background 同步进视口调色板(实测 historyList 的 palette.window() 就是它自己
+    # 画的那个 #1a1035), 那样比对恒真, 这道门禁就废了。
+    default_bg = QApplication.palette().window().color().name()
     try:
         for mode in ("dark", "light"):
             styles.set_theme_mode(mode)
@@ -1137,8 +1145,8 @@ def test_drawer_viewport_paints_the_contract_not_the_palette_base(main_window, q
                 scroll, pt = _drawer_viewport_probe(main_window, attr)
                 got = QColor(d.content.grab().toImage().pixel(pt.x(), pt.y())).name()
 
-                if got == "#efefef":
-                    problems.append(f"{attr}/{mode} 视口露出 Qt 调色板 Base({got})")
+                if got == default_bg:
+                    problems.append(f"{attr}/{mode} 视口露出 Qt 调色板 Window 兜底色({got})")
                 if attr in _VIEWPORT_CONTRACT_DRAWERS:
                     # 换成令牌层的那三个滚动区: 底必须**是**契约的 overlay_bg, 且
                     # 正文(令牌 text_primary)在它上面可读。历史抽屉的滚动件还是旧
@@ -1158,16 +1166,38 @@ def test_drawer_viewport_paints_the_contract_not_the_palette_base(main_window, q
     assert not problems, "抽屉滚动视口缺陷: " + "; ".join(problems)
 
 
-def test_memory_refresher_actually_rereads_the_persona(main_window, qapp):
-    """_refresh_memory_view 必须真的重取 —— 函数体写成 pass 也得变红
+def test_memory_refresher_actually_rereads_the_persona(main_window, qapp, tmp_path):
+    """_refresh_memory_view 必须真的**重取数据** —— 只改名不重取的实现也得变红
 
-    守卫(死壳)已被 test_drawer_refreshers_survive_a_disposed_drawer 钉住, 但"重取"
-    这个行为本身零覆盖(规格审查变异 E: 改成 pass → 0 failed)。
+    守卫(死壳)已被 test_drawer_refreshers_survive_a_disposed_drawer 钉住。
+    只钉 persona_name 是不够的: 把 refresher 实现成"只写 self.persona_name 不重取"
+    (或视图的 refresh 只改字段不重建)时 `persona_name == "流萤"` 照样成立 —— 实测
+    该变异在旧断言下全绿。所以这里在新角色的沙箱记忆文件里放一份**可辨别**的内容,
+    断言刷新后视图里真的出现它(视图真的重读了那个角色的记忆文件)。
     """
+    import json
+    from PyQt5.QtWidgets import QLabel
+
+    marker = "砂箱事实-7f3a"
+    mem = tmp_path / "memories"
+    mem.mkdir(parents=True, exist_ok=True)
+    # 记忆按角色分文件(memory_service._path → <dir>/<角色>.json), 沙箱目录由
+    # main_window fixture 指到 tmp_path/memories —— 只可能从这份文件读出来
+    (mem / "流萤.json").write_text(json.dumps({
+        "persona": "流萤", "bond": 42, "total_exchanges": 7,
+        "facts": [{"text": marker, "count": 3}],
+    }, ensure_ascii=False), encoding="utf-8")
+
     _realize(main_window, qapp)
     main_window._on_nav_memory(None)
     _pump(qapp, 400)
+    view = main_window._memory_view
+    assert not any(marker in lbl.text() for lbl in view.findChildren(QLabel)), \
+        "前置: 新角色的沙箱记忆还没被读进来"
+
     main_window.chat_view._current_persona = "流萤"
     main_window._refresh_memory_view()
-    assert main_window._memory_view.persona_name == "流萤", \
+    assert view.persona_name == "流萤", \
         "refresher 没重取记忆(函数体是 pass 也能过)"
+    assert any(marker in lbl.text() for lbl in view.findChildren(QLabel)), \
+        "refresher 只改了角色名, 没重读新角色的记忆文件(视图里看不到那份内容)"

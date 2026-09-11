@@ -780,8 +780,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         朝图标栏那侧的圆角): P3A-4 时三个 builder 各自内联了一份同名规则,
         而 glass_decor 里那条契约规则**送不到任何控件**(apply_glass 当时只下发给
         _sidebar 与设置面板) —— 契约有名有规则有断言, 没有一个控件吃它。
-        必须在 builder 之后下发: setStyleSheet 是替换不是合并, 先下发会被
-        builder 的内联样式整份盖掉。
+        调用顺序**不是**硬要求(P3A-6 复核: 挪到 builder 之前结果相同 —— 旧注释
+        写的"必须在 builder 之后"是 P3A-4 的机制描述, 当时成立是因为三个 builder
+        自己给内容面写了内联样式表)。真正的前提是: builder **不得**再给内容面写
+        内联样式表 —— setStyleSheet 是替换不是合并, 谁后写谁生效, builder 里再写
+        一份就会把整份契约盖掉。
         """
         from .glass_decor import apply_glass
         self._dispose_drawer(attr)

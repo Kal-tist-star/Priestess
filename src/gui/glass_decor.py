@@ -13,7 +13,9 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassInput        输入框(placeholder 色由 P2-3 经 QPalette 设置, QSS 无法表达)
   GlassSwitch       勾选框/开关
   GlassTab          QTabWidget(QTabWidget.setObjectName + QSS 里 #GlassTab::pane / QTabBar)
-  GlassScroll       滚动容器(QScrollArea 等)
+  GlassScroll       滚动容器(QScrollArea 等) —— 规则里的 background 是**硬要求**:
+                    视口缺它就会吃调色板 Window 底变白板(默认 #efefef, 与模式无关;
+                    P3A-5 实测深色下正文对比度 1.04:1)
   GlassSlider       滑块(QSlider)
   GlassProgress     进度条(QProgressBar) —— 轨道 + ::chunk 同款配方
   GlassNav          导航列表(QListWidget/QListView) —— 列表项必须自带 ::item
@@ -204,11 +206,20 @@ QWidget#settingsPanel {{
 #GlassProgress::chunk {{ background: {p}; border-radius: 4px; }}
 /* ── 滚动容器 ──
    这条 background 不是装饰, 是**可读性**的硬要求: QAbstractScrollArea 的 viewport
-   默认按调色板 Base 绘制(#efefef), 而 QSS 的 background 只有写在滚动区**自己**身上
-   才会被 QStyleSheetStyle 传导给视口 —— 只给视口(objectName=qt_scrollarea_viewport)
-   写规则无效: 品红探针实测选择器命中了, 视口照旧 #efefef。
+   默认按**调色板 Window 色**绘制(本机默认 #efefef, 与深浅档无关 —— 不是 Base),
    缺了它深色抽屉 82% 面积是白板, 正文 #e6edf3 对比度 1.04:1(P3A-5 规格审查实测:
    面板完全不可读; 浅色 13.1:1 反而看不出来)。
+   规则写在滚动区**自己**身上, QStyleSheetStyle 会把它传导给视口。
+   P3A-6 在真实记忆抽屉上复核实测(删掉本规则 → 视口 #efefef):
+     ① 把背景改写成**指向视口的后代选择器**(选择器本体见下, 这里不复写以免被本模块
+        自己的"契约外选择器"门禁扫到)写进样式表 → 视口仍是 #efefef; 额外 polish
+        视口/滚动区、或让规则先于 polish 存在, 都不改变结果;
+     ② 只有直接往视口 setStyleSheet 能改到它(先设视口再下发祖先样式表也**不会**
+        被冲回), 但那绕过了"样式在下发点统一生成"的口径。
+   P3A-5 的两位审查员就"视口选择器有没有效"结论相反; 上面这组是 P3A-6 的实测口径,
+   日后再有人测出不同结论, 请把复现步骤一并写在这里而不是直接改掉本段。
+   (视口选择器的写法: 滚动区选择器 + 子代组合符 + QWidget 与 qt_scrollarea_viewport
+    这两个标识符。)
    用 transparent 而不是 overlay_bg: 露出的正是抽屉内容面的契约底, 滚动区放在别的
    面上时也不会糊成一块。 */
 #GlassScroll {{

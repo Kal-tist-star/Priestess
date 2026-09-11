@@ -1,0 +1,346 @@
+"""渲染真实主窗口整窗 → PNG(离线沙箱: 不连网/不起微信/不截屏/不写真实数据)
+
+用法:
+    python scripts/preview_main.py                      # 四种组合(银狼/流萤 × 深/浅) + 总览
+    python scripts/preview_main.py <角色> <dark|light>   # 单组合(角色可给 slug 或中文名)
+
+输出(.superpowers/preview/):
+    main_<角色>_<模式>.png          整窗
+    main_<角色>_<模式>_drawer.png   整窗 + 历史抽屉打开
+    main_overview.png               四组合总览(2×2; 仅全量模式下生成)
+
+────────────────────────────────────────────────────────────────────────
+出图的三个已实测坑(改动前先读, P3A-5 质量审查实测过):
+1. **必须 show() + 跑一轮事件循环之后再触发导航**。`_drawer_anchor()` 取的是
+   布局激活后的真实控件几何; 未 show 就开抽屉, 内容面会落到
+   QRect(46, 78, 340, 672)(正确值 (48, 123, 340, 627)), 而且随后 show()
+   **不会**自动纠正(只有重开抽屉才变对) —— 图上会看到抽屉压住角色头部、
+   下缘超出可视区。
+2. **窗口外壳与令牌层是两套状态**。令牌层(styles.set_theme_mode)只管玻璃件,
+   标题栏/角色头部/中央渐变走的是旧 `Theme`; 只在构造后切令牌模式会得到
+   "深色外壳 + 浅色抽屉"的假浅色图(P3A-5 的 16 张全是这样)。所以这里在
+   **构造 MainWindow 之前**就 set_theme()/set_persona_accent(), 构造完再走一次
+   完整的 `_on_theme_switch()`(apply_theme + _propagate_theme)刷新路径。
+   ⚠️ 已知遗留(属 P4「周边换皮」, 本脚本不改生产代码): 标题栏里的
+   QLabel(logo/标题/版本徽记)颜色是 `_create_titlebar` 里用旧 theme() 烘死的,
+   切主题不会重刷 —— 浅色图里那几处文字仍是深色档。
+3. **窗口是 FramelessWindowHint + WA_TranslucentBackground**, 整窗 grab() 带
+   alpha、四角透明 —— 存图前先合成到不透明底, 否则角上发透明/发黑。
+
+────────────────────────────────────────────────────────────────────────
+P3A-6 逐张目检的发现(都**不**由 P3A 引入, 故本任务不改生产代码, 记在这里当 P4 待办):
+  a. **标题栏**整条仍在旧 `Theme` 上: 内部 QLabel(◆ logo / PURESIS / v4 徽记 /
+     `// 角色名`)的颜色是 `_create_titlebar` 构造期烘死的, 切主题只重下发背景
+     (`get_titlebar_style()`), 文字色不跟着走。
+  b. **角色头部**同理走旧 `Theme`(`_propagate_theme` 确实会重刷, 但取的是旧
+     Theme 的 `text_secondary`/`text_hint`, 不是令牌层 + `_PERSONA_INFO` 里硬编码的
+     徽记色), 实测渲染对比度: 深色 tagline **1.77:1**、浅色 tagline 2.27:1、
+     浅色描述 4.13:1 —— 深色那行基本读不出来(浅色 13.92:1 的只有角色名)。
+  c. **历史抽屉**内容面还是旧皮肤(`historyList` 的 `background:
+     theme().bg_gradient_start` + 霓虹标题条), 故它在浅色下与背后聊天区同色、
+     看不出是一块浮层(属 P4「历史视图新皮」)。
+  d. **聊天区与输入行**整体仍是旧主题(发送键在深色下是旧霓虹青、在浅色下是令牌
+     紫), 属 P3B。
+  e. 图标栏「⋯」是 QToolButton, 未压掉 `::menu-indicator`, 按钮右下角多出一个
+     小三角(与 ⋯ 叠在一起)。
+对比度口径: 取该区域在真实渲染图上的底色与众数墨色, 用
+`design_tokens.contrast_ratio` 算 WCAG 比值(阈值 3.0, 与 P2 的浅色门禁同口径)。
+
+沙箱(必须): `MainWindow.__init__` 排了 _check_api_health(2s) /
+_auto_start_wechat(3s) / _db_health_check(3s) / _update_realtime_info(5s) 与常驻
+_realtime_timer; 真实 config 的 game_mode_enabled 默认 True 会起 ScreenService
+对**真实桌面**截图 + OCR, 并写真实的 data/chats.db 与 data/memories。下面
+_sandbox() 的口径与 `tests/test_smoke_glass.py` 的 main_window fixture 一致。
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "windows")   # 要文字就得上真实平台
+ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(ROOT))
+
+from PyQt5.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
+from PyQt5.QtGui import QColor, QPainter, QPixmap
+from PyQt5.QtWidgets import QApplication
+
+OUT_DIR = ROOT / ".superpowers" / "preview"
+
+# 四种组合(角色 × 深浅)。银狼=默认角色, 流萤=暖色档, 两条色路都出图。
+ALL_COMBOS = (("silver_wolf", "dark"), ("silver_wolf", "light"),
+              ("flare", "dark"), ("flare", "light"))
+
+
+# ── 沙箱 ────────────────────────────────────────────────────────────
+
+def _sandbox(tmp: Path):
+    """把真实副作用逐个挡掉(口径同 tests/test_smoke_glass.py 的 main_window fixture)"""
+    from src.core import chat_manager
+    from src.gui import main_window
+    from src.models.config import ConfigManager
+    from src.services import memory_service
+    from src.services.storage_service import StorageService
+
+    # 配置/聊天库/记忆目录全部指向 tmp —— 预览不得写用户的 settings.json / chats.db / memories。
+    # 游戏模式必须显式关掉: 它默认 True, 一开就起 ScreenService 常驻线程对**真实桌面**截图 + OCR。
+    (tmp / "settings.json").write_text(json.dumps(
+        {"chat": {"game_mode_enabled": False}, "ui": {"theme": "dark"}}),
+        encoding="utf-8")
+    main_window.ConfigManager = lambda *a, **k: ConfigManager(str(tmp / "settings.json"))
+    chat_manager.StorageService = lambda *a, **k: StorageService(str(tmp / "chats.db"))
+    mem = tmp / "memories"
+    mem.mkdir(parents=True, exist_ok=True)
+    memory_service._memory_dir = lambda: mem
+    # 四个延迟回调必须挡: 真跑起来就是打网络 / 起微信桥接 / 拉天气 / 写项目根下的
+    # data/cache/db_state.json(沙箱外)。QTimer.singleShot 的静态定时器停不掉, 只能换实现。
+    for name in ("_auto_start_wechat", "_check_api_health",
+                 "_update_realtime_info", "_db_health_check"):
+        setattr(main_window.MainWindow, name, lambda self: None)
+    # 托盘的 QSystemTrayIcon 与出图无关: 四个组合会留四个托盘图标, 换空实现
+    main_window.MainWindow.init_tray = lambda self: setattr(self, "tray_icon", None)
+
+
+def _quiesce(win):
+    """停掉窗口自带的常驻定时器 + 藏起桌宠
+
+    停定时器不是为了出图(静态骨架与它们无关), 而是因为 _sync_timer(1.5s)/
+    _status_timer(3s) 会在 processEvents 里真的触发; 桌宠是独立的顶层窗口, 会
+    在出图期间弹到真实桌面上。
+    """
+    for timer in win.findChildren(QTimer):
+        timer.stop()
+    pet = getattr(win, "pet_overlay", None)
+    if pet is not None:
+        for timer in pet.findChildren(QTimer):
+            timer.stop()
+        pet.hide()
+
+
+# ── 事件循环 / 取样 ─────────────────────────────────────────────────
+
+def _pump(app, ms):
+    """真的跑一段事件循环 —— 布局激活、首帧渲染都要它(processEvents 不够)"""
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec_()
+
+
+def _flatten(pix: QPixmap, bg: QColor) -> QPixmap:
+    """整窗图合成到不透明底(坑 3): 窗口四角是透明的, 直接存会得到透明/发黑的角"""
+    out = QPixmap(pix.size())
+    painter = QPainter(out)
+    painter.fillRect(out.rect(), bg)
+    painter.drawPixmap(0, 0, pix)
+    painter.end()
+    return out
+
+
+def _pixel(img, x, y) -> str:
+    return QColor(img.pixel(x, y)).name()
+
+
+def _drawer_viewport_point(win, attr):
+    """(图片坐标上的取样点) —— 落在抽屉滚动**视口内部**
+
+    P3A-5 的探针取的是内容面左下角, 那是布局的 16px 边距、正好在视口之外, 于是
+    "视口按调色板 Base 画成 #efefef"整个漏掉了(深色抽屉 82% 面积白板)。
+    """
+    from PyQt5.QtWidgets import QAbstractScrollArea
+    content = getattr(win, attr).content
+    scroll = (content.findChild(QAbstractScrollArea, "GlassScroll")
+              or content.findChild(QAbstractScrollArea))
+    if scroll is None:
+        return None
+    vp = scroll.viewport()
+    p = vp.mapTo(win, vp.rect().topLeft())
+    return QPoint(p.x() + 4, p.y() + 4)
+
+
+def _readability(img, tokens, drawer_pt=None) -> str:
+    """按令牌正文色算取样点的对比度 + 深色下白板面积占比
+
+    这是"交图前先看一眼"的机器口径: P3A-5 交过一张"深色下 82% 面积是白底、
+    正文对比度 1.04:1"的图, 靠规格审查才发现。这里把同一件事印在终端上。
+    """
+    from src.gui.design_tokens import contrast_ratio
+    probes = [("图标栏", QPoint(23, 400)), ("聊天区", QPoint(600, 400))]
+    if drawer_pt is not None:
+        probes.append(("抽屉视口", drawer_pt))
+    parts, bad = [], []
+    for name, pt in probes:
+        if not (0 <= pt.x() < img.width() and 0 <= pt.y() < img.height()):
+            continue
+        px = _pixel(img, pt.x(), pt.y())
+        ratio = contrast_ratio(tokens["text_primary"], px)
+        parts.append(f"{name} {px} {ratio:.2f}:1")
+        if ratio < 3.0:
+            bad.append(f"{name}({px}) {ratio:.2f}:1 < 3.0")
+
+    # 白板探测: 深色档下大片亮底 = 视口/背景没吃到契约底(P3A-5 的缺陷签名)
+    if tokens["mode"] == "dark":
+        small = img.scaled(img.width() // 4, img.height() // 4,
+                           Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        light = total = 0
+        for y in range(small.height()):
+            for x in range(small.width()):
+                c = QColor(small.pixel(x, y))
+                total += 1
+                if (c.red() * 299 + c.green() * 587 + c.blue() * 114) / 1000 > 204:
+                    light += 1
+        frac = light / max(total, 1)
+        parts.append(f"深色亮底占比 {frac:.1%}")
+        if frac > 0.30:
+            bad.append(f"深色下 {frac:.1%} 面积是亮底(疑似白板)")
+    return " | ".join(parts) + (("   ⚠️ " + "; ".join(bad)) if bad else "")
+
+
+# ── 渲染一组 ────────────────────────────────────────────────────────
+
+def render_combo(app, persona_key: str, mode: str, tmp: Path) -> dict:
+    """渲染一种组合(角色 × 深浅), 返回 {后缀: 文件路径}"""
+    from src.gui import styles
+    from src.gui.design_tokens import resolve_accent
+    from src.gui.main_window import MainWindow
+
+    accent = resolve_accent(persona_key)
+    theme_name = "day" if mode == "light" else "night"
+
+    # 坑 2: 外壳与令牌层都得在构造**之前**定好 —— 构造后再切只能刷到一半
+    # (settings.json 里的 ui.theme 也要一致, 否则 apply_theme() 会把模式翻回去)
+    (tmp / "settings.json").write_text(json.dumps(
+        {"chat": {"game_mode_enabled": False},
+         "ui": {"theme": "light" if mode == "light" else "dark"}}), encoding="utf-8")
+    styles.set_theme(theme_name)
+    styles.set_persona_accent(accent.key)
+
+    win = MainWindow()
+    _quiesce(win)
+    # 哨: 游戏模式必须真关着 —— 那条线程会对真实桌面截图 + OCR
+    assert not getattr(win.chat_manager.screen_service, "is_running", False), \
+        "预览里起了屏幕监控线程 —— 它会截图并 OCR 真实桌面"
+
+    win.resize(1200, 750)
+    win.show()                       # 坑 1: 先 show + 跑事件循环, 再触发导航
+    _pump(app, 120)
+    QApplication.setActiveWindow(win)
+    win._on_theme_switch(theme_name)          # 完整刷新路径(apply_theme + _propagate_theme)
+    win._update_persona_ui(accent.label)      # 真实切角色路径(令牌色 + Rail 重刷)
+    _pump(app, 150)
+
+    tokens = styles.resolved_tokens()
+    out = {}
+    base = OUT_DIR / f"main_{accent.key}_{mode}"
+    # 不透明底(P3A-5 图角上的黑块就是这么来的)
+    bg = QColor(tokens["bg_start"])
+    img = _flatten(win.grab(), bg).toImage()
+    img.save(str(base.with_suffix(".png")))
+    out[""] = base.with_suffix(".png")
+    print(f"  {out['']}   {_readability(img, tokens)}")
+
+    # 抽屉态: 走真实入口建抽屉, 但必须用非动画路径 —— 没有事件循环推动画,
+    # 抽屉会停在起点(x = 图标栏左缘之外), 截出来根本看不见抽屉
+    win._show_history()
+    d = win._history_drawer
+    if d._anim is not None:          # _show_history 起的那段动画要掐掉, 否则位置被它推走
+        d._anim.stop()
+        d._anim = None
+    d.open(animate=False)
+    _pump(app, 120)
+    drawer_pt = _drawer_viewport_point(win, "_history_drawer")
+    img_d = _flatten(win.grab(), bg).toImage()
+    img_d.save(str(base) + "_drawer.png")
+    out["_drawer"] = Path(str(base) + "_drawer.png")
+    print(f"  {out['_drawer']}   {_readability(img_d, tokens, drawer_pt)}")
+
+    # 收尾: 不能 close()(closeEvent 会弹模态 QMessageBox, 无人应答就挂住)
+    win.hide()
+    _quiesce(win)
+    win.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    _release_shared_state()
+    return out
+
+
+def _release_shared_state():
+    """解掉跨窗口的类级共享状态 —— AvatarLabel 的 100ms 定时器握着所有历史
+    实例(强引用表), 一个窗口被 deleteLater 后它照样 tick, 下一轮就是
+    `RuntimeError: wrapped C/C++ object of type AvatarLabel has been deleted`。
+    口径同 tests/test_smoke_glass.py 的 fixture 收尾。"""
+    from src.gui.chat_widgets import AvatarLabel
+    AvatarLabel._instances.clear()
+    if AvatarLabel._shared_timer is not None:
+        AvatarLabel._shared_timer.stop()
+        AvatarLabel._shared_timer = None
+
+
+# ── 总览图 ──────────────────────────────────────────────────────────
+
+def build_overview(app, saved: dict, modes=("dark", "light")):
+    """四组合拼成一张 2×2 总览(P3A-5 的 16 张里没有整窗总览)"""
+    from src.gui import styles
+    from src.gui.design_tokens import resolve_accent
+
+    cell_w, cell_h, cap_h, gap, margin = 600, 375, 26, 12, 14
+    cols, rows = len(modes), 2
+    canvas = QPixmap(margin * 2 + cols * cell_w + (cols - 1) * gap,
+                     margin * 2 + rows * (cell_h + cap_h) + (rows - 1) * gap)
+    canvas.fill(QColor("#101418"))
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    personas = ["silver_wolf", "flare"]
+    try:
+        for r, key in enumerate(personas):
+            for c, mode in enumerate(modes):
+                path = saved.get((key, mode))
+                if path is None:
+                    continue
+                x = margin + c * (cell_w + gap)
+                y = margin + r * (cell_h + cap_h + gap)
+                p.drawPixmap(x, y, cell_w, cell_h,
+                             QPixmap(str(path)).scaled(cell_w, cell_h, Qt.IgnoreAspectRatio,
+                                                       Qt.SmoothTransformation))
+                p.setPen(QColor("#e6edf3"))
+                p.drawText(x + 2, y + cell_h + 18,
+                           f"{resolve_accent(key).label} · {'浅色' if mode == 'light' else '深色'}")
+    finally:
+        p.end()
+        styles.set_theme("night")
+    out = OUT_DIR / "main_overview.png"
+    canvas.save(str(out))
+    print(f"  {out}")
+    return out
+
+
+# ── 入口 ────────────────────────────────────────────────────────────
+
+def main():
+    from src.gui.design_tokens import resolve_accent
+
+    if len(sys.argv) > 2:
+        combos = ((sys.argv[1], sys.argv[2]),)
+    else:
+        combos = ALL_COMBOS
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    app = QApplication([])
+    tmp = Path(tempfile.mkdtemp(prefix="puresis_preview_"))
+    _sandbox(tmp)
+    print(f"沙箱: {tmp}")
+
+    saved = {}
+    for key, mode in combos:
+        accent = resolve_accent(key)
+        print(f"[{accent.label} / {mode}]")
+        files = render_combo(app, key, mode, tmp)
+        saved[(accent.key, mode)] = files[""]
+
+    if len(combos) > 1:
+        print("[总览]")
+        build_overview(app, saved)
+
+
+if __name__ == "__main__":
+    main()
