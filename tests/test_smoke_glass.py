@@ -960,8 +960,16 @@ def test_resize_drives_the_tool_breakpoints_and_the_pet_key(main_window, qapp):
     """
     from src.gui import layout_breakpoints as lb
 
-    _realize(main_window, qapp)
     cv = main_window.chat_view
+    # **构造期**这一发必须在 show 之前就生效: 隐藏窗口收不到 resizeEvent(Qt 探针实测:
+    # processEvents 与 sendPostedEvents 都不投递, show() 才投一次) —— 所以这条只能
+    # 在 _realize() **之前**断, show 之后再断就分不清"__init__ 转达过"与"resizeEvent
+    # 兜的底"了。变异: 拿掉 main_window.__init__ 里那行 _relayout_tools → 这里红。
+    assert cv._tools_mode == main_window._layout_mode, \
+        (f"构造期没把档位转达给工具组(_tools_mode={cv._tools_mode!r}, "
+         f"档位={main_window._layout_mode!r}) —— 别指望 show 之后的 resizeEvent 兜底")
+
+    _realize(main_window, qapp)
 
     def shown():
         # isHidden() 而不是 isVisible(): 这里断的是"档位把哪些键显示出来了"

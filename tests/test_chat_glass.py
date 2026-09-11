@@ -44,6 +44,16 @@ def chat(qapp, tmp_path, monkeypatch):
     manager.config_manager = cfg
     manager.storage = _SS(str(tmp_path / "chats.db"))
     manager.current_session = None
+    # 屏幕监控换成 no-op(P3C-4 审查 I1): 拨"游戏模式"键会真的走
+    # _on_game_mode_toggled → start_screen_monitoring(), 而本替身没走过 __init__、
+    # 没有 screen_service → 每次拨动刷一条未捕获 AttributeError(PyQt 把它打到
+    # stderr, 被 logger 记成"未捕获的异常"; 全量多出 2 条 ^Traceback)。
+    # **别把这里改成 `manager.screen_service = None`**: init_screen_service() 会趁那个
+    # None 构造一个**真** ScreenService 并 start_monitoring()(每 5 秒对用户桌面截图 +
+    # OCR)—— 正是 tests/test_smoke_glass.py 那条哨断言要防的事。直接换掉手柄, 让它
+    # 彻底不可达(对齐 smoke fixture 的"屏幕监控不得存在于测试里"口径)。
+    manager.start_screen_monitoring = lambda: None
+    manager.stop_screen_monitoring = lambda: None
 
     styles.set_persona_accent("silver_wolf")
     styles.set_theme_mode("dark")
@@ -795,7 +805,7 @@ def _px_in(view, widget, dx, dy):
 
 
 def test_input_row_claims_the_contracts(chat):
-    """输入行的控件(_INPUT_ROW 全集, P3C-4 起为十件)必须认领契约; 子控件零内联
+    """输入行的控件(_INPUT_ROW 全集)必须认领契约; 子控件零内联
 
     认领与内联互斥: Qt 里 setStyleSheet 是**替换**语义, 控件自己挂一份就把祖先
     契约盖死了(两个来源必然再次分叉 —— 正是 P3C-1 花五轮消灭的东西)。
@@ -1586,6 +1596,27 @@ def test_tool_group_visibility_follows_the_breakpoint(chat):
     assert chat.voice_btn.isChecked(), "重排把开关态弄丢了(重建控件的症状)"
 
 
+def test_tool_group_is_one_run_after_the_input_field(chat):
+    """工具组必须是**连续的一段**, 整段落在输入框之后、以发送键收尾
+
+    `_row_order` 只钉"成员与组内相对顺序" —— 把 mic 挪到 chibi 左边(或往组里插一个
+    别的控件)它照样绿。而 spec §4.1 那张图是 `输入框 | 🎙 ☎ 🎮 🐾 ⋯ ➤`: 工具组是
+    输入框**右侧的一整段**。这条把连续性与两侧边界钉住(变异: 把 mic 移到 chibi
+    之前 → 红; 在 pet 与 ⋯ 之间插一只别的键 → 红)。
+    """
+    ia = chat.input_container.layout()
+    idx = {id(ia.itemAt(i).widget()): i for i in range(ia.count())
+           if ia.itemAt(i).widget() is not None}
+    keys = [getattr(chat, _TOOL_ATTRS[k])
+            for k in ("mic", "call", "game", "pet", "more", "send")]
+    pos = [idx[id(w)] for w in keys]
+    assert pos == list(range(pos[0], pos[0] + len(keys))), \
+        f"工具组不是连续的一段(布局位置 {pos}) —— 中间混进了别的控件, 或被打散了"
+    assert pos[0] > idx[id(chat.input_field)], \
+        f"工具组跑到输入框左边/前面去了(位置 {pos[0]} vs 输入框 {idx[id(chat.input_field)]})"
+    assert pos[-1] == max(idx.values()), "输入行最右端不是发送键(工具组之后还有控件)"
+
+
 def test_narrow_keeps_the_ungoverned_input_affordances(chat):
     """窄档隐藏的**只有**工具组六键: ◇(图片) 与字数统计留在原地
 
@@ -1646,6 +1677,10 @@ def test_tool_keys_claim_the_checked_contract(chat):
         btn = getattr(chat, _TOOL_ATTRS[key])
         assert chat.input_container.isAncestorOf(btn), \
             f"{key} 不在输入行容器里 —— #GlassIconBtn 契约到不了它"
+    # 下面 setChecked 会**真的**走 chat_view 的 toggled 处理: game 那只进
+    # _on_game_mode_toggled → 屏幕监控。chat fixture 已把那两个手柄换成 no-op
+    # (见那里: 不这么换就会有未捕获 AttributeError, 且"给 screen_service 塞 None"
+    # 的修法会起真 ScreenService) —— 本用例因此可以放心拨键。
     try:
         for mode in ("dark", "light"):
             styles.set_theme_mode(mode)
@@ -1767,12 +1802,18 @@ def test_ctrl_g_points_at_a_live_inline_game_key(chat):
     base, attr = obj.value, obj.attr
     assert isinstance(base, ast.Attribute) and base.attr == "chat_view", \
         f"Ctrl+G 的落点不再是 self.chat_view 上的控件: {ast.dump(target)[:80]}"
+    # 落点用**独立字面表**核(_TOOL_ATTRS), 不拿 chat._tool_buttons 当 oracle ——
+    # 那个表是被测实现的一部分, 两边一起错就测不出来(本文件里同一个毛病另有一处
+    # 教训: "拿被测实现当期望值就是重言式")。
+    assert attr == _TOOL_ATTRS["game"], \
+        f"Ctrl+G 落到了 chat_view.{attr}, 不是行内的游戏模式键(名字相近的 game_chat_btn?)"
     # 存在性按**实例**断: 这些键是 init_ui 里建的实例属性(不是类属性), 而
     # main_window 那一行取的正是实例上的 bound method —— 它不存在就是启动期
     # AttributeError(连接那一刻就要拿到 bound method, 不带括号)
     assert hasattr(chat, attr), \
         f"Ctrl+G 指向了不存在的 chat_view.{attr}(启动即 AttributeError)"
     btn = getattr(chat, attr)
-    assert btn is chat._tool_buttons["game"], \
-        f"Ctrl+G 落到了 chat_view.{attr}, 不是行内的游戏模式键(名字相近的那两只?)"
     assert btn.isCheckable(), f"chat_view.{attr} 不可勾选, Ctrl+G 拨不动它"
+    # 落点确实在输入行里(= 行内键, 不是别处同名/近名的控件) —— 用布局核, 不用实现表
+    assert chat.input_container.isAncestorOf(btn), \
+        f"chat_view.{attr} 不在输入行容器里, Ctrl+G 拨的不是行内那只键"

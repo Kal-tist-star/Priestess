@@ -236,6 +236,9 @@ class ChatView(QWidget):
             ia.addWidget(_btn)
 
         # ⋯ = 溢出菜单(只装搬不进行内的那两项: 微信连接 / 搜索消息)
+        # 注: 上面的 ◇ 与下面的 ↑ **没走 _make_tool_key** —— 它们尺寸不同(40/48 宽)
+        # 且 ↑ 认领的是另一个契约(#GlassSendBtn), 只共用"同一形状"而已; 这是有意
+        # 不一致, 不是漏迁移(工厂只覆盖六个 36×36 的 #GlassIconBtn 工具键)。
         self.tool_menu_btn = self._make_tool_key("⋯", "更多功能")
         self.tool_menu_btn.clicked.connect(self._show_tool_menu)
         ia.addWidget(self.tool_menu_btn)
@@ -258,7 +261,11 @@ class ChatView(QWidget):
             "game": self.game_mode_button, "pet": self.pet_btn,
             "more": self.tool_menu_btn, "send": self.send_btn,
         }
-        # 当前行内工具组的档位(None = 还没算过 → 首次调用必定应用一次)
+        # 当前行内工具组的档位(None = 还没算过 → 首次调用必定应用一次)。
+        # memo 的代价(约束, 写在这里免得后人踩): **档位内不幂等** —— 同档再次调用
+        # 直接返回, 不会纠正"有人绕过本函数改过的可见性"。今天没有这种写者(六个键
+        # 的可见性只有 _relayout_tools 一处); Task 5/7 若加"藏 X 显 Y"这类状态,
+        # 请同样收在本函数里, 或改档位(否则状态会跨档残留)。
         self._tools_mode = None
 
         layout.addWidget(self.input_container)
@@ -373,6 +380,9 @@ class ChatView(QWidget):
         """按档位显隐行内工具组 —— **只改可见性, 不重建控件**; 跨档才动手
 
         返回 True 表示档位变了(真的重排了), False 表示同档空转。
+        ⚠️ 这个返回值目前是 **test-facing**(生产侧没有消费者, main_window 不看它):
+        门禁靠它证明"同档空转/跨档才动手"。Task 5 若要用它做别的判断, 先想清楚
+        "空转"的语义(见 init_ui 里 memo 那条约束: 档位内不幂等)。
 
         **由 main_window 的 resizeEvent 转达**(取宽度 → 问档位 → 调这里): 本视图
         不监听自己的 resize —— 档位只由窗口像素宽决定(layout_breakpoints 的立论),
