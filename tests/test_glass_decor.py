@@ -33,7 +33,8 @@ def test_qss_uses_accent_from_tokens():
         # rgba 盲区: 派生色只允许 token 现值 + 本模块实际派生的那一档 alpha
         found_rgba = set(re.findall(r"rgba?\([^)]*\)", body))
         allowed_rgba = {v for v in t.values() if isinstance(v, str) and v.startswith("rgba(")} \
-                     | {_rgba_from_hex(t["primary"], 0.10)}
+                     | {_rgba_from_hex(t["primary"], 0.10),
+                        _rgba_from_hex(t["primary"], dt.AI_BUBBLE_BORDER_ALPHA)}
         assert found_rgba <= allowed_rgba, f"{persona}/{mode} 硬编码 rgba: {found_rgba - allowed_rgba}"
 
 
@@ -102,6 +103,9 @@ def test_required_subrules_present():
         "#GlassRailItem:hover", "#GlassRailItem:checked",
         # P3A-6: 抽屉 chrome 标题(四只抽屉统一取令牌 primary)
         "#GlassDrawerTitle",
+        # P3B 聊天气泡
+        "#GlassUserBubble", "#GlassAiBubble",
+        "#GlassBubbleTime", "#GlassBubbleName",
     ]
     # 必须要求选择器后面紧跟 "{" 或 "," —— 纯子串检查会被前缀碰撞骗过:
     # "#GlassTab QTabBar::tab:selected" 里含有 "#GlassTab QTabBar::tab",

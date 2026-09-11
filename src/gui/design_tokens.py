@@ -12,6 +12,7 @@
   卡片阴影不纳入令牌: 深色卡片无阴影(靠边框), 浅色卡片微影
   0 2px 8px rgba(30,40,90,0.06) —— 见 spec §3.2/§3.4。
 """
+import math
 import re as _re
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -155,6 +156,27 @@ EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 浅端 >=3.0(实�
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
+
+
+# ── 气泡度量（spec §5, 纯 stdlib 无 Qt）──
+# AI 气泡描边 = 角色色 22% 透明
+AI_BUBBLE_BORDER_ALPHA = 0.22
+
+
+def bubble_gradient_line(angle_deg: float = BUBBLE_ME_ANGLE) -> tuple:
+    """CSS 角度 → QSS qlineargradient 的单位坐标 (x1, y1, x2, y2)
+
+    CSS 约定: 0° 指向上方, 顺时针为正。Qt 的 y 轴向下, 故方向的 y 分量取负
+    (等价于取 CSS 角度的负值 —— 但直接按分量算更直白, 免得多一次换算)。
+    取过中心、两端各 0.5 单位的线段: 包围盒是单位正方形, 这足以表达方向,
+    与 CSS 那种"按包围盒对角线放大到恰好覆盖四角"的取法在视觉上一致。
+
+    纯 stdlib, 无 Qt —— 与 BUBBLE_ME_ANGLE 同文件, 保证角度只有一个真相源。
+    """
+    rad = math.radians(angle_deg)
+    dx, dy = math.sin(rad), -math.cos(rad)
+    return (round(0.5 - dx / 2, 4), round(0.5 - dy / 2, 4),
+            round(0.5 + dx / 2, 4), round(0.5 + dy / 2, 4))
 
 
 # ── 对比度工具（WCAG 2.1, 供门禁测试与 P2 消费方复用）──

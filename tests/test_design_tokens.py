@@ -390,3 +390,32 @@ def test_light_elevation_ladder():
     # 深色零回归: bg_container 取 bg_card 原值, 半透明白纱逐层叠加自行提亮
     assert dt.DARK_BASE.bg_container == dt.DARK_BASE.bg_card, \
         f"深色 bg_container 必须等于 bg_card: {dt.DARK_BASE.bg_container} != {dt.DARK_BASE.bg_card}"
+
+
+def test_bubble_gradient_line_from_angle():
+    """CSS 角度 → QSS qlineargradient 单位坐标
+
+    口径: CSS 0° 指向上方、顺时针为正; Qt 的 y 轴向下, 故方向的 y 分量取负。
+    取过中心、两端各 0.5 单位的线段(包围盒是单位正方形, 这足以表达方向)。
+    """
+    from src.gui.design_tokens import BUBBLE_ME_ANGLE, bubble_gradient_line
+
+    # 四个正交方向(易核对)
+    assert bubble_gradient_line(0) == (0.5, 1.0, 0.5, 0.0)      # 向上: 底→顶
+    assert bubble_gradient_line(90) == (0.0, 0.5, 1.0, 0.5)     # 向右: 左→右
+    assert bubble_gradient_line(180) == (0.5, 0.0, 0.5, 1.0)    # 向下: 顶→底
+    assert bubble_gradient_line(270) == (1.0, 0.5, 0.0, 0.5)    # 向左: 右→左
+
+    # 默认参数 = BUBBLE_ME_ANGLE(=130), 且四点都在单位盒内
+    line = bubble_gradient_line()
+    assert line == bubble_gradient_line(BUBBLE_ME_ANGLE)
+    assert all(0.0 <= v <= 1.0 for v in line)
+    # 130° 是"向右下" —— 起点在左上、终点在右下
+    x1, y1, x2, y2 = line
+    assert x1 < 0.5 < x2 and y1 < 0.5 < y2
+
+
+def test_ai_bubble_border_alpha_is_spec_value():
+    """spec §5: AI 气泡描边 = 角色色 22% 透明"""
+    from src.gui.design_tokens import AI_BUBBLE_BORDER_ALPHA
+    assert AI_BUBBLE_BORDER_ALPHA == 0.22

@@ -28,16 +28,29 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
                     不是 GlassNav 的 ::item:selected(Rail 是按钮列不是列表)
   GlassDrawerTitle  抽屉 chrome 标题(◆ 历史 / ◆ 切换角色 / ◆ 数据仪表盘 / 记忆页标题)
                     —— 色 = 令牌 primary, 切角色跟着走(P3A-6)
+  GlassUserBubble   用户消息气泡 —— 底 = 角色专属色双色渐变, 角度取令牌
+                    BUBBLE_ME_ANGLE(130°, 四角色统一), 由 bubble_gradient_line()
+                    换算成 QSS 的 qlineargradient 坐标; 尖角在右下(spec §5)
+  GlassAiBubble     AI 消息气泡 —— 底 = 卡片底 bg_card + 角色色 22% 描边
+                    (AI_BUBBLE_BORDER_ALPHA); 尖角在左下(spec §5)
+  GlassBubbleTime   气泡旁的时间戳(取 text_hint, 不抢正文)
+  GlassBubbleName   气泡上的角色名(取 text_secondary)
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
   #panelHeader           抽屉标题条
 """
+# 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
+# "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。
+from .design_tokens import AI_BUBBLE_BORDER_ALPHA, bubble_gradient_line
+
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll", "GlassSlider", "GlassProgress",
                 "GlassNav", "GlassSurface", "GlassDrawerSurface",
-                "GlassRail", "GlassRailItem", "GlassDrawerTitle")
+                "GlassRail", "GlassRailItem", "GlassDrawerTitle",
+                "GlassUserBubble", "GlassAiBubble",
+                "GlassBubbleTime", "GlassBubbleName")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader")
@@ -59,6 +72,9 @@ def glass_qss(t: dict) -> str:
     # 浅色光斑上限实测(b725562 后, 对 bg_card): flare 0.17 / kelsier 0.19,
     # 取 0.10 留余量并保持可见
     glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.10)
+    # 用户气泡渐变: 角度令牌 → QSS 单位坐标; 两端停靠点 = 角色专属色(已按模式折叠)
+    gx1, gy1, gx2, gy2 = bubble_gradient_line()
+    me0, me1 = t['bubble_me_stops']
     return f"""
 /* ── 抽屉/浮层容器 ──
    P2-3c: 必须用不透明 overlay_bg。抽屉是覆盖在主窗口聊天区之上的,
@@ -98,6 +114,25 @@ QWidget#settingsPanel {{
     background: transparent;
     padding: 2px 0;
 }}
+/* ── 聊天气泡 ── 用户气泡=角色专属色渐变(spec §5: 四角色统一 130°);
+   AI 气泡=卡片底 + 角色色 22% 描边; 尖角分别朝右下/左下(spec §5) */
+#GlassUserBubble {{
+    background: qlineargradient(x1:{gx1}, y1:{gy1}, x2:{gx2}, y2:{gy2},
+                                stop:0 {me0}, stop:1 {me1});
+    color: {t['bubble_me_text']};
+    border: none;
+    border-radius: {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px {r['bubble']}px;
+    padding: 10px 12px;
+}}
+#GlassAiBubble {{
+    background: {t['bg_card']};
+    color: {t['text_primary']};
+    border: 1px solid {_rgba_from_hex(p, AI_BUBBLE_BORDER_ALPHA)};
+    border-radius: {r['bubble']}px {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px;
+    padding: 10px 12px;
+}}
+#GlassBubbleTime {{ color: {t['text_hint']}; background: transparent; border: none; }}
+#GlassBubbleName {{ color: {t['text_secondary']}; background: transparent; border: none; }}
 /* ── 按钮 ── */
 #GlassPrimaryBtn {{
     background: {glow};
