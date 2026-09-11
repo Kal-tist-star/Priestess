@@ -122,6 +122,7 @@ QWidget#settingsPanel {{
     border: none;
     border-radius: {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px {r['bubble']}px;
     padding: 10px 12px;
+    font-size: {t['font_sizes']['sub']}px;
 }}
 #GlassAiBubble {{
     background: {t['bg_card']};
@@ -129,6 +130,7 @@ QWidget#settingsPanel {{
     border: 1px solid {_rgba_from_hex(p, AI_BUBBLE_BORDER_ALPHA)};
     border-radius: {r['bubble']}px {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px;
     padding: 10px 12px;
+    font-size: {t['font_sizes']['sub']}px;
 }}
 #GlassBubbleTime {{ color: {t['text_hint']}; background: transparent; border: none; }}
 /* ── 按钮 ── */

@@ -217,6 +217,11 @@ def test_key_rules_use_the_expected_token():
         assert f"qlineargradient(x1:{_gx1}, y1:{_gy1}, x2:{_gx2}, y2:{_gy2}" in ub, mode
         assert f"stop:0 {t['bubble_me_stops'][0]}" in ub and \
                f"stop:1 {t['bubble_me_stops'][1]}" in ub, mode
+        # 字号必须由契约给: 内联 font-size 随换皮删除后, 用户气泡回落到控件字体
+        # 13pt(≈17.3px), 而 AI 气泡的文字来自 markdown HTML 的显式 13px ——
+        # 同屏并排时用户气泡明显大一圈(P3B-4 实测)
+        assert f"font-size: {t['font_sizes']['sub']}px" in ub, mode
+        assert f"font-size: {t['font_sizes']['sub']}px" in body(qss, "#GlassAiBubble"), mode
 
 
 def test_drawer_and_header_are_themed_in_both_modes():
