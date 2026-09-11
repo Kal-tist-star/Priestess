@@ -644,6 +644,27 @@ cd "D:/普瑞塞斯/ai_chat_companion" && git add src/gui/chat_view.py tests/tes
 
 **设计决定（需在提交信息里写明理由）:** 用户头像原来是微信绿 `#95EC69`，与整体配色无关；改成 `bubble_me_stops[0]` 后，头像与自己的气泡同色系，且随角色变化 —— 这是本次唯一一处**有意改变观感**的地方（其余都是等价迁移）。
 
+**前序审查交接下来的两条（Task 1/1b/2 复审提出）:**
+
+1. **渐变角度在消费点无门禁**（变异实测存活）：`bubble_gradient_line()` 自身单测充分，但**没有任何测试断言 `glass_qss` 真的把 130° 的换算结果写进了 QSS** —— 把消费点改成写死 90° 仍全绿。在 `tests/test_glass_decor.py::test_key_rules_use_the_expected_token` 的双模式循环里补：
+
+```python
+        # 气泡渐变的坐标必须来自令牌角度(消费点门禁): 只看函数单测的话,
+        # 把 glass_qss 里写成 bubble_gradient_line(90) 仍全绿(审查变异实测存活)
+        from src.gui.design_tokens import bubble_gradient_line as _bgl
+        _gx1, _gy1, _gx2, _gy2 = _bgl()
+        ub = body(qss, "#GlassUserBubble")
+        assert f"qlineargradient(x1:{_gx1}, y1:{_gy1}, x2:{_gx2}, y2:{_gy2}" in ub, mode
+        assert f"stop:0 {t['bubble_me_stops'][0]}" in ub and \
+               f"stop:1 {t['bubble_me_stops'][1]}" in ub, mode
+```
+
+2. **时间戳字号**：spec §5 写"时间戳 11px `text.hint`"，契约只给了颜色。认领时一并设字号（从 `FONT_SIZES["hint"]` 取，不要写死 11）：
+```python
+            ts_label.setFont(mono_font(FONT_SIZES["hint"]))   # spec §5: 11px
+```
+（`FONT_SIZES` 从 `design_tokens` 取。当前是 `mono_font(9)` —— 这是一处**有意的观感变更**，请在提交信息里写明。）
+
 - [ ] **Step 1: 写失败测试**
 
 追加到 `tests/test_chat_glass.py`：
