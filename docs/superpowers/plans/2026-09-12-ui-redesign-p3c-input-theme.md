@@ -1,0 +1,320 @@
+# UI 重设计 · P3C 输入行 + 主题刷新 + 字号收口 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** ① **回车能发送**（`eventFilter` 被重定义覆盖 → 回车只换行，用户实测报告）；② 修掉"切浅色后聊天区/输入行/发送键不跟随"（用户实测报告）；③ 把聊天区字号收成**一处来源、px 不 pt**（同一个屏幕上用户气泡 13px / AI 气泡 24px / 时间戳 26px 的三套尺子）；④ 输入行与聊天区底迁到玻璃令牌层并消费断点（`visible_input_tools` / `CHAT_MAX_WIDTH`）；⑤ 快捷键补齐（`Ctrl+1..4` 切角色 / `Esc` 中止朗读）。
+
+**Architecture:** 四组互相独立的改动。
+- **刷新路径**（T1）：`chat_view` 里 6 处样式表是"构造时下发一次、此后永不刷新"，而 `main_window._propagate_theme()` 一行都没碰 `chat_view` → 主题切换只换掉一半界面。收敛成 `ChatView.refresh_theme()`，构造与切换共用一个出口。
+- **字号口径**（T2）：聊天区一律 **px**（QSS 的 `px` + `QFont.setPixelSize`），且**唯一来源** = 令牌 `font_sizes` × 用户缩放（`base/13`）。当前 `sans_font/mono_font` 把 px 当 pt 用，在 120 DPI 屏幕上被 ×1.667（比设计大 25%）；AI 气泡的字号来自 markdown HTML 的行内 `font-size:{base}px`，用户气泡来自 QSS 的 `13px` 常量 —— 两套来源必然分叉。
+- **换皮**（T3/T4/T5/T7）：输入行工具组按 spec §4.1 顺序落地、发送键取角色色实心、聊天区底认领 `GlassScroll` 并限宽 760 居中、声波/思考/通话态去霓虹色。
+- **键盘**（T6）：`Esc` 已有"收抽屉"语义，需补"朗读中优先中止朗读"；`Ctrl+1..4` 切角色为本轮新增。
+
+**Tech Stack:** PyQt5 QSS · 离屏渲染（`QT_QPA_PLATFORM=offscreen`）· pytest
+
+**设计源:** `docs/superpowers/specs/2026-09-10-ui-redesign-design.md` §4.1（输入行工具组顺序：`麦克风 · 通话 · 游戏模式 · 宠物 · ⋯(溢出) · 发送`；发送=点缀色实心）、§4.2（断点 800/1200；聊天居中 max-width 760）、§5（气泡/时间戳字号）、快捷键一节（`Ctrl+Enter` 发送 / `Esc` 关抽屉·中止朗读 / `Ctrl+1..4` 切角色）
+
+**前置状态:** P3B 完成（提交 `3b4725b`，153 测试全绿）。契约 19 个见 `glass_decor.OBJECT_NAMES`。
+
+**范围外（P4/P5 另写，见文末登记）:** 记忆视图换皮（含"中间层样式表截断"）、`settings_panel` 的两处缺陷（角色页死控件、`_add_form_row` 的框套框）、退出确认对话框半截皮、标题栏/角色头部旧主题取色、splash/toast/宠物、`#GlassDrawerSurface` 右缘线、`⋯` 菜单指示三角。
+
+---
+
+## ⚠️ 开场前必须记住的四条既有口径（都踩过，别重犯）
+
+1. **中间层样式表截断**：Qt 取样式表的规则是"**最近的、身上有样式表的祖先**"，不是合并。谁身上挂了 `setStyleSheet`，**它整棵子树**的契约就都断了。P3B 为此删掉了消息行链上的 5 处内联样式表；本轮给聊天区加"居中包装层"时，**包装层不得带样式表**。
+2. **`WA_StyledBackground`**：自定义 `QWidget` 子类不设它，QSS 的 `background` 根本不画。`apply_glass` 已统一处理，新写的容器控件若继承 `QWidget` 要确认被它覆盖到。
+3. **断言像素前先 `grab()` 一帧**：否则 `mapTo` 给的是陈旧坐标，采样点会落偏（可能"假通过"）。
+4. **门禁要量"实际"**：写完规则不等于画得出来。每条验收都必须落到**像素**或**变异测试**，不接受"字符串里有就算过"。
+
+## 🔴 需要你拍板的四个点（默认按推荐执行，不否决就照此动工）
+
+| # | 问题 | 推荐 |
+|---|---|---|
+| 1 | 聊天正文字号：跟随用户设置，还是钉死令牌值？ | **跟随**（`font_sizes.sub` × `base/13`）—— 用户设了 19 就该是 19，且 AI 侧本来就跟 |
+| 2 | 时间戳字号 | `font_sizes.hint`(11) × `base/13`，**用 px**（当前是 16pt → 120 DPI 下 ≈26px） |
+| 3 | 聊天区底：本轮换 `#GlassScroll` 还是留给 P4？ | **本轮换**（T1 本来就要动这条样式表的刷新路径，一次改到位，避免改两遍） |
+| 4 | `Ctrl+P`：toggle（再按关掉）还是常开？ | **toggle** —— 与 `Ctrl+H`/`Ctrl+G` 同构；当前是"永远打开"，连按两次无反馈 |
+
+---
+
+## File Structure
+
+- Modify: `src/gui/chat_view.py` — **主战场**：`refresh_theme()`、字号、输入行换皮、工具组、断点、键盘
+- Modify: `src/gui/styles.py` — 新增 `px_font()` / `chat_font_px()`（px 口径的唯一出口）；`get_input_area_style` / `get_neon_button_style` 退场
+- Modify: `src/gui/glass_decor.py` — `glass_qss(t, scale=1.0)` 参数化（气泡字号随用户设置）；新增输入行契约
+- Modify: `src/gui/design_tokens.py` — 新增纯函数 `scaled_px(px, base)`
+- Modify: `src/gui/main_window.py` — `_propagate_theme` 调 `chat_view.refresh_theme()`；`Ctrl+1..4`；宠物开关
+- Modify: `src/gui/chat_widgets.py` — `WaveformWidget` 渐变改令牌取色
+- Modify: `tests/test_chat_glass.py` — 主题刷新 A/B、字号一致性、输入行像素门禁
+- Modify: `tests/test_glass_decor.py` — 契约/scale 参数门禁
+- Modify: `tests/test_layout_breakpoints.py` — 若消费方式改变接口则同步
+- Create: `tests/test_chat_theme_switch.py` — 主题切换的整窗 A/B 门禁（用 `test_smoke_glass.main_window` 的同款沙箱）
+- Create: `tests/test_no_shadowed_methods.py` — 全仓 AST 门禁：同一类里不得重定义同名方法（Task 0 的通用防线）
+- Create: `scripts/preview_input_row.py` — 输入行三态预览（深/浅 × 宽/窄档）
+- Modify: `模块清单.md`、spec §4.1/§4.2/§5（补落地口径）
+
+---
+
+### Task 0: 回车发送（死代码复活 + 防重定义门禁）✅ 已完成（提交 `a6cd84a`，批外热修）
+
+> P3C 执行到这一步时**只做复核、不重写**：跑 `pytest tests/test_chat_glass.py tests/test_no_shadowed_methods.py -q` 确认仍绿，并确认 `grep -c "def eventFilter" src/gui/chat_view.py` == 1。
+
+**落地记录（下面的四步已按此执行完）**
+- `chat_view.py`：两份 `eventFilter` 合并为一份（`call_status_label` 点击 → 回车/小键盘回车/Ctrl+回车发送、Shift+回车放行换行），后半段那份删掉并留了指向注释。
+- **合并时踩到的新坑（已修 + 已上门禁）**：合并后第二支会读 `self.input_field`，而过滤器**装在 `call_status_label` 上的时刻（`:115`）早于 `input_field` 创建（`:184`）** → 构造期到达该标签的 polish/paint 事件让过滤器抛 `AttributeError`，一次构造连撞数条（日志记成"未捕获的异常"）。修法是 `field = getattr(self, "input_field", None)` 后再比（**不是**防御性写法，是必需），并由 `test_event_filter_survives_construction_window` 钉住。
+- 新增门禁：`tests/test_no_shadowed_methods.py`（全仓 AST 扫"同类重名方法"，含扫描器自检 + property setter 不误报两条）。**全仓扫过，`ChatView.eventFilter` 是唯一一处**，所以门禁修完即绿。
+- 新增用例 8 条（3 条回车参数化 + 构造期 + 朗读中止 + 3 条门禁）；**全量 161 passed**。
+- **变异核对**：把 `self._send()` 改成不调用的表达式 → 两条"应发送"用例变红（Shift 那条保持绿，符合预期）→ 还原后 `grep -n "self._send()"` 核对为 379 行 ✓。
+- **待手测（我无法在离屏环境验证）**：中文输入法**候选框开着时按回车选词**会不会误发。Qt 在 Windows 上通常会把该按键交给 IME（过滤器根本收不到），但若实测会误发，就需要在过滤器里加"preedit 非空则不发送"的守卫 —— 请在日常输入里留意一次。
+
+**Files:**
+- Modify: `src/gui/chat_view.py:353-360` 与 `:1017-1024`（合并成**一个** `eventFilter`）
+- Test: `tests/test_chat_glass.py`、`tests/test_no_shadowed_methods.py`（新建）
+
+**背景（2026-09-12 实测）:** `ChatView` 里 `eventFilter` 定义了**两次** —— `:353`（回车发送）与 `:1017`（朗读中点击中止）。Python 后定义者覆盖前者，实际生效的是 `:1017` 那份（实测 `ChatView.eventFilter.__code__.co_firstlineno == 1017`）。后果：**回车只是插了个换行，永远发不出去**，而输入框 placeholder 还写着"Enter 发送, Shift+Enter 换行"。四态实测（沙箱里发真 `QKeyEvent`）：
+
+| 动作 | 结果 |
+|---|---|
+| 回车 | 发出 **0** 条，输入框剩 `'\n测试一'` ← **只换行，不发送** |
+| Shift+回车 | 发出 0 条（同上） |
+| Ctrl+回车 | 发出 0 条（spec 要求发送） |
+| 朗读中点状态标签 | 中止信号 1 次 ✓（活着的这份工作正常） |
+
+引入时间：`git log -S"朗读中点击状态标签"` → 提交 `e48d3c4`（语音链路可靠性重构轮），**不是 P3A/P3B 引入**。
+
+- [ ] **Step 1: 先写回归测试**（修复前必须是红的）
+
+```python
+@pytest.mark.parametrize("mods, 应发送, 应留字", [
+    (Qt.NoModifier,      True,  False),   # 回车 = 发送并清空
+    (Qt.ControlModifier, True,  False),   # Ctrl+回车 = 发送(spec)
+    (Qt.ShiftModifier,   False, True),    # Shift+回车 = 换行
+])
+def test_enter_sends_message(chat, mods, 应发送, 应留字):
+    """回车必须能发出去 —— 原先 eventFilter 被重定义覆盖, 回车只换行"""
+```
+
+- [ ] **Step 2: 合并成一个 `eventFilter`** —— 先判 `call_status_label` 的 `MouseButtonPress`，再判 `input_field` 的 `KeyPress`。回车/小键盘回车 → `_send()`（Shift 放行换行）；**两处行为一个都不能丢**（合并时最容易顺手删掉朗读中止那一支，Step 1 的第 4 条用例就是它的哨）。
+
+- [ ] **Step 3: 防重定义门禁（这类 bug 的通用防线）** —— 新建 `tests/test_no_shadowed_methods.py`：AST 扫 `src/` 全部类，**同一个类里不得出现同名方法定义两次**。
+
+**⚠️ 执行提示:** 这条是全仓级门禁，很可能立刻抓到别的既有重定义（`main_window.py` 1700+ 行、`settings_view.py` 774 行是重灾区）。抓到后**逐个判断**是"真死代码"还是"有意的平台/版本分支"，**不要一律删** —— 处理不了的记进文末 P4/P5 登记，别在本任务里顺手改。
+
+- [ ] **Step 4: 变异核对** —— 把合并后的回车分支注释掉 → 用例必须变红；再往任一文件临时插一个重名方法 → 门禁必须变红；两处都要 **grep 核对后还原**（本机 `core.autocrlf=true`，"变异 + `git checkout --`"不是逐字节还原）。
+
+---
+
+### Task 1: 主题切换刷新（修用户实测的 bug，可独立验收）
+
+**Files:**
+- Modify: `src/gui/chat_view.py`（新增 `refresh_theme()`；`__init__` 改调它）
+- Modify: `src/gui/main_window.py:1413`（`_propagate_theme` 里加一行）
+- Test: `tests/test_chat_theme_switch.py`（新建）
+
+**背景（实测证据）:** 离屏沙箱里跑真主窗口、走真信号链切一次主题，像素如下：
+
+| 位置 | 深色 | 切浅色后 | |
+|---|---|---|---|
+| 标题栏 / 图标栏 / 角色头部 | `#1c1230` / `#292042` | `#ede4ff` / `#f7f8fc` | ✅ |
+| AI 气泡 | 深卡 | `#ffffff` | ✅（玻璃件跟随） |
+| **聊天区底** | `#1a1035` | **`#1a1035`** | ❌ |
+| **输入行** | `#221840` | **`#221840`** | ❌ |
+| **发送键** | `#00d0e7` | **`#00d0e7`** | ❌ |
+
+根因：`chat_view.py` 的 `:82`(scroll) `:143`(input_container) `:159`(tool_menu_btn) `:191`(char_count) `:202`(image_btn) `:223`(send_btn) `:281`(`_style_input_box`) 都是**构造时下发一次**；`main_window._propagate_theme()` 只覆盖 settings_panel / 标题栏 / centralWidget / 抽屉 / Rail / 角色头部，**没碰 chat_view**；`apply_theme()` 只重排消息（所以玻璃件跟得上，这几条跟不上）。
+
+**往返是好的**（浅→深能完整回去），不是单向损坏。
+
+- [ ] **Step 1: 写失败测试** `tests/test_chat_theme_switch.py`
+
+用 `test_smoke_glass.py::main_window` 的同款沙箱（tmp `settings.json` + tmp `chats.db`，`_auto_start_wechat`/`_check_api_health`/`_update_realtime_info`/`_db_health_check` 四个 monkeypatch，`game_mode_enabled=False`，收尾停子定时器）。断言三条：
+
+```python
+def test_chat_area_follows_theme_switch(main_window):
+    """切到浅色后, 聊天区底/输入行/发送键必须跟着变 —— 否则就是半截皮
+
+    用户实测报告: 切'浅紫白天'后聊天区仍是深色 #1a1035, 白气泡贴在深底上。
+    """
+    # 采样点必须在 grab() 一帧之后再取
+    dark_chat = _px(main_window, 600, 400)
+    main_window.settings_panel._theme_combo.setCurrentIndex(1)   # 走真实信号链
+    _pump(main_window)
+    assert _px(main_window, 600, 400) != dark_chat, "聊天区底没跟随主题"
+    assert _px(main_window, 600, 700) != dark_input, "输入行没跟随主题"
+    assert _px(main_window, 1160, 690) != dark_send, "发送键没跟随主题"
+```
+
+- [ ] **Step 2: 实现 `ChatView.refresh_theme()`**
+
+把上面 6 处 `setStyleSheet` 全部搬进 `refresh_theme(self)`，内部先取 `t = theme()`；`init_ui()` 末尾调一次 `self.refresh_theme()`。**注意 `:278` 的 `apply_glass(self.msg_container)` 不要并进来**（它有自己的令牌来源，且 `apply_theme()` 已重排消息覆盖气泡）。
+
+- [ ] **Step 3: 接线** —— `main_window._propagate_theme()` 里加 `self.chat_view.refresh_theme()`（放在 `self._refresh_rail()` 附近，注释写明"chat_view 的样式表是构造期下发的，必须在切换时重发"）。
+
+- [ ] **Step 4: 门禁**
+
+```bash
+python -m pytest tests/test_chat_theme_switch.py -q
+python -m pytest tests/ -q          # 全量 153+ 不得回归
+```
+
+**变异测试（必须做）:** ① 注释掉 `_propagate_theme` 里那行 → 测试必须变红；② 把聊天区底的像素断言改成"和深色相同"→ 必须变红（防"断言写反了还全绿"）；③ **grep 核对**：`grep -n "setStyleSheet" src/gui/chat_view.py` 的输出里，构造期裸调用必须只剩 `refresh_theme` 内部那些。
+
+---
+
+### Task 2: 字号收口（一处来源 · px 不 pt）
+
+**Files:**
+- Modify: `src/gui/design_tokens.py`（新增纯函数 `scaled_px`）
+- Modify: `src/gui/styles.py`（新增 `px_font()` / `chat_font_px()`）
+- Modify: `src/gui/glass_decor.py`（`glass_qss(t, scale=1.0)`）
+- Modify: `src/gui/chat_view.py:637-650`（用户气泡宽度）、`:707`（时间戳字号）
+- Test: `tests/test_chat_glass.py`、`tests/test_glass_decor.py`
+
+**背景（实测）:** 同一个屏幕上三套尺子 —— 用户气泡 13px（QSS 常量）、AI 气泡 ≈24px（markdown HTML 的 `font-size:{base}px`，`markdown_renderer.py:238-240`）、时间戳 ≈26px（`chat_view.py:707` 的 `mono_font(11)`，而 `styles.py:251` 是 `QFont(name, actual_size)` —— **QFont 第二个参数是 pt**）。
+
+再叠一层：本机 `logicalDotsPerInch = 120`（Windows 125%）而 `devicePixelRatio = 1.0` → 所有 **pt** 字号按 120/72 换算（×1.667 而非 ×1.333），比设计稿大 25%；QSS 的 **px** 不受影响。**"契约用 px + 旧代码用 pt"混用必然错位。**
+
+- [ ] **Step 1: 纯函数 + 单一出口**
+
+```python
+# design_tokens.py —— 纯 stdlib, 可无 QApplication 测试
+def scaled_px(px: int, base: int) -> int:
+    """设计值 → 实际像素: 按用户字体设置相对默认 13 线性缩放, 下限 8。
+
+    只做整数像素, 不走 pt —— 本机 120 DPI 下 pt 会被 ×1.667, 与 QSS 的 px 对不上。
+    """
+    return max(8, round(px * base / 13))
+
+# styles.py
+def chat_font_px(design_px: int = FONT_SIZES["sub"]) -> int:
+    """聊天区字号唯一出口(px): 令牌值 × 用户缩放"""
+
+def px_font(design_px: int) -> QFont:
+    """返回**像素字号**的 QFont(不是 pt); 家族解析沿用 _available_families"""
+```
+
+**约定：聊天区内禁止再出现 `sans_font` / `mono_font`**（它们是 pt 口径，留给聊天区外的旧代码）。
+
+- [ ] **Step 2: 气泡字号走同一个数** —— `glass_qss(t, scale=1.0)` 里两条气泡契约的 `font-size` 改为 `scaled_px(t['font_sizes']['sub'], round(13*scale))`；`apply_glass()` 计算 `scale = styles.get_base_font_size()/13` 传入。`markdown_renderer` 改为调 `chat_font_px()`（当前是 `get_base_font_size()`，数值相同但来源要收敛成一个）。
+
+- [ ] **Step 3: 修气泡宽度** —— `chat_view.py:639` 的 `bubble.setFont(sans_font(13))` 改为 `px_font(...)`，使 `bubble.fontMetrics()`（:643）量到的就是真正会渲染的字号。当前量到的是 19pt → 固定宽度约 1.5 倍过量（实测：`你好` 26px 的字装在 101px 的气泡里；沙箱里复现为 88px vs 应有的 50px）。
+
+- [ ] **Step 4: 时间戳改 px** —— `mono_font(FONT_SIZES["hint"])` → `px_font(FONT_SIZES["hint"])`。
+
+- [ ] **Step 5: 门禁**（加进 `tests/test_chat_glass.py`）
+
+```python
+def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
+    """同一屏三个字号必须同源: AI 正文 == 用户正文, 时间戳明显更小
+
+    这条是"用户气泡只有 AI 一半"那类缺陷的唯一防线 —— 两套来源(QSS 常量 vs
+    markdown 行内 px)天然会分叉, 只能靠"渲染出来的墨高"对齐。
+    """
+    # 断言像素: 两个气泡正文的墨迹高度差 <= 1px; 时间戳墨高 < 正文墨高
+```
+
+**变异测试:** ① 把 `glass_qss` 的 scale 写死 1.0 → AI/用户字号一致性用例必须变红；② 把 `px_font` 改回 `setPointSize` → 必须变红（这正是本机 25% 偏大的成因）。
+
+---
+
+### Task 3: 输入行换皮（玻璃契约 + 角色色发送键）
+
+**Files:**
+- Modify: `src/gui/chat_view.py:143-296`（input_container / tool_menu_btn / input_field / char_count / image_btn / send_btn）
+- Modify: `src/gui/glass_decor.py`（新增契约）
+- Test: `tests/test_chat_glass.py`、`tests/test_glass_decor.py`
+
+**背景:** 输入行四处内联 QSS（`:159` `:202` `:223` `:281`）全部取旧 `Theme`；发送键是 `get_neon_button_style("primary")` = **霓虹青 `#00d0e7`**，是整屏唯一与角色无关的高饱和色。spec §4.1：**发送按钮 = 点缀色实心**。
+
+- [ ] **Step 1: 新增契约** —— `GlassIconBtn`（输入行圆形工具键：⋯ / ◇ / 麦克风 / 通话 / 游戏 / 宠物）、`GlassSendBtn`（角色色实心 + `emphasis_text` 墨色）。`GlassInput` 复用给输入框（`QTextEdit` 也吃 `#GlassInput`，`:focus` 边框取角色色）。
+- [ ] **Step 2: 顶掉内联样式** —— 四处 `setStyleSheet` 删掉，改 `setObjectName(...)`；**前提**是 T1 的 `refresh_theme()` 已落地（否则删了就不刷新了，两个 bug 叠一起）。
+- [ ] **Step 3: 像素门禁** —— 发送键底 = 当前角色色（四角色各跑一遍，与 `resolved_tokens()['primary']` 比色，容差 ≤ 2/通道）；浅色档下发送键墨色对比度 ≥ 3.0（照 `test_primary_button_readable_in_light_mode` 的算法）。
+- [ ] **Step 4: 结构门禁（AST/正则）** —— `chat_view.py` 输入行区段内 `setStyleSheet` 计数为 0；全文件不得出现 `#00e5ff`/`#ff2d78`/`neon_` 取色。
+
+---
+
+### Task 4: 工具组按断点显示（消费 `visible_input_tools`）
+
+**Files:**
+- Modify: `src/gui/chat_view.py`（`_show_tool_menu` 区段 + 新增 `_relayout_tools(mode)`）
+- Modify: `src/gui/main_window.py`（resizeEvent 取宽度 → 问档位 → 转达）
+- Test: `tests/test_chat_glass.py`
+
+**背景:** spec §4.1 固定顺序 `麦克风 · 通话 · 游戏模式 · 宠物 · ⋯(溢出) · 发送`；§4.2 `<800px` 时工具组收进 ⋯，只留 `麦克风 + 发送`。`layout_breakpoints.visible_input_tools(mode)` 已写好（`_ALL_TOOLS` / `_NARROW_TOOLS`）但**零生产消费者**。当前真实形态是：行内只有 `⋯ / ◇(图片) / ↑(发送)`，工具藏在 `RadialMenu`（`:303`：语音/通话/游戏/搜索/微信）。
+
+- [ ] **Step 1: 把工具做成行内按钮** —— 复用已有的可勾选按钮（`voice_btn`→mic、`call_btn`→call、`game_mode_button`→game、新增 `pet_btn`→pet），按 `visible_input_tools(mode)` 顺序摆进输入行；`⋯` 保留为溢出菜单（装 `wechat`、`搜索`）。**宠物开关要在 `main_window` 新增**（当前 `pet_overlay` 只 `show()`，没有 toggle）。
+- [ ] **Step 2: `_relayout_tools(mode)`** 只做显隐（不重建控件），并在 widht 跨档时才执行（避免每次 resize 都重排）。
+- [ ] **Step 3: 门禁** —— `layout_mode` 三档各断言一次可见工具集合；**变异测试**：把 `visible_input_tools` 的窄档改回全量 → 必须变红。
+- [ ] **Step 4: 既有快捷键对齐** —— `Ctrl+G` 目前直接 `chat_view.game_mode_button.toggle()`；若按钮换了容器，这条要同步（顺手加断言，防 `AttributeError` 静默）。
+
+---
+
+### Task 5: 聊天区底 + 限宽 760（消费 `CHAT_MAX_WIDTH`）
+
+**Files:**
+- Modify: `src/gui/chat_view.py`（`:82` 滚动区 + 消息区包装）
+- Test: `tests/test_chat_glass.py`
+
+**背景:** spec §4.2「聊天居中 max-width 760」。`CHAT_MAX_WIDTH` 已定义、**零消费者**。P3B 的注释（`chat_view.py` 末尾）明确写过：滚动区一旦认领 `#GlassScroll`（底 transparent），聊天区底色就改为"透出主窗口渐变"，当时判给 P4；现在按决策 3 在本轮做（T1 本来就在改这条样式表）。
+
+- [ ] **Step 1:** `self.scroll.setObjectName("GlassScroll")` 且**删掉** `:82` 的 `setStyleSheet(get_scrollable_style())` —— 滚动区自己带样式表会把整棵子树的契约截断（口径 1）。
+- [ ] **Step 2:** 在 scroll 与 `msg_container` 之间插入**居中包装层**（`QWidget` + `QHBoxLayout` + 两侧 stretch），`msg_container.setMaximumWidth(CHAT_MAX_WIDTH)`。**包装层不得带任何样式表**；`apply_glass` 的目标仍是 `msg_container`。
+- [ ] **Step 3: 门禁** —— ① 像素：视口不得是调色板 Window 色 `#efefef` 白板（P3A-5 同款机制，深色档正文对比度 1.04:1 那次）；② 结构：宽 1600 时 `msg_container.width() == 760`，宽 900 时 ≤ 760 且居中（两侧留白差 ≤ 2px）。
+- [ ] **Step 4: 背景底纹的归属** —— `bg_grid`(六边形) / `scanline` 是否保留，属 P5（"停掉扫描线/网格默认渲染"）；本轮**不动**，但要在 `模块清单.md` 里点明它们还在画。
+
+---
+
+### Task 6: 键盘（`Ctrl+1..4` 切角色 / `Esc` 中止朗读 / `Ctrl+Enter` 门禁 / `Ctrl+P` 定案）
+
+**Files:**
+- Modify: `src/gui/main_window.py:243-263`（快捷键表）、`chat_view.py:353`（Enter 分支）
+- Test: `tests/test_chat_glass.py`（键位） + 一条主窗口级断言
+
+**背景:** `Esc` 已接"收抽屉"（`main_window.py:263`），**未接**"中止朗读"（现在只能鼠标点 `call_status_label`，`chat_view.py:1017`）；`Ctrl+1..4` **完全不存在**。回车发送那条死代码由 **Task 0** 单独修（它的根因是"重定义覆盖"，不属于本任务的键位扩充）。
+
+- [ ] **Step 1:** `Esc` 语义升级：朗读中优先 `speak_stop_requested.emit()`，否则沿用 `_on_nav_chat`。**必须写成显式分支**，别靠信号顺序碰运气。
+- [ ] **Step 2:** `Ctrl+1..4` → 切第 1..4 个角色（顺序以 `PersonaManager` 的列表为准，**不许硬编码角色名**）。切角色已有路径 `set_persona_accent` + 抽屉重建，直接复用。
+- [ ] **Step 3:** `Ctrl+P` 改 toggle（决策 4）。
+- [ ] **Step 4: 门禁** —— 每条快捷键一条断言（含"`Ctrl+Enter` 发送后输入框清空"）；`Esc` 的三态（朗读中 / 抽屉开 / 都没有）各一条。
+
+---
+
+### Task 7: 声波/思考/通话态去霓虹色
+
+**Files:**
+- Modify: `src/gui/chat_widgets.py`（`WaveformWidget.paintEvent` 的 cyan→pink 硬编码渐变）
+- Modify: `src/gui/chat_view.py`（`call_status_label` 的 `#00e5ff`、`thinking_label`/`stop_btn` 的 `#ff2d78`、`NeonRing`）
+
+**背景:** `WaveformWidget` 的渐变是算式硬编码（`r=0→255, g=229→0, b=255`），随角色切换不会变；`PixelLabel`/`PixelButton` 直接吃十六进制串。禁止逐帧动画的约定只针对桌宠，这里的 30fps 重绘是既有行为，**不改**。
+
+- [ ] **Step 1:** 渐变端点改取 `resolved_tokens()['primary']` 与 `['bubble_me_stops']`（或 primary 的两档透明度），在 `set_persona_accent` 后生效。
+- [ ] **Step 2:** 三处霓虹串改令牌取色。
+- [ ] **Step 3: 门禁** —— 四角色各渲染一次，波形条的**非背景像素主色**必须随角色变（"四角色同一个色"即失败）；`call_status_label` 的墨色 = 令牌 `primary`。
+
+---
+
+### Task 8: 收口
+
+- [ ] `scripts/preview_input_row.py`：深/浅 × 宽/窄档四张 + 网格总览（照 `preview_chat.py` 的沙箱口径，`QT_QPA_PLATFORM=windows` 才有字）。
+- [ ] `模块清单.md`：更新 GUI 段落（新契约、刷新路径、断点消费者、仍留旧皮的清单）。
+- [ ] spec §4.1/§4.2/§5：把"发送=角色色实心""限宽 760 落地""字号=令牌×用户缩放"三条从设计口径写成落地口径。
+- [ ] 全量 `python -m pytest tests/ -q` + 一次真机手测（启动 App，深/浅各截一张，与上一轮那 5 张对照）。
+
+---
+
+## 附：P4 / P5 登记（本轮不做，但不许丢）
+
+**P4（周边）**
+1. 记忆视图换皮 —— 含"中间层样式表截断"（`memory_view.py` 卡片拿不到契约）。
+2. `settings_panel.py:299` **角色页死控件**：`_persona_list` 全仓零 `addItem`，点设置→角色永远是个空框（真正的角色卡在图标栏头像抽屉里）。
+3. `settings_panel.py:196-200` **`_add_form_row` 框套框**：容器挂内联 `padding: 8px` → 整行子树收不到契约；且每行一个 `GlassCard` 边框，标签看着像输入框。
+4. **退出确认对话框半截皮**：深色主体 + 白色系统标题栏 + 白底黑字按钮。
+5. 标题栏下缘青色分隔线、角色头部取色（浅色 tagline 对比度偏低）、`#GlassDrawerSurface` 右缘线被填充子控件盖住、`⋯` 菜单指示三角。
+
+**P5（清理）**
+6. 停掉 `bg_grid`（六边形）/ `scanline` 的默认渲染。
+7. 删死文件 `settings_view.py`(774 行，全仓零实例化)、死 import（`get_global_stylesheet`、`get_sidebar_nav_style`）、孤儿服务（`audio_routing_service.py`、`rvc_service.py`，含 `Puresis.spec` 的 hiddenimports）。
+
+**顺带记一笔（本轮范围外，但要有人认领）**
+8. `vision_service.py` 的 GUI 链路（`describe_image_base64`）用不到 Claude Vision、且把 `config.deepseek_model` 传给了被忽略的 `model` 形参（`main_window.py:1603`）；日志里 `Vision` 记录为 0，这条路从未跑过。
