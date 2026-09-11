@@ -628,46 +628,111 @@ def test_chat_stream_chrome_fonts_are_px(chat, qapp):
         styles.set_base_font_size(13)
 
 
+def test_avatar_glyph_uses_px_exit(qapp):
+    """头像字形(QPainter 自绘)也必须走 px 出口 —— 且设计值 = 头像尺寸的四分之一
+
+    P3C-2c: 原先 `p.setFont(sans_font(r // 2))` 是 pt 口径(本机 120 DPI 下 8pt
+    按 120/72 换算 ≈13.3px, 而设计意图是 8px, 大了 1.67 倍)。它不在控件字体上、
+    也不在 QSS 里 —— 只能从 paintEvent 里断言: 挂钩 chat_widgets.px_font 看它被
+    怎么调。(字形画不出来 —— 离屏平台没有字体, 所以断的是**调用口径**而非墨迹。)
+    """
+    from PyQt5.QtGui import QColor
+    from src.gui import chat_widgets, styles
+    from src.gui.chat_widgets import AvatarLabel
+    from src.gui.design_tokens import scaled_px
+
+    seen = []
+    real = styles.px_font
+    try:
+        chat_widgets.px_font = lambda design_px: (seen.append(design_px),
+                                                  real(design_px))[1]
+        av = AvatarLabel("你", QColor("#6f7bff").name(), 34)   # 与 chat_view 同尺寸
+        av.grab()          # 触发 paintEvent
+    finally:
+        chat_widgets.px_font = real
+        # 类级共享定时器/实例表必须显式停掉(照 chat fixture 的口径:
+        # 遗留定时器会扰乱后续测试文件, P3B 实测过 segfault)
+        AvatarLabel._instances.clear()
+        if AvatarLabel._shared_timer is not None:
+            AvatarLabel._shared_timer.stop()
+            AvatarLabel._shared_timer = None
+
+    assert seen, "头像字形没走 px 出口(改回 sans_font 就会这样)"
+    assert seen[-1] == 34 // 2 // 2, (
+        f"头像字形的设计值不再是「尺寸的四分之一」: {seen[-1]} —— "
+        f"调用点改了口径就该同步更新本断言")
+
+    for base in (12, 19):
+        styles.set_base_font_size(base)
+        try:
+            assert styles.px_font(8).pixelSize() == scaled_px(8, base)
+        finally:
+            styles.set_base_font_size(13)
+
+
 # pt 口径白名单标记: 必须写在**调用所在行**上(用编辑器把某处改回 mono_font
 # 而没带标记 → 本门禁红)。
 _PT_ALLOW_MARK = "pt-ok:"
 
-# 当前唯一获准保留的三处(输入行三件套) —— 按目标属性钉住, 免得白名单被
-# 顺手扩大成"哪里都能写 pt-ok"。Task 3 换皮后把它们改走, 本表可以一起删。
-_PT_ALLOWED_SITES = ("self.char_count.setFont", "self.image_btn.setFont",
-                     "self.send_btn.setFont")
+# 扫描面: 聊天区**承载文字/字形**的文件。chat_view = 流里的气泡与 chrome;
+# chat_widgets = 头像字形(QPainter 自绘, 不经控件字体)。两处都不该再有 pt 口径。
+_PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py")
+
+# 字号出口的两套口径。pt 那套要豁免, px 那套是目标。
+_PT_EXITS = ("mono_font", "sans_font")
+_PX_EXITS = ("px_font", "px_mono_font")
+
+# 当前唯一获准保留的三处(输入行三件套) —— 按「文件 + 目标属性」钉住, 免得
+# 白名单被顺手扩大成"哪里都能写 pt-ok"。Task 3 换皮后把它们改走, 本表可一起删。
+_PT_ALLOWED_SITES = ("src/gui/chat_view.py:self.char_count.setFont",
+                     "src/gui/chat_view.py:self.image_btn.setFont",
+                     "src/gui/chat_view.py:self.send_btn.setFont")
 
 
-def test_no_pt_fonts_left_in_chat_view():
-    """结构门禁: src/gui/chat_view.py 里不得再出现 mono_font(/sans_font( 调用
+def test_no_pt_fonts_left_in_chat_area():
+    """结构门禁: 聊天区两个文件里不得再出现 mono_font(/sans_font( 调用
 
-    P3C-2b: 聊天区一律 px 口径(px_font / px_mono_font)。豁免只有输入行三件套
-    (char_count/image_btn/send_btn) —— 它们归 Task 3"输入行换皮", 届时由契约
-    给字号; 这是原任务边界明文划出去的, 不是漏收。豁免必须带 `pt-ok:` 标记 +
-    写明理由, 且只认这三处目标属性。
+    P3C-2b/c: 聊天区一律 px 口径(px_font / px_mono_font), 覆盖控件字体**与**
+    QPainter 自绘的字形(头像)。豁免只有输入行三件套(char_count/image_btn/
+    send_btn) —— 它们归 Task 3"输入行换皮", 届时由契约给字号; 这是原任务边界
+    明文划出去的, 不是漏收。豁免必须带同行 `pt-ok:` 标记 + 写明理由, 且只认这
+    三处「文件:目标属性」。
+
+    两向都查, 防"检查集静默缩小": 每个被扫文件都必须真的含字体出口调用(px 或 pt),
+    否则说明选择器失效或文件被搬走 —— 那种情况下本门禁会全绿地失去意义。
 
     只扫**调用形态**(AST), 不扫字符串: 注释里提一句 mono_font 不该变红
     (P3B 的 display_stream 门禁踩过这个假阳性)。
+
+    已知盲区(审查登记 F1): 只匹配 `ast.Name`, 导入别名(`mono_font as _mf`)可绕过。
+    这是启发式而非证明, 收口时再扩。
     """
     import ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "src", "gui", "chat_view.py")
-    lines = open(path, encoding="utf-8").read().splitlines()
-    tree = ast.parse("\n".join(lines))
-
-    calls = [n for n in ast.walk(tree)
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id in ("mono_font", "sans_font")]
-    assert calls, "一个 pt 口径调用都没有 —— 选择器失效(改名了?), 本门禁已失去意义"
-
-    bad = []
-    for node in calls:
-        line = lines[node.lineno - 1]
-        if _PT_ALLOW_MARK not in line:
-            bad.append(f"{node.lineno}: {line.strip()[:60]}")
-        elif not any(site in line for site in _PT_ALLOWED_SITES):
-            bad.append(f"{node.lineno}: 白名单外的 pt-ok 标记 —— {line.strip()[:60]}")
-    assert not bad, f"chat_view 里仍有未豁免的 pt 口径字号: {bad}"
+    bad, scanned = [], []
+    for rel in _PT_SCAN_FILES:
+        lines = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
+        tree = ast.parse("\n".join(lines))
+        calls = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                 and n.func.id in _PT_EXITS + _PX_EXITS]
+        assert calls, f"{rel} 里一个字体出口调用都没有 —— 选择器失效/文件搬走了"
+        for node in calls:
+            if node.func.id in _PX_EXITS:
+                continue
+            scanned.append(f"{rel}:{node.lineno}")
+            line = lines[node.lineno - 1]
+            if _PT_ALLOW_MARK not in line:
+                bad.append(f"{rel}:{node.lineno} 未豁免: {line.strip()[:60]}")
+            elif not any(s.split(":", 1)[1] in line for s in _PT_ALLOWED_SITES
+                         if s.startswith(rel + ":")):
+                bad.append(f"{rel}:{node.lineno} 白名单外的 pt-ok 标记: "
+                           f"{line.strip()[:60]}")
+    assert not bad, f"聊天区仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
+    # 非空性: chat_view 的三处豁免必须被扫到 —— 漏扫(比如标记被误删)会让
+    # 上面那条循环体整个空转, 门禁假绿
+    assert len(scanned) == len(_PT_ALLOWED_SITES), \
+        f"豁免点数量对不上: 扫到 {scanned}, 白名单 {list(_PT_ALLOWED_SITES)}"
 
 
 # ══════════════════════════════════════════════════════════

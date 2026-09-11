@@ -12,7 +12,7 @@ from PyQt5.QtGui import (
     QBrush, QPen, QRadialGradient,
 )
 
-from .styles import sans_font, resolved_tokens
+from .styles import px_font, resolved_tokens
 from ..utils.path_utils import project_root
 
 
@@ -149,7 +149,11 @@ class AvatarLabel(QLabel):
         else:
             p.fillRect(cx - r, cy - r, r * 2, r * 2, QColor(self._bg_color))
             p.setPen(QColor("white"))
-            p.setFont(sans_font(r // 2))
+            # 头像字形 = 头像尺寸的四分之一(r = size//2, 再取半), 走 px 出口 ——
+            # 原先 sans_font 的第二个参数是 **pt**: 本机 120 DPI 下 8pt 按 120/72
+            # 换算 ≈13.3px, 而设计意图是 8px, 大了 1.67 倍(与气泡/时间戳同一个
+            # 缺陷, P3C-2c)。家族沿用原选择(无衬线)。
+            p.setFont(px_font(r // 2))
             p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignCenter, self._text)
 
         # 霓虹圆环 —— 令牌层角色色; 激活态更亮更粗
