@@ -221,6 +221,123 @@ cd "D:/普瑞塞斯/ai_chat_companion" && git add src/gui/chat_view.py src/gui/m
 
 ---
 
+### Task 1b: 修 `AvatarLabel` 类级状态（P3B-1 实测暴露的生产缺陷）
+
+**Files:**
+- Modify: `src/gui/chat_widgets.py`（`_instances` / `_tick_all` / `__del__`）
+- Test: `tests/test_chat_glass.py`
+
+**背景（P3B-1 实测，非本阶段引入）:** `AvatarLabel._instances` 的注释写着"弱引用在 `__del__` 中清理"，但它**是强引用列表** —— 强引用让 `__del__` **永不触发**，于是列表只增不减。
+
+**实测的生产后果**（探针：建 ChatView → 加 3 轮消息 → `clear_messages()` → 销毁视图 → 让共享定时器跑 6 拍）：
+
+```
+加消息后 _instances = 6
+clear_messages 后 _instances = 6      ← 被清除消息里的头像没被移出表
+视图销毁后 _instances = 6 (timer 仍 active)
+
+RuntimeError: wrapped C/C++ object of type AvatarLabel has been deleted
+  File "src/gui/chat_widgets.py", line 51, in _tick_all
+    if av.isVisible():
+（每 100ms 一次, 每秒 10 次, 永不停止）
+```
+
+**触发条件很平常**：切角色（`_animate_persona_transition`）与切主题（`apply_theme`）都会 `clear_messages()` 销毁消息控件，包括头像 —— 之后共享定时器就对着死对象调 `isVisible()`。1. **日志刷屏**（10 次/秒）；2. **潜在 abort**（PyQt5 对 Qt 回调里未捕获异常会 `qFatal`，当前只是被 logger excepthook 兜住）；3. **内存泄漏**（所有历史头像永不释放）；4. **性能**：`_tick_all` 每拍遍历一个只增不减的列表。
+
+- [ ] **Step 1: 写失败测试**
+
+追加到 `tests/test_chat_glass.py`：
+
+```python
+def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
+    """头像被销毁后, 类级共享定时器不得对着死对象调用
+
+    AvatarLabel._instances 是**类级强引用表**(注释误写"弱引用"), 强引用让
+    __del__ 永不触发 → 表只增不减; 而共享 100ms 定时器会对表里每个头像调
+    isVisible()。切角色/切主题都会 clear_messages() 销毁头像, 于是每秒 10 次
+    RuntimeError(实测), 且被 logger excepthook 兜住——换掉 hook 就会 abort。
+    """
+    from PyQt5.QtCore import QEvent
+    from src.gui.chat_widgets import AvatarLabel
+
+    chat._add_message("user", "一条消息", "银狼")     # 建出头像
+    chat.grab()
+    assert AvatarLabel._instances, "没建出头像, 本测试失去意义"
+
+    chat.clear_messages()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)   # 真的删掉 C++ 对象
+
+    # 直接调 _tick_all —— 定时器回调里抛异常在生产会 abort, 这里必须不抛
+    AvatarLabel._tick_all()
+
+    # 表里不该继续留着已经死掉的对象(否则每拍都白跑一遍)
+    live = [av for av in AvatarLabel._instances if not __import__("PyQt5.sip", fromlist=["x"]).isdeleted(av)]
+    assert len(live) == len(AvatarLabel._instances), \
+        f"_instances 里仍有 {len(AvatarLabel._instances) - len(live)} 个已销毁对象"
+```
+
+- [ ] **Step 2: 跑测试确认失败**
+
+```bash
+cd "D:/普瑞塞斯/ai_chat_companion" && PYTHONIOENCODING=utf-8 "/c/Program Files/Python312/python.exe" -m pytest tests/test_chat_glass.py::test_dead_avatars_do_not_break_the_shared_timer -q
+```
+Expected: FAIL — `RuntimeError: wrapped C/C++ object of type AvatarLabel has been deleted`
+
+- [ ] **Step 3: 修**
+
+`src/gui/chat_widgets.py`：
+1. 顶部 `import weakref`（若未导入）；
+2. `_instances` 改为**弱引用表**并订正注释：
+```python
+    _instances: list = []  # weakref.ref[AvatarLabel] —— 见 _tick_all/_register
+```
+3. `__init__` 里 `AvatarLabel._instances.append(self)` → `AvatarLabel._instances.append(weakref.ref(self))`，并删掉 `__del__` 里那段 remove（弱引用表不需要它；`__del__` 若还有别的用途就保留其余部分）；
+4. `_tick_all` 改成"跳过已死、顺手清表"：
+```python
+    @classmethod
+    def _tick_all(cls):
+        """100ms 心跳: 只刷新可见头像
+
+        ⚠️ 两个守卫都不能省(实测):
+        - `ref()` 为 None: Python 侧已回收
+        - `sip.isdeleted(av)`: Python 包装还活着但 **C++ 对象已被销毁**
+          (切角色/切主题会 clear_messages() 销毁消息控件)。缺这个守卫时,
+          `av.isVisible()` 每 100ms 抛一次 RuntimeError —— 在 Qt 定时器回调里
+          抛未捕获异常, PyQt5 会调 qFatal 中止进程。
+        """
+        from PyQt5 import sip
+        cls._shared_phase += 0.08
+        if cls._shared_phase > 6.28:
+            cls._shared_phase = 0.0
+        alive = []
+        for ref in cls._instances:
+            av = ref() if isinstance(ref, weakref.ref) else ref
+            if av is None or sip.isdeleted(av):
+                continue
+            alive.append(ref)
+            if av.isVisible():
+                av.update()
+        if len(alive) != len(cls._instances):
+            cls._instances[:] = alive        # 顺手清掉死引用, 表不再只增不减
+```
+
+- [ ] **Step 4: 跑测试**
+
+```bash
+cd "D:/普瑞塞斯/ai_chat_companion" && PYTHONIOENCODING=utf-8 "/c/Program Files/Python312/python.exe" -m pytest tests/ -q
+```
+Expected: `140 passed`（139 + 1）
+
+**并复跑 P3B-1 的探针口径**（建视图 → 加消息 → clear → 销毁 → 跑 6 拍），确认**不再有 RuntimeError**、且 `_instances` 会随消息清理而下降。把探针输出贴进汇报。
+
+- [ ] **Step 5: 提交**
+
+```bash
+cd "D:/普瑞塞斯/ai_chat_companion" && git add src/gui/chat_widgets.py tests/test_chat_glass.py && git commit -m "fix(ui): P3B-1b AvatarLabel 类级状态改弱引用+死对象守卫(修每秒10次RuntimeError与无界泄漏)"
+```
+
+---
+
 ### Task 2: 渐变换算纯函数 + 气泡契约
 
 **Files:**
@@ -362,7 +479,7 @@ from .design_tokens import AI_BUBBLE_BORDER_ALPHA, bubble_gradient_line
 ```bash
 cd "D:/普瑞塞斯/ai_chat_companion" && PYTHONIOENCODING=utf-8 "/c/Program Files/Python312/python.exe" -m pytest tests/ -q
 ```
-Expected: `141 passed`（139 + 2）
+Expected: `142 passed`（140 + 2）
 
 **若 `test_geometry_values_are_derived_or_whitelisted` 或 `test_non_radius_geometry_is_whitelisted` 变红**：气泡的 `padding: 10px 12px` 与 `border-radius` 用的是令牌，应已通过；若 `10px`/`12px` 不在几何白名单里，把它们加进 `ALLOWED`（该白名单本来就在 P2 为同类值开过口子）。如实报告你改了什么、为什么。
 
@@ -491,7 +608,7 @@ Expected: `3 passed`
 ```bash
 cd "D:/普瑞塞斯/ai_chat_companion" && PYTHONIOENCODING=utf-8 "/c/Program Files/Python312/python.exe" -m pytest tests/ -q
 ```
-Expected: `142 passed`（141 + 1）
+Expected: `143 passed`（142 + 1）
 
 - [ ] **Step 5: 目检确认外观没变（纯重构的验收）**
 
@@ -707,7 +824,7 @@ Expected: `8 passed`
 ```bash
 cd "D:/普瑞塞斯/ai_chat_companion" && PYTHONIOENCODING=utf-8 "/c/Program Files/Python312/python.exe" -m pytest tests/ -q
 ```
-Expected: `147 passed`
+Expected: `148 passed`
 
 - [ ] **Step 5: 出图目检（**必须自己先看**）**
 
@@ -878,7 +995,7 @@ Step 1 的门禁据此写成：
 ```bash
 cd "D:/普瑞塞斯/ai_chat_companion" && PYTHONIOENCODING=utf-8 "/c/Program Files/Python312/python.exe" -m pytest tests/ -q
 ```
-Expected: `150 passed`
+Expected: `151 passed`
 
 - [ ] **Step 5: 出图目检**
 
