@@ -1403,24 +1403,56 @@ def _resolved_tokens_alias_violations(path):
     形如 `t = resolved_tokens()` 之后又写 `t.error` —— 求值即
     `AttributeError: 'dict' object has no attribute 'error'`。只扫**同一个函数体**
     内的别名, 所以 `t = theme()`(旧 Theme 是真对象)不受影响。
+
+    首版只认 `X = resolved_tokens()` 这一形态, 实测有**三个盲区**(都真的会在
+    运行时抛 AttributeError, 但门禁全绿 —— 用临时探针文件验证过):
+      ① 链式不赋值: `color_alpha(resolved_tokens().error, 8)`
+      ② 限定名调用: `t = styles.resolved_tokens()` 之后 `t.error`
+      ③ 别名导入:   `from .styles import resolved_tokens as rt` 之后 `t = rt()`
+    这三条正是"迁移到令牌层"时最容易写出的形态(P3B 要迁聊天区/输入行),
+    所以本函数按**名字可达性**判定, 不按书写形态。
+
+    口径说明: 落在令牌别名上的**任何**属性访问都算违规 —— 本项目约定就是
+    `tokens["key"]`, 连 `.get()` 都禁用(见 模块清单.md), 故无合法属性访问。
     """
     import ast
     tree = ast.parse(open(path, encoding="utf-8").read())
+
+    # 名字可达性: 哪些名字最终指向 resolved_tokens
+    tokens_names = {"resolved_tokens"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "resolved_tokens":
+                    tokens_names.add(a.asname or a.name)
+
+    def _is_tokens_call(node):
+        """`resolved_tokens()` / `rt()` / `styles.resolved_tokens()` 都算"""
+        if not isinstance(node, ast.Call):
+            return False
+        f = node.func
+        if isinstance(f, ast.Name):
+            return f.id in tokens_names
+        if isinstance(f, ast.Attribute):
+            return f.attr == "resolved_tokens"
+        return False
+
     bad = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         aliases = {tgt.id
                    for node in ast.walk(fn) if isinstance(node, ast.Assign)
-                   and isinstance(node.value, ast.Call)
-                   and getattr(node.value.func, "id", None) == "resolved_tokens"
+                   and _is_tokens_call(node.value)
                    for tgt in node.targets if isinstance(tgt, ast.Name)}
-        if not aliases:
-            continue
         for node in ast.walk(fn):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
-                    and node.value.id in aliases:
-                bad.append(f"{os.path.basename(path)}:{node.lineno} {node.value.id}.{node.attr}")
+            if not isinstance(node, ast.Attribute):
+                continue
+            v = node.value
+            if _is_tokens_call(v):                       # 盲区①: 链式
+                bad.append(f"{os.path.basename(path)}:{node.lineno} <链式>.{node.attr}")
+            elif isinstance(v, ast.Name) and v.id in aliases:   # 盲区②③: 别名
+                bad.append(f"{os.path.basename(path)}:{node.lineno} {v.id}.{node.attr}")
     return bad
 
 
