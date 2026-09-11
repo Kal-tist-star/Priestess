@@ -1410,11 +1410,37 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.chat_view.wechat_revoke_requested.connect(self._handle_wechat_revoke)
         self.theme_changed.connect(self._propagate_theme)
 
+    def _refresh_theme_surfaces(self):
+        """重下发**构造期烘死**的那几面: 标题栏 + 角色头部(P3C-1c)
+
+        这两面在 init_ui 里按当时的令牌烘死(_create_titlebar → get_titlebar_style,
+        _create_persona_header), 原先**只有 _propagate_theme 刷**, 于是启动路径漏刷:
+        ui.theme=light 的用户重启后标题栏/角色头部仍是 #1c1230(实测, 手动切一次才
+        正常)。与 ChatView.refresh_theme 同理, 切换与启动两条路径共用本方法。
+
+        角色头部那段原来挂着 `isVisible()` 守卫, 这里**去掉** —— 头部在
+        _create_persona_header 末尾是 hide() 的, 而 __init__ 里 _update_persona_ui()
+        (:121) 排在 apply_theme()(:105) **之后**, 所以启动那一刻它必然还不可见,
+        守卫会让整段被跳过(那正是本缺陷的一半)。给隐藏控件下发样式表本就无害。
+        """
+        t = theme()
+        self._titlebar.setStyleSheet(get_titlebar_style())
+        if hasattr(self, '_persona_header'):
+            self._persona_header.setStyleSheet(f"""
+                QWidget#personaHeader {{
+                    background: {t.header_bg};
+                    border-bottom: 1px solid {t.divider};
+                }}
+            """)
+            self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
+            self._header_desc.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none;")
+            if hasattr(self, '_header_tagline'):
+                self._header_tagline.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none; font-style: italic;")
+
     def _propagate_theme(self, theme_name):
         """广播主题变化到所有子组件"""
         self.settings_panel.apply_theme()
         t = theme()
-        self._titlebar.setStyleSheet(get_titlebar_style())
         self.setStyleSheet(f"""
             QMainWindow {{ background: transparent; }}
             QWidget#centralWidget {{
@@ -1436,25 +1462,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 但要重刷整棵树(样式 + 图标墨色), 否则 QSS 不会按新令牌重新解析
         self._refresh_rail()
 
-        # chat_view 的样式表是**构造期**下发的(聊天区底/输入行/输入框/发送键/
-        # ⋯菜单键/图片键/字数统计, 见 ChatView.refresh_theme), 不走 glass_qss
-        # 那套"每次按新令牌重新出图"的路径 —— 所以必须在切换时**重发**一次。
-        # 漏了这一行就是用户实测的半截皮: 切"浅紫白天"后聊天区仍是 #1a1035,
-        # 白气泡贴在深底上(玻璃件跟得上, 这几条跟不上)。
-        self.chat_view.refresh_theme()
-
-        # 更新角色头部样式
-        if hasattr(self, '_persona_header') and self._persona_header.isVisible():
-            self._persona_header.setStyleSheet(f"""
-                QWidget#personaHeader {{
-                    background: {t.header_bg};
-                    border-bottom: 1px solid {t.divider};
-                }}
-            """)
-            self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
-            self._header_desc.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none;")
-            if hasattr(self, '_header_tagline'):
-                self._header_tagline.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none; font-style: italic;")
+        # chat_view / 标题栏 / 角色头部的重发**不在这里** —— 归 apply_theme()
+        # (P3C-1c 裁定): 切换路径 _on_theme_switch 必先走 apply_theme()
+        # (set_theme → apply_theme → theme_changed.emit → 这里), 两处都写就是
+        # 冗余且零覆盖 —— 实测留着那行时把它与 apply_theme 里的都删掉测试仍全绿,
+        # 即"注释掉接线必须变红"这条变异基线在切换路径上已失效。唯一出口在
+        # apply_theme() 的"刷新聊天界面"段。
+        self._refresh_theme_surfaces()
 
     # ── 消息处理 ──────────────────────────────────────
 
@@ -1979,14 +1993,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 应用字体大小
         from .styles import apply_font_size
         apply_font_size(self.config_manager.config.font_size)
-        # 刷新聊天界面
+        # ★ 主题刷新的**唯一出口**(P3C-1c): 构造期烘死的两面在这里重发 ——
+        #   ① chat_view 的七处内联样式表(聊天区底/输入行/输入框/发送键/⋯键/图片键/
+        #      字数统计, 见 ChatView.refresh_theme)
+        #   ② 标题栏 + 角色头部(见 _refresh_theme_surfaces)
+        # 切换路径 _on_theme_switch 必先走 apply_theme(), 所以 _propagate_theme
+        # 不再重复下发(冗余会让"注释掉接线必须变红"的变异基线失效);
+        # 启动路径(__init__ 的 init_ui(:93, 按 night 烘死)→ :105 apply_theme)只有这里。
+        self._refresh_theme_surfaces()
         if hasattr(self, 'chat_view'):
-            # 这里是**启动路径**的刷新入口(P3C-1b): __init__ 的次序是 init_ui()
-            # (:93, ChatView 按当时令牌把七处样式烘死)→ :105 才 apply_theme() →
-            # set_theme(配置里的主题)。切换路径有 _propagate_theme(), 启动路径
-            # 只有这里 —— 两条路都要重发, 否则"存过浅色的用户重启后仍是半截深色皮,
-            # 要手动切一次主题才正常"(实测启动值 = #1a1035/#221840/#00d0e7)。
-            # 切换路径上这两处会各发一次(refresh_theme 幂等, 重复无害)。
             self.chat_view.refresh_theme()
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
