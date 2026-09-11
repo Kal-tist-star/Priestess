@@ -312,7 +312,27 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 ---
 
-### Task 4: 工具组按断点显示（消费 `visible_input_tools`）
+### Task 4: 工具组按断点显示（消费 `visible_input_tools`）✅ 已完成（3 个提交）
+
+> **提交链**：`2a56022`（feat 主体）→ `d73fd19`（docs 措辞）→ `563cc36`（docs 更正两处不实描述 + 修 `radial_menu` 过期注释；**零行为变化**）→ `4799669`（test 层副作用修复 + 四处加固 + 盲区变真门禁）。全量 **196 passed**。
+>
+> ⚠️ **任务 4 质量审查挖出的测试层副作用（已修）**：新加的 `:checked` 门禁直接调 `game_mode_button.setChecked(...)` → 触发**真实** `_on_game_mode_toggled` → `ChatManager.start_screen_monitoring()` → `init_screen_service()`，而 `chat` fixture 的 manager 是 `__new__` 造的、没有 `screen_service` → 每次全量多两条"未捕获的异常"（正是 P3C-3 追的那个签名）。修法 = fixture 里把两个屏幕监控手柄换 no-op。**⚠️ 别用 `manager.screen_service = None` "顺手修回来"** —— 那条路会让 `init_screen_service()` 趁 `None` 构造**真** `ScreenService` 并 `start_monitoring()`，等于在单元测试里对用户桌面每 5 秒截图 + OCR（`test_smoke_glass` 有一条断言存在的意义正是防这个）。
+> **量它的正确口径**：`pytest -q | grep -c '^Traceback'` **修前修后都是 0**（pytest 会捕获通过用例的 stdout/stderr）—— 必须加 **`-s`** 才看得到那 2 条；真实日志 `logs/puresis.log` 的增量是另一个可用读数。别再用不带 `-s` 的命令得出"没有副作用"的结论。
+>
+> **落地**：六键按 spec §4.1 顺序进输入行（`chibi | 输入框 | 字数 | ◇ | 🎙 ☎ 🎮 🐾 ⋯ | ↑`）—— mic/call/game **复用**原三只游离控件（原先不挂在任何布局里）、新增 `pet_btn`，四只都认领 `GlassIconBtn`（**该契约 `:checked` 分支的第一个生产者**）；`⋯` 收成溢出菜单（只剩 搜索消息 / 微信连接，`popup()` 重刷入口保留）；`_relayout_tools(mode)` 只 `setVisible`、只在跨档时动手；宠物开关 `chat_view.pet_toggled` → `main_window._handle_pet_toggle` → `pet_overlay.setVisible`（含启动态与浮层可见性一致）；`main_window.resizeEvent` 转达档位；`Ctrl+G` 落点保持 + AST 门禁。
+>
+> **家族定盘（一次性）**：行内**所有**字形键（含 `⋯`）统一等宽 `px_mono_font(sub)` —— 解掉 P3C-3 登记的"`⋯` 是 app 默认无衬线、是行内唯一例外"。
+>
+> **两处判断的结论**：① **窄档不隐藏 `◇`/字数统计** —— spec §4.2 的"只留"主语是 §4.1 定义的工具组六键（`_ALL_TOOLS` 就是它的落地），且 §4.1 的 ASCII 速写图里本就没有 `◇`/字数；规格审查认可此判断（收掉它们还得在纯函数之外另立一套显隐规则）。② **窄档照字面隐藏 `⋯`**（`_NARROW_TOOLS` 不含 `more`）—— 这是"照字面执行已获批准的纯函数（P3A-1 起被门禁逐字钉住）"，但它与 spec §4.2 那句"收进 ⋯"**确有冲突**（收东西的容器不能在收的过程中消失）→ 见登记 ②。
+>
+> **新知识：`setVisible` 也会烘样式（本轮踩到并修掉）** —— `setVisible` 触发 `ensurePolished`，而 QSS 样式在**首次 polish 那一刻**烘下；而 ChatView 构造期令牌层还停在 light（`settings_panel` 构造会翻转模式、`apply_theme()` 之后才归位）→ **构造期被拨过的键把浅色样式带进深色档**（实测五只键画成 `#ffffff` 底 + 浅色墨，4 条既有主题门禁红）。修法 = **跳过"已是目标状态"的键**（去因）。同类的 `unpolish/polish` 三行在 `_relayout_tools` 的位置**无效**（那里跑在 `apply_theme()` 之前），放进 `refresh_theme()` 那种"切换之后"的位置才生效 ⇒ 属治标，故删除。
+> **不变量**：**首次 `_relayout_tools` 不得需要把某只键显示出来**（今天恒成立：六键初始都可见，首调最多只会隐藏）—— `skip` 恰好保证它。
+>
+> **新门禁（8 条）**：三档可见集合（字面表 **与** 纯函数双向）、摆放顺序、同档空转、不重建控件/开关态存活、窄档保留未治理件、`refresh_theme()` 不得复活隐藏键、`:checked` 像素证据、溢出菜单项集 + 重刷入口、`pet_toggled`、`Ctrl+G` 落点（AST）、真主窗口 `resize → 转达 → 三档` + 宠物键真开合浮层。
+>
+> **登记**：① 窄档下 `Ctrl+G` 会拨到**看不见的** `game` 键（状态变了、界面无反馈）；② **窄档 `⋯` 与 spec §4.2 的冲突**要上层定案（收口点建议：把微信/搜索收进**图标栏那只 `⋯`**（现装"数据仪表盘 + 新建会话"），比"窄档保留 `⋯`"更贴 §4.1 的"⋯ 收纳低频入口"）；③ **窄档在交付形态下不可达**（`setMinimumSize(900, 600)` > 800 → `<800` 永不触发，属"纯函数前瞻"；收口时把这条事实补进 spec §4.2，否则读者会以为窄档是活行为）；④ 宠物键状态与桌宠**右键"隐藏"**脱钩（那条路径直连 `hide()`）→ P4/P5；⑤ 实现者按"假门禁不留"口径删掉了一条从未变红的"早可见"烟测 —— 该场景作为显式盲区记在此处。
+
+
 
 **Files:**
 - Modify: `src/gui/chat_view.py`（`_show_tool_menu` 区段 + 新增 `_relayout_tools(mode)`）
