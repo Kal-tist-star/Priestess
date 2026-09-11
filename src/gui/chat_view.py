@@ -23,11 +23,12 @@ from PyQt5.QtGui import (
 )
 
 from .styles import (
-    theme, mono_font, sans_font, resolved_tokens, px_font, px_mono_font,
-    get_neon_button_style, get_glass_input_style, get_menu_style,
-    get_scrollable_style, get_input_area_style, color_alpha,
+    sans_font, resolved_tokens, px_font, px_mono_font,
+    get_glass_input_style, get_menu_style,
+    get_scrollable_style, color_alpha,
 )
 from .design_tokens import FONT_SIZES
+from .glass_decor import apply_glass
 from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, ScanlineOverlay, NeonRing
 from .bg_grid import BackgroundGrid
 from .chat_widgets import AvatarLabel, WaveformWidget
@@ -109,7 +110,10 @@ class ChatView(QWidget):
         layout.addWidget(self.waveform_widget)
 
         # ── 通话状态文字 ──
-        self.call_status_label = PixelLabel("", "#00e5ff", 10)
+        # 三处霓虹串(通话状态/思考中/■ STOP)是旧调色板的最后据点, 归 Task 7
+        # (声波/思考/通话换色) —— 由 tests/test_chat_glass.py::
+        # test_chat_view_takes_no_legacy_neon_colors 的 neon-ok 白名单钉住
+        self.call_status_label = PixelLabel("", "#00e5ff", 10)  # neon-ok: → Task 7
         self.call_status_label.setAlignment(Qt.AlignCenter)
         self.call_status_label.hide()
         self.call_status_label.installEventFilter(self)  # 朗读中点击可中止
@@ -126,11 +130,11 @@ class ChatView(QWidget):
         self._loading_ring = NeonRing(self, size=28)
         thinking_layout.addWidget(self._loading_ring)
 
-        self.thinking_label = PixelLabel("", "#ff2d78", 11)
+        self.thinking_label = PixelLabel("", "#ff2d78", 11)  # neon-ok: → Task 7
         thinking_layout.addWidget(self.thinking_label)
         thinking_layout.addStretch()
 
-        self.stop_btn = PixelButton("■ STOP", "#ff2d78")
+        self.stop_btn = PixelButton("■ STOP", "#ff2d78")  # neon-ok: → Task 7
         self.stop_btn.clicked.connect(self._on_stop)
         self.stop_btn.hide()
         thinking_layout.addWidget(self.stop_btn)
@@ -138,10 +142,13 @@ class ChatView(QWidget):
         layout.addWidget(self.thinking_row)
 
         # ── 底部输入区 ──
+        # P3C-3: 六件控件全部改为**认领契约**(setObjectName), 样式(色/边框/圆角/
+        # 内边距/hover/focus)与字号一律由 glass_qss 出, 下发点 = refresh_theme()
+        # 对**本容器**的 apply_glass(见那里的说明)。尺寸/宽高留在代码里 ——
+        # QSS 分不清单个控件的尺寸, 只有样式该进契约。
         self.input_container = QFrame()
         self.input_container.setObjectName("inputContainer")
         self.input_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        # 底/描边由 refresh_theme() 下发(get_input_area_style)
 
         ia = QHBoxLayout(self.input_container)
         ia.setContentsMargins(12, 6, 12, 6)
@@ -153,6 +160,7 @@ class ChatView(QWidget):
 
         # ── 折叠菜单按钮 ──
         self.tool_menu_btn = QPushButton("⋯")
+        self.tool_menu_btn.setObjectName("GlassIconBtn")
         self.tool_menu_btn.setFixedSize(36, 36)
         self.tool_menu_btn.setCursor(Qt.PointingHandCursor)
         self.tool_menu_btn.setToolTip("更多功能")
@@ -161,6 +169,7 @@ class ChatView(QWidget):
 
         # ── 输入框 ──
         self.input_field = QTextEdit()
+        self.input_field.setObjectName("GlassInput")
         self.input_field.setPlaceholderText("输入消息... (Enter 发送, Shift+Enter 换行)")
         self.input_field.setMaximumHeight(110)
         self.input_field.setMinimumHeight(48)
@@ -169,29 +178,29 @@ class ChatView(QWidget):
         self.input_field.installEventFilter(self)
         ia.addWidget(self.input_field, 1)
 
-        # ── 输入行三件套的字号仍是 pt 口径 —— 刻意保留(带 pt-ok 标记), ──
-        # ── 它们归 Task 3(输入行换皮), 届时由契约给字号; 由 ──
-        # ── tests/test_chat_glass.py::                                    ──
-        # ── test_no_unexempted_pt_fonts_in_chat_view_and_widgets 钉住      ──
         # ── 字数统计 ──
+        # 字号/颜色由 #GlassInputHint 契约给(超限态走动态属性选择器, 见
+        # _update_char_count) —— 旧代码在这里 setFont(mono_font(9)) 且颜色有两个
+        # 写入者, 是 P3C-2/PT 白名单里最后三处豁免之一。
         self.char_count = QLabel("")
-        self.char_count.setFont(mono_font(9))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
+        self.char_count.setObjectName("GlassInputHint")
         self.char_count.setAlignment(Qt.AlignRight | Qt.AlignBottom)
         ia.addWidget(self.char_count)
 
         # ── 图片按钮 ──
         self._pending_image = None  # base64 string
         self.image_btn = QPushButton("◇")
-        self.image_btn.setFont(mono_font(14))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
+        self.image_btn.setObjectName("GlassIconBtn")
         self.image_btn.setCursor(Qt.PointingHandCursor)
         self.image_btn.setFixedSize(40, 40)
         self.image_btn.setToolTip("发送图片")
         self.image_btn.clicked.connect(self._pick_image)
         ia.addWidget(self.image_btn)
 
-        # ── 发送按钮 ──
+        # ── 发送按钮 ── 底 = 角色专属色实心 + 墨色(spec §4.1): 换皮前是
+        # get_neon_button_style("primary") 的霓虹青渐变, 与角色无关(P3C-3)
         self.send_btn = QPushButton("↑")
-        self.send_btn.setFont(mono_font(14))  # pt-ok: 归 Task 3(输入行换皮), 届时由契约给字号
+        self.send_btn.setObjectName("GlassSendBtn")
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setFixedSize(48, 40)
         self.send_btn.clicked.connect(self._send)
@@ -246,88 +255,45 @@ class ChatView(QWidget):
         # 而滚动区的旧皮肤(get_scrollable_style)是聊天区背景的唯一来源 —— 换掉就
         # 会让视口退回调色板 Window 色(#efefef 白板, P3A-5 同一机制); 想留在滚动区
         # 就得让滚动区认领 #GlassScroll(底变 transparent), 那是把聊天区背景改成
-        # "透出主窗口渐变 + 六边形底纹", 属 P4 的周边换皮, 不在本轮气泡换皮范围内。
-        from .glass_decor import apply_glass
+        # "透出主窗口渐变 + 六边形底纹", 属聊天区换皮(Task 5), 不在本轮范围内。
         apply_glass(self.msg_container)
 
         # 构造期与主题切换共用的**唯一**样式出口(必须放在最后: 上面这些控件得先存在)
         self.refresh_theme()
 
     def refresh_theme(self):
-        """按**当前**主题重下发本视图的全部内联样式表
+        """按**当前**主题重下发本视图的全部样式 —— **构造期与主题切换的唯一出口**
 
-        P3C-1(用户实测报障): 这七处 setStyleSheet 原先散在 init_ui 里——**构造期
+        P3C-1(用户实测报障): 这一批 setStyleSheet 原先散在 init_ui 里——**构造期
         下发一次, 此后永不刷新**, 而 main_window._propagate_theme() 一行都没碰
         chat_view。于是切"浅紫白天"只换掉一半界面: 玻璃件(气泡/抽屉/Rail/角色头部)
-        走 glass_qss 每次按新令牌重新出图, 跟得上; 而这七处内联样式表永远停在构造
+        走 glass_qss 每次按新令牌重新出图, 跟得上; 而这批内联样式表永远停在构造
         那一刻的深色 —— 实测切浅色后聊天区底仍是 #1a1035、输入行 #221840、发送键
         #00d0e7, 白气泡贴在深底上。
 
         所以样式来源只能有这一处, 且**构造与切换必须共用它**: 新增内联样式表时写在
         这里, 别再写回 init_ui(写回去就是同一个 bug 的第二份拷贝)。往返是好的
-        —— 重下发按当前 theme() 取值, 浅→深也能完整回去。
+        —— 重下发按当前令牌取值, 浅→深也能完整回去。
+
+        P3C-3: **输入行整段改走玻璃契约** —— 这里不再给那六件写任何内联样式表,
+        只对**输入行容器**调一次 apply_glass: 契约以"最近的、身上有样式表的祖先"
+        为送达面, 容器就是那一点, 六件子控件(含后加的)全部吃到。别改成逐件
+        setStyleSheet —— 那既是替换语义(盖死契约), 又会退回"两个来源"。
 
         不并进来的两处:
         - `apply_glass(self.msg_container)`: 它有自己的令牌来源(glass_qss 直接读
           resolved_tokens), 且 apply_theme() 每次切换都会 clear+load 重排消息,
           气泡跟着重建 —— 并进来只会多一次无谓的替换。
-        - thinking_row 的 `background: transparent`: 与主题无关的透明底。
+        - thinking_row 的 `background: transparent`: 与主题无关的透明底
+          (它也是 Task 7 的前置: 那行样式表把思考行整棵子树的契约截断了)。
         """
-        t = theme()
+        # 聊天区底仍是旧主题口径(滚动区换皮属 Task 5: 认领 #GlassScroll 才算迁完),
+        # 它读的是与令牌层同步的 styles 当前主题, 因而构造/切换都跟得上。
         self.scroll.setStyleSheet(get_scrollable_style())
-        self.input_container.setStyleSheet(get_input_area_style())
-        self.tool_menu_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {t.bg_card};
-                color: {t.text_hint};
-                border: 1px solid {t.border};
-                border-radius: 10px;
-                /* font-size controlled by setFont */
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                color: {t.neon_cyan};
-                border-color: {color_alpha(t.neon_cyan, 40)};
-                background: {t.bg_hover};
-            }}
-        """)
-        self.input_field.setStyleSheet(f"""
-            QTextEdit {{
-                background: {t.bg_card};
-                border: 1px solid {t.border};
-                border-radius: 14px;
-                padding: 6px 14px;
-                /* font-size controlled by setFont */
-                color: {t.text_primary};
-                selection-background-color: {color_alpha(t.neon_cyan, 25)};
-                selection-color: {t.text_primary};
-            }}
-            QTextEdit:focus {{
-                border-color: {t.neon_cyan};
-                background: {t.bg_hover};
-            }}
-            QTextEdit:hover {{
-                border-color: {t.border_glow};
-            }}
-        """)
-        self.char_count.setStyleSheet(
-            f"color: {t.text_hint}; background: transparent; border: none;")
-        self.image_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {t.bg_card};
-                color: {t.text_hint};
-                border: 1px solid {t.border};
-                border-radius: 12px;
-            }}
-            QPushButton:hover {{
-                color: {t.neon_purple};
-                border-color: {color_alpha(t.neon_purple, 40)};
-                background: {color_alpha(t.neon_purple, 8)};
-            }}
-        """)
-        self.send_btn.setStyleSheet(get_neon_button_style("primary"))
-        # 字数统计的底色另有"超限变粉"那一态, 由它自己按当前文本重算 —— 否则重下发
-        # 会把这个态按回普通色(它同时也是该颜色的唯一出口)。
+        # 输入行: 契约 + 令牌, 一次下发整条行
+        apply_glass(self.input_container)
+        # 字数统计的底**另有一态**(>80% 变 error 色), 由它按当前文本重算 ——
+        # 否则重下发会把这个态按回常规色(#GlassInputHint 的 [over] 规则)。
         self._update_char_count()
 
     # ── 折叠菜单 ──────────────────────────────────────
@@ -458,17 +424,28 @@ class ChatView(QWidget):
         self._hide_thinking()
 
     def _update_char_count(self):
-        """更新字数统计显示"""
+        """更新字数统计显示
+
+        P3C-3: 两态的**文字色都来自 #GlassInputHint 契约**, 超限态走 QSS 的动态
+        属性选择器(`[over="true"]` → error 色)。旧代码是往控件上写内联样式表,
+        且把超限色硬编码成旧主题的霓虹粉 —— 内联是替换语义(写上就把契约盖死),
+        而它与 refresh_theme() 写的常规色还互为**两个写入者**: 切主题时超限色会被
+        按回常规色(P4 登记 10)。
+
+        动态属性改了必须 unpolish/polish 一次, 否则 QSS 不会重算规则; 只在**真的
+        翻转**时做, 免得每次按键都重走一遍 polish。
+        """
         MAX_INPUT = 2000
         count = len(self.input_field.toPlainText())
-        if count > MAX_INPUT * 0.8:
+        over = count > MAX_INPUT * 0.8
+        if over:
             self.char_count.setText(f"{count}/{MAX_INPUT}")
-            self.char_count.setStyleSheet(f"color: #ff2d78; background: transparent; border: none;")
-        elif count > 0:
-            self.char_count.setText(str(count))
-            self.char_count.setStyleSheet(f"color: {theme().text_hint}; background: transparent; border: none;")
         else:
-            self.char_count.setText("")
+            self.char_count.setText(str(count) if count else "")
+        if bool(self.char_count.property("over")) != over:
+            self.char_count.setProperty("over", over)
+            self.char_count.style().unpolish(self.char_count)
+            self.char_count.style().polish(self.char_count)
 
     def _toggle_call(self):
         self.call_toggled.emit()
@@ -941,7 +918,6 @@ class ChatView(QWidget):
         # 切主题/切角色都走 clear_messages()+load_messages() —— 重建出来的气泡
         # 自然吃到新样式, 但**样式表字符串本身**也要按新令牌重新生成, 所以在
         # 重建前重下发一次。(下发点见 init_ui 末尾的说明: 必须是 msg_container)
-        from .glass_decor import apply_glass
         apply_glass(self.msg_container)
         self._oldest_rendered_idx = 0
         while self.msg_layout.count() > 1:
@@ -966,8 +942,10 @@ class ChatView(QWidget):
             # 找到气泡 QLabel
             for child in row.findChildren(QLabel):
                 if hasattr(child, '_msg_content') and keyword in child._msg_content.lower():
+                    # 死路径: P3B-4 之后气泡身上已无内联样式表, 这里是对空串做替换
                     child.setStyleSheet(child.styleSheet().replace(
-                        "border: 1px solid", "border: 2px solid #00e5ff; border-color: #00e5ff;"
+                        "border: 1px solid",
+                        "border: 2px solid #00e5ff; border-color: #00e5ff;",  # neon-ok: 死路径 → P4/P5
                     ))
                     found += 1
                     break

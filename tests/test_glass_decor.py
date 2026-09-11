@@ -106,6 +106,11 @@ def test_required_subrules_present():
         # P3B 聊天气泡
         "#GlassUserBubble", "#GlassAiBubble",
         "#GlassBubbleTime",
+        # P3C-3 输入行: 容器认领真实 objectName; 工具键/发送键/字数统计走新契约
+        "#inputContainer",
+        "#GlassIconBtn", "#GlassIconBtn:hover", "#GlassIconBtn:checked",
+        "#GlassSendBtn", "#GlassSendBtn:hover",
+        "#GlassInputHint", '#GlassInputHint[over="true"]',
     ]
     # 必须要求选择器后面紧跟 "{" 或 "," —— 纯子串检查会被前缀碰撞骗过:
     # "#GlassTab QTabBar::tab:selected" 里含有 "#GlassTab QTabBar::tab",
@@ -222,6 +227,38 @@ def test_key_rules_use_the_expected_token():
         # 同屏并排时用户气泡明显大一圈(P3B-4 实测)
         assert f"font-size: {t['font_sizes']['sub']}px" in ub, mode
         assert f"font-size: {t['font_sizes']['sub']}px" in body(qss, "#GlassAiBubble"), mode
+        # P3C-3 输入行: 发送键 = **点缀色实心** + 墨色(spec §4.1)。换皮前它是
+        # get_neon_button_style("primary") 的霓虹青渐变(#00d0e7, 与角色无关) ——
+        # 变异"底改回光斑/墨色改成 #ffffff"会在这两条上变红
+        sb = body(qss, "#GlassSendBtn")
+        assert f"background: {t['primary']}" in sb, mode
+        assert f"color: {t['emphasis_text']}" in sb, mode
+        # 工具键(⋯/◇ 与 Task 4 的麦克风/通话/游戏/宠物): 卡片底 + 提示色,
+        # hover/选中态取角色色 —— 不是旧主题的 neon_cyan/neon_purple
+        ib = body(qss, "#GlassIconBtn")
+        assert f"background: {t['bg_card']}" in ib, mode
+        assert f"color: {t['text_hint']}" in ib, mode
+        assert f"color: {t['primary']}" in body(qss, "#GlassIconBtn:hover"), mode
+        assert f"color: {t['primary']}" in body(qss, "#GlassIconBtn:checked"), mode
+        # 发送键 hover 翻到主按钮配方(光斑底 + 角色色墨) —— 与 #GlassPrimaryBtn 互为逆态:
+        # 底必须与主按钮**同一个** glow 表达式(深色 = primary_glow 令牌; 浅色 = 从 primary
+        # 派生的 10% 光斑)。两处各写一份就会分叉, 而浅色档的对比度由下面的
+        # test_primary_surfaces_readable_in_light_mode 按主按钮那条的同一算法把关。
+        import re as _re
+        glow_main = _re.search(r"#GlassPrimaryBtn \{\s*background: ([^;]+);", qss).group(1)
+        glow_send = _re.search(r"#GlassSendBtn:hover \{\s*background: ([^;]+);", qss).group(1)
+        assert glow_send == glow_main, f"{mode}: 发送键 hover 的底与主按钮分叉: {glow_send}"
+        assert f"color: {t['primary']}" in body(qss, "#GlassSendBtn:hover"), mode
+        # 输入行容器: 取容器面令牌(旧 get_input_area_style 取的是 header_bg),
+        # 顶缘分隔线 + 朝向窗口下缘的两只圆角
+        ic = body(qss, "#inputContainer")
+        assert f"background: {t['bg_container']}" in ic, mode
+        assert "border-top:" in ic, mode
+        assert f"border-bottom-right-radius: {t['radius']['input']}px" in ic, mode
+        # 字数统计: 提示档文字; 超限态由动态属性选择器切到 error(旧代码是硬编码
+        # #ff2d78 + 第二个写入者, 见 P4 登记 10)
+        assert f"color: {t['text_hint']}" in body(qss, "#GlassInputHint"), mode
+        assert f"color: {t['error']}" in body(qss, '#GlassInputHint[over="true"]'), mode
 
 
 def test_bubble_fonts_scale_from_one_source():
@@ -254,6 +291,11 @@ def test_bubble_fonts_scale_from_one_source():
     default_qss = glass_qss(t)
     assert font_px(default_qss, "#GlassUserBubble") == dt.FONT_SIZES["sub"]
     assert font_px(default_qss, "#GlassAiBubble") == dt.FONT_SIZES["sub"]
+    # P3C-3 输入行: 字号由契约给(三件套的 setFont 已删) —— 档位同前二者(sub),
+    # 字数统计是说明文字走 hint 档
+    assert font_px(default_qss, "#GlassIconBtn") == dt.FONT_SIZES["sub"]
+    assert font_px(default_qss, "#GlassSendBtn") == dt.FONT_SIZES["sub"]
+    assert font_px(default_qss, "#GlassInputHint") == dt.FONT_SIZES["hint"]
 
     try:
         for base in range(10, 25):
@@ -264,6 +306,14 @@ def test_bubble_fonts_scale_from_one_source():
             u, a = font_px(qss, "#GlassUserBubble"), font_px(qss, "#GlassAiBubble")
             assert u == a == want, \
                 f"base={base}: 用户气泡 {u}px / AI 气泡 {a}px / 出口 {want}px 三处不一致"
+            icon = font_px(qss, "#GlassIconBtn")
+            send = font_px(qss, "#GlassSendBtn")
+            assert icon == send == want, (
+                f"base={base}: 输入行字形 {icon}px / {send}px —— "
+                f"契约字号没跟上用户字号(出口 {want}px)")
+            hint = font_px(qss, "#GlassInputHint")
+            assert hint == styles.chat_font_px(t["font_sizes"]["hint"]), \
+                f"base={base}: 字数统计档位不一致: {hint}px"
     finally:
         styles.set_base_font_size(13)
 
@@ -310,3 +360,43 @@ def test_primary_button_readable_in_light_mode():
     # 深色模式: 光斑保持令牌原值
     dark_qss = glass_qss(dt.resolve("silver_wolf", "dark"))
     assert dt.ACCENTS["silver_wolf"].primary_glow in dark_qss
+
+
+def test_send_button_ink_readable_in_light_mode():
+    """浅色档: 发送键墨色(emphasis_text)对**点缀色实心底** >= 3.0(四角色全过)
+
+    spec §4.1「发送按钮 = 点缀色实心」: 底是角色主色**本身**(不是光斑), 所以直接
+    拿两个令牌算, 不必像主按钮那条先按 alpha 合成。实测四角色浅色档:
+    银狼 3.49 / 流萤 5.18 / 凯尔希 5.18 / 普瑞赛斯 3.09 —— 普瑞赛斯是紧的那档,
+    它若被"墨色改成 #ffffff 之类"顶掉, 这条立刻变红(白字对 #6a48c8 只有 ≈1.9)。
+
+    hover 态(光斑底 + 角色色墨)按主按钮那条的同一算法口径一并把关: 光斑按 alpha
+    压到输入行的底(bg_container)上, 再算角色色对它的对比度。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+
+    def _blend_over(css_rgba: str, bg_hex: str):
+        m = re.fullmatch(r"rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", css_rgba)
+        assert m, css_rgba
+        r, g, b = (int(m.group(i)) for i in (1, 2, 3))
+        a = float(m.group(4))
+        br, bg_, bb = (int(bg_hex[i:i + 2], 16) for i in (1, 3, 5))
+        mix = lambda c, bgc: round(a * c + (1 - a) * bgc)
+        return "#%02x%02x%02x" % (mix(r, br), mix(g, bg_), mix(b, bb))
+
+    for key in dt.ACCENTS:
+        t = dt.resolve(key, "light")
+        ratio = dt.contrast_ratio(t["emphasis_text"], t["primary"])
+        assert ratio >= 3.0, (
+            f"{key} light 发送键墨色对实心底对比不足: {ratio:.2f} "
+            f"(墨 {t['emphasis_text']} / 底 {t['primary']})")
+        qss = glass_qss(t)
+        glow = re.search(r"#GlassSendBtn:hover \{\s*background: (rgba?\([^)]+\))", qss)
+        assert glow, key
+        hover_bg = _blend_over(glow.group(1), t["bg_container"])
+        hover_ratio = dt.contrast_ratio(t["primary"], hover_bg)
+        assert hover_ratio >= 3.0, (
+            f"{key} light 发送键 hover 墨色对比不足: {hover_ratio:.2f} "
+            f"(bg {hover_bg})")

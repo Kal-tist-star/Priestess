@@ -34,10 +34,20 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassAiBubble     AI 消息气泡 —— 底 = 卡片底 bg_card + 角色色 22% 描边
                     (AI_BUBBLE_BORDER_ALPHA); 尖角在左下(spec §5)
   GlassBubbleTime   气泡旁的时间戳(取 text_hint, 不抢正文)
+  GlassIconBtn      输入行工具键(⋯ / ◇, 以及 Task 4 的麦克风/通话/游戏/宠物)
+                    —— 圆形/圆角小键, hover 与选中态取角色色
+  GlassSendBtn      发送键 —— **点缀色实心** + emphasis_text 墨色(spec §4.1);
+                    hover 翻到主按钮配方(光斑底 + 角色色墨)
+  GlassInputHint    输入行提示(字数统计) —— text_hint 色 + hint 档字号;
+                    超限态走动态属性选择器 [over="true"] → error 色
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
   #panelHeader           抽屉标题条
+  #inputContainer        底部输入行横条(P3C-3) —— 选择器**不带类型前缀**: 它是
+                         QFrame, 带 `QWidget#` 前缀时必须靠 WA_StyledBackground
+                         才画得出来(实测: 少了那个属性就退回调色板 Window 色);
+                         裸 #id 没有这个前提。
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。
@@ -50,10 +60,11 @@ OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassNav", "GlassSurface", "GlassDrawerSurface",
                 "GlassRail", "GlassRailItem", "GlassDrawerTitle",
                 "GlassUserBubble", "GlassAiBubble",
-                "GlassBubbleTime")
+                "GlassBubbleTime",
+                "GlassIconBtn", "GlassSendBtn", "GlassInputHint")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
-CONTAINER_NAMES = ("settingsPanel", "panelHeader")
+CONTAINER_NAMES = ("settingsPanel", "panelHeader", "inputContainer")
 
 
 def _rgba_from_hex(hex_color: str, alpha: float) -> str:
@@ -75,9 +86,15 @@ def glass_qss(t: dict, scale: float = 1.0) -> str:
     """
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
+    base_px = round(DESIGN_BASE_PX * scale)
     # 气泡字号: 两条契约走**同一个**数, 且与 styles.chat_font_px() 同源
     # (P3C-2 之前用户气泡恒 13px、AI 气泡的文字却是 markdown HTML 的另一个值)
-    bubble_px = scaled_px(t['font_sizes']['sub'], round(DESIGN_BASE_PX * scale))
+    bubble_px = scaled_px(t['font_sizes']['sub'], base_px)
+    # 输入行(P3C-3): 三件套的 setFont 已删, 字号由契约给。档位按语义选(与聊天区
+    # 同一条裁定): 字形键(⋯/◇/↑)是**可点击控件** → sub 档(同"加载更多");
+    # 字数统计是"不抢正文"的说明文字 → hint 档(同时间戳)。
+    input_px = scaled_px(t['font_sizes']['sub'], base_px)
+    hint_px = scaled_px(t['font_sizes']['hint'], base_px)
     # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
     # 深色模式保持令牌原值, 零回归。
     # 浅色光斑上限实测(b725562 后, 对 bg_card): flare 0.17 / kelsier 0.19,
@@ -172,6 +189,59 @@ QWidget#settingsPanel {{
     selection-background-color: {p};
 }}
 #GlassInput:focus {{ border: 1px solid {p}; }}
+/* ── 输入行(P3C-3) ── 一条贴底的横条: 底取容器面令牌(bg_container), 只有顶缘
+   分隔线(下缘由主窗口圆角收口), 底角两只圆角朝窗口下缘。深色档是 6% 白纱、
+   浅色档是不透明的 #f7f8fc —— 半透明是刻意的玻璃口径(逐层叠加提亮)。 */
+#inputContainer {{
+    background: {t['bg_container']};
+    border-top: 1px solid {t['border']};
+    border-bottom-left-radius: {r['input']}px;
+    border-bottom-right-radius: {r['input']}px;
+}}
+/* 输入行工具键 —— 换皮前这两只各写各的内联样式(⋯ 取 neon_cyan、◇ 取 neon_purple),
+   两个与角色无关的旧主题色。契约统一: hover/选中都取角色色。 */
+#GlassIconBtn {{
+    background: {t['bg_card']};
+    color: {t['text_hint']};
+    border: 1px solid {t['border']};
+    border-radius: {r['button']}px;
+    font-size: {input_px}px;
+    font-weight: bold;
+}}
+#GlassIconBtn:hover {{
+    background: {t['bg_hover']};
+    color: {p};
+    border: 1px solid {p};
+}}
+/* 选中态 = 光斑底 + 角色色墨(与 #GlassRailItem:checked 同款配方, spec §5
+   「激活=角色色」) —— 麦克风/通话/游戏/宠物都是 :checkable 的开关(Task 4) */
+#GlassIconBtn:checked {{
+    background: {glow};
+    color: {p};
+    border: 1px solid {p};
+}}
+/* 发送键: 点缀色**实心** + 墨色(spec §4.1)。换皮前走 get_neon_button_style("primary")
+   = 霓虹青 #00d0e7 渐变 —— 整屏唯一与角色无关的高饱和色, 切角色它纹丝不动。
+   hover 翻到主按钮配方(光斑底 + 角色色墨), 与 #GlassPrimaryBtn 互为逆态。 */
+#GlassSendBtn {{
+    background: {p};
+    color: {t['emphasis_text']};
+    border: none;
+    border-radius: {r['button']}px;
+    font-size: {input_px}px;
+    font-weight: bold;
+}}
+#GlassSendBtn:hover {{ background: {glow}; color: {p}; }}
+/* 输入行提示(字数统计): 提示档文字, 不抢正文。超限态(>80%)经**动态属性**切到
+   error 色 —— 旧代码是往控件上写内联样式表且硬编码 #ff2d78, 与 refresh_theme 的
+   常规色成为两个写入者(P4 登记 10); 内联还是替换语义, 写上就把契约盖死。 */
+#GlassInputHint {{
+    color: {t['text_hint']};
+    background: transparent;
+    border: none;
+    font-size: {hint_px}px;
+}}
+#GlassInputHint[over="true"] {{ color: {t['error']}; }}
 /* combo 下拉弹窗不是 combo 本身, 得靠后代选择器(QAbstractItemView);
    不写这条时弹窗用 palette 默认值 —— 深色面板里会弹出一块亮白浮层 */
 #GlassInput QAbstractItemView {{

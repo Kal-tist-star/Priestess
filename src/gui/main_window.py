@@ -1822,6 +1822,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 令牌层变了 → 图标栏的样式(角色色)与图标墨色都得跟着重画
         self._refresh_rail_avatar(persona_name)
         self._refresh_rail()
+        # P3C-3: 聊天区输入行同理 —— 它整段是 refresh_theme() 按**当时的令牌**烘出来
+        # 的(发送键的实心角色色、工具键 hover、输入框 focus 边框), 不重发就会停在
+        # 切角色前那个色。实测(离屏): 启动时角色已是普瑞塞斯, 发送键却还是银狼紫
+        # #6f7bff —— 那次是构造期烘死的那一份, 与 Rail 同一个病(P2-3c 修过)。
+        self.chat_view.refresh_theme()
         if hasattr(self, 'settings_panel') and self.settings_panel.is_expanded:
             self.settings_panel.apply_theme()
         # 桌面宠物同步人设

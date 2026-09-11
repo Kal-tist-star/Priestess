@@ -17,7 +17,7 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import (
     QPainter, QColor, QPen, QBrush, QPainterPath, QRadialGradient,
 )
-from .styles import theme, mono_font, color_alpha
+from .styles import resolved_tokens, px_mono_font, color_alpha
 
 
 class RadialMenuItem(QPushButton):
@@ -29,26 +29,35 @@ class RadialMenuItem(QPushButton):
         self.setFixedSize(48, 48)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(label)
-        self.setFont(mono_font(16))
+        # 字号走 px 口径(P3C-3): 旧代码是 mono_font(16) —— 它的第二个参数是 **pt**,
+        # 本机 120 DPI 下按 120/72 换算, 菜单项字形比正文还大。设计值 16 保持不动
+        # (只换单位不换观感, 同 P3C-2b 裁定); 档位表 body/sub/hint 里没有 16 档,
+        # 硬套会顺手改掉观感。
+        self.setFont(px_mono_font(16))
 
-        t = theme()
+        # 取色一律走令牌(P3C-3): 旧代码取旧主题的 neon_cyan(与角色无关的霓虹青,
+        # 切角色纹丝不动 —— 正是本任务的靶子)与 bg_card(深色档是 rgba 白纱,
+        # color_alpha 里的 QColor 解析不了 rgba(), 会静默画成黑色)。
+        # 圆盘底用 overlay_bg: 它是令牌层指定的"浮层底"(抽屉/浮层同款口径),
+        # 且两种模式都是 #RRGGBB —— 半透明圆盘叠在聊天区之上, 得盖得住下层文字。
+        tok = resolved_tokens()
         self.setStyleSheet(f"""
             QPushButton {{
                 background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
                     fx:0.5, fy:0.5,
-                    stop:0 {color_alpha(t.neon_cyan, 20)},
-                    stop:1 {color_alpha(t.bg_card, 95)});
-                color: {t.neon_cyan};
-                border: 1.5px solid {color_alpha(t.neon_cyan, 30)};
-                border-radius: 24px;
+                    stop:0 {color_alpha(tok["primary"], 20)},
+                    stop:1 {color_alpha(tok["overlay_bg"], 95)});
+                color: {tok["primary"]};
+                border: 1.5px solid {color_alpha(tok["primary"], 30)};
+                border-radius: 24px;   /* 48px 按钮之半 = 正圆 */
                 font-weight: bold;
             }}
             QPushButton:hover {{
                 background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
                     fx:0.5, fy:0.5,
-                    stop:0 {color_alpha(t.neon_cyan, 40)},
-                    stop:1 {color_alpha(t.bg_card, 90)});
-                border-color: {t.neon_cyan};
+                    stop:0 {color_alpha(tok["primary"], 40)},
+                    stop:1 {color_alpha(tok["overlay_bg"], 90)});
+                border-color: {tok["primary"]};
             }}
         """)
 
@@ -122,12 +131,14 @@ class RadialMenu(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
 
-        t = theme()
+        # 每次重绘都按当前令牌取值 → 切角色/切主题跟着走(与旧代码取 theme() 的
+        # 时机相同, 只是换了来源)
+        tok = resolved_tokens()
 
-        # 半透明圆形背景
+        # 半透明圆形背景 —— 底用 overlay_bg(浮层底令牌), 向边缘淡出到全透明
         gradient = QRadialGradient(150, 150, 140)
-        gradient.setColorAt(0, QColor(color_alpha(t.bg_card, 80)))
-        gradient.setColorAt(0.5, QColor(color_alpha(t.bg_card, 50)))
+        gradient.setColorAt(0, QColor(color_alpha(tok["overlay_bg"], 80)))
+        gradient.setColorAt(0.5, QColor(color_alpha(tok["overlay_bg"], 50)))
         gradient.setColorAt(1, QColor(0, 0, 0, 0))
         p.setBrush(QBrush(gradient))
         p.setPen(Qt.NoPen)
@@ -135,10 +146,10 @@ class RadialMenu(QWidget):
 
         # 中心按钮
         center_gradient = QRadialGradient(150, 150, 30)
-        center_gradient.setColorAt(0, QColor(color_alpha(t.neon_cyan, 30)))
-        center_gradient.setColorAt(1, QColor(color_alpha(t.neon_cyan, 10)))
+        center_gradient.setColorAt(0, QColor(color_alpha(tok["primary"], 30)))
+        center_gradient.setColorAt(1, QColor(color_alpha(tok["primary"], 10)))
         p.setBrush(QBrush(center_gradient))
-        pen = QPen(QColor(color_alpha(t.neon_cyan, 40)))
+        pen = QPen(QColor(color_alpha(tok["primary"], 40)))
         pen.setWidth(1.5)
         p.setPen(pen)
         p.drawEllipse(125, 125, 50, 50)

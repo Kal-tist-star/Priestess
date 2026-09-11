@@ -91,9 +91,12 @@ def test_panel_claims_every_contract(panel):
     注意: 不是"每个契约都必须在面板里" —— 契约集是全 App 共用的(P3 才用得上
     GlassPrimaryBtn/GlassTab 等), 面板只用其中一部分。所以两个方向分开查:
     向上的"不得有契约外私增", 与向下的"面板必须用的这几个不能漏"。
+    容器契约同理是全 App 注册表(settingsPanel/panelHeader 归面板, inputContainer
+    归聊天区输入行) —— 下面按名字钉面板那两只, 不用 `| set(CONTAINER_NAMES)`
+    一把梭: 那会让"别处新增一只容器契约"变成面板测试的红灯。
     """
     from PyQt5.QtWidgets import QWidget
-    from src.gui.glass_decor import CONTAINER_NAMES, OBJECT_NAMES
+    from src.gui.glass_decor import OBJECT_NAMES
 
     claimed = {w.objectName() for w in panel.findChildren(QWidget)}
     claimed.add(panel.objectName())
@@ -102,10 +105,15 @@ def test_panel_claims_every_contract(panel):
     stray = {n for n in claimed if n.startswith("Glass")} - set(OBJECT_NAMES)
     assert not stray, f"契约外的 Glass* 名称: {stray}"
 
-    # 正向: 设置面板实际用到的这些, 一个都不能漏
+    # 正向: 设置面板实际用到的这些, 一个都不能漏。
+    # 容器契约与 OBJECT_NAMES 同理是**全 App 注册表**(P3C-3 起 inputContainer
+    # 归聊天区的输入行) —— 所以这里按名字钉面板自己那两只, 而不是 `| set(...)`
+    # 一把梭: 后者会让"别处新增一只容器契约"变成面板测试的红灯(走错门)。
     must = {"GlassSurface", "GlassNav", "GlassCard", "GlassInput",
-            "GlassSectionTitle", "GlassSecondaryBtn"} | set(CONTAINER_NAMES)
+            "GlassSectionTitle", "GlassSecondaryBtn",
+            "settingsPanel", "panelHeader"}
     assert must <= claimed, f"面板缺少认领: {must - claimed}"
+
 
     # 旧主题时代的 objectName 不得复活(它们已无对应样式, 复活即变成裸控件)
     legacy = {"panelNav", "panelTitle", "panelCloseBtn", "panelDivider",

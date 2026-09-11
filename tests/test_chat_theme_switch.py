@@ -27,6 +27,7 @@ tmp chats.db + 四个启动回调 monkeypatch + 停子定时器)。本文件**�
 而不是 import 那个 fixture —— 那个文件还在长别的用例, 共用会让本门禁跟着它波动。
 """
 import os
+import re
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -204,52 +205,127 @@ TITLE_PT = (600, 20)        # 标题栏底(y=20 落在 42px 高的条内)
 HEADER_PT = (600, 83)       # 角色头部底(45+78 之内)
 
 
-def _surfaces(win):
-    """采样点表: (名字, 窗口坐标, 期望色函数, 该点应落在的控件)
+# ── 期望色的推导工具(P3C-3) ──
+# 输入行迁到玻璃契约后, 契约色在**深色档是半透明白纱**(bg_card/bg_input/bg_container
+# 都是 rgba(255,255,255,0.06)), 直接与色号比会假红 —— 得按 alpha 压到它**实际的底**
+# 上再比。与 tests/test_chat_glass.py 里的同名工具同一口径(那个文件与本文件各自
+# 本地保留一份: 文件头写明"不 import 对方的内部件, 免得跟着对方波动")。
+_RGBA_RE = re.compile(
+    r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)")
 
-    期望色**一律从当前主题推导**, 不写死色号 —— 令牌将来调色不会让门禁变红:
+
+def _parse_color(color_str):
+    """令牌色 → (r, g, b, a)。不能交给 QColor: PyQt5 不认 'rgba(255,255,255,0.06)'
+    这种 CSS 写法, 会 fail-silent 地退化成 (0,0,0,255)(合成会得到纯黑, 断言假红)。"""
+    from PyQt5.QtGui import QColor
+    m = _RGBA_RE.fullmatch(color_str.strip())
+    if m:
+        r, g, b, a = m.groups()
+        return int(r), int(g), int(b), (255 if a is None else round(float(a) * 255))
+    c = QColor(color_str)
+    assert c.isValid(), f"解析不了的颜色: {color_str!r}"
+    return c.red(), c.green(), c.blue(), c.alpha()
+
+
+def _composite_over(top, backdrop):
+    """把 top(可半透明)按 source-over 压到不透明 backdrop 上 → '#rrggbb'"""
+    from PyQt5.QtGui import QColor
+    r, g, b, a = _parse_color(top)
+    dr, dg, db, _ = _parse_color(backdrop)
+    return QColor(*[round((v * a + dv * (255 - a)) / 255.0)
+                    for v, dv in ((r, dr), (g, dg), (b, db))]).name()
+
+
+def _max_channel_delta(c1, c2):
+    """两色逐通道的最大差值(0-255)"""
+    a, b = _parse_color(c1), _parse_color(c2)
+    return max(abs(a[i] - b[i]) for i in range(3))
+
+
+def _container_fill(win, y):
+    """输入行容器在窗口坐标 y 处的**实际填充像素**
+
+    取样条取容器的左内边距(12px, 里面没有子控件) —— 输入行那几件的契约色就压在
+    这一层上, 所以它是"同一帧里量到的底", 不必猜它身后是调色板还是渐变。
+    """
+    from PyQt5.QtCore import QPoint
+    c = win.chat_view.input_container
+    p = c.mapTo(win, QPoint(6, 0))
+    return _px(win, p.x(), y)
+
+
+def _container_tol(tk, lg):
+    """「输入行底」期望值的容差: (1-α) × 代理底与真底的最大差 + 2(舍入)
+
+    深色档 bg_container 是 6% 白纱, 而它**身后的底**(主窗口中央渐变)被容器自己
+    盖住了, 取不到 —— 代理只能取聊天区那片平底(bg_gradient_start, 它本身是纯色)。
+    代理与真底的差 ≤ 中央渐变两端之差(逐通道 |end-start|), 传到最终像素上还要乘
+    (1-α)。浅色档 bg_container 不透明(#f7f8fc) → (1-α)=0 → 容差就是舍入的 2。
+
+    这条**只**给输入行底: 其余采样点要么底直接可取(子控件取容器的填充条), 要么
+    契约色本身不透明(发送键 = 实心 primary)。
+    """
+    span = _max_channel_delta(lg.bg_gradient_start, lg.bg_gradient_end)
+    alpha = _parse_color(tk["bg_container"])[3] / 255.0
+    return round(span * (1 - alpha)) + 2
+
+
+def _surfaces(win):
+    """采样点表: (名字, 窗口坐标, 期望色函数, 该点应落在的控件, 逐通道容差)
+
+    期望色**一律从当前令牌/主题推导**, 不写死色号 —— 令牌将来调色不会让门禁变红:
 
     | 面 | 样式来源 | 期望色 |
     |---|---|---|
     | 聊天区底 | get_scrollable_style() 的 QScrollArea background | bg_gradient_start |
-    | 输入框 | ChatView.refresh_theme() 里 QTextEdit 的 background | bg_card **或** bg_hover |
-    | ⋯菜单键 / 图片键 | 同上(QPushButton background) | bg_card |
-    | 输入行底 | get_input_area_style() 的 #inputContainer | header_bg |
+    | 输入行底 | `#inputContainer` 契约(P3C-3) | bg_container 压在它身后的底上 |
+    | 输入框 | `#GlassInput` 契约 | bg_input 压在输入行容器上 |
+    | ⋯菜单键 / 图片键 | `#GlassIconBtn` 契约 | bg_card 压在输入行容器上 |
+    | 发送键 | `#GlassSendBtn` 契约 | primary(实心, 不用合成) |
     | 标题栏 | get_titlebar_style() 的 #titleBar | header_bg |
     | 角色头部 | get_persona_header_style() 的 #personaHeader | header_bg |
 
-    输入框为什么收两个色(P3C-1e): 它的 QSS 有 `QTextEdit:focus { background:
-    bg_hover }` 分支, 而 _on_nav_chat() 会 setFocus() —— 现在这条用例没人碰焦点
-    所以量到 bg_card, 但**将来任何"先回聊天再断言"的用例(Task 4/6 要动导航)会
-    量到 bg_hover 而假红**。收两色比在 fixture 里 clearFocus() 稳: 后者只在构造
-    那一刻有效, 代码里任何一次 setFocus 都能把它推翻, 而这里对两种焦点态都成立
-    (删掉输入框那行样式表时两色都不满足 → 仍然杀红, 覆盖没丢)。
-
-    发送键期望色是 **None** —— 它是 primary→primary_dim 的水平渐变, 单点像素只是
-    其中一个混合值, 由 _assert_surfaces 单独按"落在两令牌张成的色盒内"判定。
+    P3C-3 之前输入行那几面是**内联样式表**, 期望色取自旧 `Theme` 对象(header_bg /
+    bg_card); 迁到玻璃契约后色来自令牌(深色档还是半透明白纱)→ 期望值必须按 alpha
+    合成, 直接比色号是一定会假红的。
     """
+    from src.gui import styles
+    tk = styles.resolved_tokens()      # 输入行那几面(已迁契约)的唯一期望来源
+    lg = styles.theme()                # 尚未迁令牌的面: 聊天区底/标题栏/角色头部
     cv = win.chat_view
+    # 聊天区那片平底(容器身后真底的代理, 见 _container_tol) —— 同一帧里量
+    chat_px = _px(win, *CHAT_PT)
+    tool_pt = _center(win, cv.tool_menu_btn)
+    img_pt = _center(win, cv.image_btn)
+    send_pt = _center(win, cv.send_btn)
     return [
-        ("聊天区底", CHAT_PT, lambda t: t.bg_gradient_start, cv.scroll),
-        ("输入框", INPUT_PT, lambda t: (t.bg_card, t.bg_hover), cv.input_field),
-        ("⋯菜单键", _center(win, cv.tool_menu_btn), lambda t: t.bg_card,
-         cv.tool_menu_btn),
-        ("图片键", _center(win, cv.image_btn), lambda t: t.bg_card, cv.image_btn),
-        ("输入行底", CONTAINER_PT, lambda t: t.header_bg, cv.input_container),
-        ("标题栏", TITLE_PT, lambda t: t.header_bg, win._titlebar),
-        ("角色头部", HEADER_PT, lambda t: t.header_bg, win._persona_header),
-        ("发送键", _center(win, cv.send_btn), None, cv.send_btn),
+        ("聊天区底", CHAT_PT, lambda w: lg.bg_gradient_start, cv.scroll, 2),
+        ("输入行底", CONTAINER_PT,
+         lambda w: _composite_over(tk["bg_container"], chat_px),
+         cv.input_container, _container_tol(tk, lg)),
+        ("输入框", INPUT_PT,
+         lambda w: _composite_over(tk["bg_input"], _container_fill(w, INPUT_PT[1])),
+         cv.input_field, 2),
+        ("⋯菜单键", tool_pt,
+         lambda w: _composite_over(tk["bg_card"], _container_fill(w, tool_pt[1])),
+         cv.tool_menu_btn, 2),
+        ("图片键", img_pt,
+         lambda w: _composite_over(tk["bg_card"], _container_fill(w, img_pt[1])),
+         cv.image_btn, 2),
+        ("标题栏", TITLE_PT, lambda w: lg.header_bg, win._titlebar, 2),
+        ("角色头部", HEADER_PT, lambda w: lg.header_bg, win._persona_header, 2),
+        ("发送键", send_pt, lambda w: tk["primary"], cv.send_btn, 2),
     ]
 
 
-# 头部三处 + 字数统计: **像素断不了**的面, 改核对样式表字符串(P3C-1e)
-# —— 头部是文字色(离屏平台没有字体 → 画不出来), 字数统计自身 background:
-# transparent 且同样只有文字色。期望值仍是主题推导(不是写死色号)。
+# 头部三处: **像素断不了**的面, 改核对样式表字符串(P3C-1e)
+# —— 头部是文字色(离屏平台没有字体 → 画不出来)。期望值仍是主题推导(不是写死色号)。
+# 字数统计原先也在这张表里(P3C-3 之前它自己挂着内联样式表); 迁到 #GlassInputHint
+# 契约后控件身上零样式表, 改成核对**输入行容器**上那份契约的声明值(见下)。
 _TEXT_SURFACES = (
     ("_header_name", "text_primary", "角色名"),
     ("_header_desc", "text_secondary", "角色描述"),
     ("_header_tagline", "text_hint", "口头禅"),
-    ("char_count", "text_hint", "字数统计(在 chat_view 上)"),
 )
 
 
@@ -263,60 +339,53 @@ def _covered_by_bubble(widget, win):
     return False
 
 
-def _channel_box(color_a, color_b):
-    """两色张成的逐通道区间 —— 用于渐变上的单点断言"""
-    from PyQt5.QtGui import QColor
-    a, b = QColor(color_a), QColor(color_b)
-    return [(min(a.red(), b.red()), max(a.red(), b.red())),
-            (min(a.green(), b.green()), max(a.green(), b.green())),
-            (min(a.blue(), b.blue()), max(a.blue(), b.blue()))]
-
-
 def _sample_all(win):
     """所有采样点的像素快照 —— 启动值 vs 参照值的比对单元"""
-    return tuple(_px(win, x, y) for _, (x, y), _, _ in _surfaces(win))
+    return tuple(_px(win, x, y) for _, (x, y), _, _, _ in _surfaces(win))
 
 
 def _assert_surfaces_match_theme(win, ctx):
-    """每个采样点: ①真的落在它要量的控件上 ②像素等于该主题下的**期望色**
-    ③像素断不了的文字色面, 核对样式表字符串里出现该主题的令牌值
+    """每个采样点: ①真的落在它要量的控件上 ②像素等于该令牌/主题下的**期望色**
+    ③像素断不了的文字色面, 核对样式表/契约字符串里出现该主题的令牌值
 
     ①是"点落偏了会静默变绿"的护栏(P3B 踩过: 断言像素前必须先 grab() 一帧);
     用 childAt 取该点最顶层控件 —— 只判"在不在 area 里"是拦不住的, 滚动区覆盖
     整个聊天区, 采样点落进气泡也会过。所以额外判"不被消息气泡盖住"。
     ②是 P3C-1c 的加强: 只断言"变了"时, 采样点量到的是**层叠结果** —— 删掉滚动区
-    样式后它会透出中央渐变(照样随主题变), 逐行删除矩阵里那样是绿的。
-    ③补的是头部三处文字色 + 字数统计(P3C-1e 前它们是零覆盖, 删掉对应那一行
-    三条用例全绿): 都是"离屏无字体画不出来 / 底是 transparent"的面, 只能核对
-    样式表 —— 期望值仍是主题推导, 不是写死色号。
+    样式后它会透出中央渐变(照样随主题变), 逐行删除矩阵里那样是绿的。P3C-3 起输入
+    行那几面的期望值还要按 alpha 合成(契约色是半透明白纱)。
+    ③补的是头部三处文字色 + 字数统计 —— 都是"离屏无字体画不出来 / 底是 transparent"
+    的面, 只能核对样式表; 期望值仍是推导值, 不是写死色号。
     """
-    from PyQt5.QtGui import QColor
-    from src.gui.styles import theme
-    t = theme()
-    for name, (x, y), expect, widget in _surfaces(win):
+    from src.gui import styles
+    lg = styles.theme()
+    tk = styles.resolved_tokens()
+    for name, (x, y), expect, widget, tol in _surfaces(win):
         under = win.childAt(x, y)
         assert under is not None and (under is widget or widget.isAncestorOf(under)), \
             f"{ctx}: {name} 采样点 {x},{y} 没落在目标控件上(其上是 {under})"
         assert not _covered_by_bubble(under, win), \
             f"{ctx}: {name} 采样点 {x},{y} 被消息气泡盖住了 —— 量到的不是它自己的底"
         got = _px(win, x, y)
-        if expect is None:      # 发送键: 渐变, 断在色盒内
-            box = _channel_box(t.primary, t.primary_dim)
-            rgb = QColor(got).red(), QColor(got).green(), QColor(got).blue()
-            assert all(lo <= v <= hi for v, (lo, hi) in zip(rgb, box)), (
-                f"{ctx}: {name} = {got} 不在 {t.primary}→{t.primary_dim} 的渐变内")
-        else:
-            want = expect(t)
-            ok = got in want if isinstance(want, tuple) else got == want
-            assert ok, f"{ctx}: {name} = {got}, 期望 {want}(当前主题的令牌色)"
+        want = expect(win)
+        assert _max_channel_delta(got, want) <= tol, (
+            f"{ctx}: {name} = {got}, 期望 {want}(当前令牌/主题推导), 容差 {tol}")
 
     for attr, token_name, label in _TEXT_SURFACES:
-        holder = win.chat_view if attr == "char_count" else win
-        sheet = getattr(holder, attr).styleSheet()
-        want = getattr(t, token_name)
+        sheet = getattr(win, attr).styleSheet()
+        want = getattr(lg, token_name)
         assert want in sheet, (
             f"{ctx}: {label}({attr}) 的文字色没跟着主题刷新 —— "
             f"样式表里没有当前主题的 {token_name}={want}: {sheet!r}")
+
+    # 字数统计(P3C-3): 颜色由**输入行容器**上的 #GlassInputHint 契约给, 控件自己
+    # 零样式表 —— 核对契约声明值 == 当前令牌的 text_hint(旧代码是它自己挂样式表,
+    # 且超限态还有一个写入者写死在 _update_char_count 里)
+    m = re.search(r"#GlassInputHint \{([^}]*)\}",
+                  win.chat_view.input_container.styleSheet())
+    assert m and f"color: {tk['text_hint']}" in m.group(1), (
+        f"{ctx}: 字数统计的文字色没跟着令牌刷新 —— 输入行容器的契约里没有"
+        f" #GlassInputHint 的 text_hint={tk['text_hint']}: {m.group(1) if m else None!r}")
 
 
 def test_chat_area_follows_theme_switch(main_window):
@@ -372,6 +441,49 @@ def test_theme_switch_round_trips(main_window):
     _pump(main_window)
     back = _sample_all(main_window)
     assert back == dark, f"浅 → 深没回到原样: 深={dark} 浅={light} 回={back}"
+
+
+def test_input_row_follows_the_persona(main_window):
+    """切角色后输入行必须跟着换色 —— 发送键是**角色色实心**(spec §4.1)
+
+    P3C-3 之前发送键是霓虹青渐变(与角色无关), "切角色它不动"看不出来; 换成
+    #GlassSendBtn 之后它必须等于当前令牌的 primary —— 而那份契约是 refresh_theme()
+    按**当时的令牌**烘出来的: 谁在切角色时忘了重发, 这里就红。
+
+    实测(离屏, 修复前): 启动时角色已经是普瑞塞斯(会话/配置决定), 发送键却停在
+    构造期那份银狼紫 #6f7bff —— 与 Rail/抽屉"构造期烘死"是同一个病(P2-3c 修过
+    Rail, P3C-3 修这里)。
+    """
+    from src.gui import styles
+    cv = main_window.chat_view
+
+    def send_px():
+        x, y = _center(main_window, cv.send_btn)
+        return _px(main_window, x, y)
+
+    def assert_is_current_accent(ctx):
+        want = styles.resolved_tokens()["primary"]
+        got = send_px()
+        assert _max_channel_delta(got, want) <= 2, (
+            f"{ctx}: 发送键 {got} != 当前角色色 {want}"
+            f"(当前角色 {styles.get_persona_accent()})")
+
+    # 启动路径: 这一条同时钉住"角色是从会话/配置来的"这个前提 —— 若沙箱里角色
+    # 恰好等于构造期那份, 本用例就失去意义(下面那条交叉断言会替它报出来)
+    startup_accent = styles.get_persona_accent()
+    assert_is_current_accent(f"启动后(角色={startup_accent})")
+    startup_px = send_px()
+
+    main_window._update_persona_ui("流萤")   # 切角色路径的权威刷新函数
+    _pump(main_window)
+    assert styles.get_persona_accent() == "flare", "切角色没进令牌层, 本用例失去意义"
+    assert_is_current_accent("切到流萤后")
+    assert send_px() != startup_px, \
+        "切角色前后发送键像素没变 —— 采样点或断言失去意义"
+
+    main_window._update_persona_ui("银狼")
+    _pump(main_window)
+    assert_is_current_accent("切回银狼后")
 
 
 def test_startup_honors_saved_light_theme(light_config_window):

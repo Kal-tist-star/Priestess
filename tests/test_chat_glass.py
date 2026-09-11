@@ -674,42 +674,44 @@ def test_avatar_glyph_uses_px_exit(qapp):
 # 而没带标记 → 本门禁红)。
 _PT_ALLOW_MARK = "pt-ok:"
 
-# 扫描面: **仅这两个文件**。chat_view = 流里的气泡与 chrome; chat_widgets = 头像
-# 字形(QPainter 自绘, 不经控件字体)。别把它当成"聊天区全局门禁" —— 见下 _KNOWN_GAPS。
-_PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py")
+# 扫描面: 聊天区的三个文件。chat_view = 流里的气泡/chrome/**输入行**;
+# chat_widgets = 头像字形(QPainter 自绘, 不经控件字体); radial_menu = ⋯ 菜单
+# (P3C-3 随输入行一起换掉 pt 口径, 加进扫描面 —— 照 P3C-2c 把门禁扩到
+# chat_widgets 的先例: 改过的文件必须被门禁覆盖)。
+_PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py",
+                  "src/gui/radial_menu.py")
 
 # 本门禁**已知未覆盖**的聊天区 pt 文本(审查 I1 实测, 登记而不扩面 —— 扩了会提前
-# 吃掉 T3/T7 的范围):
+# 吃掉 T7 的范围):
 #   sw_decor.PixelLabel 三处  —— 思考中 11pt(≈18.3px) / ■ STOP 10pt / 通话状态 10pt
 #                                -> Task 7(声波/思考/通话换色)
-#   radial_menu.py:32          —— mono_font(16)(base=12 下 ≈26px, 就是 ⋯ 菜单)
-#                                -> Task 3
+# (radial_menu.py:32 的 mono_font(16) 已由 P3C-3 换成 px_mono_font, 故它现在在
+#  扫描面内、不再是盲区。)
 # 两向检查挡不住它们: 被扫文件里确有 px 出口调用, 检查集非空。
-_KNOWN_GAPS = ("src/gui/sw_decor.py", "src/gui/radial_menu.py")
+_KNOWN_GAPS = ("src/gui/sw_decor.py",)
 
 # 字号出口的两套口径。pt 那套要豁免, px 那套是目标。
 _PT_EXITS = ("mono_font", "sans_font")
 _PX_EXITS = ("px_font", "px_mono_font")
 
-# 当前唯一获准保留的三处(输入行三件套) —— 按「文件 + 目标属性」钉住, 免得
-# 白名单被顺手扩大成"哪里都能写 pt-ok"。Task 3 换皮后把它们改走, 本表可一起删。
-_PT_ALLOWED_SITES = ("src/gui/chat_view.py:self.char_count.setFont",
-                     "src/gui/chat_view.py:self.image_btn.setFont",
-                     "src/gui/chat_view.py:self.send_btn.setFont")
+# **空表**(P3C-3): 输入行三件套(char_count/image_btn/send_btn)原先靠它豁免,
+# 换皮后字号由契约给(#GlassInputHint / #GlassIconBtn / #GlassSendBtn),
+# 三个 setFont(mono_font(...)) 调用已删 —— 聊天区从此一处 pt 都没有。
+# 留着这个哑表是为了让下面的两向/计数检查继续成立(命中数必须 == 白名单数)。
+_PT_ALLOWED_SITES = ()
 
 
 def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
-    """结构门禁(**仅限这两个文件**): chat_view.py / chat_widgets.py 内不得出现
-    未豁免的 mono_font(/sans_font( 调用 —— 在这两个文件里聊天区一律 px 口径
-    (px_font / px_mono_font), 覆盖控件字体**与** QPainter 自绘的字形(头像)。
+    """结构门禁(**仅限 _PT_SCAN_FILES 这三个文件**): 里面不得出现未豁免的
+    mono_font(/sans_font( 调用 —— 聊天区一律 px 口径(px_font / px_mono_font),
+    覆盖控件字体**与** QPainter 自绘的字形(头像)与 ⋯ 菜单项。
 
     ⚠️ 范围就是这么窄, 别按名字外推: 它**不是**"聊天区全局门禁"。`_KNOWN_GAPS`
-    列的两处聊天区可见 pt 文本不在扫描面内(sw_decor.PixelLabel 三处 → Task 7;
-    radial_menu 的 ⋯ 菜单 → Task 3), 本轮刻意不扩面。
+    列的 sw_decor.PixelLabel 三处(思考中/■ STOP/通话状态)不在扫描面内 → Task 7。
 
-    豁免只有输入行三件套(char_count/image_btn/send_btn) —— 它们归 Task 3
-    "输入行换皮", 届时由契约给字号; 这是原任务边界明文划出去的, 不是漏收。
-    豁免必须带同行 `pt-ok:` 标记 + 写明理由, 且只认这三处「文件:目标属性」。
+    白名单 P3C-3 起是**空表** —— 最后三处豁免(输入行三件套)已随换皮走契约给字号。
+    豁免仍必须带同行 `pt-ok:` 标记 + 写明理由 + 只认「文件:目标属性」这三重口径,
+    空表只是"当前没有豁免", 不是把机制删掉。
 
     两向都查, 防"检查集静默缩小": 每个被扫文件都必须真的含字体出口调用(px 或 pt),
     否则说明选择器失效或文件被搬走 —— 那种情况下本门禁会全绿地失去意义。
@@ -745,11 +747,364 @@ def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
                          if s.startswith(rel + ":")):
                 bad.append(f"{rel}:{node.lineno} 白名单外的 pt-ok 标记: "
                            f"{line.strip()[:60]}")
-    assert not bad, f"这两个文件里仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
-    # 非空性: chat_view 的三处豁免必须被扫到 —— 漏扫(比如标记被误删)会让
-    # 上面那条循环体整个空转, 门禁假绿
+    assert not bad, f"这些文件里仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
+    # 计数核对: 豁免点数量必须与白名单严格相等 —— 漏扫(比如标记被误删)会让上面
+    # 那条循环体整个空转; P3C-3 起两边都应为 0(聊天区一处 pt 都不剩)
     assert len(scanned) == len(_PT_ALLOWED_SITES), \
         f"豁免点数量对不上: 扫到 {scanned}, 白名单 {list(_PT_ALLOWED_SITES)}"
+
+
+# ══════════════════════════════════════════════════════════
+#  P3C-3: 输入行换皮(契约认领 + 发送键取角色色)
+# ══════════════════════════════════════════════════════════
+
+# 输入行的六件(计划 Files 明文列出的那批) —— 认领的契约见下表。
+# 尺寸/宽高留在代码里(setFixedSize), 只有样式(色/边框/圆角/内边距/hover/focus)
+# 搬进契约 —— QSS 分不清单个控件的尺寸。
+_INPUT_ROW = ("input_container", "tool_menu_btn", "input_field",
+              "char_count", "image_btn", "send_btn")
+_INPUT_ROW_CONTRACTS = {
+    "input_container": "inputContainer",
+    "tool_menu_btn": "GlassIconBtn",
+    "input_field": "GlassInput",
+    "char_count": "GlassInputHint",
+    "image_btn": "GlassIconBtn",
+    "send_btn": "GlassSendBtn",
+}
+
+
+def _px_in(view, widget, dx, dy):
+    """整视图 grab() 里, widget 内部 (dx, dy) 处的像素
+
+    半透明契约色(深色档 bg_card/bg_input 是 6% 白纱)**必须**在整帧里取样:
+    单抓控件时它衬在未初始化的底上(P3B-4 实测量到过 #0f0f0f), 合成基准就错了。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor
+    img = view.grab().toImage()
+    p = widget.mapTo(view, QPoint(dx, dy))
+    return QColor(img.pixel(p.x(), p.y())).name()
+
+
+def test_input_row_claims_the_contracts(chat):
+    """输入行六件必须认领契约; 五件子控件身上不得留内联样式表
+
+    认领与内联互斥: Qt 里 setStyleSheet 是**替换**语义, 控件自己挂一份就把祖先
+    契约盖死了(两个来源必然再次分叉 —— 正是 P3C-1 花五轮消灭的东西)。
+    容器是**下发点**, 它身上那棵树就是契约本身(不是"内联样式"), 由下面
+    test_input_row_contract_face_is_the_container 断它确实带着这几条规则。
+    """
+    for attr, name in _INPUT_ROW_CONTRACTS.items():
+        w = getattr(chat, attr)
+        assert w.objectName() == name, \
+            f"{attr} 认领的是 {w.objectName()!r}, 期望 {name!r}"
+    for attr in _INPUT_ROW[1:]:
+        w = getattr(chat, attr)
+        assert not w.styleSheet(), f"{attr} 仍有内联样式表(替换语义会盖死契约)"
+
+
+def test_input_row_contract_face_is_the_container(chat):
+    """契约从**输入行容器**下发, 且它与各控件之间不得有带样式表的中间层
+
+    Qt 取样式表的规则是"**最近的、身上有样式表的祖先**", 不是合并 —— 链上任何
+    一层挂了样式表, 契约就永远送不到它的子树(P3B-4 在消息行链上实测过: 气泡底
+    全透)。这条同时钉两件事: 下发点(容器的样式表里有这几条规则) + 链上无中间层。
+    """
+    sheet = chat.input_container.styleSheet()
+    for sel in ("#inputContainer", "#GlassIconBtn", "#GlassInput",
+                "#GlassSendBtn", "#GlassInputHint"):
+        assert sel in sheet, f"{sel} 没从输入行容器下发"
+    for attr in _INPUT_ROW[1:]:
+        w = getattr(chat, attr)
+        assert chat.input_container.isAncestorOf(w), f"{attr} 不在输入行容器里"
+        cur = w
+        while cur is not chat.input_container:
+            assert not cur.styleSheet(), (
+                f"{attr} 与容器之间隔着带样式表的 {type(cur).__name__} —— "
+                f"契约到不了它")
+            cur = cur.parentWidget()
+
+
+def test_send_button_is_the_persona_accent(chat):
+    """发送键底 = 当前角色色(spec §4.1 点缀色实心) —— 四角色 × 深浅两档全跑
+
+    换皮前它是 get_neon_button_style("primary") 的霓虹青渐变(#00d0e7, 中心量到
+    #00cfe6)—— 整屏唯一与角色无关的高饱和色, 切角色纹丝不动。
+    逐通道容差 ≤2(不用 QColor 近似相等, 那会把"接近"当"相等")。
+    """
+    from src.gui import styles
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ("silver_wolf", "flare", "kelsier", "puresis"):
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                chat.grab()
+                want = styles.resolved_tokens()["primary"]
+                b = chat.send_btn
+                got = _px(b, b.width() // 2, b.height() // 2)
+                assert _max_channel_delta(got, want) <= 2, \
+                    f"{mode}/{persona}: 发送键底 {got} != 角色色 {want}"
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_send_button_ink_is_readable_in_light_mode(chat):
+    """浅色档: 发送键墨色取自契约(emphasis_text), 对**渲染出来的底** >= 3.0
+
+    算法口径同 tests/test_glass_decor.py::test_primary_button_readable_in_light_mode。
+    离屏平台没有字体 → 墨迹画不出来, 所以"墨色"断契约声明值、"底色"断渲染像素,
+    两件事合起来才是"看得清"的近似。四角色浅色档实测 3.49/5.18/5.18/3.09。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import contrast_ratio
+    try:
+        styles.set_theme_mode("light")
+        for persona in ("silver_wolf", "flare", "kelsier", "puresis"):
+            styles.set_persona_accent(persona)
+            chat.refresh_theme()
+            chat.grab()
+            t = styles.resolved_tokens()
+            rule = re.search(r"#GlassSendBtn \{([^}]*)\}",
+                             chat.input_container.styleSheet())
+            assert rule, f"{persona}: 契约里没有 #GlassSendBtn"
+            ink = re.search(r"color:\s*(#[0-9a-fA-F]{6})", rule.group(1))
+            assert ink, f"{persona}: #GlassSendBtn 没有墨色"
+            assert ink.group(1) == t["emphasis_text"], \
+                f"{persona}: 墨色 {ink.group(1)} != 令牌 emphasis_text"
+            b = chat.send_btn
+            bg = _px(b, b.width() // 2, b.height() // 2)
+            ratio = contrast_ratio(ink.group(1), bg)
+            assert ratio >= 3.0, \
+                f"{persona}: 发送键墨色对底 {bg} 只有 {ratio:.2f} < 3.0"
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_send_button_hover_uses_the_primary_recipe(chat):
+    """发送键 hover = 光斑底 + 角色色墨 —— 像素级, 与 #GlassPrimaryBtn 互为逆态
+
+    P3C-1 的口径复核登记过"按钮 hover 态(发送键/⋯键/图片键走另一组渐变)未纳入
+    期望值, Task 3/4 动输入行时按同一口径补" —— 这里补发送键那一只: 底 = primary_glow
+    压在实际的输入行容器上, 墨 = primary(契约里的 color, 由 test_glass_decor 的
+    规则级门禁钉住)。
+
+    离屏没有鼠标, 但发一个 Enter 事件就能把 :hover 翻过去(实测: 翻后像素与式子的
+    期望**逐通道相等**)。⋯/◇ 的 hover 不在这条里断像素: 深色档 bg_card→bg_hover
+    压在容器上只差 ≈1/255, 断不出确定性差异 —— 它们由 test_glass_decor 的规则级
+    门禁钉令牌(底 bg_hover / 墨 primary / 边 primary)。
+    """
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QApplication
+    from src.gui import styles
+    b = chat.send_btn
+    try:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+        chat.grab()
+        t = styles.resolved_tokens()
+        base = _px_in(chat, b, b.width() // 2, b.height() // 2)
+        assert _max_channel_delta(base, t["primary"]) <= 2, \
+            f"前置: 发送键常态底 {base} 就不是角色色 {t['primary']}"
+
+        QApplication.sendEvent(b, QEvent(QEvent.Enter))
+        QApplication.processEvents()
+        chat.grab()
+        mid = b.mapTo(chat.input_container, b.rect().center()).y()
+        backdrop = _px_in(chat, chat.input_container, 6, mid)
+        want = _composite_over(t["primary_glow"], backdrop)
+        got = _px_in(chat, b, b.width() // 2, b.height() // 2)
+        assert got != base, "Enter 事件没能把 :hover 翻过去(本用例失去意义)"
+        assert _max_channel_delta(got, want) <= 2, (
+            f"hover 底 {got} != primary_glow({t['primary_glow']}) 压在容器底 "
+            f"{backdrop} 上的合成值 {want}")
+    finally:
+        QApplication.sendEvent(b, QEvent(QEvent.Leave))
+        QApplication.processEvents()
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_input_row_children_composite_their_tokens(chat):
+    """输入行的半透明契约色必须**真的画在容器上** —— 契约送达的像素级证据
+
+    深色档 bg_card / bg_input 都是 rgba(255,255,255,0.06) 的白纱: 单看像素值什么
+    都说明不了(取决于身后是什么), 所以按 alpha 压到**同一帧里量到的**容器像素上
+    再比 —— 自校准, 不猜它身后是调色板还是渐变(容器自身也是半透明的)。
+    取样条取容器自己的左内边距(12px, 无子控件), 与子控件中心同一 y。
+    """
+    from PyQt5.QtCore import QPoint
+    from src.gui import styles
+    try:
+        styles.set_persona_accent("silver_wolf")
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            chat.refresh_theme()
+            chat.grab()
+            t = styles.resolved_tokens()
+            c = chat.input_container
+            for attr, token_key in (("input_field", "bg_input"),
+                                    ("tool_menu_btn", "bg_card"),
+                                    ("image_btn", "bg_card")):
+                w = getattr(chat, attr)
+                mid = w.mapTo(c, QPoint(w.width() // 2, w.height() // 2)).y()
+                backdrop = _px_in(chat, c, 6, mid)
+                want = _composite_over(t[token_key], backdrop)
+                got = _px_in(chat, w, w.width() // 2, w.height() // 2)
+                assert _max_channel_delta(got, want) <= 2, (
+                    f"{mode}/{attr}: {got} != {token_key}({t[token_key]}) 压在容器底 "
+                    f"{backdrop} 上的合成值 {want}")
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_char_count_states_come_from_the_contract(chat):
+    """字数统计两态取色都来自 #GlassInputHint(超限 = 动态属性 → error)
+
+    QSS 的 color 会落到控件调色板(QPalette::WindowText) —— 离屏平台没有字体,
+    墨迹画不出来, 调色板就是"颜色"唯一可断的确定性信号。
+    旧代码是往控件上写内联样式表且硬编码 #ff2d78, 与 refresh_theme() 写的常规色
+    互为**两个写入者**(P4 登记 10): 切主题时超限态会被按回常规色。
+    """
+    from PyQt5.QtGui import QPalette
+    from src.gui import styles
+    try:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+        t = styles.resolved_tokens()
+
+        def ink():
+            assert not chat.char_count.styleSheet(), \
+                "字数统计又写回内联样式表了(两个写入者会再分叉)"
+            return chat.char_count.palette().color(QPalette.WindowText).name()
+
+        chat.input_field.setPlainText("x" * 10)
+        chat.grab()
+        assert ink() == t["text_hint"], f"常规态 {ink()} != text_hint"
+
+        chat.input_field.setPlainText("x" * 1700)     # > 2000*0.8 → 超限态
+        chat.grab()
+        assert ink() == t["error"], f"超限态没切到 error 令牌: {ink()}"
+
+        chat.input_field.setPlainText("")             # 两态必须能来回
+        chat.grab()
+        assert ink() == t["text_hint"], f"回常规态失败: {ink()}"
+    finally:
+        chat.input_field.clear()
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+# ── 结构门禁(AST): 输入行不得有内联样式 · 全文件不得再取旧霓虹色 ──
+
+def test_input_row_has_no_inline_stylesheets():
+    """结构门禁(AST): 输入行六件控件的 setStyleSheet 调用计数 == 0
+
+    扫**整文件**(不限构造区段): 内联样式表出现在哪儿都会盖死契约 —— 旧代码里
+    字数统计就有一处在 `_update_char_count()`(方法里, 不在构造期), 只扫构造区段
+    会漏掉它。两向检查: 六个控件名必须仍出现在文件里, 否则选择器失效(改名/搬走)
+    会让本门禁静默空转。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rel = "src/gui/chat_view.py"
+    src = open(os.path.join(root, rel), encoding="utf-8").read()
+    tree = ast.parse(src)
+    hits = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if not (isinstance(f, ast.Attribute) and f.attr == "setStyleSheet"):
+            continue
+        v = f.value
+        if isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name) \
+                and v.value.id == "self" and v.attr in _INPUT_ROW:
+            hits.append(f"{rel}:{node.lineno} self.{v.attr}.setStyleSheet")
+    assert not hits, f"输入行控件仍有内联样式表(替换语义会盖死契约): {hits}"
+    missing = [a for a in _INPUT_ROW if f"self.{a}" not in src]
+    assert not missing, f"扫描面失效: 这些控件名已不在 {rel} 里: {missing}"
+
+
+# 旧霓虹调色板的准入标记: 必须写在**命中所在行**上(把某处的色号改了却留着标记,
+# 或把标记删了, 两种都会红)。
+_LEGACY_COLOR_MARK = "neon-ok:"
+
+# 当前唯一获准保留的四处 —— 按「文件 + 行内目标」钉住, 免得白名单被顺手扩大成
+# "哪里都能写 neon-ok"。四处分属两个**别的**任务范围, 本轮登记而不代做:
+#   · Task 7(声波/思考/通话换色) —— call_status_label / thinking_label / stop_btn
+#     三处霓虹串, 它的任务书写明了"三处霓虹串改令牌取色";
+#   · P4/P5 清理 —— 搜索高亮那行: P3B-4 之后气泡身上已无内联样式表, 这个
+#     replace("border: 1px solid", ...) 是对空串做替换(死路径), 修它属于功能修复
+#     而不是换皮。
+_LEGACY_ALLOWED_SITES = (
+    "src/gui/chat_view.py:self.call_status_label = PixelLabel",
+    "src/gui/chat_view.py:self.thinking_label = PixelLabel",
+    "src/gui/chat_view.py:self.stop_btn = PixelButton",
+    "src/gui/chat_view.py:border: 2px solid #00e5ff; border-color: #00e5ff;",
+)
+
+
+def test_chat_view_takes_no_legacy_neon_colors():
+    """结构门禁(AST): chat_view.py 不得再出现旧霓虹调色板的取色
+
+    三种取色形态都扫(全文件):
+      ① 字面色值 #00e5ff / #ff2d78 —— 旧 THEME_NIGHT 的 neon_cyan / neon_pink,
+         整屏唯一与角色无关的高饱和色, 正是本轮换皮要顶掉的那批;
+      ② 旧 Theme 的属性取色 t.neon_*(AST Attribute)—— `{t.xxx}` 正则扫不到
+         f-string 里的函数实参, 那种漏法 P3A-6 踩过一次, 故按 AST 走;
+      ③ 两个旧样式出口 get_neon_button_style() / get_input_area_style()。
+
+    口径与 pt 门禁同款(**两向 + 计数**): 命中点必须在白名单里(带同行 `neon-ok:`
+    标记 + 理由), 且白名单条数 == 命中数 —— 顺手扩大白名单、或命中点被搬走
+    (白名单过期), 两种都会红。**Task 7 落地后请把对应三条从头删掉**, 本表自然收窄。
+
+    只扫**字面量/调用形态**, 不扫注释: 注释里提一句不该变红(P3B 的 display_stream
+    门禁踩过这个假阳性)。docstring 是字符串常量, 所以本文件里别再写这两个色号。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rel = "src/gui/chat_view.py"
+    lines = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
+    tree = ast.parse("\n".join(lines))
+    legacy_literals = ("#00e5ff", "#ff2d78")
+    legacy_exits = ("get_neon_button_style", "get_input_area_style")
+    nested = (ast.Name, ast.Attribute)
+
+    found, bad = [], []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if any(c in node.value.lower() for c in legacy_literals):
+                found.append(node.lineno)
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("neon_"):
+            found.append(node.lineno)
+        elif isinstance(node, ast.Call) and isinstance(node.func, nested):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in legacy_exits:
+                found.append(node.lineno)
+
+    for lineno in found:
+        line = lines[lineno - 1]
+        site = f"{rel}:{lineno}"
+        if _LEGACY_COLOR_MARK not in line:
+            bad.append(f"{site} 未豁免: {line.strip()[:60]}")
+        elif not any(s.split(":", 1)[1] in line for s in _LEGACY_ALLOWED_SITES
+                     if s.startswith(rel + ":")):
+            bad.append(f"{site} 白名单外的 neon-ok 标记: {line.strip()[:60]}")
+    assert not bad, \
+        f"chat_view 里仍有未豁免的旧霓虹取色(白名单: {_LEGACY_ALLOWED_SITES}): {bad}"
+    assert len(found) == len(_LEGACY_ALLOWED_SITES), \
+        f"豁免点数量对不上: 命中 {found}, 白名单 {list(_LEGACY_ALLOWED_SITES)}"
 
 
 # ══════════════════════════════════════════════════════════
