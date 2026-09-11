@@ -15,6 +15,9 @@ _on_theme_switch 必先走 apply_theme(), 所以 _propagate_theme 里不再重�
 - **期望色**: 每个采样点必须等于**当前主题推导出来的令牌色**(见 _surfaces 的表)。
   逐行删除矩阵靠它 —— 只断言"变了"时, 采样点量到的是层叠结果, 删掉滚动区样式后
   它会透出中央渐变(照样随主题变)从而漏过。
+  (P3C-5 起"聊天区底"**就是**那片中央渐变 —— 它不再是"漏过"的漏洞而是设计口径,
+  所以期望值改成按渐变推导, 并另在 _assert_surfaces_match_theme 里断它的**来源**:
+  滚动区零样式表 + 认领 #GlassScroll。)
 - **A/B**: 切主题前后必须不同、往返必须回到原样(防"期望色写死成常量"那种假绿)。
 
 与 test_chat_glass.py 的分工: 那个只建聊天区、手动切令牌; 这个跑**真主窗口**、
@@ -242,6 +245,34 @@ def _max_channel_delta(c1, c2):
     return max(abs(a[i] - b[i]) for i in range(3))
 
 
+def _central_gradient_at(win, y):
+    """主窗口中央渐变在窗口坐标 y 处的像素 —— "聊天区底"的实际来源
+
+    P3C-5 之前聊天区底是 self.scroll 自己挂的 get_scrollable_style(): 一块**平底**
+    `background: {bg_gradient_start}`, 所以期望值能写成"等于 bg_gradient_start"。
+    滚动区认领 #GlassScroll(底 transparent)之后, 那片像素**就是** main_window
+    给 centralWidget 画的竖直渐变(QWidget#centralWidget 的 qlineargradient,
+    见 main_window.apply_theme) —— 期望值必须按**渐变**推导: 两端色 + 采样点在
+    中央控件里的相对高度(取像素中心 +0.5)。
+
+    两端色仍取自旧 `Theme`(lg.bg_gradient_start / end): 那条 QSS 还没迁令牌,
+    它是渐变的**定义**, 不是复述某个像素值。本机实测(深/浅两档, y=400):
+    实际像素与下面这个式子**逐通道相等**; 而"平底"那个旧期望在浅色档差 6/通道、
+    深色档差 3/通道 —— 两条都超出容差 2, 所以"退回内联旧皮肤"这个变异是红的。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor
+    from src.gui import styles
+    lg = styles.theme()
+    cw = win.centralWidget()
+    top = cw.mapTo(win, QPoint(0, 0)).y()
+    frac = min(max((y - top + 0.5) / max(cw.height(), 1), 0.0), 1.0)
+    a, b = QColor(lg.bg_gradient_start), QColor(lg.bg_gradient_end)
+    return QColor(*[round(a.red() + (b.red() - a.red()) * frac),
+                    round(a.green() + (b.green() - a.green()) * frac),
+                    round(a.blue() + (b.blue() - a.blue()) * frac)]).name()
+
+
 def _container_fill(win, y):
     """输入行容器在窗口坐标 y 处的**实际填充像素**
 
@@ -277,7 +308,7 @@ def _surfaces(win):
 
     | 面 | 样式来源 | 期望色 |
     |---|---|---|
-    | 聊天区底 | get_scrollable_style() 的 QScrollArea background | bg_gradient_start |
+    | 聊天区底 | `#GlassScroll` 契约(底 transparent)→ 透出主窗口中央渐变 | 中央渐变在该 y 处的插值(P3C-5) |
     | 输入行底 | `#inputContainer` 契约(P3C-3) | bg_container 压在它身后的底上 |
     | 输入框 | `#GlassInput` 契约 | bg_input 压在输入行容器上 |
     | ⋯菜单键 / 图片键 | `#GlassIconBtn` 契约 | bg_card 压在输入行容器上 |
@@ -288,6 +319,11 @@ def _surfaces(win):
     P3C-3 之前输入行那几面是**内联样式表**, 期望色取自旧 `Theme` 对象(header_bg /
     bg_card); 迁到玻璃契约后色来自令牌(深色档还是半透明白纱)→ 期望值必须按 alpha
     合成, 直接比色号是一定会假红的。
+
+    P3C-5 之前聊天区底是滚动区自己的内联皮肤(get_scrollable_style 的平底
+    bg_gradient_start)—— 现在滚动区认领 #GlassScroll(零内联), 那片像素改为透出
+    中央渐变, 期望值随之从"平底"改成"渐变插值"。**别把它改回平底**: 浅色档差
+    6/通道、深色档差 3/通道, 都会红(值在深色档只差一点, 但差的正是"来源")。
     """
     from src.gui import styles
     tk = styles.resolved_tokens()      # 输入行那几面(已迁契约)的唯一期望来源
@@ -299,7 +335,8 @@ def _surfaces(win):
     img_pt = _center(win, cv.image_btn)
     send_pt = _center(win, cv.send_btn)
     return [
-        ("聊天区底", CHAT_PT, lambda w: lg.bg_gradient_start, cv.scroll, 2),
+        ("聊天区底", CHAT_PT, lambda w: _central_gradient_at(w, CHAT_PT[1]),
+         cv.scroll, 2),
         ("输入行底", CONTAINER_PT,
          lambda w: _composite_over(tk["bg_container"], chat_px),
          cv.input_container, _container_tol(tk, lg)),
@@ -356,6 +393,9 @@ def _assert_surfaces_match_theme(win, ctx):
     行那几面的期望值还要按 alpha 合成(契约色是半透明白纱)。
     ③补的是头部三处文字色 + 字数统计 —— 都是"离屏无字体画不出来 / 底是 transparent"
     的面, 只能核对样式表; 期望值仍是推导值, 不是写死色号。
+    ④(P3C-5)补"聊天区底"的**来源**: 它的像素值现在由中央渐变给(见
+    _central_gradient_at), 而"值恰好相等"说明不了来源 —— 内联旧皮肤那块平底在
+    深色档只差 2~3/通道。所以同时断结构: 滚动区零样式表 + 认领 #GlassScroll。
     """
     from src.gui import styles
     lg = styles.theme()
@@ -377,6 +417,18 @@ def _assert_surfaces_match_theme(win, ctx):
         assert want in sheet, (
             f"{ctx}: {label}({attr}) 的文字色没跟着主题刷新 —— "
             f"样式表里没有当前主题的 {token_name}={want}: {sheet!r}")
+
+    # 聊天区底的**来源**(P3C-5): 那片像素现在是"透出来的中央渐变", 它的底由
+    # #GlassScroll 契约给(从带样式表的祖先送到滚动区) —— 值对不对只是结果, 这里
+    # 补断"是不是那个来源": 滚动区自己一旦挂上样式表, 既是替换语义(截断整棵子树),
+    # 又会让聊天区底退回一块平底(浅色档差 6/通道)。
+    scroll = win.chat_view.scroll
+    assert scroll.objectName() == "GlassScroll", (
+        f"{ctx}: 聊天区滚动区没认领 #GlassScroll(当前 {scroll.objectName()!r})—— "
+        f"底不再由玻璃契约给")
+    assert not scroll.styleSheet(), (
+        f"{ctx}: 聊天区滚动区又挂了自己的样式表({len(scroll.styleSheet())} 字符)—— "
+        f"聊天区底退回内联旧皮肤, 且整棵子树的契约来源被截断")
 
     # 字数统计(P3C-3): 颜色由**输入行容器**上的 #GlassInputHint 契约给, 控件自己
     # 零样式表 —— 核对契约声明值 == 当前令牌的 text_hint(旧代码是它自己挂样式表,

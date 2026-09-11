@@ -24,9 +24,9 @@ from PyQt5.QtGui import (
 
 from .styles import (
     resolved_tokens, px_font, px_mono_font, get_menu_style,
-    get_scrollable_style, color_alpha,
+    color_alpha,
 )
-from .layout_breakpoints import visible_input_tools
+from .layout_breakpoints import visible_input_tools, CHAT_MAX_WIDTH
 from .design_tokens import FONT_SIZES
 from .glass_decor import apply_glass
 from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, ScanlineOverlay, NeonRing
@@ -77,11 +77,16 @@ class ChatView(QWidget):
         layout.setSpacing(0)
 
         # ── 消息滚动区 ──
+        # 认领 #GlassScroll(P3C-5): 底由玻璃契约给(transparent → 透出主窗口渐变),
+        # 契约从**最近的、身上有样式表的祖先**送到它(下发点见 init_ui 末尾)。
+        # 认领与内联互斥: 滚动区自带一份样式表就是替换语义, 会把**整棵子树**的样式
+        # 来源截断(P3B-4 在消息行链上实测过), 而且样式停在构造那一刻、切主题不刷新
+        # (P3C-1)。旧皮肤 get_scrollable_style() 的平底 bg_gradient_start 就此退场
+        # —— 它同时也是"聊天区底永远是旧主题口径"的来源。
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("GlassScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        # 样式一律由 refresh_theme() 下发(见 init_ui 末尾) —— 别在这里写内联样式表:
-        # 构造期下发一次就再也不会刷新, 主题切换会留下半截深色皮(P3C-1)
 
         self.msg_container = QWidget()
         # 不给消息容器写内联样式表(P3B-4): 契约的送达面见 init_ui 末尾 apply_glass
@@ -92,10 +97,50 @@ class ChatView(QWidget):
         self.msg_layout.setSpacing(8)
         self.msg_layout.addStretch()
 
-        self.scroll.setWidget(self.msg_container)
+        # ── 居中包装层(P3C-5, spec §4.2「聊天居中 max-width 760」) ──
+        # 夹在滚动区与消息区之间, 职责只有一条: 把消息列限宽并居中。它是**纯几何
+        # 层** —— 零样式表、零 objectName 认领: 它一旦自带样式表, 就变成
+        # msg_container 那一支的"最近带样式祖先"(把 ChatView 玻璃根那一路截断),
+        # 而带可见底时更会当场盖住身后的渐变。
+        #
+        # ⚠️ **列的 stretch 因子是承重的**(实测): 只写 addStretch() + addWidget(列)
+        # + addStretch() 时列因子为 0, qGeomCalc 把富余全给两个可扩展的 spacer, 列
+        # 只拿到自己的 sizeHint —— 空消息流下就是左右边距合起来的 40px(实测), 限宽
+        # 形同虚设、宽度还会随内容在 40~sizeHint 之间跳。给列**因子 1** 才是"先把
+        # 富余分给列、由 maximumWidth 封顶, 封顶后剩下的回流给两侧" ⇒ 宽时恰好 760,
+        # 窄时压到视口宽(也试过 1/1/1: 那会变成三等分, 列只有 ~1/3 宽, 不是限宽)。
+        #
+        # ⚠️ setWidget() 会把 autoFillBackground 打开(见下), 必须显式关掉。
+        # 限宽值消费 layout_breakpoints.CHAT_MAX_WIDTH(此前零消费者)。
+        self.msg_wrap = QWidget()
+        wrap_layout = QHBoxLayout(self.msg_wrap)
+        wrap_layout.setContentsMargins(0, 0, 0, 0)
+        wrap_layout.setSpacing(0)
+        wrap_layout.addStretch()
+        wrap_layout.addWidget(self.msg_container, 1)
+        wrap_layout.addStretch()
+        self.msg_container.setMaximumWidth(CHAT_MAX_WIDTH)
+
+        self.scroll.setWidget(self.msg_wrap)
+        # QScrollArea.setWidget() 会给"被滚动的那个 widget"打开 autoFillBackground
+        # (Qt 的既定行为: 滚动内容按不透明处理)。包装层身上零样式表 ⇒ 没有 QSS 去
+        # 接管它的底, 于是它按**调色板 Window 色**整块填 —— 本机 #efefef, 与深浅档
+        # 无关: 消息列两侧会变成白板, 深色档正文对比度掉到 1.04:1 那一档(P3A-5 是
+        # 同一条机制的**第二个**现场: 视口; 这里是第三个: 滚动区的 widget)。
+        # 纯几何层要的就是"什么都不画", 所以认领之后显式关掉。别的滚动区没踩到是
+        # 因为它们的 widget 自己挂着 "background: transparent"(被 QSS 接管的底),
+        # 而这层**不许**有样式表。
+        self.msg_wrap.setAutoFillBackground(False)
+
         layout.addWidget(self.scroll)
 
         # 背景六边形底纹
+        # P3C-5 记账: 这两层底纹**仍在画**, 本轮没动它们 —— 停掉"扫描线/网格默认
+        # 渲染"是 P5 的范围。变化只在于可见性: 视口认领 #GlassScroll 之后是透明的,
+        # 于是 bg_grid(挂在滚动区上、被 lower 到视口之下)会从消息列两侧透出来。
+        # 扫描线那层挂在视口**之上**, 但 ScanlineOverlay.paintEvent 首行就按
+        # `theme().scanline_enabled` 早退, 而该令牌深浅两档都是 False ⇒ 它今天
+        # 一条线都不画(不是本轮改的, 是本轮才让它的"不画"变得可见)。
         self.bg_grid = BackgroundGrid(self.scroll)
         self.bg_grid.setGeometry(0, 0, 4000, 4000)
         self.bg_grid.lower()
@@ -305,12 +350,20 @@ class ChatView(QWidget):
         # 原本这四处写的 "background: transparent" 恰好就是拦路的那四层, 必须让开;
         # 裸 QWidget 不设样式表时不画底, 观感等价。
         #
-        # 不挂在 self.scroll 上的原因: apply_glass 会**替换**滚动区自己的样式表,
-        # 而滚动区的旧皮肤(get_scrollable_style)是聊天区背景的唯一来源 —— 换掉就
-        # 会让视口退回调色板 Window 色(#efefef 白板, P3A-5 同一机制); 想留在滚动区
-        # 就得让滚动区认领 #GlassScroll(底变 transparent), 那是把聊天区背景改成
-        # "透出主窗口渐变 + 六边形底纹", 属聊天区换皮(Task 5), 不在本轮范围内。
+        # 不直接挂在 self.scroll 上的原因(P3C-5 复述): apply_glass 是替换语义, 挂到
+        # 滚动区就等于说"滚动区自己带样式表" —— 它的整棵子树(视口/包装层/消息行)
+        # 都断在它身上。滚动区的底改由**祖先**那份契约里的 #GlassScroll 给。
         apply_glass(self.msg_container)
+
+        # ── 滚动区的契约从哪来(P3C-5 的下发形状) ──
+        # 滚动区与消息区是**两兄弟分支**, 不是一条链: 滚动区的父是 ChatView, 消息区
+        # 的父是包装层(在视口里)。所以消息区那份契约根本到不了滚动区 —— 要让
+        # #GlassScroll 送到滚动区, 玻璃根得**上移到 ChatView**(apply_glass(self),
+        # 见 refresh_theme), 让滚动区作为它的后代收到。三处的分工:
+        #   · ChatView(玻璃根, 在 refresh_theme 里下发)→ 覆盖滚动区/视口/包装层这一支
+        #   · msg_container(这里 + clear_messages)→ 消息行与气泡那一支
+        #   · input_container(在 refresh_theme 里)→ 底部输入行那一支
+        # 三份样式表内容同源(同一个 glass_qss), 谁离得近谁生效, 不是三个真相。
 
         # 构造期与主题切换共用的**唯一**样式出口(必须放在最后: 上面这些控件得先存在)
         self.refresh_theme()
@@ -336,8 +389,13 @@ class ChatView(QWidget):
         "两个来源"。
 
         **准入线**: 这里只放**没有别的重建路径**的面 ——
-        - 输入行容器 + 滚动区旧皮肤: 两者的样式都只在构造期与这里下发, 不在这里
-          重发就没有第二个机会刷到它们(切角色也是走本函数, 见 _update_persona_ui)。
+        - **本视图自己**(P3C-5 起): 滚动区那一支的玻璃根。滚动区认领 #GlassScroll
+          后身上零样式表, 它的底只能从祖先那份契约来(见 init_ui 里"滚动区的契约从
+          哪来"那段); 而它也没有第二个重建路径 —— 不在这里重发就再没机会(切角色
+          也走本函数, 见 _update_persona_ui)。P3C-5 之前这里是滚动区旧皮肤的
+          `setStyleSheet(get_scrollable_style())`: 那是**内联**, 且是"聊天区底永远
+          读旧主题"的来源 —— 整条移出去, 不是留着兜底(留着就是两个来源)。
+        - 输入行容器: 同上(契约只在这里下发)。
         - 字数统计的超限态: 它是**同一份契约**上的动态属性, 重发后必须按当前文本
           重算(否则被按回常规色)。
         不并进来的两处:
@@ -348,9 +406,9 @@ class ChatView(QWidget):
         - thinking_row 的 `background: transparent`: 与主题无关的透明底
           (它也是 Task 7 的前置: 那行样式表把思考行整棵子树的契约截断了)。
         """
-        # 聊天区底仍是旧主题口径(滚动区换皮属 Task 5: 认领 #GlassScroll 才算迁完),
-        # 它读的是与令牌层同步的 styles 当前主题, 因而构造/切换都跟得上。
-        self.scroll.setStyleSheet(get_scrollable_style())
+        # 玻璃根(滚动区那一支): 一次下发覆盖 滚动区/视口/包装层 —— 别改成
+        # apply_glass(self.scroll)(那等于给滚动区一份自己的样式表, 截断整棵子树)
+        apply_glass(self)
         # 输入行: 契约 + 令牌, 一次下发整条行
         apply_glass(self.input_container)
         # 字数统计的底**另有一态**(>80% 变 error 色), 由它按当前文本重算 ——

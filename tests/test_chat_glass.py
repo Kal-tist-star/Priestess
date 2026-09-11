@@ -1817,3 +1817,170 @@ def test_ctrl_g_points_at_a_live_inline_game_key(chat):
     # 落点确实在输入行里(= 行内键, 不是别处同名/近名的控件) —— 用布局核, 不用实现表
     assert chat.input_container.isAncestorOf(btn), \
         f"chat_view.{attr} 不在输入行容器里, Ctrl+G 拨的不是行内那只键"
+
+
+# ══════════════════════════════════════════════════════════
+#  P3C-5: 聊天区底改玻璃 + 限宽 760 居中(消费 CHAT_MAX_WIDTH)
+# ══════════════════════════════════════════════════════════
+
+def test_scroll_claims_the_glass_contract(chat):
+    """滚动区认领 #GlassScroll 且身上零内联样式表 —— 契约必须真的到得了它
+
+    原先 self.scroll 自己挂着 get_scrollable_style()(旧主题平底 bg_gradient_start):
+    它既把**整棵子树**的样式来源截断(口径见 init_ui 末尾那段), 又让聊天区底永远
+    停在旧主题口径(切浅色时它读的是与令牌层同步的 styles 当前主题, 所以不露馅)。
+    迁到玻璃底后: 底由 #GlassScroll 契约给(transparent → 透出主窗口渐变), 契约从
+    **最近的、身上有样式表的祖先**送到滚动区。
+
+    这条断的是**来源**(结构): 契约在哪份样式表里 + 滚动区身上不许有 —— 不是
+    "像素恰好等于某个色"(值可能恰好不变, 见 tests/test_chat_theme_switch 的说明)。
+    像素那半由本文件的白板用例 + 那边真主窗口的聊天区底期望色守着。
+    """
+    assert chat.scroll.objectName() == "GlassScroll", \
+        f"滚动区没认领 #GlassScroll(当前 {chat.scroll.objectName()!r})"
+    assert not chat.scroll.styleSheet(), \
+        "滚动区仍带内联样式表 —— 替换语义会截断整棵子树的样式来源"
+    cur = chat.scroll.parentWidget()
+    while cur is not None and not cur.styleSheet():
+        cur = cur.parentWidget()
+    assert cur is not None, \
+        "滚动区上方没有任何带样式表的祖先 —— #GlassScroll 送不到它(视口会退回调色板底)"
+    assert "#GlassScroll" in cur.styleSheet(), (
+        f"#GlassScroll 不在最近的带样式祖先({type(cur).__name__} / "
+        f"{cur.objectName()!r})的样式表里 —— 契约到不了滚动区")
+
+
+def test_message_column_is_centred_and_capped(chat):
+    """消息列: 居中包装层 + 限宽 760; 1600 宽恰好 760 / 900 宽居中(spec §4.2)
+
+    包装层是**纯几何层**(QWidget + QHBoxLayout + 两侧 stretch), 不得带任何样式表
+    —— 理由见 test_scroll_and_wrapper_never_carry_a_stylesheet。
+
+    760 **双写**(字面 + 纯函数)是刻意的, 与 test_layout_breakpoints 同款: 字面把
+    spec §4.2 的读数留在消费侧, 纯函数那侧钉住"消费的是它"——改纯函数不改这里(或
+    反过来)都会红。变异: 把 CHAT_MAX_WIDTH 改成别的值 → 下面的字面断言先红。
+    """
+    from PyQt5.QtCore import QPoint
+    from src.gui import layout_breakpoints as lb
+
+    assert lb.CHAT_MAX_WIDTH == 760, "spec §4.2 的限宽口径变了(本门禁的期望值要随之更新)"
+
+    wrap = chat.msg_container.parentWidget()
+    assert chat.scroll.widget() is wrap, (
+        f"滚动区的 widget 不是居中包装层(是 {type(wrap).__name__})—— 包装层没插进去, "
+        f"或消息区被直接挂回了滚动区")
+    assert wrap is not chat.scroll, "包装层被省掉了(直接拿滚动区当父)"
+    assert wrap.isAncestorOf(chat.msg_container), "msg_container 不在包装层里"
+    assert not wrap.styleSheet(), "包装层挂了样式表(它会变成 msg_container 的样式来源)"
+    assert chat.msg_container.maximumWidth() == lb.CHAT_MAX_WIDTH
+
+    # 宽档: 视口够宽 → 消息列恰好等于限宽(不被拉伸, 也不被压窄)
+    chat.resize(1600, 600)
+    chat.grab()          # 离屏下 grab() 那一帧才会把布局激活到位(项目口径)
+    assert chat.msg_container.width() == 760, \
+        f"1600 宽下消息列 {chat.msg_container.width()}px != 760"
+
+    # 窄档: 两侧留白必须相等(居中), 且不超过限宽
+    chat.resize(900, 600)
+    chat.grab()
+    w = chat.msg_container.width()
+    assert w <= lb.CHAT_MAX_WIDTH, f"900 宽下消息列 {w}px 超过了限宽"
+    left = chat.msg_container.mapTo(wrap, QPoint(0, 0)).x()
+    right = wrap.width() - left - w
+    assert abs(left - right) <= 2, \
+        f"消息列没居中: 左留白 {left}px / 右留白 {right}px(wrapper {wrap.width()}px)"
+
+
+def test_scroll_viewport_is_transparent_behind_the_message_column(chat):
+    """视口不得自己画底: 视口内(消息列之内**与**之外)都必须透出身后那一层
+
+    做法: 把 ChatView 渲染进一张**预先填了标记色**的 QImage —— 谁画了底谁就把标记
+    色盖掉。⚠️ flags 必须**去掉 DrawWindowBackground**: 默认 flags(与 grab() 同)会
+    先把顶层控件按**调色板 Window 色**铺满整张图(#efefef), 于是"视口没画底"与
+    "视口按调色板画了底"两种情况量到的是同一个 #efefef —— 判据恒真、区分度为零。
+    只画子树(DrawChildren)之后, 谁真画了东西谁才盖得住标记色。
+
+    为什么不在裸视图里直接断"不等于 #efefef": 裸 ChatView 是顶层控件, 它身后
+    本来就没有别的东西(抓帧/渲染的兜底就是那块 #efefef 调色板 Window 色), 白板与
+    正常两种情况的读数一样。有区分度的那半在真主窗口(底是中央渐变, 与 #efefef 可
+    辨): 由 tests/test_chat_theme_switch 的聊天区底期望色守着。
+
+    变异: 删掉滚动区的 #GlassScroll 认领(或给滚动区/它的 widget 一条不透明底)→
+    标记色被盖掉 → 红。实测过的两个现场: ①不认领 #GlassScroll → 视口按调色板
+    Window 色画; ②包装层没关 autoFillBackground → 滚动区的 widget 按调色板 Window
+    色画(QScrollArea.setWidget 会给被滚动的 widget 打开 autoFill)。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor, QImage
+    from PyQt5.QtWidgets import QWidget
+
+    marker = QColor("#ff00ff")
+    chat.grab()                       # 先渲染一帧: 布局与 polish 归位
+    img = QImage(chat.size(), QImage.Format_ARGB32_Premultiplied)
+    img.fill(marker)
+    chat.render(img, flags=QWidget.DrawChildren)
+
+    vp = chat.scroll.viewport()
+    left = chat.msg_container.mapTo(vp, QPoint(0, 0)).x()
+    y = vp.height() // 2
+    assert left > 20, (
+        f"消息列左留白只有 {left}px(视口 {vp.width()}px)—— 取样点落在列外就失去意义, "
+        f"本用例的前提是视口比限宽宽")
+    bad = []
+    for name, p in (("视口内·消息列之外", QPoint(max(left // 2, 2), y)),
+                    ("视口内·消息列之内", QPoint(left + 6, y))):
+        got = QColor(img.pixel(p.x(), p.y())).name()
+        if _max_channel_delta(got, marker.name()) > 2:
+            bad.append(f"{name} ({p.x()},{p.y()}) = {got} != 身后标记色 {marker.name()}")
+    assert not bad, "滚动视口没透出身后那一层(视口/包装层自己在画底): " + "; ".join(bad)
+
+
+def test_scroll_and_wrapper_never_carry_a_stylesheet():
+    """结构门禁(AST): chat_view.py 不得给滚动区 / 居中包装层下发样式表
+
+    两种写法都扫(照 test_input_row_has_no_inline_stylesheets 的口径):
+      ① `self.<attr>.setStyleSheet(...)` —— 方法调用形态;
+      ② `apply_glass(self.<attr>)` / `setStyleSheet(self.<attr>)` —— 实参形态
+         (apply_glass 内部就是 setStyleSheet(替换语义), 同一个坑换个入口)。
+
+    滚动区: 底由玻璃根下发的 #GlassScroll 给("最近的带样式祖先"那条链)。它自己挂
+    一份就是替换语义 —— P3B-4 在消息行链上实测过(气泡底全透)。
+    包装层: 它是**纯几何层**。Qt 的样式来源取"最近的、身上有样式表的祖先" ——
+    包装层挂了样式表, 它就变成 msg_container 那一支的来源, 把玻璃根(ChatView)那
+    一路截断。今天 msg_container 自己带着契约(apply_glass), 所以气泡还活着, 但
+    "包装层零样式表"是让两条路径同时成立的**唯一**形状; 且带可见底时会当场盖住
+    身后的渐变(本文件的白板用例会红)。
+
+    两向检查: 这两个属性名必须仍出现在文件里, 否则扫描面失效会让本门禁静默空转。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rel = "src/gui/chat_view.py"
+    src = open(os.path.join(root, rel), encoding="utf-8").read()
+    tree = ast.parse(src)
+    guarded = ("scroll", "msg_wrap")
+    hits = []
+
+    def _is_guarded_attr(node):
+        return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "self" and node.attr in guarded)
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = getattr(f, "id", None) or getattr(f, "attr", None)
+        if name not in ("setStyleSheet", "apply_glass"):
+            continue
+        # ① self.<目标>.setStyleSheet(...) —— 方法调用形态(接收者在 f.value)
+        recv = getattr(f, "value", None)
+        if _is_guarded_attr(recv):
+            hits.append(f"{rel}:{node.lineno} self.{recv.attr}.{name}(...)")
+            continue
+        # ② name(self.<目标>) —— 实参形态(apply_glass/直接 setStyleSheet)
+        for arg in node.args:
+            if _is_guarded_attr(arg):
+                hits.append(f"{rel}:{node.lineno} {name}(self.{arg.attr})")
+    assert not hits, f"滚动区/包装层仍有样式下发(契约会被截断/底会被盖住): {hits}"
+    missing = [a for a in guarded if f"self.{a}" not in src]
+    assert not missing, f"扫描面失效: 这些控件名已不在 {rel} 里: {missing}"
