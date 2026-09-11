@@ -1671,6 +1671,19 @@ def test_ctrl_1_to_4_switches_persona_in_list_order(main_window, qapp):
         "越界的 Ctrl+N 把角色切走了?"
     assert main_window._persona_label.text() == f"// {here}"
 
+    # 抽屉开着时 Ctrl+N: 抽屉**不关**(切换 ≠ 导航 —— Ctrl+1..4 与 Ctrl+P 共存的
+    # 规则就在这儿), 头部/头像的激活态也跟着留着
+    main_window._on_nav_persona(None)
+    _pump(qapp, 400)
+    assert main_window._persona_drawer.is_open, "前置: 角色抽屉没开起来"
+    other_i = next(i for i, p in enumerate(personas[:4]) if p.name != here)
+    main_window._switch_persona_by_index(other_i)     # 真切换(不是切到当前角色上)
+    _pump(qapp, 900)
+    assert main_window.chat_manager.current_session.persona_id == personas[other_i].name
+    assert main_window._persona_drawer.is_open, \
+        "切角色把抽屉关掉了 —— Ctrl+1..4 是换人, 不是导航(开合归 Ctrl+P/Esc/遮罩)"
+    assert main_window._rail_avatar.active, "抽屉还开着, 头像位的激活态却掉了"
+
 
 def test_rapid_ctrl_digits_land_on_the_last_one(main_window, qapp):
     """淡出途中连按 Ctrl+N: 以**最后一次**为准, 不留半截状态
