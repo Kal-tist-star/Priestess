@@ -1106,8 +1106,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.apply_theme()
         # ⚠️ 不变式: **发射前必须先 apply_theme()**。本信号全仓只有这一个发射点,
         # 而订阅方 _propagate_theme() 只负责附属面板/抽屉(settings_panel、抽屉重建、
-        # Rail) —— 主窗口**自身**的主题面(chat_view 七处样式表、标题栏、角色头部)
+        # Rail) —— 主窗口**自身**的主题面(chat_view 那几处玻璃根、标题栏、角色头部)
         # 全靠上面那行, 订阅方不会代劳(P3C-1c/1d 删除重复调用时的裁定)。
+        # ("七处内联样式表"是 P3C-3/P3C-5 之前的说法: 输入行与滚动区先后改由
+        #  apply_glass 下发契约, chat_view 现在**零**内联样式表。)
         # 将来若要新增发射点, 先让它也走 apply_theme(); 否则会出现"面板换了、
         # 聊天区/chrome 还是旧皮"的半截主题, 而门禁(只测这一条路径)抓不到。
         self.theme_changed.emit(theme_name)
@@ -2039,8 +2041,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         from .styles import apply_font_size
         apply_font_size(self.config_manager.config.font_size)
         # ★ 主题刷新的**唯一出口**(P3C-1c): 构造期烘死的两面在这里重发 ——
-        #   ① chat_view 的七处内联样式表(聊天区底/输入行/输入框/发送键/⋯键/图片键/
-        #      字数统计, 见 ChatView.refresh_theme)
+        #   ① chat_view 的玻璃根(滚动区那一支 + 输入行, 都走 apply_glass; 该文件
+        #      自 P3C-5 起**零**内联样式表 —— 聊天区底改由 #GlassScroll 契约给,
+        #      见 ChatView.refresh_theme)
         #   ② 标题栏 + 角色头部(见 _refresh_theme_surfaces)
         # 切换路径 _on_theme_switch 必先走 apply_theme(), 所以 _propagate_theme
         # 不再重复下发(冗余会让"注释掉接线必须变红"的变异基线失效);
