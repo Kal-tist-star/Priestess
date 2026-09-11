@@ -106,8 +106,8 @@
 
 | 组件 | 规格 |
 |---|---|
-| AI 气泡 | `surface` + 描边=角色色 22% 透明；尖角左下 |
-| 用户气泡 | 四角色统一=130°（常量 `BUBBLE_ME_ANGLE`）双色渐变（`bubble_me_stops`）；流萤/普瑞赛斯的"→白"渐变用于按钮与徽记（强调件），强调件文字色=`EMPHASIS_TEXT` `#0b0f16`；气泡文字对渐变两端对比度 ≥3.0（见 §9 门禁） |
+| AI 气泡 | `surface` + 描边=角色色 22% 透明；尖角左下。**落地契约 `#GlassAiBubble`**（P3B-4）：底取令牌 `bg_card`、描边 `rgba(角色色, AI_BUBBLE_BORDER_ALPHA=0.22)`，样式统一由 `glass_qss` 出，气泡身上不得再写内联样式表 |
+| 用户气泡 | 四角色统一=130°（常量 `BUBBLE_ME_ANGLE`）双色渐变（`bubble_me_stops`）；**落地契约 `#GlassUserBubble`**（P3B-4）—— 130° 不写进 QSS，由纯函数 `bubble_gradient_line()` 换算成 `qlineargradient` 的 `x1,y1,x2,y2` 单位坐标（Qt 的 y 轴向下，故按 CSS 角度的方向分量取负），角度真相源只有 `BUBBLE_ME_ANGLE` 一处；流萤/普瑞赛斯的"→白"渐变用于按钮与徽记（强调件），强调件文字色=`EMPHASIS_TEXT` `#0b0f16`；气泡文字对渐变两端对比度 ≥3.0（见 §9 门禁） |
 | 时间戳 | 11px `text.hint`，角色色细线分隔可选 |
 | 输入框 | `bg_input`，聚焦时边框=角色色（实心，组件边界 ≥3:1），placeholder 弱文字 |
 | 主/次按钮 | 主=角色色 16% 底 + 角色色文字/边；次=白 6% 底 |
