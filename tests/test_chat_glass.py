@@ -795,12 +795,14 @@ def _px_in(view, widget, dx, dy):
 
 
 def test_input_row_claims_the_contracts(chat):
-    """输入行六件必须认领契约; 五件子控件身上不得留内联样式表
+    """输入行的控件(_INPUT_ROW 全集, P3C-4 起为十件)必须认领契约; 子控件零内联
 
     认领与内联互斥: Qt 里 setStyleSheet 是**替换**语义, 控件自己挂一份就把祖先
     契约盖死了(两个来源必然再次分叉 —— 正是 P3C-1 花五轮消灭的东西)。
     容器是**下发点**, 它身上那棵树就是契约本身(不是"内联样式"), 由下面
     test_input_row_contract_face_is_the_container 断它确实带着这几条规则。
+    件数不写死在 docstring 里: 权威是 _INPUT_ROW / _INPUT_ROW_CONTRACTS 两张表
+    (P3C-4 加四个工具键时, 写死的数字就会变成过期事实)。
     """
     for attr, name in _INPUT_ROW_CONTRACTS.items():
         w = getattr(chat, attr)
@@ -1299,12 +1301,12 @@ def test_char_count_states_come_from_the_contract(chat):
 # ── 结构门禁(AST): 输入行不得有内联样式 · 全文件不得再取旧霓虹色 ──
 
 def test_input_row_has_no_inline_stylesheets():
-    """结构门禁(AST): 输入行六件控件的 setStyleSheet 调用计数 == 0
+    """结构门禁(AST): 输入行控件(_INPUT_ROW 全集)的 setStyleSheet 调用计数 == 0
 
     扫**整文件**(不限构造区段): 内联样式表出现在哪儿都会盖死契约 —— 旧代码里
     字数统计就有一处在 `_update_char_count()`(方法里, 不在构造期), 只扫构造区段
-    会漏掉它。两向检查: 六个控件名必须仍出现在文件里, 否则选择器失效(改名/搬走)
-    会让本门禁静默空转。
+    会漏掉它。两向检查: 表里每个控件名必须仍出现在文件里, 否则选择器失效(改名/
+    搬走)会让本门禁静默空转 —— 扫描面即 _INPUT_ROW 那张表(件数不写死在这儿)。
     """
     import ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
