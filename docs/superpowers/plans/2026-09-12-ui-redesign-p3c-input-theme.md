@@ -348,7 +348,34 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 ---
 
-### Task 5: 聊天区底 + 限宽 760（消费 `CHAT_MAX_WIDTH`）
+### Task 5: 聊天区底 + 限宽 760（消费 `CHAT_MAX_WIDTH`）✅ 已完成（3 个提交）
+
+> **提交链**：`113bc0d`（feat 主体）→ `ee0c463`（docs 跟改 `main_window` 过期注释）→ `55b9822`（docs 四处"零内联"口径改准 + autofill 注释按实测重写 + **修预览脚本的视口假定**）。全量 **200 passed**，`-q -s | grep -c '^Traceback'` = 0。
+>
+> **落地**：`scroll` 认领 `#GlassScroll`（构造期与 `refresh_theme()` 里的滚动区内联样式表**整条移除**，不留兜底）；**玻璃根上移到 ChatView**（`apply_glass(self)`，写在 `refresh_theme()` 里）—— 滚动区与消息区是**两兄弟分支**，`msg_container` 的契约到不了滚动区；`scroll` 与 `msg_container` 之间插居中包装层 `msg_wrap`（**零样式表、零 objectName**），`msg_container.setMaximumWidth(CHAT_MAX_WIDTH)`。实测量：1600→列恰好 760（左右 420:420）、900→760（左右 70:70）、760→760、600→600。
+>
+> **两个实测坑（都写进注释）**：
+> 1. **居中包装层的 stretch 因子是承重的** —— `addStretch()+addWidget(列)+addStretch()` 时列只拿 sizeHint（空消息流 = 40px，限宽形同虚设）；列给因子 1 才对（1/1/1 是三等分，也错；因子 ≥2 被 `maximumWidth` 封顶）。
+> 2. **`QScrollArea.setWidget()` 会给被滚动的 widget 打开 `autoFillBackground`** → 零样式表的包装层按**调色板 Window 色**整块填（`#efefef`，与深浅档无关）—— 这是 P3A-5 那条机制的**第三个现场**（视口 → 滚动区 widget）。显式 `setAutoFillBackground(False)`。注意：**只在裸 ChatView 量得到**（真主窗口里包装层继承的 `Window` 画刷 alpha=0 ⇒ autoFill 是空操作），保留该行是因为"纯几何层不该赌环境调色板恰好透明"。
+>
+> **白板门禁的方法学（重要，别再退回旧写法）**：`grab()` **会先铺一遍调色板 Window 色** ⇒ 在裸视图里"采样 ≠ `#efefef`"**恒真**、零区分度。正确做法是 `render(DrawChildren)` 渲进**预填标记色**的 QImage，再断"标记色必须原样保留"（删掉 `#GlassScroll` 认领 → 立刻变 `#efefef`，门禁红）。
+>
+> **修掉的一条活代码缺陷（本轮造成、本轮修）**：`scripts/preview_chat.py` 的 `content.render(p)` 用**默认 flags** → 先把整图按调色板 Window 色铺一遍 → **预览图一直是白板**（修前深色档 91.4% 面积亮底、AI 气泡面 `#f0f0f0`；修后 1.1% / `#292042`，时间戳对比 2.70→5.84）。根因：P3C-5 之前消息列**就是**滚动区的 widget（继承到 alpha=0 画刷 ⇒ 铺了也看不见），改成挂在包装层下后同一行把深色图铺成亮底。修法 = `flags=QWidget.DrawChildren` + 底色按中央渐变两端色铺。
+>
+> **登记**：
+> ① **浅色档时间戳对比度跌破 3.0（2.704）** —— 时间戳直接坐在聊天区底上，而那底现在是**主窗口中央渐变**（仍取自旧 `Theme`：`#ede4ff → #e2d8f6`）；而**令牌层**的浅色渐变是 `#f2f4f9 → #e9ecf5`，`text_hint` 对它 **3.125** ✅。即**令牌层的对比度门禁是绿的，屏幕上画的却是旧色板的渐变** —— 这是"两套色板并存"的直接后果，正解是 **P5 把主窗口渐变也换成令牌层**（不是调 `text_hint` 把数字压过去）。
+> ② 认领 `#GlassScroll` **顺带换了滚动条配方**（旧 4px/圆角2/min-height 30/`:hover→primary` → 新 8px/圆角4/min-height 24、**hover 高亮规则消失**）—— 评估是否需要在 Task 8 或 P4 补回 hover 反馈。
+> ③ `get_scrollable_style()` 现**零消费者**（`persona_view.py:17` 只剩悬空 import、`scripts/preview_chat.py:26` 是过期注释）→ P5 一并删。
+> ④ `模块清单.md` 的 bg_grid/scanline 记账 + 那句已失效的"仍未换皮：聊天区底/输入行仍走旧 `Theme`"（现在**是假的**）→ Task 8。
+> ⑤ **质量审查的加强版（已按它的建议归位）**：
+>   - ① 的可见区间是渐变的 **frac≈0.16–0.9**（`centralWidget` 的 `stop:0` 在标题栏之上）⇒ 浅色档**几乎整片**都在 3.0 之下（读数 2.75–2.98），不只是最暗端。**P5 迁移渐变后最坏也只有 3.125（只高于线 4%）** ⇒ "再低 8 个百分点怎么办"（微调浅色 `text_hint`，或给时间戳一个底色/气泡而不是直接坐在裸底上）这条**残余决策写进 spec §5**，别留给实现者猜。
+>   - ② 的正确修法是给**契约**加一条规则：`#GlassScroll QScrollBar::handle:vertical:hover { background: {p}; }` —— 一次把六个认领方的 hover 反馈都补回来；**别只给聊天区的滚动条打补丁**（那正是本阶段在消灭的"两个来源"）。归 Task 8/P4。
+>   - **M2**：`tests/test_chat_theme_switch.py` 里两处还写着聊天区代理是"那片平底（`bg_gradient_start`，它本身是纯色）"，现在是渐变 ⇒ 理由已过期（`tol` 公式仍成立且更保守）→ Task 8 一并改。
+>   - **M3**：`src/gui/bg_grid.py:37` 的六边形底纹是硬编码霓虹青 `QColor(0,229,255,5)`，而**它的可见性是本轮才出现的**（旧皮肤是不透明视口，把它盖住了）—— 它不在 Task 7 的霓虹门禁扫描面（只扫 `chat_view.py`）内 ⇒ 记进 Task 7/P5 范围（"底纹的色调也是霓虹遗产，且现在看得见"）。
+>   - **M4**：`scripts/preview_chat.py` 的 docstring 声称"限宽 760 之后列与视口同宽（折行一致）"**不成立**：视口实测 **752**（8px 滚动条）而真实应用是封顶的 **760** ⇒ 永久 8px 折行差，与本脚本"跨场景比像素"的用途相悖 → Task 8 修。
+>   - **M1**：`apply_glass(self)`（ChatView 根）实际只有 `#GlassScroll` 一条规则可达，其余 ~10KB 契约在该支永远用不上（每次主题切换还要重解析/重 polish）⇒ 在注释里点明"本份契约在本支只被 `#GlassScroll` 消费"，或将来抽一份 scope 化的滚动区专用表。**M5**：`msg_container` 只有 max-width 没有 min，极小宽度下内容会把列顶出视口（今天 `setMinimumSize(900,600)` 使其不可达，与 Task 4 登记③ 同一处境）—— 两者都归 Task 8 的文档轮。
+
+
 
 **Files:**
 - Modify: `src/gui/chat_view.py`（`:82` 滚动区 + 消息区包装）
