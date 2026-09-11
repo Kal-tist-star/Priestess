@@ -1226,6 +1226,11 @@ writing-plans skill 的要求是「每个 Task 给出可直接执行的完整代
   - **仍未处理**：`_show_*` 直呼时的互斥（本轮只把预览脚本改成走 `_on_nav_history`，生产入口没动）、抽屉内容面除标题外的点缀色（角色卡片的 `_PERSONA_INFO["color"]` 等）。
 - **P4 侧**：`scripts/preview_main.py` 头部已维护 a~e 五条（标题栏烘焙色、角色头部 tagline 1.77:1、历史抽屉内容面旧皮肤、聊天区/输入行旧主题、「⋯」指示三角）。终审另补两条：**浅色档角色头部青色徽记 1.22:1**（`NeonBadge`：accent on `color_alpha(accent,15)`）、历史抽屉视口豁免在 P4 换皮时应收紧。
 
+- **【度量口径·重要】`test_rail_text_is_readable_on_its_own_background` 量的是「声明的」调色板墨色，不是渲染像素 —— 这是刻意的，不要改成像素测法。**
+  实测（P3A 终验）：`⋯` 按钮声明墨 `#b6c2cf`/`#4b5563` → 门禁报 8.14:1 / 7.12:1；而**渲染后最深像素**只有 `#82879b` / `#8b919c` → 4.13:1 / **2.99:1**。
+  原因不是缺陷：Windows 下该字形走 **ClearType 亚像素抗锯齿**（8 倍放大可见每个点带蓝/橙/红色边），三通道各自偏移，**没有任何像素达到满墨**；逐像素 RGB 对比度在这种小字形上天然低估，而人眼是按三通道积分的。所以"声明色"反而是更稳的度量口径。
+  若将来有人拿像素测法复核这条门禁、看到 2.99:1 就以为坏了 —— 那是测法不适配，不是回归。放大对比工具：整窗 grab 后 `img.copy(QRect(...))` 再 `scaled(w*8, h*8, Qt.FastTransformation)`（本阶段用过，脚本是一次性的未入库）。
+
 **P3B 需一并决定：`Ctrl+P` 的开合语义。** P3A-3 修掉了一个潜伏崩溃——`main_window.py:234` 原本是 `lambda: self._nav_buttons["persona"].toggle()`，而新 Rail 的 `_nav_buttons` 只有 `history/memory/settings`，按下 `Ctrl+P` 必然 `KeyError`。当时改为 `lambda: self._on_nav_persona(None)`（恒开）。差异是"抽屉已开时再按 Ctrl+P 不会关"。P3A-3 时判为可接受（抽屉另有遮罩点击与关闭按钮两条关闭路径，且新 Rail 已无 persona 按钮需要同步勾选态）；重接快捷键时一并定夺是否恢复 toggle。
 
 P3B 在 P3A 合并后开写。
