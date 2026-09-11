@@ -1391,3 +1391,154 @@ def test_titlebar_gear_is_exclusive_with_drawers(main_window, qapp):
     assert not any(b.isChecked() for b in main_window._nav_buttons.values()), \
         "设置收起后 Rail 上还留着勾选态"
     assert not main_window._rail_more.isChecked() and not main_window._rail_avatar.active
+
+
+# ══════════════════════════════════════════════════════════════
+#  P3A-6 复审收口: 迁移残留 / 全收语义 / 抽屉表同步
+# ══════════════════════════════════════════════════════════════
+
+def _resolved_tokens_alias_violations(path):
+    """扫描一个文件里"拿到 dict 却按属性访问"的残留
+
+    形如 `t = resolved_tokens()` 之后又写 `t.error` —— 求值即
+    `AttributeError: 'dict' object has no attribute 'error'`。只扫**同一个函数体**
+    内的别名, 所以 `t = theme()`(旧 Theme 是真对象)不受影响。
+    """
+    import ast
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    bad = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        aliases = {tgt.id
+                   for node in ast.walk(fn) if isinstance(node, ast.Assign)
+                   and isinstance(node.value, ast.Call)
+                   and getattr(node.value.func, "id", None) == "resolved_tokens"
+                   for tgt in node.targets if isinstance(tgt, ast.Name)}
+        if not aliases:
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                    and node.value.id in aliases:
+                bad.append(f"{os.path.basename(path)}:{node.lineno} {node.value.id}.{node.attr}")
+    return bad
+
+
+def test_no_attribute_style_access_on_the_token_dict():
+    """令牌 dict 不得被按属性访问 —— 全 src/gui 机械扫, 不靠肉眼与正则
+
+    P3A-6 收口把 history_panel 从旧 `Theme` 迁到 `resolved_tokens()` 时漏了一处
+    `color_alpha(t.error, 8)`: 它在 f-string 里是**函数实参**而不是 `{t.error}`,
+    所以按 `{t.xxx}` 的正则扫不到, 全量测试也照样全绿 —— 结果是「清空聊天记录」
+    的两个入口(抽屉头部清空键 / 列表右键「清空记录」)点下去什么都不发生,
+    确认框根本没弹(异常抛在 exec_ 之前)。
+    """
+    import glob
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bad = []
+    for path in sorted(glob.glob(os.path.join(root, "src", "gui", "*.py"))):
+        bad += _resolved_tokens_alias_violations(path)
+    assert not bad, "令牌 dict 被按属性访问(求值即 AttributeError): " + "; ".join(bad)
+
+
+def test_clear_all_messages_opens_the_confirm_dialog(main_window, qapp, monkeypatch):
+    """「清空聊天记录」必须真的弹框并真的清 —— 不能在半路 AttributeError
+
+    复审实测: 迁移残留那处 `t.error` 让本方法在 `exec_` **之前**就抛, 两个入口
+    点下去都毫无反应(静默, 没有报错弹窗)。所以这里断言 exec_ 真的被调到, 再让
+    用户点"是", 断言消息真的被清掉并落库。
+    """
+    from PyQt5.QtWidgets import QMessageBox
+
+    _realize(main_window, qapp)
+    session = main_window.chat_manager.current_session
+    assert session is not None, "前置: 没有当前会话"
+    session.messages.append(object())            # 一条假消息, 只验证"被清掉"
+    saved = []
+    monkeypatch.setattr(main_window.chat_manager.storage, "save_session",
+                        lambda s: saved.append(s))
+    asked = []
+    monkeypatch.setattr(QMessageBox, "exec_",
+                        lambda self: (asked.append(self), QMessageBox.Yes)[1])
+
+    main_window._clear_all_messages()
+
+    assert asked, "确认框根本没弹出来(路径在半路抛异常, 与迁移残留同一签名)"
+    assert session.messages == [], "确认后消息没有被清空"
+    assert saved == [session], "清空后没有落库"
+
+
+def test_delete_session_confirm_is_tokenized(main_window, qapp, monkeypatch):
+    """列表右键「删除会话」的确认框也要走令牌层 —— 三个对话框必须同源
+
+    复审: `_delete_session` 用的是 `QMessageBox.question(...)` 静态入口, 拿不到
+    实例也就发不下样式表, 深色档会走系统原生配色, 与另两个对话框不同源。
+    """
+    from PyQt5.QtWidgets import QMessageBox
+    from src.gui import styles
+
+    _realize(main_window, qapp)
+    styles.set_theme_mode("dark")
+    t = styles.resolved_tokens()
+    seen = {}
+
+    def _spy(self):
+        seen["qss"] = self.styleSheet()
+        return QMessageBox.No                  # 不真删
+
+    monkeypatch.setattr(QMessageBox, "exec_", _spy)
+    main_window._delete_session("no-such-session", None)
+    assert seen, "删除确认框没弹出来"
+    assert f"background: {t['bg_card']}" in seen["qss"], \
+        "删除确认框没有下发令牌样式(深色档会走系统原生配色)"
+
+
+def test_new_session_from_sidebar_resets_the_rail(main_window, qapp, monkeypatch):
+    """⋯→新建会话 = 「全收」: 抽屉全关 **且** Rail 勾选态全复位、头像不高亮
+
+    复审实测: 只调 _hide_other_drawers(None) 时抽屉确实收了, 但 ⋯ 还勾着、
+    记忆键还勾着、头像位还高亮 —— 与正统"全收"入口 _on_nav_chat 的口径不一致
+    (那条路径会 _reset_nav_except("chat"))。四种开法各验一次。
+    """
+    from PyQt5.QtCore import QEvent
+
+    _realize(main_window, qapp)
+    monkeypatch.setattr(type(main_window), "_confirm_new_session", lambda self: True)
+    for opener in ("_on_nav_data", "_on_nav_memory", "_on_nav_history", "_on_nav_persona"):
+        getattr(main_window, opener)(None)
+        _pump(qapp, 400)
+        assert any(getattr(main_window, a).is_open for a, _o, _w in _DRAWERS
+                   if getattr(main_window, a, None) is not None) or \
+            main_window.settings_panel.is_expanded, f"前置: {opener} 没打开任何东西"
+
+        main_window._new_session_from_sidebar()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        for attr, _o, _w in _DRAWERS:
+            d = getattr(main_window, attr, None)
+            if d is not None:
+                assert not d.is_open, f"{opener} 后新建会话, {attr} 还开着"
+        assert not any(b.isChecked() for b in main_window._nav_buttons.values()), \
+            f"{opener} 后新建会话, Rail 上还留着勾选态"
+        assert not main_window._rail_more.isChecked(), f"{opener} 后新建会话, ⋯ 还勾着"
+        assert not main_window._rail_avatar.active, f"{opener} 后新建会话, 头像位还高亮"
+        assert not main_window.settings_panel.is_expanded, f"{opener} 后新建会话, 设置面板还开着"
+
+
+def test_drawer_tables_are_keyed_alike(main_window):
+    """两张抽屉表 + 测试里的第三份副本必须同键集 —— 漏一行会让 A3 静默失效
+
+    `_DRAWER_WIDTHS`(宽度 / resize 重排 / 切主题拆抽屉)与 `_DRAWER_OPENERS`
+    (切角色重开还开着的那只)是两张手工维护的表, 职责不同(**不合并**: 宽度是
+    几何常量, opener 是方法名, 混在一张表里两类信息会互相污染), 但键集必须一致
+    —— 加第五只抽屉时只补一张, "切角色跟随"就静默失效, 没有任何断言会红。
+    测试里的 `_DRAWERS` 是第三份副本, 一并钉住。
+    """
+    widths = set(type(main_window)._DRAWER_WIDTHS)
+    openers = set(type(main_window)._DRAWER_OPENERS)
+    assert widths == openers, \
+        f"两张抽屉表键集不一致: 只在宽度表 {widths - openers}, 只在打开表 {openers - widths}"
+    assert {a for a, _o, _w in _DRAWERS} == widths, \
+        "测试里的 _DRAWERS 副本与生产表不同步(加抽屉时容易只改一处)"
+    for attr, opener in type(main_window)._DRAWER_OPENERS.items():
+        assert callable(getattr(main_window, opener, None)), \
+            f"{attr} 的 opener {opener!r} 不存在 —— 切角色时这只抽屉不会重开"

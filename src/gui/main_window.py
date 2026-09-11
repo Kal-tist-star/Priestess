@@ -715,13 +715,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     # ── 角色/数据/历史/记忆 四个面板共用的抽屉开合 ────────────
     # 宽度(生产口径): 角色 330 / 数据 420 / 历史 340 / 记忆 340
-    # 这张表就是抽屉集合的唯一真相: _hide_other_drawers / resizeEvent /
-    # _propagate_theme 都遍历它 —— 加抽屉只需在这里补一行。
+    # **抽屉集合的两张表**(P3A-6 起是两张, 职责不同故不合并: 宽度是几何常量、
+    # opener 是方法名, 混在一张表里两类信息会互相污染):
+    #   _DRAWER_WIDTHS —— _hide_other_drawers / resizeEvent / _propagate_theme
+    #   _DRAWER_OPENERS —— 切角色时重开还开着的那只
+    # 键集必须一致(加第五只抽屉时两张都要补一行), 由
+    # tests/test_smoke_glass.py::test_drawer_tables_are_keyed_alike 钉住 ——
+    # 漏补 OPENERS 只会让"切角色跟随"静默失效, 没有任何断言会红。
     _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420,
                       "_history_drawer": 340, "_memory_drawer": 340}
 
-    # 抽屉属性名 → 打开它的方法。切角色后要重开还开着的那只(内容是按角色烘出来的),
-    # 集合同样只认这张表: 加第五只抽屉时这里与 _DRAWER_WIDTHS 各补一行即可。
+    # 抽屉属性名 → 打开它的方法。切角色后要重开还开着的那只(内容是按角色烘出来的)。
     _DRAWER_OPENERS = {"_persona_drawer": "_show_persona_panel",
                        "_data_drawer": "_show_data_panel",
                        "_history_drawer": "_show_history",

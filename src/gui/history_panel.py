@@ -23,8 +23,9 @@ logger = get_logger(__name__)
 
 # 历史抽屉头部图标按钮的原生绘制尺寸。必须与 setIconSize 同源 —— P3A-6 终审实测:
 # 原先是 instance(22) 画、setIconSize(18,18) 显示, 与 P3A-3 在 Rail 上修过的同类
-# (24 画 20 显示): 实测原生 18 显示 18 有 36 个纯墨像素, 原生 22 显示 18 是 0 个
-# 纯墨(全被抗锯齿糊掉, 描边发虚)。测试用 QIcon.availableSizes() 钉住这份同源。
+# (24 画 20 显示): 实测原生 18 显示 18 时两个图标分别有 52(plus)/36(settings) 个
+# 纯墨(alpha==255)像素, 原生 22 显示 18 则是 0 个(全被抗锯齿糊掉, 描边发虚)。
+# 测试用 QIcon.availableSizes() 钉住这份同源。
 HISTORY_HEADER_ICON_PX = 18
 
 
@@ -194,7 +195,6 @@ class HistoryPanelMixin:
 
     def _on_history_context_menu(self, pos):
         """历史列表右键菜单"""
-        from .styles import get_menu_style
         item = self._history_list.itemAt(pos)
         if not item:
             return
@@ -214,15 +214,51 @@ class HistoryPanelMixin:
         menu.exec_(self._history_list.mapToGlobal(pos))
 
     def _delete_session(self, session_id, item):
-        """删除会话"""
+        """删除会话
+
+        P3A-6: 确认框也走令牌层。原先用的是 `QMessageBox.question(...)` 静态入口
+        —— 拿不到实例就发不下样式表, 深色档走系统原生配色, 与另两个对话框不同源。
+        """
+        t = resolved_tokens()
         if not session_id:
             return
-        # 确认对话框
-        reply = QMessageBox.question(
-            self, "确认删除",
-            "确定要删除这个会话吗？此操作不可撤销。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-        )
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("确认删除")
+        dialog.setIcon(QMessageBox.Warning)
+        dialog.setText("确定要删除这个会话吗？")
+        dialog.setInformativeText("此操作不可撤销。")
+        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        dialog.setDefaultButton(QMessageBox.No)
+        dialog.button(QMessageBox.Yes).setText("删除")
+        dialog.button(QMessageBox.No).setText("取消")
+        dialog.setStyleSheet(f"""
+            QMessageBox {{
+                background: {t['bg_card']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
+                border-radius: 12px;
+            }}
+            QMessageBox QLabel {{
+                color: {t['text_primary']};
+                background: transparent;
+                font-size: 13px;
+            }}
+            QMessageBox QPushButton {{
+                background: {t['bg_hover']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
+                border-radius: 8px;
+                padding: 8px 20px;
+                min-width: 90px;
+                font-size: 13px;
+            }}
+            QMessageBox QPushButton:hover {{
+                border-color: {t['error']};
+                color: {t['error']};
+                background: {color_alpha(t['error'], 8)};
+            }}
+        """)
+        reply = dialog.exec_()
         if reply == QMessageBox.Yes:
             self.chat_manager.storage.delete_session(session_id)
             # 如果删除的是当前会话，创建新会话
@@ -323,15 +359,17 @@ class HistoryPanelMixin:
     def _new_session_from_sidebar(self):
         """从侧边栏创建新会话（带确认）
 
-        收面板必须走 _hide_other_drawers(None): 原先手写 _hide_settings /
-        _hide_history / _hide_persona_panel 三行, 漏了数据与记忆两只 —— 数据抽屉
-        开着点「新建会话」不会被收(P3A-6 终审实测), 正是那份 docstring 要根除的
-        "加一只抽屉要改五处"。
+        收面板走**正统"全收"入口** `_on_nav_chat(None)` —— 它一次做全三件事:
+        _hide_other_drawers(None)(抽屉集合只认 _DRAWER_WIDTHS) + _hide_settings()
+        + _reset_nav_except("chat")(复位 Rail 勾选态与头像高亮)。
+        P3A-6 两轮实测各修了一半: 原先手写 _hide_settings / _hide_history /
+        _hide_persona_panel 三行漏了数据与记忆; 改成只调 _hide_other_drawers 后
+        抽屉收了, 但 ⋯ 还勾着、导航键还勾着、头像位还高亮 —— 与 _on_nav_chat 的
+        口径不一致(同一只抽屉浮层收掉了, Rail 上却还标着"它开着")。
         """
         if not self._confirm_new_session():
             return
-        self._hide_other_drawers(None)
-        self._hide_settings()
+        self._on_nav_chat(None)
         session = self.chat_manager.new_session_for_current_persona()
         self.chat_view._messages_loaded = False
         self.chat_view.clear_messages()
@@ -385,7 +423,7 @@ class HistoryPanelMixin:
             QMessageBox QPushButton:hover {{
                 border-color: {t['error']};
                 color: {t['error']};
-                background: {color_alpha(t.error, 8)};
+                background: {color_alpha(t['error'], 8)};
             }}
         """)
 

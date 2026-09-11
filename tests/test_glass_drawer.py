@@ -83,7 +83,7 @@ def test_three_panels_share_one_geometry_rule(qapp):
 
     历史 bug: titlebar_h 写死 45/46 且没算角色头部 78px, 滑出后盖住角色头部。
     """
-    from src.gui.glass_drawer import drawer_geometry, drawer_top
+    from src.gui.glass_drawer import drawer_geometry
     for width in (330, 420, 340):        # persona / data / history 三个宽度
         g = drawer_geometry(1200, 750, width, LEFT, TOP)
         assert g.start_y == TOP == 123
