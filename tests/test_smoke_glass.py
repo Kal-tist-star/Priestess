@@ -355,8 +355,10 @@ def main_window(qapp, tmp_path, monkeypatch):
         screen_service = getattr(win.chat_manager, "screen_service", None)
         if screen_service is not None:
             screen_service.stop_monitoring()
-        # AvatarLabel 的类级共享定时器与实例表都不挂在窗口上: 不清的话 100ms
-        # 定时器会握着所有历史头像活过整个测试会话(实例表是强引用, __del__ 永不触发)
+        # AvatarLabel 的类级共享定时器与实例表都不挂在窗口上, 必须显式停掉。
+        # 承重的是 **停表**(P3B 审查四组对照实测): 只 clear 表不停表 → 仍 segfault;
+        # 停表则稳。原因是遗留定时器会持续活动、扰乱**后续测试文件**的控件实现时序
+        # —— 把 _tick_all 改成完全不碰 Qt 也照样崩, 所以与陈旧对象无关。
         from src.gui.chat_widgets import AvatarLabel
         AvatarLabel._instances.clear()
         if AvatarLabel._shared_timer is not None:

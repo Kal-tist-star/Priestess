@@ -52,8 +52,10 @@ def chat(qapp, tmp_path, monkeypatch):
     view.deleteLater()
     from PyQt5.QtCore import QEvent
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
-    # 类级共享状态不挂在窗口上: 照 test_smoke_glass 的口径清掉, 否则 100ms 定时器
-    # 会活过整个测试会话对着历史头像空转
+    # 类级共享状态不挂在窗口上, 必须显式停掉(照 test_smoke_glass 的口径)。
+    # P3B 审查四组对照实测: **停表才是承重项** —— 只 clear 表不停表仍会 segfault,
+    # 而把 _tick_all 改成完全不碰 Qt 也照样崩, 所以崩因是"遗留定时器持续活动扰乱了
+    # 后续测试文件", 不是触碰了陈旧的 Qt 对象。
     from src.gui.chat_widgets import AvatarLabel
     AvatarLabel._instances.clear()
     if AvatarLabel._shared_timer is not None:
@@ -77,7 +79,11 @@ def test_streaming_block_is_gone(chat):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = open(os.path.join(root, "src", "gui", "main_window.py"),
                encoding="utf-8").read()
-    assert "display_stream" not in src, "main_window 还在调已删除的方法"
+    # 只查**调用形态**, 不查裸字符串 —— 否则将来在注释里提一句 display_stream
+    # 也会变红(假阳性)
+    import re
+    assert not re.search(r"\bdisplay_stream\w*\s*\(", src), \
+        "main_window 还在调已删除的方法"
 
 
 def test_at_top_renders_stickers(chat, tmp_path, monkeypatch):
