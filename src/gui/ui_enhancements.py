@@ -60,6 +60,7 @@ SHORTCUTS = {
     "聊天": [
         ("Enter", "发送消息"),
         ("Shift+Enter", "换行"),
+        ("Ctrl+Enter", "发送消息"),
         ("Ctrl+F", "搜索消息"),
         ("Ctrl+N", "新建会话（带确认）"),
         ("Ctrl+Shift+Del", "清空聊天记录"),

@@ -276,9 +276,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # Rail 头像改色 + 淡入结束的"已切换到 X" toast); 抽屉那时若正开着,
         # _update_persona_ui 会照既有规则把它按新角色重开, 高亮跟着走。
         # 越界(列表短于 4 个)是空操作, 见 _switch_persona_by_index。
-        for index, digit in enumerate((Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4)):
-            QShortcut(Qt.CTRL + digit, self,
-                      lambda index=index: self._switch_persona_by_index(index))
+        # **四条显式写开**(不写成 for 循环): 键位要能被 AST 门禁直接扫到 ——
+        # tests/test_chat_glass.py::test_shortcut_panel_entries_are_backed_... 按
+        # "QShortcut 键位实参里的 Qt.Key_*"核面板条目, 循环里键名藏在 enumerate 的
+        # 元组里(实参是变量 `digit`, 门禁扫不到); 顺带也免了 lambda 捕获循环变量。
+        QShortcut(Qt.CTRL + Qt.Key_1, self, lambda: self._switch_persona_by_index(0))
+        QShortcut(Qt.CTRL + Qt.Key_2, self, lambda: self._switch_persona_by_index(1))
+        QShortcut(Qt.CTRL + Qt.Key_3, self, lambda: self._switch_persona_by_index(2))
+        QShortcut(Qt.CTRL + Qt.Key_4, self, lambda: self._switch_persona_by_index(3))
         # Ctrl+Shift+Delete 清空聊天记录
         QShortcut(Qt.CTRL + Qt.SHIFT + Qt.Key_Delete, self, self._clear_all_messages)
         # Ctrl+G 切换游戏模式 —— P3C-4 起 game_mode_button 是**输入行里的行内键**
@@ -634,7 +639,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._show_persona_panel()
 
     def _toggle_persona_drawer(self):
-        """Ctrl+P —— 角色抽屉开/关(计划决策 4: toggle, 与 Ctrl+H/Ctrl+G 同构)
+        """Ctrl+P —— 角色抽屉开/关(计划决策 4: toggle)
+
+        ⚠️ 计划那句"与 Ctrl+H/Ctrl+G 同构"只对一半, 别照抄: **Ctrl+H 是恒开不是
+        toggle**(审查实测连按两次 is_open 仍为 True; 代码路径同结论 ——
+        _on_nav_history → _show_history() → _history_drawer.open() 无条件执行)。
+        真同构的只有 Ctrl+G(拨按钮的 toggle)。本轮按决策 4 把 Ctrl+P 做成 toggle,
+        是向 Ctrl+G 对齐, 不是向 Ctrl+H。
 
         旧写法是 lambda 恒开: 抽屉开着再按一次毫无反馈(用户以为键坏了)。
         开的半边 = _on_nav_persona(Rail 头像位那条路); 关的一半走 _on_nav_chat,
@@ -1101,8 +1112,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         顺序**只认 PersonaManager 的列表**(与角色抽屉 _refresh_persona_list 同一
         来源、同一顺序): 不硬编码角色名 —— 用户自定义角色也会按位排进去。
-        列表短于 4 个时按可用数量截断: 快捷键表无条件注册 4 条, 越界的按下是空操作,
-        不能 IndexError。
+        列表短于 4 个时: 快捷键表无条件注册 4 条, 越界的按下**早退空操作**(不是
+        "按可用数量截断"那种改表行为 —— 这里什么都不做, 只保证不 IndexError)。
+
+        只挡上界: 键盘表只喂 0..3, 传 -1 会被 Python 的负索引绕到列表尾(取最后一个
+        角色)。当下没有别的调用方, 不为不可达路径加判断; 将来若有调用方喂可能为负的
+        值, 改成 `if not 0 <= index < len(personas)` 即可。
 
         落点复用抽屉卡片那条路(_on_persona_card_clicked): 存档 → 淡出/淡入 →
         chat_manager.switch_persona → _update_persona_ui(**唯一漏斗**)。别在这里

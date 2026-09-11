@@ -380,6 +380,72 @@ def main_window(qapp, tmp_path, monkeypatch):
         pass
 
 
+# 三份主窗口沙箱的延迟回调 patch 写法(当前三处逐字同形): 一个只迭代**回调名元组**的
+# for 循环, 循环体是 monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)。
+# (本注释刻意不逐字写出那个循环头 —— 免得日后被下面的正则当成一处沙箱。)
+_SANDBOX_PATCH_RE = (
+    r"for name in \(([^)]*)\):\s*\n\s*monkeypatch\.setattr\(_mw\.MainWindow, name,")
+
+
+def _delayed_callbacks():
+    """MainWindow 里 QTimer.singleShot(ms, self.<方法>) 的方法名集合(AST)
+
+    只收 `self.<名字>`(名字是 MainWindow 自己的方法)—— `self.chat_view._scroll_bottom`
+    那种是把活派给子控件, 不是"延迟副作用", 不在沙箱的账上。
+    """
+    import ast
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "src", "gui", "main_window.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    names = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "singleShot" and len(node.args) >= 2):
+            continue
+        target = node.args[1]
+        if (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                and target.value.id == "self"):
+            names.add(target.attr)
+    return names
+
+
+def test_sandbox_patches_every_delayed_callback():
+    """三份主窗口沙箱的 patch 清单必须与 MainWindow 真实的延迟回调集合一致
+
+    红线(P4 登记项 7): 抽取 tests/_mw_sandbox.py **之前** MainWindow 不得新增第 5 个
+    延迟回调。本条把它落成机器可查的形式 —— **新增了不算错, 但三份必须同时补**
+    (按集合相等核); 要防的是"新加一处只补了自己那份": 那会让真实副作用在别人的
+    测试里跑起来(起微信桥接线程、打网络、拉天气、写 tmp 之外的数据文件), 而那个
+    文件全绿、毫无异常。findChildren(QTimer) 只停得掉挂在窗口下的子定时器,
+    **管不到 QTimer.singleShot 的静态定时器** —— 所以这份清单是唯一的防线。
+
+    做法: 扫 tests/ 下所有含该 patch 形状的文件(自动发现, 将来多出第 4 份也覆盖),
+    与 main_window 源码里 QTimer.singleShot(ms, self.<方法>) 的实参集合比对。
+    正则失效时集合会变空/变少 → 直接红, 不会静默空转。
+    """
+    import re
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tests_dir = os.path.join(root, "tests")
+    found = {}
+    for fn in sorted(os.listdir(tests_dir)):
+        if not fn.endswith(".py"):
+            continue
+        src = open(os.path.join(tests_dir, fn), encoding="utf-8").read()
+        m = re.search(_SANDBOX_PATCH_RE, src)
+        if m:
+            found[f"tests/{fn}"] = {n.strip().strip('"\'')
+                                    for n in m.group(1).split(",") if n.strip()}
+    assert len(found) >= 3, \
+        f"按已知的 patch 形状只认出 {sorted(found)} —— 沙箱提取正则失效了(三份应都在)"
+
+    real = _delayed_callbacks()
+    assert real, "没从 main_window 里找到任何 QTimer.singleShot(ms, self.<方法>)"
+    for rel, patched in found.items():
+        assert patched == real, (
+            f"{rel} 的延迟回调 patch 清单与 main_window 的实际清单不一致 —— "
+            f"漏 {sorted(real - patched)} / 多 {sorted(patched - real)}")
+
+
 def test_rail_is_46px_and_claims_contract(main_window):
     """图标栏 = 46px + #GlassRail/#GlassRailItem 契约 + 头像位 + 三个导航键
 
