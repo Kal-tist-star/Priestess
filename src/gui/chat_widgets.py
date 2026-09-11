@@ -46,12 +46,15 @@ class AvatarLabel(QLabel):
     def _tick_all(cls):
         """100ms 心跳: 只刷新可见头像
 
-        ⚠️ 两个守卫都不能省(实测):
-        - `ref()` 为 None: Python 侧已回收
-        - `sip.isdeleted(av)`: Python 包装还活着但 **C++ 对象已被销毁**
-          (切角色/切主题会 clear_messages() 销毁消息控件)。缺这个守卫时,
-          `av.isVisible()` 每 100ms 抛一次 RuntimeError —— 在 Qt 定时器回调里
-          抛未捕获异常, PyQt5 会调 qFatal 中止进程。
+        两个守卫各挡一路:
+        - `ref()` 为 None: Python 包装已被回收 —— **这一条就足以修掉实测到的
+          缺陷**(切角色/切主题会 clear_messages() 销毁消息控件, 之后旧代码的
+          强引用表仍握着它们, 每 100ms 抛一次 `RuntimeError: wrapped C/C++
+          object ... has been deleted`; 在 Qt 定时器回调里抛未捕获异常, PyQt5
+          会调 qFatal 中止进程)。独立验证过: 只留这一条, 测试也全绿。
+        - `sip.isdeleted(av)`: 包装还活着但 C++ 对象已销毁 —— 只有**别处仍持有
+          Python 引用**时才会走到。属防御性(与 glass_drawer.widget_alive 同口径),
+          非本缺陷的必需项; 留着是因为"谁持有引用"不由这里决定。
         """
         from PyQt5 import sip
         cls._shared_phase += 0.08
