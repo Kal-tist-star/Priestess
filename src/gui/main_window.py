@@ -1436,6 +1436,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 但要重刷整棵树(样式 + 图标墨色), 否则 QSS 不会按新令牌重新解析
         self._refresh_rail()
 
+        # chat_view 的样式表是**构造期**下发的(聊天区底/输入行/输入框/发送键/
+        # ⋯菜单键/图片键/字数统计, 见 ChatView.refresh_theme), 不走 glass_qss
+        # 那套"每次按新令牌重新出图"的路径 —— 所以必须在切换时**重发**一次。
+        # 漏了这一行就是用户实测的半截皮: 切"浅紫白天"后聊天区仍是 #1a1035,
+        # 白气泡贴在深底上(玻璃件跟得上, 这几条跟不上)。
+        self.chat_view.refresh_theme()
+
         # 更新角色头部样式
         if hasattr(self, '_persona_header') and self._persona_header.isVisible():
             self._persona_header.setStyleSheet(f"""

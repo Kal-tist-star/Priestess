@@ -70,7 +70,6 @@ class ChatView(QWidget):
 
     def init_ui(self):
         self.setObjectName("chatArea")
-        t = theme()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -79,7 +78,8 @@ class ChatView(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet(get_scrollable_style())
+        # 样式一律由 refresh_theme() 下发(见 init_ui 末尾) —— 别在这里写内联样式表:
+        # 构造期下发一次就再也不会刷新, 主题切换会留下半截深色皮(P3C-1)
 
         self.msg_container = QWidget()
         # 不给消息容器写内联样式表(P3B-4): 契约的送达面见 init_ui 末尾 apply_glass
@@ -140,8 +140,8 @@ class ChatView(QWidget):
         # ── 底部输入区 ──
         self.input_container = QFrame()
         self.input_container.setObjectName("inputContainer")
-        self.input_container.setStyleSheet(get_input_area_style())
         self.input_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # 底/描边由 refresh_theme() 下发(get_input_area_style)
 
         ia = QHBoxLayout(self.input_container)
         ia.setContentsMargins(12, 6, 12, 6)
@@ -156,21 +156,6 @@ class ChatView(QWidget):
         self.tool_menu_btn.setFixedSize(36, 36)
         self.tool_menu_btn.setCursor(Qt.PointingHandCursor)
         self.tool_menu_btn.setToolTip("更多功能")
-        self.tool_menu_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {t.bg_card};
-                color: {t.text_hint};
-                border: 1px solid {t.border};
-                border-radius: 10px;
-                /* font-size controlled by setFont */
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                color: {t.neon_cyan};
-                border-color: {color_alpha(t.neon_cyan, 40)};
-                background: {t.bg_hover};
-            }}
-        """)
         self.tool_menu_btn.clicked.connect(self._show_tool_menu)
         ia.addWidget(self.tool_menu_btn)
 
@@ -182,13 +167,11 @@ class ChatView(QWidget):
         self.input_field.setAcceptRichText(False)
         self.input_field.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.input_field.installEventFilter(self)
-        self._style_input_box(t)
         ia.addWidget(self.input_field, 1)
 
         # ── 字数统计 ──
         self.char_count = QLabel("")
         self.char_count.setFont(mono_font(9))
-        self.char_count.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none;")
         self.char_count.setAlignment(Qt.AlignRight | Qt.AlignBottom)
         ia.addWidget(self.char_count)
 
@@ -199,19 +182,6 @@ class ChatView(QWidget):
         self.image_btn.setCursor(Qt.PointingHandCursor)
         self.image_btn.setFixedSize(40, 40)
         self.image_btn.setToolTip("发送图片")
-        self.image_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {t.bg_card};
-                color: {t.text_hint};
-                border: 1px solid {t.border};
-                border-radius: 12px;
-            }}
-            QPushButton:hover {{
-                color: {t.neon_purple};
-                border-color: {color_alpha(t.neon_purple, 40)};
-                background: {color_alpha(t.neon_purple, 8)};
-            }}
-        """)
         self.image_btn.clicked.connect(self._pick_image)
         ia.addWidget(self.image_btn)
 
@@ -220,7 +190,6 @@ class ChatView(QWidget):
         self.send_btn.setFont(mono_font(14))
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setFixedSize(48, 40)
-        self.send_btn.setStyleSheet(get_neon_button_style("primary"))
         self.send_btn.clicked.connect(self._send)
         ia.addWidget(self.send_btn)
 
@@ -277,7 +246,47 @@ class ChatView(QWidget):
         from .glass_decor import apply_glass
         apply_glass(self.msg_container)
 
-    def _style_input_box(self, t):
+        # 构造期与主题切换共用的**唯一**样式出口(必须放在最后: 上面这些控件得先存在)
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        """按**当前**主题重下发本视图的全部内联样式表
+
+        P3C-1(用户实测报障): 这七处 setStyleSheet 原先散在 init_ui 里——**构造期
+        下发一次, 此后永不刷新**, 而 main_window._propagate_theme() 一行都没碰
+        chat_view。于是切"浅紫白天"只换掉一半界面: 玻璃件(气泡/抽屉/Rail/角色头部)
+        走 glass_qss 每次按新令牌重新出图, 跟得上; 而这七处内联样式表永远停在构造
+        那一刻的深色 —— 实测切浅色后聊天区底仍是 #1a1035、输入行 #221840、发送键
+        #00d0e7, 白气泡贴在深底上。
+
+        所以样式来源只能有这一处, 且**构造与切换必须共用它**: 新增内联样式表时写在
+        这里, 别再写回 init_ui(写回去就是同一个 bug 的第二份拷贝)。往返是好的
+        —— 重下发按当前 theme() 取值, 浅→深也能完整回去。
+
+        不并进来的两处:
+        - `apply_glass(self.msg_container)`: 它有自己的令牌来源(glass_qss 直接读
+          resolved_tokens), 且 apply_theme() 每次切换都会 clear+load 重排消息,
+          气泡跟着重建 —— 并进来只会多一次无谓的替换。
+        - thinking_row 的 `background: transparent`: 与主题无关的透明底。
+        """
+        t = theme()
+        self.scroll.setStyleSheet(get_scrollable_style())
+        self.input_container.setStyleSheet(get_input_area_style())
+        self.tool_menu_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {t.bg_card};
+                color: {t.text_hint};
+                border: 1px solid {t.border};
+                border-radius: 10px;
+                /* font-size controlled by setFont */
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                color: {t.neon_cyan};
+                border-color: {color_alpha(t.neon_cyan, 40)};
+                background: {t.bg_hover};
+            }}
+        """)
         self.input_field.setStyleSheet(f"""
             QTextEdit {{
                 background: {t.bg_card};
@@ -297,6 +306,25 @@ class ChatView(QWidget):
                 border-color: {t.border_glow};
             }}
         """)
+        self.char_count.setStyleSheet(
+            f"color: {t.text_hint}; background: transparent; border: none;")
+        self.image_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {t.bg_card};
+                color: {t.text_hint};
+                border: 1px solid {t.border};
+                border-radius: 12px;
+            }}
+            QPushButton:hover {{
+                color: {t.neon_purple};
+                border-color: {color_alpha(t.neon_purple, 40)};
+                background: {color_alpha(t.neon_purple, 8)};
+            }}
+        """)
+        self.send_btn.setStyleSheet(get_neon_button_style("primary"))
+        # 字数统计的底色另有"超限变粉"那一态, 由它自己按当前文本重算 —— 否则重下发
+        # 会把这个态按回普通色(它同时也是该颜色的唯一出口)。
+        self._update_char_count()
 
     # ── 折叠菜单 ──────────────────────────────────────
 
