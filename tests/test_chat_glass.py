@@ -174,3 +174,118 @@ def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
 
     dead = [e for e in AvatarLabel._instances if not _alive(e)]
     assert not dead, f"_instances 里仍有 {len(dead)} 个已销毁对象"
+
+
+# ── P3B-4: 气泡换皮(契约认领 + 取色迁令牌) ──────────────────────────
+
+def _bubble_of(chat, role):
+    """取最后一条消息里指定角色的气泡控件"""
+    from PyQt5.QtWidgets import QWidget
+    want = "GlassUserBubble" if role == "user" else "GlassAiBubble"
+    found = chat.findChildren(QWidget, want)
+    assert found, f"没有认领 {want} 的气泡"
+    return found[-1]
+
+
+def _px(widget, x, y):
+    from PyQt5.QtGui import QColor
+    return QColor(widget.grab().toImage().pixel(x, y)).name()
+
+
+def test_bubbles_claim_the_contracts(chat):
+    """气泡必须认领契约 objectName —— 样式由 glass_qss 统一出, 不再内联
+
+    内联 setStyleSheet 会盖掉契约(Qt 里两者都是替换语义), 所以认领与内联互斥:
+    这里同时断言气泡身上没有内联样式表。
+    """
+    chat._add_message("user", "你好", "银狼")
+    chat._add_message("assistant", "你也好", "银狼")
+    chat.grab()
+    for role in ("user", "assistant"):
+        b = _bubble_of(chat, role)
+        assert not b.styleSheet(), f"{role} 气泡仍有内联样式表, 会盖掉契约"
+
+
+def test_user_bubble_uses_the_persona_gradient(chat):
+    """用户气泡底必须是角色专属色渐变, 且**随角色变化**
+
+    这条同时锁死三件事: 契约生效、渐变真的画出来了、切角色后跟着变
+    (bubble_me_stops 在 P3B 之前零消费, 这是它的首个消费者)。
+    """
+    from src.gui import styles
+
+    colors = {}
+    for persona in ("silver_wolf", "flare"):
+        styles.set_persona_accent(persona)
+        chat.clear_messages()
+        chat._add_message("user", "同一句话", persona)
+        chat.grab()
+        b = _bubble_of(chat, "user")
+        # 取气泡内部两点: 130° 是向右下, 故左上与右下应不同(渐变)
+        tl = _px(b, 4, 4)
+        br = _px(b, max(b.width() - 5, 1), max(b.height() - 5, 1))
+        assert tl != br, f"{persona}: 气泡底不是渐变(两点同色 {tl})"
+        colors[persona] = (tl, br)
+
+    assert colors["silver_wolf"] != colors["flare"], \
+        "切角色后用户气泡颜色没变 —— 说明用的不是角色专属色"
+
+
+def test_ai_bubble_border_is_the_persona_accent(chat):
+    """AI 气泡 = 卡片底 + 角色色 22% 描边(spec §5)"""
+    from src.gui import styles
+
+    edges = {}
+    for persona in ("silver_wolf", "flare"):
+        styles.set_persona_accent(persona)
+        chat.clear_messages()
+        chat._add_message("assistant", "回复", persona)
+        chat.grab()
+        b = _bubble_of(chat, "assistant")
+        mid_y = b.height() // 2
+        edges[persona] = (_px(b, 0, mid_y), _px(b, 1, mid_y))
+        # ⚠️ 底必须真的画出来: AI 气泡是 QTextBrowser(QAbstractScrollArea),
+        # 它的**视口**才是实际绘制者 —— P3A-5 的白板缺陷就是同一机制
+        # (视口吃调色板 Window 色, 缺 background 规则时深色下是 #efefef)。
+        center = _px(b, b.width() // 2, max(b.height() // 2, 1))
+        assert center != "#efefef", \
+            f"{persona}: AI 气泡底露出调色板 Window 色 —— 视口没吃到契约背景"
+
+    assert edges["silver_wolf"] != edges["flare"], \
+        "AI 气泡描边没随角色色变化"
+
+
+def test_timestamp_claims_the_contract(chat):
+    """时间戳走 #GlassBubbleTime 契约, 不再内联取旧 Theme"""
+    from PyQt5.QtWidgets import QLabel
+    chat._add_message("assistant", "带时间戳的消息", "银狼")
+    chat.grab()
+    times = chat.findChildren(QLabel, "GlassBubbleTime")
+    assert times, "时间戳没有认领 #GlassBubbleTime"
+    assert not times[-1].styleSheet(), "时间戳仍有内联样式表"
+
+
+def test_no_legacy_theme_colors_in_message_stream():
+    """消息流相关方法里不得再有旧 Theme 取色 —— AST 扫, 不靠肉眼
+
+    P3A-6 的教训: 迁移漏一处属性访问, 肉眼与正则都容易漏(那次漏在
+    f-string 的函数实参里)。这里扫的是**方法级**: 消息流的几个方法
+    必须零 `theme()` 调用。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "src", "gui", "chat_view.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+
+    watched = {"_render_message", "_add_message", "_add_message_at_top",
+               "_add_time_separator", "_add_load_more_button",
+               "_add_milestone_notification"}
+    bad = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef) or fn.name not in watched:
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id == "theme":
+                bad.append(f"{fn.name}:{node.lineno}")
+    assert not bad, f"消息流里仍有旧 theme() 取色: {bad}"

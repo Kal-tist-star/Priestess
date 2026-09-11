@@ -105,7 +105,7 @@ def test_required_subrules_present():
         "#GlassDrawerTitle",
         # P3B 聊天气泡
         "#GlassUserBubble", "#GlassAiBubble",
-        "#GlassBubbleTime", "#GlassBubbleName",
+        "#GlassBubbleTime",
     ]
     # 必须要求选择器后面紧跟 "{" 或 "," —— 纯子串检查会被前缀碰撞骗过:
     # "#GlassTab QTabBar::tab:selected" 里含有 "#GlassTab QTabBar::tab",
@@ -209,6 +209,14 @@ def test_key_rules_use_the_expected_token():
         assert f"background: {t['overlay_bg']}" in panel_body, mode
         assert "rgba" not in panel_body.split("background:")[1].split(";")[0], \
             f"{mode} 抽屉底半透明 —— 下层聊天气泡会透上来(P2-3c 实测回归)"
+        # 气泡渐变的坐标必须来自令牌角度(消费点门禁): 只看函数单测的话,
+        # 把 glass_qss 里写成 bubble_gradient_line(90) 仍全绿(审查变异实测存活)
+        from src.gui.design_tokens import bubble_gradient_line as _bgl
+        _gx1, _gy1, _gx2, _gy2 = _bgl()
+        ub = body(qss, "#GlassUserBubble")
+        assert f"qlineargradient(x1:{_gx1}, y1:{_gy1}, x2:{_gx2}, y2:{_gy2}" in ub, mode
+        assert f"stop:0 {t['bubble_me_stops'][0]}" in ub and \
+               f"stop:1 {t['bubble_me_stops'][1]}" in ub, mode
 
 
 def test_drawer_and_header_are_themed_in_both_modes():

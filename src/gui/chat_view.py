@@ -23,10 +23,11 @@ from PyQt5.QtGui import (
 )
 
 from .styles import (
-    theme, mono_font, sans_font,
+    theme, mono_font, sans_font, resolved_tokens,
     get_neon_button_style, get_glass_input_style, get_menu_style,
     get_scrollable_style, get_input_area_style, color_alpha,
 )
+from .design_tokens import FONT_SIZES
 from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, ScanlineOverlay, NeonRing
 from .bg_grid import BackgroundGrid
 from .chat_widgets import AvatarLabel, WaveformWidget
@@ -81,7 +82,9 @@ class ChatView(QWidget):
         self.scroll.setStyleSheet(get_scrollable_style())
 
         self.msg_container = QWidget()
-        self.msg_container.setStyleSheet("background: transparent;")
+        # 不给消息容器写内联样式表(P3B-4): 契约的送达面见 init_ui 末尾 apply_glass
+        # 的说明 —— 谁身上挂了样式表, 谁就把它**整棵子树**的样式来源截断。裸
+        # QWidget 不设样式表时不画任何底, 与原先的 "background: transparent" 等价。
         self.msg_layout = QVBoxLayout(self.msg_container)
         self.msg_layout.setContentsMargins(20, 16, 20, 16)
         self.msg_layout.setSpacing(8)
@@ -250,6 +253,29 @@ class ChatView(QWidget):
 
         # 字数统计
         self.input_field.textChanged.connect(self._update_char_count)
+
+        # ── 消息区契约样式下发(P3B-4) ──
+        # 气泡/时间戳是动态创建的, 样式表只需在消息区下发一次(后插入的子控件会被
+        # 重新 polish)。但**挂在哪一层**是硬要求, 实测口径如下(minimal repro 三组
+        # 对照, P3B-4):
+        #
+        #   Qt 取样式表的规则是"**最近的、身上有样式表的祖先**"——不是合并、也不是
+        #   按选择器特异度取胜。所以只要气泡与下发点之间还有任何一层挂了样式表,
+        #   它就会把整条链截断, 契约永远送不到气泡(实测: 气泡底全透)。
+        #
+        # 所以: ①下发点取 msg_container(消息行的直接容器), ②**消息行里不得再给
+        # 容器写内联样式表** —— 这是 main_window._rebuild_drawer_content 记下的同一
+        # 条口径(builder 不得再给内容面写内联样式表, 谁后写谁生效)。
+        # 原本这四处写的 "background: transparent" 恰好就是拦路的那四层, 必须让开;
+        # 裸 QWidget 不设样式表时不画底, 观感等价。
+        #
+        # 不挂在 self.scroll 上的原因: apply_glass 会**替换**滚动区自己的样式表,
+        # 而滚动区的旧皮肤(get_scrollable_style)是聊天区背景的唯一来源 —— 换掉就
+        # 会让视口退回调色板 Window 色(#efefef 白板, P3A-5 同一机制); 想留在滚动区
+        # 就得让滚动区认领 #GlassScroll(底变 transparent), 那是把聊天区背景改成
+        # "透出主窗口渐变 + 六边形底纹", 属 P4 的周边换皮, 不在本轮气泡换皮范围内。
+        from .glass_decor import apply_glass
+        apply_glass(self.msg_container)
 
     def _style_input_box(self, t):
         self.input_field.setStyleSheet(f"""
@@ -431,7 +457,7 @@ class ChatView(QWidget):
 
     def _add_milestone_notification(self, milestone: dict):
         """在聊天区显示里程碑解锁通知"""
-        t = theme()
+        tok = resolved_tokens()
         row = QWidget()
         row.setStyleSheet("background: transparent;")
         row_layout = QHBoxLayout(row)
@@ -439,13 +465,15 @@ class ChatView(QWidget):
 
         # 居中的通知卡片
         card = QWidget()
+        # 旧 Theme 里 neon_cyan 与 primary 同值(#00e5ff), 原来三段其实同色;
+        # 迁令牌后统一取角色色, 保持"同色渐变"这个结构等价(P3B-4)
         card.setStyleSheet(f"""
             QWidget {{
                 background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 {color_alpha(t.neon_cyan, 15)},
-                    stop:0.5 {color_alpha(t.primary, 15)},
-                    stop:1 {color_alpha(t.neon_cyan, 15)});
-                border: 1px solid {color_alpha(t.neon_cyan, 30)};
+                    stop:0 {color_alpha(tok["primary"], 15)},
+                    stop:0.5 {color_alpha(tok["primary"], 15)},
+                    stop:1 {color_alpha(tok["primary"], 15)});
+                border: 1px solid {color_alpha(tok["primary"], 30)};
                 border-radius: 16px;
                 padding: 6px 16px;
             }}
@@ -462,7 +490,7 @@ class ChatView(QWidget):
         text = f"{milestone.get('name', '里程碑')} — {milestone.get('desc', '')}"
         text_label = QLabel(text)
         text_label.setFont(mono_font(10))
-        text_label.setStyleSheet(f"color: {t.neon_cyan}; background: transparent; border: none; font-weight: bold;")
+        text_label.setStyleSheet(f"color: {tok['primary']}; background: transparent; border: none; font-weight: bold;")
         card_layout.addWidget(text_label)
 
         row_layout.addStretch()
@@ -477,7 +505,7 @@ class ChatView(QWidget):
     def _add_time_separator(self, msg_time):
         """插入时间分隔线（今天 14:30 / 昨天 / 3天前 / 2024-01-15）"""
         from datetime import datetime, timedelta
-        t = theme()
+        tok = resolved_tokens()
         now = datetime.now()
         delta = now - msg_time
 
@@ -497,17 +525,17 @@ class ChatView(QWidget):
 
         line1 = QWidget()
         line1.setFixedHeight(1)
-        line1.setStyleSheet(f"background: {t.border};")
+        line1.setStyleSheet(f"background: {tok['border']};")
         sep_layout.addWidget(line1)
 
         label = QLabel(time_text)
         label.setFont(mono_font(9))
-        label.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none; padding: 0 8px;")
+        label.setStyleSheet(f"color: {tok['text_hint']}; background: transparent; border: none; padding: 0 8px;")
         sep_layout.addWidget(label)
 
         line2 = QWidget()
         line2.setFixedHeight(1)
-        line2.setStyleSheet(f"background: {t.border};")
+        line2.setStyleSheet(f"background: {tok['border']};")
         sep_layout.addWidget(line2)
 
         self.msg_layout.insertWidget(self.msg_layout.count() - 1, sep_widget)
@@ -536,7 +564,7 @@ class ChatView(QWidget):
         from ..services.sticker_service import parse_stickers
         from datetime import datetime as _dt
 
-        t = theme()
+        tok = resolved_tokens()
         msg_time = timestamp if timestamp else _dt.now()
         now = _dt.now()
 
@@ -561,8 +589,9 @@ class ChatView(QWidget):
                 self._last_sep_time = msg_time
             self._last_msg_time = msg_time
 
+        # 消息行及其内层容器一律**不设内联样式表** —— 见 init_ui 末尾 apply_glass
+        # 的说明: 中间层挂样式表会截断气泡到契约下发点的送达面。
         row = QWidget()
-        row.setStyleSheet("background: transparent;")
         row_layout = QHBoxLayout(row)
         # 连续消息用更小边距
         vm = 1 if is_continuation else 5
@@ -570,9 +599,12 @@ class ChatView(QWidget):
         row_layout.setSpacing(8)
 
         # ── 头像（连续消息时隐藏，用透明占位保持布局）──
+        # 填充色一律令牌驱动(P3B-4): "我"的气泡暗端 / 角色主色 —— 头像与自己的
+        # 气泡同色系且随角色联动。原用户头像硬编码微信绿 #95EC69, 与整体配色无关。
         avatar_text = "你" if role == "user" else (persona_name or "AI")[0]
         avatar_path = None if role == "user" else AvatarLabel.get_avatar_path(persona_name or "")
-        avatar = AvatarLabel(avatar_text, "#95EC69" if role == "user" else t.neon_cyan, 34, avatar_path)
+        avatar_fill = tok["bubble_me_stops"][0] if role == "user" else tok["primary"]
+        avatar = AvatarLabel(avatar_text, avatar_fill, 34, avatar_path)
         if is_continuation:
             avatar.setVisible(False)
 
@@ -592,7 +624,6 @@ class ChatView(QWidget):
 
         # 消息内容区
         content_widget = QWidget()
-        content_widget.setStyleSheet("background: transparent;")
         content_col = QVBoxLayout(content_widget)
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(2)
@@ -601,14 +632,13 @@ class ChatView(QWidget):
         PAD_H = 24   # 水平内边距 (12+12) — 紧致适配
         PAD_V = 20
 
-        from .styles import get_base_font_size
-        base = get_base_font_size()
-
-        # ── 气泡 ──
+        # ── 气泡 ── 样式一律由 glass_qss 的契约出(底/圆角/字号/内边距),
+        # 这里只认领 objectName; 内联 setStyleSheet 是替换语义, 写了就会盖掉契约。
         if role == "user":
             bubble = QLabel(display_content)
             bubble.setFont(sans_font(13))
             bubble.setTextFormat(Qt.PlainText)
+            bubble.setObjectName("GlassUserBubble")     # 角色色渐变 + bubble_me_text
 
             fm = bubble.fontMetrics()
             text_w = fm.horizontalAdvance(display_content)
@@ -622,16 +652,6 @@ class ChatView(QWidget):
                 bubble.setWordWrap(False)
                 bubble.setFixedWidth(text_w + PAD_LR)
 
-            bubble.setStyleSheet(f"""
-                QLabel {{
-                    background: {t.bubble_user};
-                    color: {t.bubble_user_text};
-                    border-radius: 10px 10px 4px 10px;
-                    border: none;
-                    padding: 10px 12px;
-                    font-size: {base}px;
-                }}
-            """)
             _add_shadow(bubble)
             content_col.addWidget(bubble)
 
@@ -643,6 +663,9 @@ class ChatView(QWidget):
             bubble.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             bubble.setFont(sans_font(13))
+            # 契约规则挂在 QTextBrowser 自己身上, 靠 QStyleSheetStyle 传导给视口
+            # (P3A-5 实测口径; 写给视口的后代选择器在那种情形下**无效**, 别加)
+            bubble.setObjectName("GlassAiBubble")       # bg_card + 角色色 22% 描边
 
             # 先用无换行模式让Qt计算自然宽度
             bubble.setFixedWidth(MAX_BUBBLE)  # 临时宽，让document能layout
@@ -655,18 +678,6 @@ class ChatView(QWidget):
             else:
                 bubble.setFixedWidth(max(natural_w, 40))
 
-            bubble.setStyleSheet(f"""
-                QTextBrowser {{
-                    background: {t.bubble_ai};
-                    color: {t.bubble_ai_text};
-                    border-radius: 10px 10px 10px 4px;
-                    border: 1px solid {t.bubble_ai_border};
-                    padding: 10px 12px;
-                    font-family: 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
-                    font-size: {base}px;
-                    line-height: 1.6;
-                }}
-            """)
             # 重新渲染为正式markdown
             from ..utils.markdown_renderer import get_theme_markdown_colors
             colors = get_theme_markdown_colors()
@@ -692,8 +703,8 @@ class ChatView(QWidget):
         # ── 时间戳（连续消息不显示，降低透明度）──
         if not is_continuation:
             ts_label = QLabel(msg_time.strftime("%H:%M"))
-            ts_label.setFont(mono_font(9))
-            ts_label.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none;")
+            ts_label.setObjectName("GlassBubbleTime")   # 色由契约出(取 text_hint)
+            ts_label.setFont(mono_font(FONT_SIZES["hint"]))   # spec §5: 11px
 
             ts_row = QHBoxLayout()
             ts_row.setContentsMargins(4, 3, 4, 0)
@@ -721,14 +732,12 @@ class ChatView(QWidget):
         # ── 组装 ──
         avatar_col = QWidget()
         avatar_col.setFixedWidth(42)
-        avatar_col.setStyleSheet("background: transparent;")
         avatar_layout = QVBoxLayout(avatar_col)
         avatar_layout.setContentsMargins(0, 2, 6, 0)
         avatar_layout.addWidget(avatar)
         avatar_layout.addStretch()
 
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
         inner.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         inner_layout = QHBoxLayout(inner)
         inner_layout.setContentsMargins(0, 0, 0, 0)
@@ -858,6 +867,11 @@ class ChatView(QWidget):
 
     def clear_messages(self):
         """清空消息显示"""
+        # 切主题/切角色都走 clear_messages()+load_messages() —— 重建出来的气泡
+        # 自然吃到新样式, 但**样式表字符串本身**也要按新令牌重新生成, 所以在
+        # 重建前重下发一次。(下发点见 init_ui 末尾的说明: 必须是 msg_container)
+        from .glass_decor import apply_glass
+        apply_glass(self.msg_container)
         self._oldest_rendered_idx = 0
         while self.msg_layout.count() > 1:
             item = self.msg_layout.takeAt(0)
@@ -925,7 +939,7 @@ class ChatView(QWidget):
 
     def _add_load_more_button(self, remaining: int):
         """在消息列表顶部添加「加载更多历史」按钮"""
-        t = theme()
+        tok = resolved_tokens()
         btn_widget = QWidget()
         btn_widget.setStyleSheet("background: transparent;")
         btn_layout = QHBoxLayout(btn_widget)
@@ -936,16 +950,16 @@ class ChatView(QWidget):
         btn.setFont(mono_font(10))
         btn.setStyleSheet(f"""
             QPushButton {{
-                background: {color_alpha(t.neon_cyan, 8)};
-                color: {t.text_hint};
-                border: 1px solid {t.border};
+                background: {color_alpha(tok["primary"], 8)};
+                color: {tok["text_hint"]};
+                border: 1px solid {tok["border"]};
                 border-radius: 14px;
                 padding: 6px 20px;
             }}
             QPushButton:hover {{
-                color: {t.neon_cyan};
-                border-color: {color_alpha(t.neon_cyan, 30)};
-                background: {color_alpha(t.neon_cyan, 15)};
+                color: {tok["primary"]};
+                border-color: {color_alpha(tok["primary"], 30)};
+                background: {color_alpha(tok["primary"], 15)};
             }}
         """)
         btn.clicked.connect(lambda: self._load_more_messages(btn_widget))

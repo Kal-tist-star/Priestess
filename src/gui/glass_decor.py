@@ -34,7 +34,6 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassAiBubble     AI 消息气泡 —— 底 = 卡片底 bg_card + 角色色 22% 描边
                     (AI_BUBBLE_BORDER_ALPHA); 尖角在左下(spec §5)
   GlassBubbleTime   气泡旁的时间戳(取 text_hint, 不抢正文)
-  GlassBubbleName   气泡上的角色名(取 text_secondary)
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
@@ -50,7 +49,7 @@ OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassNav", "GlassSurface", "GlassDrawerSurface",
                 "GlassRail", "GlassRailItem", "GlassDrawerTitle",
                 "GlassUserBubble", "GlassAiBubble",
-                "GlassBubbleTime", "GlassBubbleName")
+                "GlassBubbleTime")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader")
@@ -132,7 +131,6 @@ QWidget#settingsPanel {{
     padding: 10px 12px;
 }}
 #GlassBubbleTime {{ color: {t['text_hint']}; background: transparent; border: none; }}
-#GlassBubbleName {{ color: {t['text_secondary']}; background: transparent; border: none; }}
 /* ── 按钮 ── */
 #GlassPrimaryBtn {{
     background: {glow};
