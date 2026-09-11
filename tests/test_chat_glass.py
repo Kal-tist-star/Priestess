@@ -4,6 +4,7 @@
 (气泡/时间戳/分隔线/加载更多)的**渲染结果**。
 """
 import os
+import re
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -356,6 +357,130 @@ def test_code_block_text_is_readable(qapp):
                 rl = contrast_ratio(c["link_color"], c["code_bg"])
                 assert rl >= 3.0, \
                     f"{mode}/{persona}: link_color 对 code_bg {rl:.2f} < 3.0"
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+
+
+# ── P3B 复审补门禁: 两条中危缺口(插入位置 / 合成底色) ────────────────
+
+def _row_bubble(row_widget):
+    """取消息行里的气泡控件 —— 它身上带着 _msg_content/_msg_role"""
+    from PyQt5.QtWidgets import QWidget
+    for w in row_widget.findChildren(QWidget):
+        if hasattr(w, "_msg_content"):
+            return w
+    return None
+
+
+def test_at_top_inserts_at_the_very_top(chat):
+    """顶插必须真的落在 msg_layout 的 index 0 —— 否则历史会跑到新消息下面
+
+    变异实测: 把 _render_message 里的 `if at_top:` 改成 `if False:`(顶插恒追加)
+    → 原 151 全绿。因为同构断言只比**结构指纹**、不比位置: 两条都追加时,
+    rows[-1](后加的那条)与 rows[0] 恰好同构, 于是假绿。而 _load_more_messages
+    正是靠这个位置保证历史正序, 退化了就是把历史堆到最新消息之下。
+    """
+    chat._add_message("user", "新消息", "银狼")
+    chat._add_message_at_top("assistant", "更早的消息", "银狼")
+    chat.grab()
+
+    # msg_layout 末尾有一个 addStretch, 它对 .widget() 返回 None
+    rows = [chat.msg_layout.itemAt(i).widget() for i in range(chat.msg_layout.count())]
+    rows = [r for r in rows if r is not None]
+    assert len(rows) == 2, f"应有两条消息行(先追加 1 + 后顶插 1), 实际 {len(rows)}"
+
+    first = _row_bubble(rows[0])
+    assert first is not None, "msg_layout 的第 0 项不是消息行"
+    assert first._msg_content == "更早的消息", (
+        f"顶插没落在 index 0: 第 0 项是 {first._msg_content!r} —— "
+        f"顶插退化成了追加, _load_more_messages 的历史会堆到新消息下面")
+
+    second = _row_bubble(rows[1])
+    assert second is not None and second._msg_content == "新消息", \
+        "追加的那条不在顶插那条之后"
+    # 位置交叉验证(与索引断言同向, 防"索引对了但视觉反了")
+    assert rows[0].y() < rows[1].y(), \
+        f"顶插行的 y={rows[0].y()} 不小于追加行的 y={rows[1].y()}"
+
+
+_RGBA_RE = re.compile(
+    r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)")
+
+
+def _parse_color(color_str):
+    """令牌色 → (r, g, b, a)
+
+    ⚠️ 不能交给 QColor 解析: PyQt5 的 QColor 不认 'rgba(255,255,255,0.06)'
+    这种 CSS 写法 —— 实测 isValid() 为 False 且 fail-silent 地退化成
+    (0,0,0,255), 拿它合成会得到纯黑, 断言假红。
+    """
+    from PyQt5.QtGui import QColor
+    m = _RGBA_RE.fullmatch(color_str.strip())
+    if m:
+        r, g, b, a = m.groups()
+        return int(r), int(g), int(b), (255 if a is None else round(float(a) * 255))
+    c = QColor(color_str)
+    assert c.isValid(), f"解析不了的颜色: {color_str!r}"
+    return c.red(), c.green(), c.blue(), c.alpha()
+
+
+def _composite_over(top, backdrop):
+    """把 `top`(可半透明)按 source-over 压到不透明 `backdrop` 上 → '#rrggbb'"""
+    from PyQt5.QtGui import QColor
+    r, g, b, a = _parse_color(top)
+    dr, dg, db, _ = _parse_color(backdrop)
+    return QColor(*[round((v * a + dv * (255 - a)) / 255.0)
+                    for v, dv in ((r, dr), (g, dg), (b, db))]).name()
+
+
+def _max_channel_delta(c1, c2):
+    """两个颜色逐通道的最大差值(0-255)"""
+    a, b = _parse_color(c1), _parse_color(c2)
+    return max(abs(a[i] - b[i]) for i in range(3))
+
+
+def test_ai_bubble_background_composites_the_card_token(chat):
+    """AI 气泡中心 = bg_card 压在实际底上的**合成值** —— 不是"不等于某字面量"
+
+    变异实测: 删掉 #GlassAiBubble 契约里的 `background: {t['bg_card']};` →
+    旧断言 (`center != "#efefef"`) 仍绿, 而深色档气泡中心由 #271e41 变成
+    #ffffff(QTextBrowser 视口吃 palette Base 白)—— 与 P3A-5 是同一条机制。
+    深色档 bg_card 是 rgba(255,255,255,0.06), 必须按 alpha 压到**同一位置的
+    聊天区底色**上再比; 浅色档是 #ffffff 实心。容差 ±2/255 吸收舍入。
+    (深色档是承重的那半: 浅色档 bg_card 恰好就是 palette Base 白, 变异前后
+    中心都是 #ffffff, 所以浅色这半锁的是"别把浅色也写成半透明"。)
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+    from PyQt5.QtGui import QColor
+
+    try:
+        styles.set_persona_accent("silver_wolf")
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            chat.clear_messages()
+            chat._add_message("assistant", "回复", "银狼")
+            chat.grab()
+            b = _bubble_of(chat, "assistant")
+
+            # ⚠️ 必须抓**整个视图**: 单抓气泡时它衬在未初始化的黑底上
+            # (深色档会量到 #0f0f0f), 合成对上的就不是"实际底"了。
+            img = chat.grab().toImage()
+            tl = b.mapTo(chat, b.rect().topLeft())
+            cx, cy = b.width() // 2, max(b.height() // 2, 1)
+            center = QColor(img.pixel(tl.x() + cx, tl.y() + cy)).name()
+
+            # 气泡同高度、右方空白处的像素 = 气泡中心**下方**的实际聊天区底
+            # (同一张图里取样, 底色变了合成基准跟着变, 不会写死成魔数)
+            bx = min(tl.x() + b.width() + 80, chat.width() - 1)
+            backdrop = QColor(img.pixel(bx, tl.y() + cy)).name()
+
+            card = resolve("silver_wolf", mode)["bg_card"]
+            expected = _composite_over(card, backdrop)
+            assert _max_channel_delta(center, expected) <= 2, (
+                f"{mode}: AI 气泡中心 {center} != bg_card {card} 压在聊天区底 "
+                f"{backdrop} 上的合成值 {expected} —— 视口没吃到契约背景")
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")

@@ -301,7 +301,9 @@ def _render_code_block(code: str, lang: str, theme_colors: dict) -> str:
             # P3B-5 订正: 语言标签按计划取 quote_border(即 border 令牌), 目检实测对比
             # 只有深色 1.43 / 浅色 1.12 —— 边框色当文字色用, 浅色档完全看不见(旧值是一
             # 支看得见的静音灰, 属回归)。改用同样弱化但可读的 text_secondary:
-            # 深色 10.6 / 浅色 8.6。quote_border 仍留给引用块左边框(那里语义正确)。
+            # 深色 9.32 / 浅色 6.82(对 code_bg —— 标签实际的底; 旧稿的"深色 10.6"
+            # 是 text_secondary 对 bg_start 的值, "浅色 8.6" 两处都复现不出)。
+            # quote_border 仍留给引用块左边框(那里语义正确)。
             f'<div style="font-size:{base - 2}px;color:{theme_colors["text_secondary"]};'
             f'padding:6px 12px 0 12px;'
             f'font-family:Consolas,monospace;">{escape(lang)}</div>'
