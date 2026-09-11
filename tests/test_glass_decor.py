@@ -239,6 +239,7 @@ def test_key_rules_use_the_expected_token():
         assert f"background: {t['bg_card']}" in ib, mode
         assert f"color: {t['text_hint']}" in ib, mode
         assert f"color: {t['primary']}" in body(qss, "#GlassIconBtn:hover"), mode
+        assert f"border: 1px solid {t['primary']}" in body(qss, "#GlassIconBtn:hover"), mode
         assert f"color: {t['primary']}" in body(qss, "#GlassIconBtn:checked"), mode
         # 发送键 hover 翻到主按钮配方(光斑底 + 角色色墨) —— 与 #GlassPrimaryBtn 互为逆态:
         # 底必须与主按钮**同一个** glow 表达式(深色 = primary_glow 令牌; 浅色 = 从 primary
@@ -249,7 +250,8 @@ def test_key_rules_use_the_expected_token():
         glow_send = _re.search(r"#GlassSendBtn:hover \{\s*background: ([^;]+);", qss).group(1)
         assert glow_send == glow_main, f"{mode}: 发送键 hover 的底与主按钮分叉: {glow_send}"
         assert f"color: {t['primary']}" in body(qss, "#GlassSendBtn:hover"), mode
-        # 输入行容器: 取容器面令牌(旧 get_input_area_style 取的是 header_bg),
+        # 输入行容器: 取容器面令牌(旧 get_input_area_style 取的是 header_bg;
+        # 那个函数已随 P3C-3c 删掉),
         # 顶缘分隔线 + 朝向窗口下缘的两只圆角
         ic = body(qss, "#inputContainer")
         assert f"background: {t['bg_container']}" in ic, mode

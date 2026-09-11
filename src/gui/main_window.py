@@ -1099,6 +1099,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             apply_font_size(int(value))
             # 刷新聊天界面
             if hasattr(self, 'chat_view'):
+                # P3C-3c: 字号变了 → 契约里那份字号也得重出。clear/load 只重建
+                # 消息, 输入行(与滚动区)是**按当时的字号烘出来的**, 不重发就会让
+                # "输入行字号随用户缩放"这条口径只剩一半(实测: 改字号后气泡变了、
+                # 输入行不变)。refresh_theme() 是 Task 1 建的唯一出口, 两条路径共用。
+                self.chat_view.refresh_theme()
                 self.chat_view._messages_loaded = False
                 self.chat_view.clear_messages()
                 self.chat_view.load_messages()

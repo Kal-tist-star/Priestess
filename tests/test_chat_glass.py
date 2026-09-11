@@ -747,11 +747,10 @@ def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
                          if s.startswith(rel + ":")):
                 bad.append(f"{rel}:{node.lineno} 白名单外的 pt-ok 标记: "
                            f"{line.strip()[:60]}")
+    # (原先这里有一条 `len(scanned) == len(_PT_ALLOWED_SITES)`, P3C-3c 删掉了:
+    #  白名单归零后它恒真 —— 扫到任何未豁免的命中都会在上面的 bad 里先红; 而白名单
+    #  非空时它也被"每个命中点必须带同行标记且对上白名单"覆盖着, 留着只是假门禁。)
     assert not bad, f"这些文件里仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
-    # 计数核对: 豁免点数量必须与白名单严格相等 —— 漏扫(比如标记被误删)会让上面
-    # 那条循环体整个空转; P3C-3 起两边都应为 0(聊天区一处 pt 都不剩)
-    assert len(scanned) == len(_PT_ALLOWED_SITES), \
-        f"豁免点数量对不上: 扫到 {scanned}, 白名单 {list(_PT_ALLOWED_SITES)}"
 
 
 # ══════════════════════════════════════════════════════════
@@ -833,10 +832,11 @@ def test_send_button_is_the_persona_accent(chat):
     逐通道容差 ≤2(不用 QColor 近似相等, 那会把"接近"当"相等")。
     """
     from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
     try:
         for mode in ("dark", "light"):
             styles.set_theme_mode(mode)
-            for persona in ("silver_wolf", "flare", "kelsier", "puresis"):
+            for persona in ACCENTS:      # 遍历令牌表: 将来加角色不会静默漏测
                 styles.set_persona_accent(persona)
                 chat.refresh_theme()
                 chat.grab()
@@ -857,12 +857,17 @@ def test_send_button_ink_is_readable_in_light_mode(chat):
     算法口径同 tests/test_glass_decor.py::test_primary_button_readable_in_light_mode。
     离屏平台没有字体 → 墨迹画不出来, 所以"墨色"断契约声明值、"底色"断渲染像素,
     两件事合起来才是"看得清"的近似。四角色浅色档实测 3.49/5.18/5.18/3.09。
+
+    ⚠️ 这条**只管浅色档**, 别读成"发送键两种模式都达标": 深色档的 hover 沿用的是
+    主按钮既有配方(25% 同色光斑), 实测墨色对比 银狼 2.98 / 普瑞塞斯 3.52 /
+    流萤 5.63 / 凯尔希 4.95 —— 银狼那只压在 3.0 线下。那是换皮前就有的配方
+    (见 glass_decor 里 #GlassSendBtn:hover 的注释), 本轮的 Step 3 只要求浅色档。
     """
     from src.gui import styles
-    from src.gui.design_tokens import contrast_ratio
+    from src.gui.design_tokens import ACCENTS, contrast_ratio
     try:
         styles.set_theme_mode("light")
-        for persona in ("silver_wolf", "flare", "kelsier", "puresis"):
+        for persona in ACCENTS:      # 遍历令牌表: 将来加角色不会静默漏测
             styles.set_persona_accent(persona)
             chat.refresh_theme()
             chat.grab()
@@ -883,6 +888,75 @@ def test_send_button_ink_is_readable_in_light_mode(chat):
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
         chat.refresh_theme()
+
+
+def test_input_row_glyphs_keep_the_mono_family(chat):
+    """三件套(⋯/◇/↑ 与字数统计)的家族必须仍是**等宽** —— 字号由契约给, 家族不是
+
+    P3C-3 把三件的 setFont(mono_font(...)) 换成契约的 font-size 时, 家族会**悄悄**
+    回落到默认无衬线(与 P3C-2b 的裁定"用户报的是太大, 不是想换字体"冲突, 而本机
+    离屏平台没有字体、像素门禁抓不到)。修法与气泡的既有两件套一致: 控件上
+    setFont(px_mono_font(<与契约同一档>)) 给家族, 契约的 font-size 钉字号。
+
+    本机 _available_families() 为空 → 等宽侧落兜底 "Courier New", 恰在
+    MONO_FAMILIES 表内, 所以这条在任何机器上都成立(与时间戳那条同一口径)。
+    变异: 把任一处 px_mono_font 换成 px_font → 必红(家族落 "sans-serif"/无衬线)。
+
+    ⚠️ 只查这三件: ⋯(tool_menu_btn) 换皮前就**没有** setFont(家族是 app 默认的无
+    衬线), 不属于"悄悄丢了等宽"那批 —— 把它塞进来会把"现状"当缺陷, 也会掩盖真
+    回归(它一旦变红, 分不清是 ⋯ 的老样子还是三件套又丢了家族)。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import FONT_SIZES
+    chat.grab()      # QSS 的 font-size 在 polish 时落到控件字体上, 先渲染一帧
+    assert chat.tool_menu_btn.font().family() not in styles.MONO_FAMILIES, \
+        "⋯ 的家族变了(它原本是 app 默认的无衬线) —— 若是有意改成等宽, 请连同本断言一起更新"
+    for attr, tier in (("image_btn", "sub"), ("send_btn", "sub"),
+                       ("char_count", "hint")):
+        f = getattr(chat, attr).font()
+        assert f.family() in styles.MONO_FAMILIES, (
+            f"{attr} 的家族不是等宽表里的: {f.family()!r} —— "
+            f"换皮时把家族悄悄丢了")
+        want = styles.chat_font_px(FONT_SIZES[tier])
+        assert f.pixelSize() == want, (
+            f"{attr} 的字号 {f.pixelSize()}px != 出口 {want}px({tier} 档)")
+
+
+def test_radial_menu_items_follow_the_persona(chat, qapp):
+    """⋯ 菜单的**项**必须跟着当前角色色 —— 菜单被缓存, 只在弹出时重刷
+
+    P3C-3c 修的真缺陷: _radial_menu 缓存在 chat_view 上(只建一次), 而项的内联
+    样式表是构造那一刻的角色色 → 开过一次菜单(银狼)再切流萤, 盘底 paintEvent
+    每次重绘取令牌已是青色、五个项还是银狼紫 —— 正是本轮要杀的"同一屏两套色",
+    且原先零门禁覆盖。修法: 项样式收成 item_qss(tok) 单出口, popup() 时逐项重刷。
+
+    门禁取"切角色 → 再开一次 → 项的样式表里是新角色色(且旧色已不在)"。
+    """
+    from PyQt5.QtCore import QEvent, QPoint
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
+    from src.gui.radial_menu import RadialMenu
+    menu = RadialMenu()
+    try:
+        old = ACCENTS["silver_wolf"].primary
+        new = ACCENTS["flare"].primary
+        styles.set_persona_accent("silver_wolf")
+        menu.add_item("🎤", "语音输入", lambda: None)
+        menu.popup(QPoint(400, 300))
+        assert old in menu._items[0].styleSheet(), "首次弹出就没取到当前角色色"
+
+        styles.set_persona_accent("flare")
+        menu.popup(QPoint(400, 300))
+        sheet = menu._items[0].styleSheet()
+        assert new in sheet, "切角色后菜单项没跟着换色(项样式表烘死在首次打开那一刻)"
+        assert old not in sheet, f"切角色后菜单项还留着旧角色色 {old}"
+    finally:
+        if menu._anim_group is not None:
+            menu._anim_group.stop()
+        menu.hide()
+        menu.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        styles.set_persona_accent("silver_wolf")
 
 
 def test_send_button_hover_uses_the_primary_recipe(chat):
@@ -1071,7 +1145,8 @@ def test_chat_view_takes_no_legacy_neon_colors():
          整屏唯一与角色无关的高饱和色, 正是本轮换皮要顶掉的那批;
       ② 旧 Theme 的属性取色 t.neon_*(AST Attribute)—— `{t.xxx}` 正则扫不到
          f-string 里的函数实参, 那种漏法 P3A-6 踩过一次, 故按 AST 走;
-      ③ 两个旧样式出口 get_neon_button_style() / get_input_area_style()。
+      ③ 旧样式出口 get_neon_button_style()(它**没有**退场: persona_view 三处仍在
+         用); get_input_area_style 已在 P3C-3c 随输入行换皮删掉(零调用者)。
 
     口径与 pt 门禁同款(**两向 + 逐项匹配**): 每个命中点必须带同行 `neon-ok:` 标记
     且**恰好**对上一条白名单条目(零对上/对上多条都报错), 同时每条白名单条目必须
@@ -1098,7 +1173,7 @@ def test_chat_view_takes_no_legacy_neon_colors():
     lines = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
     tree = ast.parse("\n".join(lines))
     legacy_literals = ("#00e5ff", "#ff2d78")
-    legacy_exits = ("get_neon_button_style", "get_input_area_style")
+    legacy_exits = ("get_neon_button_style",)
     nested = (ast.Name, ast.Attribute)
 
     found, bad = [], []
@@ -1115,7 +1190,7 @@ def test_chat_view_takes_no_legacy_neon_colors():
 
     # 白名单是**本文件**的(别处文件各扫各的)
     sites = [s for s in _LEGACY_ALLOWED_SITES if s.startswith(rel + ":")]
-    used = {s: 0 for s in sites}
+    used = {s: [] for s in sites}          # 条目 → 命中它的行号(报错时要能直接定位)
     for lineno in found:
         line = lines[lineno - 1]
         site = f"{rel}:{lineno}"
@@ -1126,10 +1201,11 @@ def test_chat_view_takes_no_legacy_neon_colors():
             bad.append(f"{site} 与白名单不是一对一({len(matched)} 条命中): "
                        f"{line.strip()[:60]}")
         else:
-            used[matched[0]] += 1
-    for site, n in used.items():
-        if n != 1:
-            bad.append(f"白名单条目 {site!r} 被 {n} 个命中点匹配(必须恰好 1 个)")
+            used[matched[0]].append(lineno)
+    for site, hit_lines in used.items():
+        if len(hit_lines) != 1:
+            bad.append(f"白名单条目 {site!r} 被 {len(hit_lines)} 个命中点匹配"
+                       f"(必须恰好 1 个): 行 {hit_lines}")
     assert not bad, \
         f"chat_view 里仍有未豁免的旧霓虹取色(白名单: {_LEGACY_ALLOWED_SITES}): {bad}"
 

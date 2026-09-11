@@ -23,8 +23,7 @@ from PyQt5.QtGui import (
 )
 
 from .styles import (
-    sans_font, resolved_tokens, px_font, px_mono_font,
-    get_glass_input_style, get_menu_style,
+    resolved_tokens, px_font, px_mono_font, get_menu_style,
     get_scrollable_style, color_alpha,
 )
 from .design_tokens import FONT_SIZES
@@ -146,6 +145,14 @@ class ChatView(QWidget):
         # 内边距/hover/focus)与字号一律由 glass_qss 出, 下发点 = refresh_theme()
         # 对**本容器**的 apply_glass(见那里的说明)。尺寸/宽高留在代码里 ——
         # QSS 分不清单个控件的尺寸, 只有样式该进契约。
+        #
+        # 字形键/字数统计的**家族**仍由 setFont(px_mono_font(...)) 给: QSS 只写
+        # font-size(它管不到家族), 而三件套换皮前是等宽的 mono_font(...)。若不在
+        # 这里给家族, 它们会**悄悄**回落到默认无衬线 —— 与 P3C-2b 的裁定("用户报的
+        # 是太大, 不是想换字体")冲突, 而本机离屏平台没有字体、像素门禁抓不到。
+        # 设计档与契约里写的**同一档**(sub / hint), 两边同源(见
+        # test_bubble_fonts_scale_from_one_source); 与气泡现在的"setFont(px_font)
+        # + 契约 font-size"是同一套两件套。
         self.input_container = QFrame()
         self.input_container.setObjectName("inputContainer")
         self.input_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -180,10 +187,13 @@ class ChatView(QWidget):
 
         # ── 字数统计 ──
         # 字号/颜色由 #GlassInputHint 契约给(超限态走动态属性选择器, 见
-        # _update_char_count) —— 旧代码在这里 setFont(mono_font(9)) 且颜色有两个
-        # 写入者, 是 P3C-2/PT 白名单里最后三处豁免之一。
+        # _update_char_count); setFont 只负责**家族**(等宽), 字号由契约钉住 ——
+        # 与气泡同一套"两件套"(说明见上面输入区那段)。旧代码在这里
+        # setFont(mono_font(9)), 颜色有两个写入者, 是 P3C-2/PT 白名单里最后三处
+        # 豁免之一。
         self.char_count = QLabel("")
         self.char_count.setObjectName("GlassInputHint")
+        self.char_count.setFont(px_mono_font(FONT_SIZES["hint"]))
         self.char_count.setAlignment(Qt.AlignRight | Qt.AlignBottom)
         ia.addWidget(self.char_count)
 
@@ -191,6 +201,7 @@ class ChatView(QWidget):
         self._pending_image = None  # base64 string
         self.image_btn = QPushButton("◇")
         self.image_btn.setObjectName("GlassIconBtn")
+        self.image_btn.setFont(px_mono_font(FONT_SIZES["sub"]))
         self.image_btn.setCursor(Qt.PointingHandCursor)
         self.image_btn.setFixedSize(40, 40)
         self.image_btn.setToolTip("发送图片")
@@ -201,6 +212,7 @@ class ChatView(QWidget):
         # get_neon_button_style("primary") 的霓虹青渐变, 与角色无关(P3C-3)
         self.send_btn = QPushButton("↑")
         self.send_btn.setObjectName("GlassSendBtn")
+        self.send_btn.setFont(px_mono_font(FONT_SIZES["sub"]))
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setFixedSize(48, 40)
         self.send_btn.clicked.connect(self._send)
@@ -280,10 +292,16 @@ class ChatView(QWidget):
         为送达面, 容器就是那一点, 六件子控件(含后加的)全部吃到。别改成逐件
         setStyleSheet —— 那既是替换语义(盖死契约), 又会退回"两个来源"。
 
+        **准入线**: 这里只放**没有别的重建路径**的面 ——
+        - 输入行容器 + 滚动区旧皮肤: 两者的样式都只在构造期与这里下发, 不在这里
+          重发就没有第二个机会刷到它们(切角色也是走本函数, 见 _update_persona_ui)。
+        - 字数统计的超限态: 它是**同一份契约**上的动态属性, 重发后必须按当前文本
+          重算(否则被按回常规色)。
         不并进来的两处:
-        - `apply_glass(self.msg_container)`: 它有自己的令牌来源(glass_qss 直接读
-          resolved_tokens), 且 apply_theme() 每次切换都会 clear+load 重排消息,
-          气泡跟着重建 —— 并进来只会多一次无谓的替换。
+        - `apply_glass(self.msg_container)`: 消息区**另有重建路径** ——
+          apply_theme() 每次切换都 clear+load 重排消息, clear_messages() 里已经
+          apply_glass 一次; 并进来就是同一件事的第二份拷贝(与"令牌来源不同"无关,
+          输入行容器用的是同一个来源)。
         - thinking_row 的 `background: transparent`: 与主题无关的透明底
           (它也是 Task 7 的前置: 那行样式表把思考行整棵子树的契约截断了)。
         """

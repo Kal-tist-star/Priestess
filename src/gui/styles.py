@@ -762,19 +762,6 @@ def get_sidebar_nav_style() -> str:
     """
 
 
-def get_input_area_style() -> str:
-    """输入区域样式"""
-    t = _current
-    return f"""
-        QFrame#inputContainer {{
-            background: {t.header_bg};
-            border-top: 1px solid {t.divider};
-            border-bottom-left-radius: 8px;
-            border-bottom-right-radius: 8px;
-        }}
-    """
-
-
 def get_titlebar_style() -> str:
     """标题栏样式"""
     t = _current

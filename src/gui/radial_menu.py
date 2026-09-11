@@ -20,6 +20,41 @@ from PyQt5.QtGui import (
 from .styles import resolved_tokens, px_mono_font, color_alpha
 
 
+def item_qss(tok: dict) -> str:
+    """菜单项样式表 —— 从令牌出, 单出口(P3C-3c)
+
+    取色一律走令牌: 旧代码取旧主题的 neon_cyan(与角色无关的霓虹青, 切角色纹丝
+    不动 —— 正是本任务的靶子)与 bg_card(深色档是 rgba 白纱, color_alpha 里的
+    QColor 解析不了 rgba(), 会静默画成黑色)。圆盘底用 overlay_bg: 它是令牌层
+    指定的"浮层底"(抽屉/浮层同款口径), 且两种模式都是 #RRGGBB —— 半透明圆盘
+    叠在聊天区之上, 得盖得住下层文字。
+
+    **必须是函数、不能只写在 __init__ 里**: 菜单对象被 chat_view 缓存(只在首次
+    点 ⋯ 时构造), 项的内联样式表一旦烘死就再也不会跟着切角色/切主题走 ——
+    实测过"开过一次菜单(银狼)再切流萤, 盘底 paintEvent 已是青色、五个项还是
+    银狼紫"。构造与重刷共用本函数, 才有单一真相。
+    """
+    return f"""
+        QPushButton {{
+            background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
+                fx:0.5, fy:0.5,
+                stop:0 {color_alpha(tok["primary"], 20)},
+                stop:1 {color_alpha(tok["overlay_bg"], 95)});
+            color: {tok["primary"]};
+            border: 1.5px solid {color_alpha(tok["primary"], 30)};
+            border-radius: 24px;   /* 48px 按钮之半 = 正圆 */
+            font-weight: bold;
+        }}
+        QPushButton:hover {{
+            background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
+                fx:0.5, fy:0.5,
+                stop:0 {color_alpha(tok["primary"], 40)},
+                stop:1 {color_alpha(tok["overlay_bg"], 90)});
+            border-color: {tok["primary"]};
+        }}
+    """
+
+
 class RadialMenuItem(QPushButton):
     """径向菜单项"""
 
@@ -34,32 +69,11 @@ class RadialMenuItem(QPushButton):
         # (只换单位不换观感, 同 P3C-2b 裁定); 档位表 body/sub/hint 里没有 16 档,
         # 硬套会顺手改掉观感。
         self.setFont(px_mono_font(16))
+        self.refresh_theme()
 
-        # 取色一律走令牌(P3C-3): 旧代码取旧主题的 neon_cyan(与角色无关的霓虹青,
-        # 切角色纹丝不动 —— 正是本任务的靶子)与 bg_card(深色档是 rgba 白纱,
-        # color_alpha 里的 QColor 解析不了 rgba(), 会静默画成黑色)。
-        # 圆盘底用 overlay_bg: 它是令牌层指定的"浮层底"(抽屉/浮层同款口径),
-        # 且两种模式都是 #RRGGBB —— 半透明圆盘叠在聊天区之上, 得盖得住下层文字。
-        tok = resolved_tokens()
-        self.setStyleSheet(f"""
-            QPushButton {{
-                background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
-                    fx:0.5, fy:0.5,
-                    stop:0 {color_alpha(tok["primary"], 20)},
-                    stop:1 {color_alpha(tok["overlay_bg"], 95)});
-                color: {tok["primary"]};
-                border: 1.5px solid {color_alpha(tok["primary"], 30)};
-                border-radius: 24px;   /* 48px 按钮之半 = 正圆 */
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
-                    fx:0.5, fy:0.5,
-                    stop:0 {color_alpha(tok["primary"], 40)},
-                    stop:1 {color_alpha(tok["overlay_bg"], 90)});
-                border-color: {tok["primary"]};
-            }}
-        """)
+    def refresh_theme(self):
+        """按**当前**令牌重出样式 —— 由 RadialMenu.popup() 每次打开时调用"""
+        self.setStyleSheet(item_qss(resolved_tokens()))
 
 
 class RadialMenu(QWidget):
@@ -85,7 +99,17 @@ class RadialMenu(QWidget):
         self._items.append(item)
 
     def popup(self, center: QPoint):
-        """在指定位置弹出菜单"""
+        """在指定位置弹出菜单
+
+        P3C-3c: 每次弹出都按**当前**令牌重出五个项的样式。菜单对象被 chat_view
+        缓存(只建一次), 而项的内联样式表是按构造那一刻的角色色烘的 —— 不在这里
+        重刷, "开过一次菜单再切角色"就会看到盘底(paintEvent 每次重绘取令牌)与
+        五个项两套色。选"在 popup 重刷"而不是"在 refresh_theme 里重建整个菜单":
+        菜单不是常驻面(只在弹出时可见), 开时取当前令牌最自然, 也不必把工具组的
+        构造逻辑从 _show_tool_menu 搬走(那是 Task 4 的范围)。
+        """
+        for item in self._items:
+            item.refresh_theme()
         self.move(center.x() - 150, center.y() - 150)
 
         # 展开动画
