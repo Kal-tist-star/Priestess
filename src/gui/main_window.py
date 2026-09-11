@@ -266,8 +266,19 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # Ctrl+K 快捷键参考
         QShortcut(Qt.CTRL + Qt.Key_K, self, self._show_shortcut_panel)
         # Ctrl+P 角色切换 —— P3A-3 起 Rail 的角色入口是头像位(不再是 _nav_buttons["persona"],
-        # 旧写法在新键集下会 KeyError), 直接走同一条路径: 开角色抽屉
-        QShortcut(Qt.CTRL + Qt.Key_P, self, lambda: self._on_nav_persona(None))
+        # 旧写法在新键集下会 KeyError), 直接走同一条路径: 开角色抽屉。
+        # P3C-6 起是 **toggle**(计划决策 4): 旧版恒开, 抽屉开着时再按一次毫无反馈。
+        QShortcut(Qt.CTRL + Qt.Key_P, self, self._toggle_persona_drawer)
+        # Ctrl+1..4 直切第 1..4 个角色 —— 顺序**只以 PersonaManager 的列表为准**
+        # (与角色抽屉 _refresh_persona_list 同一个来源), 不硬编码角色名。
+        # 与 Ctrl+P 的分工: Ctrl+P 是"把列表摆出来"(浏览), Ctrl+1..4 是"直接换人"
+        # —— 落到 _on_persona_card_clicked 那条既有切换路, 反馈是现成的(标题栏 /
+        # Rail 头像改色 + 淡入结束的"已切换到 X" toast); 抽屉那时若正开着,
+        # _update_persona_ui 会照既有规则把它按新角色重开, 高亮跟着走。
+        # 越界(列表短于 4 个)是空操作, 见 _switch_persona_by_index。
+        for index, digit in enumerate((Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4)):
+            QShortcut(Qt.CTRL + digit, self,
+                      lambda index=index: self._switch_persona_by_index(index))
         # Ctrl+Shift+Delete 清空聊天记录
         QShortcut(Qt.CTRL + Qt.SHIFT + Qt.Key_Delete, self, self._clear_all_messages)
         # Ctrl+G 切换游戏模式 —— P3C-4 起 game_mode_button 是**输入行里的行内键**
@@ -277,8 +288,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 结构由 tests/test_chat_glass.py::test_ctrl_g_points_at_a_live_inline_game_key
         # 钉住。
         QShortcut(Qt.CTRL + Qt.Key_G, self, self.chat_view.game_mode_button.toggle)
-        # Esc 回聊天 —— 与点遮罩同一条"收掉全部抽屉"的路径(_on_nav_chat)
-        self._esc_shortcut = QShortcut(Qt.Key_Escape, self, lambda: self._on_nav_chat(None))
+        # Esc —— 朗读中中止朗读, 否则回聊天(收掉全部抽屉, 与点遮罩同一条路径)。
+        # 分支在 _on_esc 里显式写(判 call_state), 不靠信号连接顺序碰运气。
+        self._esc_shortcut = QShortcut(Qt.Key_Escape, self, self._on_esc)
 
     def _create_titlebar(self):
         t = theme()
@@ -588,6 +600,25 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.chat_view.sync_if_needed()  # 同步微信端新消息
         self.chat_view.input_field.setFocus()
 
+    def _on_esc(self):
+        """Esc —— 朗读中优先中止朗读, 否则收掉抽屉回聊天(spec §4.3)
+
+        **显式分支**(计划 Step 1): 判据是 chat_view.call_state, 不靠"两个信号谁先
+        连上谁先跑"碰运气 —— 中止朗读会让 voice_service.stop_speaking() 真跑起来,
+        与"收抽屉"是两件互不相干的事, 交给连接顺序就是掷硬币。
+
+        中止朗读走的是 chat_view.speak_stop_requested(与鼠标点 call_status_label
+        **同一条信号**, 由 chat_view 的 eventFilter 那一支发出), 不绕过控件去直调
+        voice_service —— 那样两条路会各自演化。
+
+        两态是**二选一**: 朗读中的 Esc 不收抽屉(收抽屉留给下一次 Esc / 点遮罩),
+        _on_nav_chat 里那串副作用(收面板 / setFocus)因此不会插进"中止朗读"里。
+        """
+        if self.chat_view.call_state == CallState.SPEAKING:
+            self.chat_view.speak_stop_requested.emit()
+            return
+        self._on_nav_chat(None)
+
     def _on_nav_history(self, btn):
         """导航到历史记录 — 显示会话列表"""
         self._reset_nav_except("history")
@@ -601,6 +632,22 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._hide_settings()
         self._hide_other_drawers("_persona_drawer")
         self._show_persona_panel()
+
+    def _toggle_persona_drawer(self):
+        """Ctrl+P —— 角色抽屉开/关(计划决策 4: toggle, 与 Ctrl+H/Ctrl+G 同构)
+
+        旧写法是 lambda 恒开: 抽屉开着再按一次毫无反馈(用户以为键坏了)。
+        开的半边 = _on_nav_persona(Rail 头像位那条路); 关的一半走 _on_nav_chat,
+        与 Esc / 点遮罩同一条"收掉全部抽屉"的路 —— 不用 _hide_persona_panel() 单独
+        收: 那只关抽屉, 图标栏头像的激活态还亮着, 与"已经收了"成两套真相。
+        is_open 在 open()/close() 里都是同步翻的(动画只影响像素), 所以开合途中
+        再按一次也不会数错状态。
+        """
+        d = getattr(self, "_persona_drawer", None)
+        if d is not None and d.is_open:
+            self._on_nav_chat(None)
+        else:
+            self._on_nav_persona(None)
 
     def _on_nav_memory(self, btn):
         """导航到记忆 — 显示 AI 对这个用户的学习成果
@@ -1048,6 +1095,25 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         # 刷新面板
         self._refresh_persona_list()
+
+    def _switch_persona_by_index(self, index: int):
+        """Ctrl+1..4 —— 切到角色列表(0 基)里的第 index 位
+
+        顺序**只认 PersonaManager 的列表**(与角色抽屉 _refresh_persona_list 同一
+        来源、同一顺序): 不硬编码角色名 —— 用户自定义角色也会按位排进去。
+        列表短于 4 个时按可用数量截断: 快捷键表无条件注册 4 条, 越界的按下是空操作,
+        不能 IndexError。
+
+        落点复用抽屉卡片那条路(_on_persona_card_clicked): 存档 → 淡出/淡入 →
+        chat_manager.switch_persona → _update_persona_ui(**唯一漏斗**)。别在这里
+        直调 set_persona_accent —— 那是第二个入口, 会做出"Rail 换了、输入行没换"
+        的半截皮, 且 tests/test_chat_glass.py::test_persona_accent_has_one_funnel
+        会当场红。
+        """
+        personas = self.persona_manager.get_all_personas()
+        if index >= len(personas):
+            return
+        self._on_persona_card_clicked(personas[index].name)
 
     def _animate_persona_transition(self, persona_name: str):
         """角色切换过渡动画：头部淡出 → 切换数据 → 头部淡入

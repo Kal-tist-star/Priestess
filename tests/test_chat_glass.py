@@ -1516,6 +1516,302 @@ def test_call_status_click_still_aborts_speaking(chat, qapp):
 
 
 # ══════════════════════════════════════════════════════════
+#  P3C-6: 键盘 —— Ctrl+1..4 切角色 / Esc 中止朗读 / Ctrl+P toggle
+# ══════════════════════════════════════════════════════════
+
+@pytest.fixture
+def main_window(qapp, tmp_path, monkeypatch):
+    """真实主窗口(离屏), 已 show + 激活 —— 只给本组键盘用例用
+
+    沙箱逐条照 tests/test_smoke_glass.py 的 main_window fixture(完整理由在那里):
+    tmp settings.json / chats.db、记忆目录、四个**延迟回调**换空实现(它们走
+    QTimer.singleShot, findChildren(QTimer) 停不掉)、子定时器全停、屏线程哨。
+    ⚠️ settings 里必须 game_mode_enabled=False: 开着的话一进 __init__ 就起
+    ScreenService 常驻线程(对**真实桌面**截图 + OCR)。本组用例只按键, 不碰
+    game_mode_button —— 拨它会走 _on_game_mode_toggled → start_screen_monitoring,
+    就是 chat fixture 注释里 Task 4 踩过的那条链。
+
+    show + setActiveWindow 是**必需**的: 窗口级 QShortcut 只在窗口激活时收键,
+    下面所有用例都用 QTest.keyClick 走这条真路(与 smoke 的 Ctrl+H 用例同口径)。
+
+    与 smoke 那份的唯一差别: 收尾把令牌层归位 —— 本组用例会**真的切角色**
+    (Ctrl+1..4 → _update_persona_ui → set_persona_accent), 而令牌层是进程级单例,
+    不归位就把"当前角色色"漏给同文件后面的像素用例与别的测试文件。
+    (P4 登记项 7 要把这几份沙箱抽成 tests/_mw_sandbox.py —— 落地时这份并过去。)
+    """
+    import json
+    from PyQt5.QtCore import QEvent, QTimer
+    from PyQt5.QtWidgets import QApplication
+    from src.core import chat_manager as _chat_manager
+    from src.gui import main_window as _mw
+    from src.models.config import ConfigManager as _ConfigManager
+    from src.services.storage_service import StorageService as _StorageService
+
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"chat": {"game_mode_enabled": False}}), encoding="utf-8")
+    monkeypatch.setattr(_mw, "ConfigManager",
+                        lambda *a, **k: _ConfigManager(str(tmp_path / "settings.json")))
+    monkeypatch.setattr(_chat_manager, "StorageService",
+                        lambda *a, **k: _StorageService(str(tmp_path / "chats.db")))
+    # 记忆目录: 本组用例不开记忆抽屉(收抽屉只走 close, 不重建内容), 这一行是给
+    # 后来人查沙箱口径时看的 —— 加"开记忆抽屉"的用例时它必须已经在这儿。
+    from src.services import memory_service
+    mem = tmp_path / "memories"
+    mem.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(memory_service, "_memory_dir", lambda: mem)
+    for name in ("_auto_start_wechat", "_check_api_health", "_update_realtime_info",
+                 "_db_health_check"):
+        monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
+
+    win = _mw.MainWindow()
+    for timer in win.findChildren(QTimer):
+        timer.stop()
+    assert not getattr(win.chat_manager.screen_service, "is_running", False), \
+        "测试里起了屏幕监控线程 —— 它会截图并 OCR 真实桌面"
+    win.show()
+    qapp.processEvents()
+    QApplication.setActiveWindow(win)
+    qapp.processEvents()
+    yield win
+    try:
+        win.hide()
+        pet = getattr(win, "pet_overlay", None)
+        if pet is not None:
+            pet.hide()
+            # 桌宠是无父顶层窗口: win.findChildren(QTimer) 管不到它的定时器
+            for timer in pet.findChildren(QTimer):
+                timer.stop()
+        for timer in win.findChildren(QTimer):
+            timer.stop()
+        screen_service = getattr(win.chat_manager, "screen_service", None)
+        if screen_service is not None:
+            screen_service.stop_monitoring()
+        # 类级共享状态不挂在窗口上, 必须显式清(照 smoke/chat fixture 的口径)
+        from src.gui.chat_widgets import AvatarLabel
+        AvatarLabel._instances.clear()
+        if AvatarLabel._shared_timer is not None:
+            AvatarLabel._shared_timer.stop()
+            AvatarLabel._shared_timer = None
+        # Toast 是**类级**活跃表: 切角色成功会弹"已切换到 X"。表里留着已随窗口
+        # 销毁的对象, 后来者再弹一条时 _reposition 会去问它的 height()(死壳 →
+        # RuntimeError)。与 AvatarLabel 同一笔"类级状态不挂在窗口上"的账。
+        from src.gui.toast import ToastWidget
+        ToastWidget._active_toasts.clear()
+        win.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    finally:
+        from src.gui import styles as _styles
+        _styles.set_theme("night")
+        _styles.set_persona_accent("silver_wolf")
+
+
+def _pump(app, ms):
+    """真的跑一段事件循环 —— 淡出/淡入与抽屉开合只在事件循环里推进"""
+    from PyQt5.QtCore import QEventLoop, QTimer
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec_()
+
+
+def _press(win, key, modifier=None):
+    """按一次窗口级快捷键(窗口必须已激活, 见 main_window fixture)"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+    QTest.keyClick(win, key, Qt.NoModifier if modifier is None else modifier)
+
+
+def _abort_spy(win):
+    """收集 speak_stop_requested 的**第二路**订阅 —— 不动真接的那条
+    (_on_esc 里那一发照样会走到 voice_service.stop_speaking, 与点状态标签同一条)"""
+    seen = []
+    win.chat_view.speak_stop_requested.connect(lambda: seen.append(1))
+    return seen
+
+
+def test_ctrl_1_to_4_switches_persona_in_list_order(main_window, qapp):
+    """Ctrl+1..4 = 角色列表(PersonaManager)里的第 1..4 位
+
+    主窗口级: 快捷键真的注册在窗口上(QTest 走窗口级 shortcut), 且真的落到既有切换
+    路(存档 → 淡出 → chat_manager.switch_persona → _update_persona_ui 唯一漏斗)。
+    角色名与顺序都从 persona_manager **现取** —— 写死 "银狼" 就是重言式, 而计划
+    明令"不许硬编码角色名"("列表短于 4 个"这条路由末尾那段越界用例覆盖)。
+    """
+    from PyQt5.QtCore import Qt
+    from src.gui import design_tokens as _dt
+    from src.gui import styles
+
+    personas = main_window.persona_manager.get_all_personas()
+    assert len(personas) >= 2, "前置: 至少要有两个角色"
+    keys = (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4)
+    switched = False
+
+    for i, name in enumerate(p.name for p in personas[:4]):
+        before = main_window.chat_manager.current_session.persona_id
+        _press(main_window, keys[i], Qt.ControlModifier)
+        if before != name:
+            assert main_window.chat_manager.current_session.persona_id == before, \
+                f"Ctrl+{i + 1} 像是同步切完的 —— 切换该走 _animate_persona_transition(淡出后落库)"
+            switched = True
+        _pump(qapp, 800)                      # 100ms 淡出 + 180ms 淡入 + 余量
+        assert main_window.chat_manager.current_session.persona_id == name, \
+            f"Ctrl+{i + 1} 没切到角色列表第 {i + 1} 位({name})"
+        assert main_window._persona_label.text() == f"// {name}"
+        assert main_window.chat_view._current_persona == name
+        # 令牌层也跟着走了 = _update_persona_ui 那条漏斗真跑过(只改 session 不改色的
+        # 半截皮会在这里红)。期望值由 tokens 的 name→slug 解析给出, 不写死色值。
+        assert styles.get_persona_accent() == _dt.resolve_accent(name).key
+    assert switched, "前置: 这一轮没发生过真切换(每次都按到了当前角色上?)"
+
+    # 越界: 列表短于 4 个时按 Ctrl+4 必须是空操作(按可用数量截断), 不是 IndexError
+    here = main_window.chat_manager.current_session.persona_id
+    main_window._switch_persona_by_index(len(personas))       # 恰好在界外
+    main_window._switch_persona_by_index(len(personas) + 2)   # 再远一点
+    _pump(qapp, 300)
+    assert main_window.chat_manager.current_session.persona_id == here, \
+        "越界的 Ctrl+N 把角色切走了?"
+    assert main_window._persona_label.text() == f"// {here}"
+
+
+def test_rapid_ctrl_digits_land_on_the_last_one(main_window, qapp):
+    """淡出途中连按 Ctrl+N: 以**最后一次**为准, 不留半截状态
+
+    切角色是异步的(淡出 100ms 之后才 switch_persona), 而键盘连按比点卡片快得多。
+    第二次按下会重入 _animate_persona_transition: setGraphicsEffect 会把第一只
+    动画的目标(effect)整个换掉(Qt 删旧的), 且 self._persona_fade_* 被重绑 ——
+    第一对动画就此失去引用, 它的 on_faded_out 不会跑。要钉三件事:
+      ① 最终角色 = 最后按的那个(不是第一个, 也不是两个都切一半);
+      ② 角色头部不留 opacity effect(留了 = 头部永久停在那次淡出的透明度上);
+      ③ session / 标题栏标签 / 令牌层(角色色)三者一致 —— 半截皮就是这三者里
+         有谁没跟上。
+    """
+    from PyQt5.QtCore import Qt
+    from src.gui import design_tokens as _dt
+    from src.gui import styles
+
+    personas = main_window.persona_manager.get_all_personas()
+    keys = (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4)
+    cur = main_window.chat_manager.current_session.persona_id
+    others = [(i, p.name) for i, p in enumerate(personas) if p.name != cur]
+    assert len(others) >= 2, "前置: 至少两个不是当前角色的角色"
+    (i1, first), (i2, second) = others[0], others[1]
+    assert i2 < 4, "前置: 第二个目标得在 Ctrl+1..4 范围内"
+
+    _press(main_window, keys[i1], Qt.ControlModifier)
+    _press(main_window, keys[i2], Qt.ControlModifier)     # 淡出途中, 不 pump
+    _pump(qapp, 1000)                                     # 两次动画都得跑完
+
+    assert main_window.chat_manager.current_session.persona_id == second, \
+        f"连按后停在 {main_window.chat_manager.current_session.persona_id!r}, 不是最后按的 {second!r}"
+    assert main_window._persona_label.text() == f"// {second}"
+    assert main_window.chat_view._current_persona == second
+    assert styles.get_persona_accent() == _dt.resolve_accent(second).key
+    assert main_window._persona_header.graphicsEffect() is None, \
+        "连按后角色头部还挂着 opacity effect —— 淡入没跑完, 头部会停在半透明上"
+
+
+def test_esc_stops_speaking_and_leaves_the_drawer_alone(main_window, qapp):
+    """Esc 三态之一: 朗读中 → 中止朗读(且**不**顺手收抽屉)
+
+    判据是 chat_view.call_state(计划 Step 1 的"优先/否则"是**二选一**): 朗读中的
+    Esc 只发 speak_stop_requested, 收抽屉留给下一次 Esc/点遮罩。
+    """
+    from PyQt5.QtCore import Qt
+    from src.gui.chat_view import CallState
+
+    aborts = _abort_spy(main_window)
+    main_window._on_nav_persona(None)             # 顺手开一只抽屉: 它必须留着
+    _pump(qapp, 400)
+    assert main_window._persona_drawer.is_open, "前置: 角色抽屉没开起来"
+
+    main_window.chat_view.set_call_state(CallState.SPEAKING)
+    _press(main_window, Qt.Key_Escape)
+    _pump(qapp, 200)
+
+    assert aborts == [1], "朗读中按 Esc 没中止朗读(仍只走收抽屉那条)"
+    assert main_window._persona_drawer.is_open, \
+        "朗读中的 Esc 把抽屉也收了 —— '优先中止朗读, 否则收抽屉'被写成了两件事都做"
+
+
+def test_esc_closes_the_open_drawer_when_not_speaking(main_window, qapp):
+    """Esc 三态之二: 不在朗读、抽屉开着 → 收掉抽屉(与点遮罩同一条路)"""
+    from PyQt5.QtCore import Qt
+    from src.gui.chat_view import CallState
+
+    aborts = _abort_spy(main_window)
+    main_window.chat_view.set_call_state(CallState.IDLE)
+    main_window._on_nav_persona(None)
+    _pump(qapp, 400)
+    assert main_window._persona_drawer.is_open, "前置: 角色抽屉没开起来"
+
+    _press(main_window, Qt.Key_Escape)
+    _pump(qapp, 400)
+
+    assert not main_window._persona_drawer.is_open, "开着抽屉时按 Esc 没收抽屉"
+    assert aborts == [], "没在朗读却发了中止信号"
+    # 图标栏的激活态也要跟着清(_on_nav_chat 的语义: 什么都没开)
+    assert not main_window._rail_avatar.active, "抽屉收了, 但头像位还留着一个激活态"
+
+
+def test_esc_with_nothing_open_still_returns_to_chat(main_window, qapp):
+    """Esc 三态之三: 不朗读、没抽屉 → 仍走"回聊天"(收掉展开的设置面板)
+
+    这里拿设置面板当可观察量: 它是 _on_nav_chat 里除抽屉外唯一会被收掉的东西。
+    """
+    from PyQt5.QtCore import Qt
+    from src.gui.chat_view import CallState
+
+    aborts = _abort_spy(main_window)
+    main_window.chat_view.set_call_state(CallState.IDLE)
+    main_window.settings_panel.slide_in(main_window.rect())
+    qapp.processEvents()
+    assert main_window.settings_panel.is_expanded, "前置: 设置面板没展开"
+
+    _press(main_window, Qt.Key_Escape)
+    qapp.processEvents()
+
+    assert not main_window.settings_panel.is_expanded, \
+        "什么都没有时按 Esc 没回聊天(设置面板没收)"
+    assert aborts == [], "没在朗读却发了中止信号"
+
+
+def test_ctrl_p_toggles_the_persona_drawer(main_window, qapp):
+    """Ctrl+P 是 toggle(计划决策 4): 开着再按要收起来, 与 Ctrl+H/Ctrl+G 同构
+
+    旧行为恒开 —— 连按两次第二次毫无反馈(抽屉一直开着)。
+    """
+    from PyQt5.QtCore import Qt
+
+    _press(main_window, Qt.Key_P, Qt.ControlModifier)
+    _pump(qapp, 400)
+    d = getattr(main_window, "_persona_drawer", None)
+    assert d is not None and d.is_open, "Ctrl+P 没打开角色抽屉"
+
+    _press(main_window, Qt.Key_P, Qt.ControlModifier)
+    _pump(qapp, 400)
+    assert not d.is_open, "开着再按 Ctrl+P 没关掉(还是恒开那条 lambda)"
+    assert not main_window._rail_avatar.active, "抽屉收了, 但头像位还留着一个激活态"
+
+    # 第三天按下要能再开(关的那半若把状态写坏, 这里会红)
+    _press(main_window, Qt.Key_P, Qt.ControlModifier)
+    _pump(qapp, 400)
+    again = getattr(main_window, "_persona_drawer", None)
+    assert again is not None and again.is_open, "关掉之后 Ctrl+P 再也打不开了"
+
+
+def test_shortcut_reference_panel_lists_the_new_keys():
+    """Ctrl+K 那张快捷键表(用户可见的键位文档)必须列出本轮的新键
+
+    面板是应用自己"键位是什么"的说明面 —— 新增了键不写进去, 用户永远不知道有
+    Ctrl+1..4(spec §4.3 把这三条写在一起)。这里只钉"面板里有这条键", 不钉措辞。
+    """
+    from src.gui.ui_enhancements import SHORTCUTS
+    keys = [k for entries in SHORTCUTS.values() for k, _ in entries]
+    assert any("Ctrl+1" in k and "4" in k for k in keys), \
+        f"快捷键面板没列 Ctrl+1..4: {keys}"
+    assert any(k.startswith("Esc") for k in keys), f"快捷键面板没列 Esc: {keys}"
+
+
+# ══════════════════════════════════════════════════════════
 #  P3C-4: 工具组按断点显示(消费 visible_input_tools)
 # ══════════════════════════════════════════════════════════
 
