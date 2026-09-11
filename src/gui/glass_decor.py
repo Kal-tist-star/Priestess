@@ -44,10 +44,10 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
   #panelHeader           抽屉标题条
-  #inputContainer        底部输入行横条(P3C-3) —— 选择器**不带类型前缀**: 它是
-                         QFrame, 带 `QWidget#` 前缀时必须靠 WA_StyledBackground
-                         才画得出来(实测: 少了那个属性就退回调色板 Window 色);
-                         裸 #id 没有这个前提。
+  #inputContainer        底部输入行横条(P3C-3) —— 选择器写**裸 #id**, 与
+                         #panelHeader 同形。两种写法在本机都画得出来(探针:
+                         QFrame 不设 WA_StyledBackground 时 `QWidget#x` 与 `#x`
+                         都正常着色), 所以这里**不**依赖类型前缀做任何保证。
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。

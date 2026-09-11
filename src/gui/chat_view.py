@@ -942,10 +942,13 @@ class ChatView(QWidget):
             # 找到气泡 QLabel
             for child in row.findChildren(QLabel):
                 if hasattr(child, '_msg_content') and keyword in child._msg_content.lower():
-                    # 死路径: P3B-4 之后气泡身上已无内联样式表, 这里是对空串做替换
+                    # ⚠️ 缺陷登记(非死代码): P3B-4 之后气泡身上已无内联样式表, 这里的
+                    # replace 是对**空串**做替换 → 搜索高亮自那时起就静默失效(实测:
+                    # 气泡 styleSheet() 为 '', ''.replace(...) 仍是 '')。修法要重造高亮
+                    # 口径(契约/动态属性), 不在换皮范围内。
                     child.setStyleSheet(child.styleSheet().replace(
                         "border: 1px solid",
-                        "border: 2px solid #00e5ff; border-color: #00e5ff;",  # neon-ok: 死路径 → P4/P5
+                        "border: 2px solid #00e5ff; border-color: #00e5ff;",  # neon-ok: 搜索高亮失效(P3B-4 起) → 已登记
                     ))
                     found += 1
                     break

@@ -443,6 +443,47 @@ def test_theme_switch_round_trips(main_window):
     assert back == dark, f"浅 → 深没回到原样: 深={dark} 浅={light} 回={back}"
 
 
+def test_icon_keys_hover_is_token_derived(main_window):
+    """⋯/◇ 的 hover 底 = bg_hover 令牌压在**输入行容器**上 —— 像素级
+
+    为什么要落在真主窗口这个文件里(而不是裸 ChatView 的 test_chat_glass):
+    深色档两只键的 hover 可见差 = (bg_hover 10% 白 − bg_card 6% 白) 压在容器上,
+    而容器自己也是 6% 白纱 —— 裸 ChatView 没有聊天区深底(抓帧初始化成调色板
+    Window 色 #efefef), 两档压在浅底上只差 ≈1/255, 断不出确定性差异; 真主窗口的
+    深底上实测 #37304f → #403956(逐通道 9/9/7), 远超阈值。这是边界事实, 别再把它
+    简化成"差 1/255 所以不可测"。
+
+    P3C-1 的口径复核登记过"按钮 hover 态(发送键/⋯键/图片键走另一组渐变)未纳入期望
+    值, Task 3/4 动输入行时按同一口径补": 发送键那只在 test_chat_glass(实心, 底不
+    依赖背景), 这里补 ⋯/◇ 两只(半透明, 得靠深底才断得出)。
+    """
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QApplication
+    from src.gui import styles
+    tk = styles.resolved_tokens()
+    cv = main_window.chat_view
+    bad = []
+    for name, btn in (("⋯菜单键", cv.tool_menu_btn), ("图片键", cv.image_btn)):
+        x, y = _center(main_window, btn)
+        base = _px(main_window, x, y)
+        QApplication.sendEvent(btn, QEvent(QEvent.Enter))
+        _pump(main_window)
+        hover = _px(main_window, x, y)
+        QApplication.sendEvent(btn, QEvent(QEvent.Leave))
+        _pump(main_window)
+        backdrop = _container_fill(main_window, y)
+        want_base = _composite_over(tk["bg_card"], backdrop)
+        want_hover = _composite_over(tk["bg_hover"], backdrop)
+        if _max_channel_delta(base, want_base) > 2:
+            bad.append(f"{name} 常态 {base} != bg_card 压在容器底上的 {want_base}")
+        if hover == base:
+            bad.append(f"{name} 的 Enter 事件没翻动 :hover(本用例失去意义)")
+        if _max_channel_delta(hover, want_hover) > 2:
+            bad.append(f"{name} hover {hover} != bg_hover 压在容器底 "
+                       f"{backdrop} 上的 {want_hover}")
+    assert not bad, "; ".join(bad)
+
+
 def test_input_row_follows_the_persona(main_window):
     """切角色后输入行必须跟着换色 —— 发送键是**角色色实心**(spec §4.1)
 

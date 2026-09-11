@@ -894,9 +894,14 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
     规则级门禁钉住)。
 
     离屏没有鼠标, 但发一个 Enter 事件就能把 :hover 翻过去(实测: 翻后像素与式子的
-    期望**逐通道相等**)。⋯/◇ 的 hover 不在这条里断像素: 深色档 bg_card→bg_hover
-    压在容器上只差 ≈1/255, 断不出确定性差异 —— 它们由 test_glass_decor 的规则级
-    门禁钉令牌(底 bg_hover / 墨 primary / 边 primary)。
+    期望**逐通道相等**)。
+
+    ⋯/◇ 两只不在这条里断像素, 理由是**本 fixture 没有深底**(不是"两档差 ≈1/255"
+    那种含糊说法): 裸 ChatView 是顶层控件, 抓帧的底是调色板 Window 色 #efefef,
+    bg_card(6% 白)→bg_hover(10% 白)压在这层浅底上只差 ≈1/255 —— 断不出确定性
+    差异。真主窗口的深底上它们差 9/9/7, 所以那两只的 hover 像素门禁放在
+    tests/test_chat_theme_switch.py::test_icon_keys_hover_is_token_derived。
+    规则级门禁(底 bg_hover / 墨 primary / 边 primary)在 test_glass_decor 里。
     """
     from PyQt5.QtCore import QEvent
     from PyQt5.QtWidgets import QApplication
@@ -1041,12 +1046,15 @@ def test_input_row_has_no_inline_stylesheets():
 _LEGACY_COLOR_MARK = "neon-ok:"
 
 # 当前唯一获准保留的四处 —— 按「文件 + 行内目标」钉住, 免得白名单被顺手扩大成
-# "哪里都能写 neon-ok"。四处分属两个**别的**任务范围, 本轮登记而不代做:
-#   · Task 7(声波/思考/通话换色) —— call_status_label / thinking_label / stop_btn
-#     三处霓虹串, 它的任务书写明了"三处霓虹串改令牌取色";
-#   · P4/P5 清理 —— 搜索高亮那行: P3B-4 之后气泡身上已无内联样式表, 这个
-#     replace("border: 1px solid", ...) 是对空串做替换(死路径), 修它属于功能修复
-#     而不是换皮。
+# "哪里都能写 neon-ok"。四条**并不都属于同一个任务**, 逐条写明归属:
+#   · 前三条 = Task 7(声波/思考/通话换色)的范围 —— call_status_label /
+#     thinking_label / stop_btn 三处霓虹串, 它的任务书原文写着"三处霓虹串改令牌
+#     取色", Files 也对得上;
+#   · 第四条 = **缺陷登记**(不是 T7 的范围, 也不是单纯的死代码): 搜索高亮那行。
+#     P3B-4 之后气泡身上已无内联样式表, 于是 `child.styleSheet()` 实测为 '',
+#     `''.replace(...)` 仍是 '' —— _show_search 自那时起**静默失效**(点下去什么都
+#     不发生)。改准它要重造高亮口径(契约/动态属性), 属功能修复而非换皮, 本轮只
+#     登记不动手。
 _LEGACY_ALLOWED_SITES = (
     "src/gui/chat_view.py:self.call_status_label = PixelLabel",
     "src/gui/chat_view.py:self.thinking_label = PixelLabel",
@@ -1065,9 +1073,21 @@ def test_chat_view_takes_no_legacy_neon_colors():
          f-string 里的函数实参, 那种漏法 P3A-6 踩过一次, 故按 AST 走;
       ③ 两个旧样式出口 get_neon_button_style() / get_input_area_style()。
 
-    口径与 pt 门禁同款(**两向 + 计数**): 命中点必须在白名单里(带同行 `neon-ok:`
-    标记 + 理由), 且白名单条数 == 命中数 —— 顺手扩大白名单、或命中点被搬走
-    (白名单过期), 两种都会红。**Task 7 落地后请把对应三条从头删掉**, 本表自然收窄。
+    口径与 pt 门禁同款(**两向 + 逐项匹配**): 每个命中点必须带同行 `neon-ok:` 标记
+    且**恰好**对上一条白名单条目(零对上/对上多条都报错), 同时每条白名单条目必须
+    被**恰好一个**命中点匹配 —— 顺手扩大白名单、命中点被搬走(白名单过期)、拿命中点
+    **换手**, 三种都会红。
+
+    为什么不是"命中数 == 白名单数"(最初就是这么写的, 审查实测可绕): 抄一份白名单
+    目标子串到别处、再摘掉原来那处, 总数照样相等 → 假绿。逐项匹配把这条堵死:
+    被抄的那条白名单会**匹配到两个命中点**(而它原来那条变成零匹配)。
+    已知盲区(启发式而非证明, 收口时再扩):
+      · 字符串形式的属性名 `getattr(t, "neon_cyan")`(AST 里是 Constant, 不是 Attribute);
+      · 同一个色的别的写法(`rgba(0,229,255,α)` / 三位缩写 `#0ef`)。
+    大小写**不是**盲区: 比对前统一 lower()。出口名悬挂那类硬缺陷另有 conftest 的
+    session 级检查兜。
+
+    **Task 7 落地后请把头三条从头删掉**, 本表自然收窄。
 
     只扫**字面量/调用形态**, 不扫注释: 注释里提一句不该变红(P3B 的 display_stream
     门禁踩过这个假阳性)。docstring 是字符串常量, 所以本文件里别再写这两个色号。
@@ -1093,18 +1113,25 @@ def test_chat_view_takes_no_legacy_neon_colors():
             if name in legacy_exits:
                 found.append(node.lineno)
 
+    # 白名单是**本文件**的(别处文件各扫各的)
+    sites = [s for s in _LEGACY_ALLOWED_SITES if s.startswith(rel + ":")]
+    used = {s: 0 for s in sites}
     for lineno in found:
         line = lines[lineno - 1]
         site = f"{rel}:{lineno}"
+        matched = [s for s in sites if s.split(":", 1)[1] in line]
         if _LEGACY_COLOR_MARK not in line:
             bad.append(f"{site} 未豁免: {line.strip()[:60]}")
-        elif not any(s.split(":", 1)[1] in line for s in _LEGACY_ALLOWED_SITES
-                     if s.startswith(rel + ":")):
-            bad.append(f"{site} 白名单外的 neon-ok 标记: {line.strip()[:60]}")
+        elif len(matched) != 1:
+            bad.append(f"{site} 与白名单不是一对一({len(matched)} 条命中): "
+                       f"{line.strip()[:60]}")
+        else:
+            used[matched[0]] += 1
+    for site, n in used.items():
+        if n != 1:
+            bad.append(f"白名单条目 {site!r} 被 {n} 个命中点匹配(必须恰好 1 个)")
     assert not bad, \
         f"chat_view 里仍有未豁免的旧霓虹取色(白名单: {_LEGACY_ALLOWED_SITES}): {bad}"
-    assert len(found) == len(_LEGACY_ALLOWED_SITES), \
-        f"豁免点数量对不上: 命中 {found}, 白名单 {list(_LEGACY_ALLOWED_SITES)}"
 
 
 # ══════════════════════════════════════════════════════════
