@@ -661,14 +661,10 @@ class ChatView(QWidget):
         bubble.setContextMenuPolicy(Qt.CustomContextMenu)
         bubble._msg_role = role
         bubble._msg_content = content
-        if isinstance(bubble, QTextBrowser):
-            bubble.customContextMenuRequested.connect(
-                lambda pos, b=bubble: self._show_msg_context_menu(pos, b)
-            )
-        else:
-            bubble.customContextMenuRequested.connect(
-                lambda pos, b=bubble: self._show_msg_context_menu(pos, b)
-            )
+        # 原实现里 QTextBrowser 与 QLabel 两个分支代码逐字相同, 合并
+        bubble.customContextMenuRequested.connect(
+            lambda pos, b=bubble: self._show_msg_context_menu(pos, b)
+        )
 
         # ── 时间戳（连续消息不显示，降低透明度）──
         if not is_continuation:
@@ -1082,6 +1078,20 @@ class ChatView(QWidget):
             bubble.setFixedHeight(int(doc.size().height()) + 24)
         content_col.addWidget(bubble)
 
+        # 贴纸图片 —— 原实现解析了 sticker_paths 却从不渲染, 历史消息贴纸全丢
+        for spath in sticker_paths:
+            sticker_label = QLabel()
+            sticker_label.setStyleSheet("background: transparent; border: none;")
+            sticker_label.setAlignment(Qt.AlignLeft)
+            px = QPixmap(spath)
+            if not px.isNull():
+                sticker_size = 120
+                scaled = px.scaled(sticker_size, sticker_size, Qt.KeepAspectRatio,
+                                   Qt.SmoothTransformation)
+                sticker_label.setPixmap(scaled)
+                sticker_label.setFixedSize(scaled.size())
+                content_col.addWidget(sticker_label)
+
         avatar_col = QWidget()
         avatar_col.setFixedWidth(48)
         avatar_col.setStyleSheet("background: transparent;")
@@ -1117,136 +1127,6 @@ class ChatView(QWidget):
         self._hide_thinking()
         persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
         self._add_message("assistant", content, persona)
-
-    def display_stream_start(self):
-        """开始流式输出 — 创建一个空的 AI 气泡"""
-        self._hide_thinking()
-        self._stream_text = ""
-        self._stream_pending = ""  # 待刷新的缓冲区
-        self._stream_persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
-        t = theme()
-
-        self._stream_row = QWidget()
-        self._stream_row.setStyleSheet("background: transparent;")
-        row_layout = QHBoxLayout(self._stream_row)
-        row_layout.setContentsMargins(8, 4, 8, 4)
-        row_layout.setSpacing(12)
-
-        avatar_path = AvatarLabel.get_avatar_path(self._stream_persona)
-        avatar = AvatarLabel(self._stream_persona[0] if self._stream_persona else "A", t.neon_cyan, 36, avatar_path)
-        avatar_col = QWidget()
-        avatar_col.setFixedWidth(48)
-        avatar_col.setStyleSheet("background: transparent;")
-        avatar_layout = QVBoxLayout(avatar_col)
-        avatar_layout.setContentsMargins(4, 0, 4, 0)
-        avatar_layout.addWidget(avatar)
-        avatar_layout.addStretch()
-
-        content_col = QVBoxLayout()
-        content_col.setSpacing(4)
-
-        header_row = QHBoxLayout()
-        header_row.setSpacing(8)
-        uname = QLabel(self._stream_persona or "AI")
-        uname.setFont(mono_font(10))
-        uname.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none; font-weight: 600;")
-        header_row.addWidget(uname)
-        ts = QLabel(datetime.now().strftime("%H:%M"))
-        ts.setFont(mono_font(9))
-        ts.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none;")
-        header_row.addWidget(ts)
-        header_row.addStretch()
-        content_col.addLayout(header_row)
-
-        self._stream_bubble = QTextBrowser()
-        self._stream_bubble.setOpenExternalLinks(True)
-        self._stream_bubble.setReadOnly(True)
-        self._stream_bubble.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._stream_bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._stream_bubble.setMinimumWidth(80)
-        self._stream_bubble.setMaximumWidth(560)
-        self._stream_bubble.setFont(sans_font(13))
-        from .styles import get_base_font_size
-        base = get_base_font_size()
-        self._stream_bubble.setStyleSheet(f"""
-            QTextBrowser {{
-                background: {t.bubble_ai};
-                color: {t.bubble_ai_text};
-                border-radius: 18px 18px 18px 4px;
-                border: 1px solid {t.bubble_ai_border};
-                padding: 12px 18px;
-                font-family: 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
-                font-size: {base}px;
-            }}
-        """)
-        content_col.addWidget(self._stream_bubble)
-        content_col.addStretch()
-
-        row_layout.addWidget(avatar_col)
-        row_layout.addLayout(content_col)
-        row_layout.addStretch()
-
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, self._stream_row)
-        QTimer.singleShot(50, self._scroll_bottom)
-
-    def display_stream_chunk(self, content):
-        """追加流式文本片段到当前气泡 — 直接更新"""
-        if not hasattr(self, '_stream_bubble') or not self._stream_bubble:
-            return
-        self._stream_text += content
-        # 直接更新 UI，不用定时器
-        try:
-            self._stream_bubble.setPlainText(self._stream_text)
-            doc = self._stream_bubble.document()
-            doc.setTextWidth(self._stream_bubble.maximumWidth() - 36)
-            self._stream_bubble.setFixedHeight(int(doc.size().height()) + 24)
-        except Exception:
-            pass
-
-    def _flush_stream_chunk(self):
-        """刷新流式缓冲区到气泡 — 流式阶段用纯文本，结束后统一渲染 Markdown"""
-        if not hasattr(self, '_stream_bubble') or not self._stream_bubble:
-            return
-        if self._stream_pending:
-            # 流式阶段用纯文本避免频繁 HTML 重排
-            self._stream_bubble.setPlainText(self._stream_text)
-            self._stream_pending = ""
-            # 自适应高度
-            doc = self._stream_bubble.document()
-            doc.setTextWidth(self._stream_bubble.maximumWidth() - 36)
-            self._stream_bubble.setFixedHeight(int(doc.size().height()) + 24)
-            QTimer.singleShot(10, self._scroll_bottom)
-
-    def display_stream_end(self):
-        """流式输出结束 — 渲染 Markdown，解析表情包，清理"""
-        if not hasattr(self, '_stream_bubble') or not self._stream_bubble:
-            return
-        from ..services.sticker_service import parse_stickers
-        from ..utils.markdown_renderer import render_markdown
-        clean, sticker_paths = parse_stickers(self._stream_text, self._current_persona)
-        # 最终渲染 Markdown
-        from ..utils.markdown_renderer import get_theme_markdown_colors
-        html = render_markdown(clean, get_theme_markdown_colors())
-        self._stream_bubble.setHtml(html)
-        doc = self._stream_bubble.document()
-        doc.setTextWidth(self._stream_bubble.maximumWidth() - 36)
-        self._stream_bubble.setFixedHeight(int(doc.size().height()) + 24)
-        # 添加表情包图片
-        if sticker_paths and hasattr(self, '_stream_row'):
-            content_col = self._stream_row.layout().itemAt(1).layout()
-            for spath in sticker_paths:
-                sticker_label = QLabel()
-                sticker_label.setStyleSheet("background: transparent; border: none;")
-                sticker_label.setAlignment(Qt.AlignLeft)
-                px = QPixmap(spath)
-                if not px.isNull():
-                    scaled = px.scaled(120, 120, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                    sticker_label.setPixmap(scaled)
-                    sticker_label.setFixedSize(scaled.size())
-                    content_col.insertWidget(content_col.count() - 1, sticker_label)
-        self._stream_bubble = None
-        self._stream_row = None
-        self._stream_text = ""
 
     def eventFilter(self, obj, event):
         """朗读中点击状态标签 → 请求中止朗读"""

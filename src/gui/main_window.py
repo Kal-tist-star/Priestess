@@ -1650,12 +1650,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 pass
 
         except asyncio.TimeoutError:
-            self.chat_view.display_stream_end()
             logger.warning("API 请求超时 (60s)")
             self.chat_view.display_ai_response("[请求超时 — 请检查网络和API配置]")
             Toast.error(self, "API 请求超时")
         except Exception as e:
-            self.chat_view.display_stream_end()
             import traceback
             logger.error(f"API 调用失败: {traceback.format_exc()}")
             self.chat_view.display_ai_response(f"[API错误] {type(e).__name__}: {e}")
