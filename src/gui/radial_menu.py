@@ -153,44 +153,54 @@ class RadialMenu(QWidget):
         self._expanded = True
 
     def paintEvent(self, event):
-        """绘制背景"""
+        """绘制背景
+
+        **try/finally 收尾(P3C-3e)**: 帧内任何一个异常都会让 `p.end()` 不被执行,
+        而"未收尾的 QPainter + 它的 paint device"会被 traceback 里的帧链**长期
+        拴住**(测试侧保留 LogRecord 就是这条链: record.exc_info → traceback → 帧 →
+        QPainter), 等控件销毁后 GC 再碰到它 → **访问违例**(实测 exit=139, 连
+        summary 都打不出来)。把 end() 放进 finally, 这类异常就只留下"这一帧画到
+        一半", 不再变成崩溃源 —— 未来任何在 QPainter(self) 与 end() 之间抛的异常
+        都适用, 不只是下面这处历史缺陷。
+        """
         if not self._expanded:
             return
 
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
 
-        # 每次重绘都按当前令牌取值 → 切角色/切主题跟着走(与旧代码取 theme() 的
-        # 时机相同, 只是换了来源)
-        tok = resolved_tokens()
+            # 每次重绘都按当前令牌取值 → 切角色/切主题跟着走(与旧代码取 theme() 的
+            # 时机相同, 只是换了来源)
+            tok = resolved_tokens()
 
-        # 半透明圆形背景 —— 底用 overlay_bg(浮层底令牌), 向边缘淡出到全透明
-        gradient = QRadialGradient(150, 150, 140)
-        gradient.setColorAt(0, QColor(color_alpha(tok["overlay_bg"], 80)))
-        gradient.setColorAt(0.5, QColor(color_alpha(tok["overlay_bg"], 50)))
-        gradient.setColorAt(1, QColor(0, 0, 0, 0))
-        p.setBrush(QBrush(gradient))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(10, 10, 280, 280)
+            # 半透明圆形背景 —— 底用 overlay_bg(浮层底令牌), 向边缘淡出到全透明
+            gradient = QRadialGradient(150, 150, 140)
+            gradient.setColorAt(0, QColor(color_alpha(tok["overlay_bg"], 80)))
+            gradient.setColorAt(0.5, QColor(color_alpha(tok["overlay_bg"], 50)))
+            gradient.setColorAt(1, QColor(0, 0, 0, 0))
+            p.setBrush(QBrush(gradient))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(10, 10, 280, 280)
 
-        # 中心按钮
-        center_gradient = QRadialGradient(150, 150, 30)
-        center_gradient.setColorAt(0, QColor(color_alpha(tok["primary"], 30)))
-        center_gradient.setColorAt(1, QColor(color_alpha(tok["primary"], 10)))
-        p.setBrush(QBrush(center_gradient))
-        pen = QPen(QColor(color_alpha(tok["primary"], 40)))
-        # setWidthF 而不是 setWidth: QPen.setWidth 是 **int** 槽, 传 1.5 会抛
-        # TypeError —— 而它抛在 p.setPen(pen) **之前**, 于是 ①中心圆的描边永远画不
-        # 出来(笔还是上一行的 Qt.NoPen), ②展开动画期间**每帧**刷一条未捕获异常,
-        # ③这类虚函数异常在默认钩子下直接带走进程(本机实测: 裸进程 exit=127
-        # 且**无任何输出**; 整份 pytest 同因 exit=139, 连 summary 都打不出来)。
-        # 该行源自更早的提交(7752165), 不是 P3C-3 引入; 由
-        # tests/test_chat_glass.py::test_radial_menu_paints_without_raising 钉住。
-        pen.setWidthF(1.5)
-        p.setPen(pen)
-        p.drawEllipse(125, 125, 50, 50)
-
-        p.end()
+            # 中心按钮
+            center_gradient = QRadialGradient(150, 150, 30)
+            center_gradient.setColorAt(0, QColor(color_alpha(tok["primary"], 30)))
+            center_gradient.setColorAt(1, QColor(color_alpha(tok["primary"], 10)))
+            p.setBrush(QBrush(center_gradient))
+            pen = QPen(QColor(color_alpha(tok["primary"], 40)))
+            # setWidthF 而不是 setWidth: QPen.setWidth 是 **int** 槽, 传 1.5 会抛
+            # TypeError —— 而它抛在 p.setPen(pen) **之前**, 于是 ①中心圆的描边永远
+            # 画不出来(笔还是上一行的 Qt.NoPen), ②展开动画期间**每帧**刷一条未捕获
+            # 异常; ③在**只有 gui 模块被 import** 的进程里(仍是 PyQt 默认钩子)它
+            # 会让进程 qFatal 静默退出(实测 exit=127、无任何输出)。
+            # 该行源自更早的提交(7752165), 不是 P3C-3 引入; 由
+            # tests/test_chat_glass.py::test_radial_menu_paints_without_raising 钉住。
+            pen.setWidthF(1.5)
+            p.setPen(pen)
+            p.drawEllipse(125, 125, 50, 50)
+        finally:
+            p.end()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:

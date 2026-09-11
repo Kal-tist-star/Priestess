@@ -3,6 +3,7 @@
 与 test_smoke_glass.py 的分工: 那个测玻璃组件的通用契约, 这个专测聊天区
 (气泡/时间戳/分隔线/加载更多)的**渲染结果**。
 """
+import logging
 import os
 import re
 import sys
@@ -981,12 +982,20 @@ def _dispose_menu(menu, qapp):
 
 
 def _nonfatal_excepthook():
-    """把"虚函数异常 → 静默 abort"换成 App 的语义(记成 ERROR), 返回旧钩子
+    """显式声明"渲染异常不得带走进程", 返回旧钩子
 
-    照 src/utils/logger.py 的 excepthook 语义(不调 setup_logger: 它会往真实 logs/
-    写文件)。**凡是会渲染菜单的用例都必须装它**: 菜单的 paintEvent 一旦抛异常,
-    PyQt5 的默认钩子会让整个 pytest 进程静默消失(本机实测 exit=139/127, 无 summary)
-    —— 那样连红灯都报不出来, 更别说报在哪。
+    ⚠️ **立论更正(P3C-3e, 审查实测 + 本机复验)**: 本会话**从收集期起就不是默认
+    钩子** —— src/core/api_client.py / chat_manager.py 的模块级 get_logger 已经把
+    sys.excepthook 换成了 app 自己的非致命钩子(src/utils/logger.py), 所以本函数在
+    "防 abort"这件事上是**空操作**(换上的只是同一个 logger 的同语义钩子)。
+    它**也不阻止**写真实日志: app 钩子会把未捕获异常写进 logs/puresis.log(测试沙箱
+    目前只管 settings.json / chats.db / 记忆目录, 不管日志 —— 已登记)。
+    它真正的价值只有一个: 让"渲染时抛了异常"变成**可断言的 ERROR 记录**, 而不是
+    一句只能靠肉眼在 stderr 里找的 traceback。
+
+    另: 上一轮把它归因成"不装钩子就会 exit=139 静默消失"是**错的** —— 139 是
+    "保留 LogRecord → traceback 拴住未收尾的 QPainter → 控件销毁后 GC 访问违例",
+    装不装这个钩子都会发生(见 _ErrorSpy 与 radial_menu.paintEvent 的 finally)。
     """
     import logging
     import sys
@@ -998,6 +1007,22 @@ def _nonfatal_excepthook():
 
     sys.excepthook = hook
     return real
+
+
+class _ErrorSpy(logging.Handler):
+    """只留**消息字符串**的 ERROR 计数器 —— 刻意不留 LogRecord
+
+    留 record 就是 139 那条访问违例的成因: record.exc_info → traceback → 帧 →
+    未收尾的 QPainter, 它会**活过**控件的销毁, 之后某次 GC 打到已销毁的 paint
+    device 上(审查做 A/B: 保留 record → 死; 不保留 → 活)。
+    """
+
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())   # 只取字符串, 不碰 exc_info
 
 
 def test_radial_menu_items_follow_the_persona(chat, qapp):
@@ -1018,9 +1043,12 @@ def test_radial_menu_items_follow_the_persona(chat, qapp):
     from PyQt5.QtCore import QPoint
     from src.gui import styles
     from src.gui.radial_menu import RadialMenu
-    real_hook = _nonfatal_excepthook()   # 渲染抛异常时别把整个进程带走(见其 docstring)
-    menu = RadialMenu()
+    real_hook = None
+    menu = None
     try:
+        # 钩子与控件都在 try 内建立(构造若抛, finally 仍会还原钩子/处置控件)
+        real_hook = _nonfatal_excepthook()
+        menu = RadialMenu()
         styles.set_persona_accent("silver_wolf")
         old = styles.resolved_tokens()["primary"]
         menu.add_item("🎤", "语音输入", lambda: None)
@@ -1035,28 +1063,41 @@ def test_radial_menu_items_follow_the_persona(chat, qapp):
         assert new in sheet, "切角色后菜单项没跟着换色(项样式表烘死在首次打开那一刻)"
         assert old not in sheet, f"切角色后菜单项还留着旧角色色 {old}"
     finally:
-        sys.excepthook = real_hook
-        _dispose_menu(menu, qapp)
+        if real_hook is not None:
+            sys.excepthook = real_hook
+        if menu is not None:
+            _dispose_menu(menu, qapp)
         styles.set_persona_accent("silver_wolf")
 
 
-def test_radial_menu_item_qss_uses_the_float_safe_tokens():
-    """item_qss 的圆盘底必须取 overlay_bg 的 rgba —— 换成深色档的 bg_card 会静默画黑
+def test_radial_menu_item_qss_derives_every_rgba_from_a_token():
+    """item_qss 里每个 rgba 的 RGB 都必须来自某个令牌 —— 不是黑
 
     bg_card 在深色档是字符串 "rgba(255,255,255,0.06)"; color_alpha() 内部走
     QColor(那个串) → 解析失败时 fail-silent 成 (0,0,0,255) → 菜单项底变**纯黑**;
     而"新色在 / 旧色不在"那条门禁照样绿(角色色墨还在)。item_qss 是纯函数, 直接断
     字符串就能拦住, 不必等像素(纯黑与深底在离屏抓帧里不好区分)。
+
+    口径: **按令牌推导**, 不复述实现里的 alpha 常量(那种"写死 95/90"的断言是
+    change-detector, 改个 alpha 就红, 却说不出对错)。这里只要求 item_qss 里出现的
+    每个 rgba 三元组的 RGB 能在当前令牌里找到同色 —— 退化成黑的 (0,0,0) 找不到,
+    而 alpha 怎么调都不影响本断言。
+    近黑令牌将来若真的出现(如某个 #010101), 本断言会误红 —— 届时改成"按令牌算出
+    期望的 rgba 集合再比"即可(别直接把 (0,0,0) 加进白名单)。
     """
+    import re
     from src.gui import design_tokens as dt
     from src.gui.radial_menu import item_qss
-    from src.gui.styles import color_alpha
     for mode in ("dark", "light"):
         t = dt.resolve("silver_wolf", mode)
-        qss = item_qss(t)
-        assert color_alpha(t["overlay_bg"], 95) in qss, mode      # 常态 stop:1
-        assert color_alpha(t["overlay_bg"], 90) in qss, mode      # hover stop:1
-        assert "rgba(0,0,0" not in qss, f"{mode}: 有解析失败退化成黑的色值"
+        token_rgb = {tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+                     for c in t.values() if isinstance(c, str) and c.startswith("#")}
+        found = {tuple(int(x) for x in m) for m in
+                 re.findall(r"rgba\((\d+),(\d+),(\d+),", item_qss(t))}
+        assert found, f"{mode}: item_qss 里一个 rgba 都没有, 本用例失去意义"
+        assert found <= token_rgb, (
+            f"{mode}: 这些 rgba 的 RGB 不是任何令牌的颜色(黑 = QColor 解析失败的"
+            f"静默退化): {sorted(found - token_rgb)}")
 
 
 def test_radial_menu_paints_without_raising(chat, qapp, caplog):
@@ -1066,18 +1107,20 @@ def test_radial_menu_paints_without_raising(chat, qapp, caplog):
     `pen.setWidth(1.5)` —— PyQt5 的 QPen.setWidth 是 **int** 槽, 传 float 抛
     TypeError。三层后果: ①它抛在 p.setPen(pen) 之前 → 中心圆的描边**永远画不出来**
     (笔还停在上一次的 Qt.NoPen); ②展开动画期间**每帧**刷一条未捕获异常;
-    ③这类虚函数异常在默认钩子下直接带走进程 —— 本机实测两种读数: 裸进程
-    exit=127 且**无任何输出**, 整份 pytest 同因 exit=139(连 summary 都没有);
-    与 chat_widgets.py:53 / glass_drawer.py:264 记的是同一条机制。
+    ③它会留下一个**未收尾的 QPainter**(详见 radial_menu.paintEvent 的 try/finally)。
 
-    做法: 先装一个**非致命**的 excepthook(App 的 src/utils/logger.py 就是这语义:
-    把未捕获异常记成 ERROR; 这里不调 setup_logger, 因为它会往真实 logs/ 写文件),
-    再 popup + 跑事件循环 + grab 一帧, 最后断"没有任何 ERROR 记录"。没有这个钩子的话
-    变异状态下整个 pytest 进程会静默消失, 连红灯都报不出来 —— 同一文件里会渲染菜单的
-    另一条用例也因此装了同一个钩子(_nonfatal_excepthook)。
+    做法: popup + 跑事件循环 + grab 一帧, 断"没有任何 ERROR 记录"。**不用 caplog
+    的 record 列表断言**: record.exc_info → traceback → 帧 → 未收尾的 QPainter 会被
+    它拴住, 活过控件销毁, 之后某次 GC 打到已销毁的 paint device → **访问违例**
+    (审查隔离复现 + 本机变异 L 连跑实测: 保留 record 时 5 次里 2 次 exit=139 且
+    无 summary)。所以用只留字符串的 _ErrorSpy, 并在收尾前把 pytest 自己保留的
+    record 也 clear 掉 —— 目标是"变异时必红且进程活着"。
 
-    变异: setWidthF 改回 setWidth(1.5) → 本用例红(全量: 1 failed / 186 passed,
-    进程活着; 且失败信息里带着两条 paintEvent 的 TypeError)。
+    关于钩子: 会话里本就已是 app 的非致命钩子(_nonfatal_excepthook 只是显式化,
+    它**不**负责防 abort —— 见其 docstring 的立论更正)。
+
+    变异: setWidthF 改回 setWidth(1.5) → 本用例红; 连跑 5 次应为 5/5
+    "1 failed / 186 passed"、exit 1、无 139。
     """
     import logging
     import sys
@@ -1085,23 +1128,30 @@ def test_radial_menu_paints_without_raising(chat, qapp, caplog):
     from PyQt5.QtWidgets import QApplication
     from src.gui.radial_menu import RadialMenu
 
-    real_hook = _nonfatal_excepthook()
-    menu = RadialMenu()
+    spy = _ErrorSpy()
+    logging.getLogger("puresis").addHandler(spy)
+    real_hook = None
+    menu = None
     try:
+        # 钩子与控件都在 try 内建立: 构造本身若抛异常, finally 仍会还原钩子/
+        # 移除 handler(否则会把改动泄漏给会话剩余部分)
+        real_hook = _nonfatal_excepthook()
+        menu = RadialMenu()
         menu.add_item("🎤", "语音输入", lambda: None)
-        with caplog.at_level(logging.ERROR):
-            menu.popup(QPoint(400, 300))     # show → paintEvent
-            QApplication.processEvents()
-            menu.grab()                       # 再渲染一帧
-            QApplication.processEvents()
-        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
-        assert not errors, (
-            f"菜单渲染抛了 {len(errors)} 条异常 —— 虚函数里的未捕获异常在默认钩子下"
-            f"会让整个进程静默 abort: "
-            + " | ".join(r.getMessage() for r in errors))
+        menu.popup(QPoint(400, 300))         # show → paintEvent
+        QApplication.processEvents()
+        menu.grab()                           # 再渲染一帧
+        QApplication.processEvents()
+        assert not spy.messages, (
+            f"菜单渲染抛了 {len(spy.messages)} 条异常: " + " | ".join(spy.messages))
     finally:
-        sys.excepthook = real_hook
-        _dispose_menu(menu, qapp)
+        logging.getLogger("puresis").removeHandler(spy)
+        spy.messages.clear()          # 只留字符串也不留残余引用
+        caplog.clear()                # pytest 自己保留的 record 同样会拴住 traceback
+        if real_hook is not None:
+            sys.excepthook = real_hook
+        if menu is not None:
+            _dispose_menu(menu, qapp)
 
 
 def test_send_button_hover_uses_the_primary_recipe(chat):
