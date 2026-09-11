@@ -1,8 +1,12 @@
-"""主题切换刷新门禁(P3C-1)—— 整窗 A/B 像素
+"""主题刷新门禁(P3C-1 / P3C-1b)—— 整窗 A/B 像素
 
-用户实测报障(2026-09-12): 设置面板切"浅紫白天"后, **聊天区仍是深色 #1a1035**,
-白气泡贴在深底上。同一时刻标题栏/图标栏/角色头部/AI 气泡都跟着变了 —— 所以
-是"半截皮"而不是"没切主题"。
+同一缺陷的两个现场, 各由一条用例守着:
+- **切换路径**(P3C-1): 设置面板切"浅紫白天"后, 聊天区仍是深色 #1a1035, 白气泡
+  贴在深底上; 标题栏/图标栏/角色头部/AI 气泡都跟着变了 —— 是"半截皮"而不是
+  "没切主题"。修法: _propagate_theme() 里重发 chat_view 的样式表。
+- **启动路径**(P3C-1b): ui.theme=light 的用户**重启 App** 后同样三处仍是深色
+  (init_ui() 早于 apply_theme(), 而 apply_theme() 不重发样式表), 要手动切一次
+  主题才正常。修法: apply_theme() 里也补一次 refresh_theme()。
 
 与 test_chat_glass.py 的分工: 那个只建聊天区、手动切令牌; 这个跑**真主窗口**、
 走**真信号链**(设置面板 _theme_combo → theme_changed → _on_theme_switch →
@@ -38,20 +42,13 @@ def _sandbox_memory_dir(monkeypatch, tmp_path):
     return d
 
 
-@pytest.fixture
-def main_window(qapp, tmp_path, monkeypatch):
-    """真实主窗口(离屏) —— 逐字照 test_smoke_glass.py:283-372 的口径
+def _sandbox(monkeypatch, tmp_path, ui_theme=None):
+    """构造主窗口前的全部沙箱接线 —— 逐字照 test_smoke_glass.py:283-321 的口径
 
-    __init__ 同步部分不碰网络/外部进程; 健康检查/微信桥接/实时信息/库体检都是
-    QTimer.singleShot 延迟触发, 而测试会话时长必然跨过它们的触发点, 所以逐个换成
-    空实现(findChildren(QTimer) 只停得掉挂在窗口下的子定时器, **管不到
-    QTimer.singleShot 的静态定时器**)。
-
-    不能调 close(): closeEvent 会弹模态 QMessageBox, 离屏下把测试会话挂死。
-    收尾走 hide + 停子定时器 + 停屏服务 + deleteLater。
+    ui_theme: 写进 tmp settings.json 的 ui.theme(启动路径那条用例要它 = "light",
+    其余用例不传 → 走 ConfigManager 的默认 "dark")。
     """
     import json
-    from PyQt5.QtCore import QEvent, QTimer
     from src.core import chat_manager as _chat_manager
     from src.gui import main_window as _mw
     from src.models.config import ConfigManager as _ConfigManager
@@ -60,8 +57,11 @@ def main_window(qapp, tmp_path, monkeypatch):
     # 配置与聊天库都指向临时目录 —— 不得写用户的 settings.json / chats.db。
     # 游戏模式默认 True, 一开就起 ScreenService 常驻线程(对**真实桌面**截图 + OCR),
     # 而 stop_monitoring() 打断不了正在进行的那一轮 → 必须显式关掉。
+    settings = {"chat": {"game_mode_enabled": False}}
+    if ui_theme is not None:
+        settings["ui"] = {"theme": ui_theme}
     (tmp_path / "settings.json").write_text(
-        json.dumps({"chat": {"game_mode_enabled": False}}), encoding="utf-8")
+        json.dumps(settings), encoding="utf-8")
     monkeypatch.setattr(_mw, "ConfigManager",
                         lambda *a, **k: _ConfigManager(str(tmp_path / "settings.json")))
     monkeypatch.setattr(_chat_manager, "StorageService",
@@ -73,23 +73,29 @@ def main_window(qapp, tmp_path, monkeypatch):
                  "_db_health_check"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
-    # 令牌层是**模块级全局状态**, 必须显式归位再构造 —— 上一个用例切过浅色后
-    # 全局会留在浅色, 而 ChatView 的样式表是**构造期**按当时的主题烘出来的
+    # 令牌层是**模块级全局状态**, 必须显式归位再构造 —— 上一个用例切过主题后
+    # 全局会留在那个主题, 而 ChatView 的样式表是**构造期**按当时的主题烘出来的
     # (main_window 里 apply_theme() 排在 init_ui() 之后才把主题设回配置值)。
-    # 不归位的话, 第二个用例构造出来的窗口天生是浅色皮, "切浅色"就没了可比基准
-    # —— 实测正是这样红的(两个用例一起跑时, 第二例起始像素 = 浅色值)。
+    # 不归位的话, 后一个用例构造出来的窗口天生是上一个用例的皮, "切换"就没了
+    # 可比基准 —— 实测正是这样红的(两个用例一起跑时, 第二例起始像素 = 浅色值)。
+    #
+    # 注意别把它误当成"掩盖启动路径缺陷": 这里归位的是**构造前**的全局状态,
+    # 模拟的是生产上"进程刚起来时令牌层是 night"(styles.py:212 的初值), 而配置
+    # 里的 ui.theme 是 light 时该显示浅色 —— 两者不是一回事。
     from src.gui import styles as _styles
     _styles.set_persona_accent("silver_wolf")
     _styles.set_theme("night")
 
-    win = _mw.MainWindow()
-    for timer in win.findChildren(QTimer):
-        timer.stop()
-    assert not getattr(win.chat_manager.screen_service, "is_running", False), \
-        "测试里起了屏幕监控线程 —— 它会截图并 OCR 真实桌面"
-    win.show()          # 布局要激活过一次, 子控件才有真几何(与生产一致)
-    qapp.processEvents()
-    yield win
+
+def _dispose_window(win, qapp):
+    """收尾 —— hide + 停子定时器(含桌宠) + 停屏服务 + 停 AvatarLabel 共享表
+    + deleteLater + 全局令牌归位
+
+    不能调 close(): closeEvent 会弹模态 QMessageBox, 离屏下把测试会话挂死。
+    """
+    from PyQt5.QtCore import QEvent
+    from src.gui import styles as _styles
+    from PyQt5.QtCore import QTimer
     try:
         win.hide()
         winner = getattr(win, "pet_overlay", None)
@@ -120,6 +126,48 @@ def main_window(qapp, tmp_path, monkeypatch):
     _styles.set_persona_accent("silver_wolf")
 
 
+def _build_window(qapp):
+    """真主窗口 + 停子定时器 + 屏线程哨(show 一次让布局激活, 与生产一致)
+
+    __init__ 同步部分不碰网络/外部进程; 健康检查/微信桥接/实时信息/库体检都是
+    QTimer.singleShot 延迟触发, 而测试会话时长必然跨过它们的触发点, 所以已由
+    _sandbox 逐个换成空实现(findChildren(QTimer) 只停得掉挂在窗口下的子定时器,
+    **管不到 QTimer.singleShot 的静态定时器**)。
+    """
+    from PyQt5.QtCore import QTimer
+    from src.gui import main_window as _mw
+
+    win = _mw.MainWindow()
+    for timer in win.findChildren(QTimer):
+        timer.stop()
+    assert not getattr(win.chat_manager.screen_service, "is_running", False), \
+        "测试里起了屏幕监控线程 —— 它会截图并 OCR 真实桌面"
+    win.show()          # 布局要激活过一次, 子控件才有真几何(与生产一致)
+    qapp.processEvents()
+    return win
+
+
+@pytest.fixture
+def main_window(qapp, tmp_path, monkeypatch):
+    """真实主窗口(离屏), ui.theme 走默认(dark) —— 切换路径的用例用它"""
+    _sandbox(monkeypatch, tmp_path)
+    win = _build_window(qapp)
+    yield win
+    _dispose_window(win, qapp)
+
+
+@pytest.fixture
+def light_config_window(qapp, tmp_path, monkeypatch):
+    """同上, 但 tmp settings.json 里写死 ui.theme="light" —— 启动路径的用例用它
+
+    生产上的对应场景: 用户在设置面板选过"浅紫白天", 配置落盘, 下次**重启 App**。
+    """
+    _sandbox(monkeypatch, tmp_path, ui_theme="light")
+    win = _build_window(qapp)
+    yield win
+    _dispose_window(win, qapp)
+
+
 def _px(win, x, y):
     """窗口坐标 (x, y) 的像素 —— 走 grab() 的**渲染结果**, 不是控件属性"""
     from PyQt5.QtGui import QColor
@@ -139,6 +187,11 @@ def _hit(widget, win, x, y):
     tl = widget.mapTo(win, widget.rect().topLeft())
     return (tl.x() <= x < tl.x() + widget.width()
             and tl.y() <= y < tl.y() + widget.height())
+
+
+def _px3(win):
+    """三处采样点的像素三元组 —— 各条用例比对的就是它"""
+    return (_px(win, *CHAT_PT), _px(win, *INPUT_PT), _px(win, *SEND_PT))
 
 
 # 整窗采样点(1200x750 的默认窗口几何下量得, 见 main_window.init_ui 的 setGeometry)
@@ -199,17 +252,51 @@ def test_theme_switch_round_trips(main_window):
     """
     _assert_points_hit_the_widgets(main_window)
 
-    dark = (_px(main_window, *CHAT_PT), _px(main_window, *INPUT_PT),
-            _px(main_window, *SEND_PT))
+    dark = _px3(main_window)
 
     main_window.settings_panel._theme_combo.setCurrentIndex(1)
     _pump(main_window)
-    light = (_px(main_window, *CHAT_PT), _px(main_window, *INPUT_PT),
-             _px(main_window, *SEND_PT))
+    light = _px3(main_window)
     assert light != dark, f"切浅色后三个采样点都没变: {light}"
 
     main_window.settings_panel._theme_combo.setCurrentIndex(0)
     _pump(main_window)
-    back = (_px(main_window, *CHAT_PT), _px(main_window, *INPUT_PT),
-            _px(main_window, *SEND_PT))
+    back = _px3(main_window)
     assert back == dark, f"浅 → 深没回到原样: 深={dark} 浅={light} 回={back}"
+
+
+def test_startup_honors_saved_light_theme(light_config_window):
+    """存过浅色的用户重启 App 后不能还是半截深色皮 —— 启动路径的刷新入口
+
+    根因(规格审查探针实测, 与"切换路径"同因同症): 进程启动时令牌层是 night
+    (styles.py:212 的 `_current = THEME_NIGHT`, main.py 全程不调 set_theme), 而
+    MainWindow.__init__ 的次序是 init_ui()(:93, ChatView 按 **night** 把七处样式
+    烘死) → 之后 :105 才 apply_theme() → set_theme("day")。apply_theme() 只
+    clear/load 消息, **不重发样式表** —— 于是 ui.theme=light 的用户启动后聊天区底
+    仍是 #1a1035、输入行 #221840、发送键 #00d0e7, 要手动切一次主题才正常。
+
+    断言口径: **自校准**, 不写死色号 —— 同一用例里把主题切到 night 取一次深色
+    参照、再切回 light 取一次浅色参照(手动路径是已知能修好的那条), 然后断言
+    "启动值 == 浅色参照"。令牌将来调色也不会让这条变红; 三条断言各带一个防空洞
+    的护栏(参照必须真的随主题变、启动值必须不等于深色参照)。
+    """
+    _assert_points_hit_the_widgets(light_config_window)
+
+    startup = _px3(light_config_window)
+
+    light_config_window.settings_panel._theme_combo.setCurrentIndex(0)   # → night
+    _pump(light_config_window)
+    dark_ref = _px3(light_config_window)
+
+    light_config_window.settings_panel._theme_combo.setCurrentIndex(1)   # → light
+    _pump(light_config_window)
+    light_ref = _px3(light_config_window)
+
+    assert light_ref != dark_ref, \
+        f"参照没跟着主题变, 这条用例失去意义: {light_ref}"
+    assert startup != dark_ref, (
+        f"启动后拿到的是深色: {startup} —— settings.json 里写着 ui.theme=light, "
+        f"说明启动路径没刷新 chat_view(init_ui 早于 apply_theme)")
+    assert startup == light_ref, (
+        f"启动值与手动切到浅色后的参照不一致: 启动={startup} 参照={light_ref} "
+        f"—— 重启后要手动切一次主题才正常, 正是用户报的那个半截皮")

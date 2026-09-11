@@ -1981,6 +1981,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         apply_font_size(self.config_manager.config.font_size)
         # 刷新聊天界面
         if hasattr(self, 'chat_view'):
+            # 这里是**启动路径**的刷新入口(P3C-1b): __init__ 的次序是 init_ui()
+            # (:93, ChatView 按当时令牌把七处样式烘死)→ :105 才 apply_theme() →
+            # set_theme(配置里的主题)。切换路径有 _propagate_theme(), 启动路径
+            # 只有这里 —— 两条路都要重发, 否则"存过浅色的用户重启后仍是半截深色皮,
+            # 要手动切一次主题才正常"(实测启动值 = #1a1035/#221840/#00d0e7)。
+            # 切换路径上这两处会各发一次(refresh_theme 幂等, 重复无害)。
+            self.chat_view.refresh_theme()
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
             self.chat_view.load_messages()
