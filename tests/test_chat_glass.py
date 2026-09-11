@@ -116,6 +116,33 @@ def test_at_top_renders_stickers(chat, tmp_path, monkeypatch):
     assert with_pixmap, "顶部插入的消息没有渲染贴纸(parse_stickers 的返回值被丢弃)"
 
 
+def _row_signature(row_widget):
+    """一条消息行的结构指纹: 控件类名 + objectName, 按树序"""
+    from PyQt5.QtWidgets import QWidget
+    return [(type(w).__name__, w.objectName())
+            for w in [row_widget] + row_widget.findChildren(QWidget)]
+
+
+def test_both_entry_points_render_the_same_shape(chat):
+    """追加与顶部插入必须产出同构的消息行 —— 收敛前它们是两份拷贝
+
+    差异(边距/头像尺寸/圆角 10↔18/宽度公式/阴影/贴纸)全是意外分叉:
+    同一条消息从底部追加与从顶部插入, 长得不一样(有阴影 vs 无阴影,
+    10px vs 18px 圆角)。收敛后两者只应差"插在哪一端"与"滚不滚"。
+    """
+    chat._add_message("user", "同一条消息", "银狼")
+    chat._add_message_at_top("user", "同一条消息", "银狼")
+    chat.grab()
+
+    # msg_layout 末尾有一个 addStretch(构造后 count 已是 1), 它对 .widget() 返回 None
+    rows = [chat.msg_layout.itemAt(i).widget() for i in range(chat.msg_layout.count())]
+    rows = [r for r in rows if r is not None]
+    assert len(rows) >= 2, f"没渲染出两条消息行: {len(rows)}"
+
+    a, b = _row_signature(rows[-1]), _row_signature(rows[0])   # 追加的在末尾, 顶插的在开头
+    assert a == b, f"两条路径的消息行结构不同:\n 追加={a}\n 顶部={b}"
+
+
 def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
     """头像被销毁后, 类级共享定时器不得对着死对象调用
 

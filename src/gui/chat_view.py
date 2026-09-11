@@ -513,6 +513,26 @@ class ChatView(QWidget):
         self.msg_layout.insertWidget(self.msg_layout.count() - 1, sep_widget)
 
     def _add_message(self, role, content, persona_name=None, timestamp=None):
+        """追加一条消息到底部(发送/收到/同步都用它)"""
+        self._render_message(role, content, persona_name, timestamp, at_top=False)
+
+    def _add_message_at_top(self, role, content, persona_name=None, timestamp=None):
+        """在顶部插入一条消息(向上滚动加载更早的历史)"""
+        self._render_message(role, content, persona_name, timestamp, at_top=True)
+
+    def _render_message(self, role, content, persona_name=None, timestamp=None, *, at_top=False):
+        """渲染一条消息行 —— 追加与顶部插入的**唯一**实现
+
+        at_top 只影响两件事: 插在哪一端(末尾/开头)与滚不滚(追加后滚到底,
+        顶部插入保持当前位置)。其余外观(边距/头像/圆角/宽度/阴影)两条路径
+        完全一致 —— 原先是两份拷贝, 差异全是意外分叉。
+
+        ⚠️ 一处**有意取消**的 at_top 专属元素: 原来顶部插入的行气泡上方还有
+        一行"用户名 + 时间"(uname_label/mono_font(10)/t.text_secondary)。收敛
+        时按 `_add_message` 的口径取消了 —— 只在 at_top 显示头部行与"两条路径
+        控件树同构"不相容, 而两条路径都显示会让日常追加路径每条消息多出一行
+        用户名(观感变更)。时间戳两条路径都仍在下发(气泡下方的 ts_row), 没丢。
+        """
         from ..services.sticker_service import parse_stickers
         from datetime import datetime as _dt
 
@@ -521,22 +541,25 @@ class ChatView(QWidget):
         now = _dt.now()
 
         # ── 消息分组：同角色 + 2分钟内 → 连续消息（隐藏头像、合并时间戳）──
+        # at_top 时不做这套判断: _last_msg_role/_last_msg_time/_last_sep_time 是
+        # "顺着往下追加"的语义, 往顶部插历史会把它搅乱(时间线不是连续的)。
         is_continuation = False
-        if hasattr(self, '_last_msg_role') and self._last_msg_time:
-            if self._last_msg_role == role:
-                gap = (msg_time - self._last_msg_time).total_seconds()
-                if abs(gap) < 120:
-                    is_continuation = True
-        self._last_msg_role = role
+        if not at_top:
+            if hasattr(self, '_last_msg_role') and self._last_msg_time:
+                if self._last_msg_role == role:
+                    gap = (msg_time - self._last_msg_time).total_seconds()
+                    if abs(gap) < 120:
+                        is_continuation = True
+            self._last_msg_role = role
 
-        # 超过5分钟 → 时间分隔线
-        if hasattr(self, '_last_sep_time') and self._last_sep_time:
-            if (msg_time - self._last_sep_time).total_seconds() > 300:
-                self._add_time_separator(msg_time)
-                is_continuation = False  # 时间线打断连续分组
-        if not is_continuation:
-            self._last_sep_time = msg_time
-        self._last_msg_time = msg_time
+            # 超过5分钟 → 时间分隔线
+            if hasattr(self, '_last_sep_time') and self._last_sep_time:
+                if (msg_time - self._last_sep_time).total_seconds() > 300:
+                    self._add_time_separator(msg_time)
+                    is_continuation = False  # 时间线打断连续分组
+            if not is_continuation:
+                self._last_sep_time = msg_time
+            self._last_msg_time = msg_time
 
         row = QWidget()
         row.setStyleSheet("background: transparent;")
@@ -724,8 +747,11 @@ class ChatView(QWidget):
         else:
             row_layout.setAlignment(Qt.AlignLeft)
 
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, row)
-        QTimer.singleShot(80, self._scroll_bottom_cached)
+        if at_top:
+            self.msg_layout.insertWidget(0, row)
+        else:
+            self.msg_layout.insertWidget(self.msg_layout.count() - 1, row)
+            QTimer.singleShot(80, self._scroll_bottom_cached)
 
     def _show_msg_context_menu(self, pos, bubble):
         """消息右键菜单"""
@@ -968,160 +994,6 @@ class ChatView(QWidget):
         # 保持滚动位置不跳
         new_max = sb.maximum()
         sb.setValue(old_val + (new_max - old_max))
-
-    def _add_message_at_top(self, role, content, persona_name=None, timestamp=None):
-        """在消息列表顶部插入一条消息（不自动滚动）"""
-        from ..services.sticker_service import parse_stickers
-        from datetime import datetime as _dt
-        t = theme()
-        msg_time = timestamp if timestamp else _dt.now()
-        row = QWidget()
-        row.setStyleSheet("background: transparent;")
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(8, 4, 8, 4)
-        row_layout.setSpacing(12)
-
-        avatar_text = "你" if role == "user" else (persona_name or "AI")[0]
-        avatar_path = None if role == "user" else AvatarLabel.get_avatar_path(persona_name or "")
-        avatar_color = "#6c5ce7" if role == "user" else t.neon_cyan
-        avatar = AvatarLabel(avatar_text, avatar_color, 36, avatar_path)
-
-        sticker_paths = []
-        display_content = content
-        if role == "assistant":
-            display_content, sticker_paths = parse_stickers(content, persona_name or self._current_persona)
-
-        content_widget = QWidget()
-        content_widget.setStyleSheet("background: transparent;")
-        content_col = QVBoxLayout(content_widget)
-        content_col.setContentsMargins(0, 0, 0, 0)
-        content_col.setSpacing(4)
-
-        header_row = QHBoxLayout()
-        header_row.setSpacing(8)
-        username = "你" if role == "user" else (persona_name or "AI")
-        uname_label = QLabel(username)
-        uname_label.setFont(mono_font(10))
-        uname_label.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none; font-weight: 600;")
-
-        ts_label = QLabel(msg_time.strftime("%H:%M"))
-        ts_label.setFont(mono_font(9))
-        ts_label.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none;")
-
-        if role == "user":
-            header_row.addStretch()
-            header_row.addWidget(uname_label)
-            header_row.addWidget(ts_label)
-        else:
-            header_row.addWidget(uname_label)
-            header_row.addWidget(ts_label)
-            header_row.addStretch()
-        content_col.addLayout(header_row)
-
-        if role == "user":
-            bubble = QLabel(display_content)
-            bubble.setWordWrap(True)
-            bubble.setFont(sans_font(13))
-            bubble.setTextFormat(Qt.PlainText)
-            from .styles import get_base_font_size
-            base = get_base_font_size()
-            fm = bubble.fontMetrics()
-            lines = display_content.split('\n')
-            max_line_w = max((fm.horizontalAdvance(line) for line in lines), default=0)
-            text_width = min(max_line_w + 52, 560)
-            bubble.setMinimumWidth(50)
-            bubble.setMaximumWidth(max(text_width, 50))
-            bubble.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
-            bubble.setStyleSheet(f"""
-                QLabel {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                        stop:0 {t.neon_cyan}, stop:1 {t.primary_dim});
-                    color: {t.bubble_user_text};
-                    border-radius: 18px 18px 4px 18px;
-                    border: none;
-                    padding: 12px 18px;
-                    font-size: {base}px;
-                }}
-            """)
-        else:
-            from ..utils.markdown_renderer import render_markdown, get_theme_markdown_colors
-            bubble = QTextBrowser()
-            bubble.setOpenExternalLinks(True)
-            bubble.setReadOnly(True)
-            bubble.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            bubble.setFont(sans_font(13))
-            from .styles import get_base_font_size
-            base = get_base_font_size()
-            fm = bubble.fontMetrics()
-            ai_lines = display_content.split('\n')
-            ai_max_line = max((fm.horizontalAdvance(line) for line in ai_lines), default=0)
-            ai_text_w = min(int(ai_max_line) + 52, 560)
-            bubble.setMinimumWidth(80)
-            bubble.setMaximumWidth(max(ai_text_w, 80))
-            bubble.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
-            bubble.setStyleSheet(f"""
-                QTextBrowser {{
-                    background: {t.bubble_ai};
-                    color: {t.bubble_ai_text};
-                    border-radius: 18px 18px 18px 4px;
-                    border: 1px solid {t.bubble_ai_border};
-                    padding: 12px 18px;
-                    font-family: 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
-                    font-size: {base}px;
-                }}
-            """)
-            html = render_markdown(display_content, get_theme_markdown_colors())
-            bubble.setHtml(html)
-            doc = bubble.document()
-            doc.setTextWidth(max(ai_text_w, 80) - 36)
-            bubble.setFixedHeight(int(doc.size().height()) + 24)
-        content_col.addWidget(bubble)
-
-        # 贴纸图片 —— 原实现解析了 sticker_paths 却从不渲染, 历史消息贴纸全丢
-        for spath in sticker_paths:
-            sticker_label = QLabel()
-            sticker_label.setStyleSheet("background: transparent; border: none;")
-            sticker_label.setAlignment(Qt.AlignLeft)
-            px = QPixmap(spath)
-            if not px.isNull():
-                sticker_size = 120
-                scaled = px.scaled(sticker_size, sticker_size, Qt.KeepAspectRatio,
-                                   Qt.SmoothTransformation)
-                sticker_label.setPixmap(scaled)
-                sticker_label.setFixedSize(scaled.size())
-                content_col.addWidget(sticker_label)
-
-        avatar_col = QWidget()
-        avatar_col.setFixedWidth(48)
-        avatar_col.setStyleSheet("background: transparent;")
-        avatar_layout = QVBoxLayout(avatar_col)
-        avatar_layout.setContentsMargins(4, 0, 4, 0)
-        avatar_layout.addWidget(avatar)
-        avatar_layout.addStretch()
-
-        inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
-        inner.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
-        inner_layout = QHBoxLayout(inner)
-        inner_layout.setContentsMargins(0, 0, 0, 0)
-        inner_layout.setSpacing(12)
-
-        if role == "user":
-            inner_layout.addWidget(content_widget)
-            inner_layout.addWidget(avatar_col)
-        else:
-            inner_layout.addWidget(avatar_col)
-            inner_layout.addWidget(content_widget)
-
-        row_layout.addWidget(inner)
-        if role == "user":
-            row_layout.setAlignment(Qt.AlignRight)
-        else:
-            row_layout.setAlignment(Qt.AlignLeft)
-
-        # 插入到最顶部
-        self.msg_layout.insertWidget(0, row)
 
     def display_ai_response(self, content):
         self._hide_thinking()
