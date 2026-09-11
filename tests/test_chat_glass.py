@@ -758,11 +758,15 @@ def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
 #  P3C-3: 输入行换皮(契约认领 + 发送键取角色色)
 # ══════════════════════════════════════════════════════════
 
-# 输入行的六件(计划 Files 明文列出的那批) —— 认领的契约见下表。
-# 尺寸/宽高留在代码里(setFixedSize), 只有样式(色/边框/圆角/内边距/hover/focus)
-# 搬进契约 —— QSS 分不清单个控件的尺寸。
+# 输入行的控件(P3C-3 的六件 + P3C-4 把四个断点工具键也搬进了这一行) —— 认领的
+# 契约见下表。尺寸/宽高留在代码里(setFixedSize), 只有样式(色/边框/圆角/内边距/
+# hover/focus)搬进契约 —— QSS 分不清单个控件的尺寸。
 _INPUT_ROW = ("input_container", "tool_menu_btn", "input_field",
-              "char_count", "image_btn", "send_btn")
+              "char_count", "image_btn", "send_btn",
+              # P3C-4: 麦克风/通话/游戏/宠物 —— 它们原先是不挂在任何布局里的顶层
+              # 隐藏按钮(工具藏在径向菜单里), 现在与 ⋯/◇/↑ 同列一行 ⇒ 同受这条
+              # 门禁管(不得有内联样式表 + 契约必须从容器送到)。
+              "voice_btn", "call_btn", "game_mode_button", "pet_btn")
 _INPUT_ROW_CONTRACTS = {
     "input_container": "inputContainer",
     "tool_menu_btn": "GlassIconBtn",
@@ -770,6 +774,10 @@ _INPUT_ROW_CONTRACTS = {
     "char_count": "GlassInputHint",
     "image_btn": "GlassIconBtn",
     "send_btn": "GlassSendBtn",
+    "voice_btn": "GlassIconBtn",
+    "call_btn": "GlassIconBtn",
+    "game_mode_button": "GlassIconBtn",
+    "pet_btn": "GlassIconBtn",
 }
 
 
@@ -892,35 +900,44 @@ def test_send_button_ink_is_readable_in_light_mode(chat):
 
 
 def test_input_row_glyphs_keep_the_mono_family(chat):
-    """三件套(⋯/◇/↑ 与字数统计)的家族必须仍是**等宽** —— 字号由契约给, 家族不是
+    """输入行的**字形键**(⋯/◇/↑ + Task 4 的四个工具键)统一等宽; 字号由契约给
 
     P3C-3 把三件的 setFont(mono_font(...)) 换成契约的 font-size 时, 家族会**悄悄**
     回落到默认无衬线(与 P3C-2b 的裁定"用户报的是太大, 不是想换字体"冲突, 而本机
-    离屏平台没有字体、像素门禁抓不到)。修法与气泡的既有两件套一致: 控件上
+    离屏平台没有字体、像素门禁抓不到)。修法与气泡的两件套一致: 控件上
     setFont(px_mono_font(<与契约同一档>)) 给家族, 契约的 font-size 钉字号。
 
+    **P3C-4 定下口径(这条此前是显式登记的"家族不一致"既有事实)**: 输入行的字形键
+    一律等宽 —— ⋯ 从"app 默认无衬线"并入等宽。理由: ①七个键是**同一种东西**
+    (同一个 #GlassIconBtn 契约下的可点击字形键), 同一契约两套家族就是本仓一直在
+    杀的"两套尺子"; ②等宽本来就是这一行的多数派(◇/↑ 与字数统计都是), ⋯ 是唯一的
+    例外, 且它只是因为早于令牌层才没跟上; ③不并入的话"⋯ 是什么家族"会再次变成
+    隐式事实(它没有 setFont, 家族随 app 默认走)。原断言(… not in MONO_FAMILIES)
+    的说明里写着"若是有意改成等宽, 请连同本断言一起更新" —— 本次即那次更新。
+
+    只查**这七个字形键 + 字数统计**: 输入框(正文)与 chibi 头像不属于字形键。
     本机 _available_families() 为空 → 等宽侧落兜底 "Courier New", 恰在
     MONO_FAMILIES 表内, 所以这条在任何机器上都成立(与时间戳那条同一口径)。
     变异: 把任一处 px_mono_font 换成 px_font → 必红(家族落 "sans-serif"/无衬线)。
-
-    ⚠️ 只查这三件: ⋯(tool_menu_btn) 换皮前就**没有** setFont(家族是 app 默认的无
-    衬线), 不属于"悄悄丢了等宽"那批 —— 把它塞进来会把"现状"当缺陷, 也会掩盖真
-    回归(它一旦变红, 分不清是 ⋯ 的老样子还是三件套又丢了家族)。
     """
     from src.gui import styles
     from src.gui.design_tokens import FONT_SIZES
     chat.grab()      # QSS 的 font-size 在 polish 时落到控件字体上, 先渲染一帧
-    assert chat.tool_menu_btn.font().family() not in styles.MONO_FAMILIES, \
-        "⋯ 的家族变了(它原本是 app 默认的无衬线) —— 若是有意改成等宽, 请连同本断言一起更新"
-    for attr, tier in (("image_btn", "sub"), ("send_btn", "sub"),
-                       ("char_count", "hint")):
+    glyphs = ("tool_menu_btn", "image_btn", "send_btn",
+              "voice_btn", "call_btn", "game_mode_button", "pet_btn")
+    for attr in glyphs:
         f = getattr(chat, attr).font()
         assert f.family() in styles.MONO_FAMILIES, (
             f"{attr} 的家族不是等宽表里的: {f.family()!r} —— "
-            f"换皮时把家族悄悄丢了")
-        want = styles.chat_font_px(FONT_SIZES[tier])
+            f"输入行字形键必须同一家族(见本用例 docstring 的 P3C-4 口径)")
+        want = styles.chat_font_px(FONT_SIZES["sub"])
         assert f.pixelSize() == want, (
-            f"{attr} 的字号 {f.pixelSize()}px != 出口 {want}px({tier} 档)")
+            f"{attr} 的字号 {f.pixelSize()}px != 出口 {want}px(sub 档)")
+    # 字数统计: 同一家族, 但档位是 hint("不抢正文")
+    f = chat.char_count.font()
+    assert f.family() in styles.MONO_FAMILIES, f"char_count 家族丢了: {f.family()!r}"
+    assert f.pixelSize() == styles.chat_font_px(FONT_SIZES["hint"]), \
+        f"char_count 字号 {f.pixelSize()}px != 出口 {styles.chat_font_px(FONT_SIZES['hint'])}px"
 
 
 def test_persona_accent_has_one_funnel():
@@ -1482,3 +1499,276 @@ def test_call_status_click_still_aborts_speaking(chat, qapp):
     QApplication.sendEvent(chat.call_status_label, QEvent(QEvent.MouseButtonPress))
     qapp.processEvents()
     assert aborts == [1], "朗读中点击状态标签没能中止朗读(eventFilter 被合并时丢了这支)"
+
+
+# ══════════════════════════════════════════════════════════
+#  P3C-4: 工具组按断点显示(消费 visible_input_tools)
+# ══════════════════════════════════════════════════════════
+
+# 断点键 → ChatView 属性。**独立于实现写一份字面表**(不从 _tool_buttons 反查):
+# 拿被测实现当期望值就是重言式 —— 键名与属性被换错时两边会一起错。
+_TOOL_ATTRS = {"mic": "voice_btn", "call": "call_btn", "game": "game_mode_button",
+               "pet": "pet_btn", "more": "tool_menu_btn", "send": "send_btn"}
+
+
+def _shown_tools(chat):
+    """当前在布局里显示的工具键集合
+
+    用 isHidden() 而不是 isVisible(): 后者把祖先的显示态也算进去, 而 chat fixture
+    的视图从未 show() 过 → 六个键一律 isVisible()==False, 断言会变成恒真。实测
+    (离屏): fresh 子控件 isHidden()==False / isVisible()==False; setVisible(False)
+    后 isHidden()==True; setVisible(True) 又回 False, 与祖先显示与否无关 —— 它反映
+    的正是「自己被显式隐藏」, 即 _relayout_tools 写下的那个状态。
+    """
+    return {k for k, a in _TOOL_ATTRS.items() if not getattr(chat, a).isHidden()}
+
+
+def _row_order(chat):
+    """输入行里六个工具键的**视觉顺序**(左→右) —— 布局顺序即界面顺序
+
+    隐藏的键仍在布局里(只是不占空间), 所以这条与档位无关: 它是 spec §4.1 写死的
+    顺序, 断点只负责显隐, 不得顺手改序。
+    """
+    by_id = {id(getattr(chat, a)): k for k, a in _TOOL_ATTRS.items()}
+    ia = chat.input_container.layout()
+    order = []
+    for i in range(ia.count()):
+        w = ia.itemAt(i).widget()
+        if w is not None and id(w) in by_id:
+            order.append(by_id[id(w)])
+    return order
+
+
+def test_tool_group_visibility_follows_the_breakpoint(chat):
+    """三档各断言一次可见工具集合 —— 生产消费者必须与纯函数逐档对齐(spec §4.2)
+
+    P3A-1 就写好了 `visible_input_tools`, 但直到本任务**零生产消费者**(规则有、
+    行为无: 把窗口从 3000px 拖到 700px 界面毫无变化)。这里断的是消费侧: 纯函数
+    说谁可见, 布局里就必须恰好那些键在显示。
+
+    期望值**双写**(字面 + 纯函数)是刻意的: 字面表让"窄档只留麦克风+发送"这条
+    spec 口径在消费侧也留一份读数(纯函数被改成全量时, 这里与
+    tests/test_layout_breakpoints.py 各红一次), 纯函数那一侧则保证消费侧不自己
+    另立一套规则(改了纯函数而这里没改 → 也红)。
+
+    另断两件事: ①同档重复调用是空转(返回 False)—— resizeEvent 在拖窗口时每个
+    像素都会调, 不空转就是每像素重排一次布局; ②重排**只显隐不重建控件** ——
+    控件身份不变 + 开关态活着(麦克风/通话/游戏/宠物都是 :checkable, 重建会把
+    用户开着的游戏模式清掉)。
+    """
+    from src.gui import layout_breakpoints as lb
+
+    literals = {
+        lb.MODE_WIDE: ("mic", "call", "game", "pet", "more", "send"),
+        lb.MODE_MID: ("mic", "call", "game", "pet", "more", "send"),
+        lb.MODE_NARROW: ("mic", "send"),
+    }
+    assert _row_order(chat) == list(literals[lb.MODE_WIDE]), \
+        "输入行工具键的摆放顺序不是 spec §4.1 的 麦克风·通话·游戏·宠物·⋯·发送"
+
+    chat.voice_btn.setChecked(True)          # 开关态: 重排后必须还在
+    before = {k: id(getattr(chat, a)) for k, a in _TOOL_ATTRS.items()}
+    for mode, want in literals.items():
+        assert chat._relayout_tools(mode) is True, f"{mode}: 跨档了却没重排"
+        assert lb.visible_input_tools(mode) == want, \
+            f"{mode}: 纯函数的档位口径变了(本条与 test_layout_breakpoints 的约定)"
+        assert _shown_tools(chat) == set(want), \
+            f"{mode}: 显示 {sorted(_shown_tools(chat))} != 应有 {sorted(want)}"
+        assert [k for k in _row_order(chat) if k in want] == list(want), \
+            f"{mode}: 可见键的相对顺序被搅乱了(断点只管显隐)"
+        assert chat._relayout_tools(mode) is False, f"{mode}: 同档又重排了一次(空转失效)"
+    assert {k: id(getattr(chat, a)) for k, a in _TOOL_ATTRS.items()} == before, \
+        "重排重建了控件(必须是 setVisible 显隐)"
+    assert chat.voice_btn.isChecked(), "重排把开关态弄丢了(重建控件的症状)"
+
+
+def test_narrow_keeps_the_ungoverned_input_affordances(chat):
+    """窄档隐藏的**只有**工具组六键: ◇(图片) 与字数统计留在原地
+
+    这是本任务显式定的口径(spec §4.2 的"只留 麦克风+发送"以 §4.1 定义的**工具组**
+    为范围, 而那个组的成员就是纯函数的六个键): ◇ 是"发图片"这一撰写动作的入口,
+    与发送键同类; 字数统计是输入框的读数, 输入框本身在窄档也不会消失。把它们收进
+    "断点隐藏"就得**在纯函数之外再立一套显隐规则** —— 正是这个模块刻意避免的
+    "两套真相"。本条把该裁定钉住: 谁要把它们也收起来, 得先改这里的口径。
+    """
+    from src.gui import layout_breakpoints as lb
+
+    chat._relayout_tools(lb.MODE_NARROW)
+    for attr in ("image_btn", "char_count", "input_field"):
+        assert not getattr(chat, attr).isHidden(), \
+            f"窄档把 {attr} 也收起来了 —— 它不在工具组里(见 docstring 的裁定)"
+    assert _shown_tools(chat) == {"mic", "send"}      # 对照: 工具组确实收了
+
+
+def test_theme_refresh_does_not_resurrect_hidden_tools(chat):
+    """refresh_theme() 不得碰工具组显隐 —— 显隐的驱动源只有 resizeEvent 一处
+
+    P3C-3 给 refresh_theme() 划的准入线是"只放 apply_glass(玻璃根) 与非样式来源的
+    可见状态重算"; 工具组显隐虽然也属于后者, 但它由**窗口宽度**驱动, 与主题/角色
+    无关 —— 并进来就是"切主题会把窄档藏起来的键放回来"(两个写入者, 同一屏两种
+    真相)。这条钉住它没被顺手塞进去。
+    """
+    from src.gui import layout_breakpoints as lb
+
+    chat._relayout_tools(lb.MODE_NARROW)
+    try:
+        chat.refresh_theme()
+        chat.grab()
+        assert _shown_tools(chat) == {"mic", "send"}, \
+            "refresh_theme() 把窄档藏起来的工具键放回来了(显隐被塞进了刷样式那条路)"
+    finally:
+        chat._relayout_tools(lb.MODE_MID)
+
+
+def test_tool_keys_claim_the_checked_contract(chat):
+    """四个可勾选工具键是 #GlassIconBtn:checked 的**第一个生产者**
+
+    P3C-3 落地该契约时它只是"账面资产"(没有任何控件会进 :checked); 本任务把
+    麦克风/通话/游戏/宠物做成行内 :checkable 键, 才让它第一次真的被生产出来。
+    断的是**渲染结果**: 期望值从容器样式表里那条 :checked 规则的 background 声明
+    现取(浅色档的光斑是 glass_qss 内部派生的 rgba, 不在令牌表里 —— 复述那个 alpha
+    就成了 change-detector), 再按 alpha 压到"同一帧里量到的"容器填充上比。
+    离屏平台没有字体 → 圆心只可能是底, 不是墨迹; 而字形键中心本来也不该有边框。
+    """
+    from PyQt5.QtCore import QPoint
+    from src.gui import styles
+
+    checkable = ("mic", "call", "game", "pet")
+    # 先断"这四个键真的在输入行里"再取像素: 未挂进容器的控件 mapTo 出来的坐标是
+    # 无意义的(无父顶层控件), 拿它去 QImage.pixel() 取像素会**越界读 → 访问违例**
+    # (实测: 本用例在实现落地前直接把进程带走, 连红都报不出来)。这条同时是运行时
+    # 的契约可达性断言: 不在容器子树里, 契约就到不了它。
+    for key in checkable:
+        btn = getattr(chat, _TOOL_ATTRS[key])
+        assert chat.input_container.isAncestorOf(btn), \
+            f"{key} 不在输入行容器里 —— #GlassIconBtn 契约到不了它"
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            chat.refresh_theme()
+            chat.grab()
+            c = chat.input_container
+            sheet = c.styleSheet()
+            rule = re.search(r"#GlassIconBtn:checked \s*\{([^}]*)\}", sheet)
+            assert rule, f"{mode}: 容器契约里没有 #GlassIconBtn:checked 规则"
+            decl = re.search(r"background:\s*([^;]+);", rule.group(1))
+            assert decl, f"{mode}: :checked 规则没有 background 声明"
+            decl = decl.group(1).strip()
+            p = styles.resolved_tokens()["primary"]
+            rgb = ",".join(str(int(p[i:i + 2], 16)) for i in (1, 3, 5))
+            assert rgb in decl, f"{mode}: :checked 的底 {decl} 不含角色色 RGB({rgb})"
+            for key in checkable:
+                btn = getattr(chat, _TOOL_ATTRS[key])
+                btn.setChecked(True)          # 进 :checked 态(契约的第一个生产者)
+                mid = btn.mapTo(c, QPoint(btn.width() // 2, btn.height() // 2)).y()
+                backdrop = _px_in(chat, c, 6, mid)
+                want = _composite_over(decl, backdrop)
+                got = _px_in(chat, btn, btn.width() // 2, btn.height() // 2)
+                assert _max_channel_delta(got, want) <= 2, (
+                    f"{mode}/{key}: 选中态的底 {got} != 声明 {decl} 压在容器底 "
+                    f"{backdrop} 上的合成值 {want}")
+    finally:
+        for key in checkable:      # 收尾: 别把开关态留给后面的用例
+            getattr(chat, _TOOL_ATTRS[key]).setChecked(False)
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_overflow_menu_keeps_only_what_moved_out(chat, qapp):
+    """⋯ 从"五个入口"收成两个(微信/搜索), 且**每次弹出按当前令牌重出样式**仍在
+
+    语音/通话/游戏搬成行内键后, 溢出菜单里再留一份就是同一功能的两个入口(其中
+    一个还看不见当前开关态)。这条同时钉住 P3C-3c 修的那个真缺陷没在搬运中丢掉:
+    菜单对象被 chat_view 缓存(只建一次), 项的样式表必须由 popup() 按**当前**令牌
+    重刷 —— 从 chat_view 这个真实入口进(而不是直接调 menu.popup), 才覆盖得到
+    "_show_tool_menu 是否还在走 popup"这件事。
+    """
+    from src.gui import styles
+
+    menu = None
+    try:
+        chat._show_tool_menu()
+        menu = chat._radial_menu
+        labels = {it._label for it in menu._items}
+        assert labels == {"搜索消息", "微信连接"}, \
+            f"溢出菜单的项变了: {sorted(labels)}(语音/通话/游戏已搬成行内键, 不该再留一份)"
+        old = styles.resolved_tokens()["primary"]
+        assert old in menu._items[0].styleSheet(), "首次弹出就没取到当前角色色"
+        styles.set_persona_accent("flare")
+        new = styles.resolved_tokens()["primary"]
+        assert new != old, "两个角色色相同, 本用例失去意义"
+        chat._show_tool_menu()          # 同一个缓存对象, 再弹一次
+        sheet = chat._radial_menu._items[0].styleSheet()
+        assert new in sheet and old not in sheet, \
+            "再次弹出时菜单项没按当前令牌重刷(重刷入口在搬运中丢了)"
+    finally:
+        styles.set_persona_accent("silver_wolf")
+        if menu is not None:
+            _dispose_menu(menu, qapp)
+        if hasattr(chat, "_radial_menu"):
+            del chat._radial_menu       # 别把顶层窗口留给后面的用例
+
+
+def test_pet_key_is_the_toggle_the_pet_never_had(chat):
+    """宠物键: 行内可勾选 + 发出 pet_toggled —— 浮层的开合由主窗口接(此前只有 show)
+
+    桌宠的右键菜单里本来只有"隐藏", 没有回来的入口; 行内这只键是第一个**双向**
+    开关。ChatView 只负责"用户拨了开关", 真的 setVisible 在 main_window(那边没有
+    离屏可用的沙箱, 由 tests/test_smoke_glass.py 的窗口级用例覆盖)。
+    """
+    seen = []
+    chat.pet_toggled.connect(seen.append)
+    assert chat.pet_btn.isCheckable() and chat.pet_btn.objectName() == "GlassIconBtn"
+    chat.pet_btn.setChecked(True)
+    assert seen == [True], f"拨开没发信号: {seen}"
+    chat.pet_btn.setChecked(False)
+    assert seen == [True, False], f"拨关没发信号: {seen}"
+    chat.pet_btn.setChecked(False)                       # 幂等: 不许发重复
+    assert seen == [True, False], f"关着的键又发了一次: {seen}"
+
+
+def test_ctrl_g_points_at_a_live_inline_game_key(chat):
+    """Ctrl+G 的落点必须是 chat_view 上的**行内游戏模式键** —— 防 AttributeError 静默
+
+    快捷键表在 main_window 里按 `self.chat_view.<attr>.toggle` 取值(不带括号: 连接
+    的那一刻就要拿到 bound method) —— 属性改名/搬走会在**启动期**抛 AttributeError;
+    而这一行与另外两只键(wechat_btn / game_chat_btn)名字相近, 最容易顺手换成
+    `game_chat_btn`(它只是"游戏聊天模式"的内部开关, 不是屏幕监控那个)。
+    这里不按功能键(需要真主窗口 + 会导致真的起屏幕监控线程), 改按 AST 钉结构:
+    目标形态 = self.chat_view.<attr>.toggle, <attr> 必须存在、可勾选、且就是
+    _tool_buttons 里的 "game" 那一个(于是"按钮换了容器/位置"也会在这里红)。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rel = "src/gui/main_window.py"
+    src = open(os.path.join(root, rel), encoding="utf-8").read()
+    tree = ast.parse(src)
+    slots = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "QShortcut"):
+            continue
+        # 键位在源码里是 `Qt.CTRL + Qt.Key_G`(BinOp) —— 得整棵实参子树地找,
+        # 只看顶层实参类型会一个都匹配不到(实测: slots 为空 → 假红)
+        if any(isinstance(n, ast.Attribute) and n.attr == "Key_G"
+               for a in node.args for n in ast.walk(a)):
+            slots.append(node.args[-1])
+    assert len(slots) == 1, f"{rel} 里 Ctrl+G 的 QShortcut 不是恰好一条: {slots}"
+    target = slots[0]
+    assert isinstance(target, ast.Attribute) and target.attr == "toggle", \
+        f"Ctrl+G 的落点不是 .toggle(...) 形态: {ast.dump(target)[:80]}"
+    obj, base = target.value, None
+    assert isinstance(obj, ast.Attribute), f"Ctrl+G 的落点不是属性形态: {ast.dump(target)[:80]}"
+    base, attr = obj.value, obj.attr
+    assert isinstance(base, ast.Attribute) and base.attr == "chat_view", \
+        f"Ctrl+G 的落点不再是 self.chat_view 上的控件: {ast.dump(target)[:80]}"
+    # 存在性按**实例**断: 这些键是 init_ui 里建的实例属性(不是类属性), 而
+    # main_window 那一行取的正是实例上的 bound method —— 它不存在就是启动期
+    # AttributeError(连接那一刻就要拿到 bound method, 不带括号)
+    assert hasattr(chat, attr), \
+        f"Ctrl+G 指向了不存在的 chat_view.{attr}(启动即 AttributeError)"
+    btn = getattr(chat, attr)
+    assert btn is chat._tool_buttons["game"], \
+        f"Ctrl+G 落到了 chat_view.{attr}, 不是行内的游戏模式键(名字相近的那两只?)"
+    assert btn.isCheckable(), f"chat_view.{attr} 不可勾选, Ctrl+G 拨不动它"

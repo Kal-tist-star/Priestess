@@ -26,6 +26,7 @@ from .styles import (
     resolved_tokens, px_font, px_mono_font, get_menu_style,
     get_scrollable_style, color_alpha,
 )
+from .layout_breakpoints import visible_input_tools
 from .design_tokens import FONT_SIZES
 from .glass_decor import apply_glass
 from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, ScanlineOverlay, NeonRing
@@ -50,6 +51,7 @@ class ChatView(QWidget):
     stop_requested = pyqtSignal()
     call_toggled = pyqtSignal()
     voice_toggled = pyqtSignal(bool)
+    pet_toggled = pyqtSignal(bool)     # 桌宠浮层的开合(真正 setVisible 在 main_window)
     settings_requested = pyqtSignal()
     persona_switch_requested = pyqtSignal(str)
     wechat_toggled = pyqtSignal()
@@ -165,15 +167,6 @@ class ChatView(QWidget):
         self.chibi_label = ChibiPet(size=48)
         ia.addWidget(self.chibi_label)
 
-        # ── 折叠菜单按钮 ──
-        self.tool_menu_btn = QPushButton("⋯")
-        self.tool_menu_btn.setObjectName("GlassIconBtn")
-        self.tool_menu_btn.setFixedSize(36, 36)
-        self.tool_menu_btn.setCursor(Qt.PointingHandCursor)
-        self.tool_menu_btn.setToolTip("更多功能")
-        self.tool_menu_btn.clicked.connect(self._show_tool_menu)
-        ia.addWidget(self.tool_menu_btn)
-
         # ── 输入框 ──
         self.input_field = QTextEdit()
         self.input_field.setObjectName("GlassInput")
@@ -198,6 +191,10 @@ class ChatView(QWidget):
         ia.addWidget(self.char_count)
 
         # ── 图片按钮 ──
+        # 它**不在**[visible_input_tools] 的六个键里(那是 spec §4.1 定义的"工具组"),
+        # 所以断点不治理它 —— 窄档也不收(它是"发图片"这一撰写动作的入口, 与发送键
+        # 同类, 不是模式开关)。要收得先改纯函数的键集, 别在 _relayout_tools 里另立
+        # 一套规则(见 tests/test_chat_glass.py::test_narrow_keeps_the_ungoverned_...)。
         self._pending_image = None  # base64 string
         self.image_btn = QPushButton("◇")
         self.image_btn.setObjectName("GlassIconBtn")
@@ -207,6 +204,37 @@ class ChatView(QWidget):
         self.image_btn.setToolTip("发送图片")
         self.image_btn.clicked.connect(self._pick_image)
         ia.addWidget(self.image_btn)
+
+        # ── 行内工具组(spec §4.1) ──
+        # 顺序 = 麦克风 · 通话 · 游戏模式 · 宠物 · ⋯(溢出) · 发送 —— 左→右的摆放顺序
+        # 就是这里 addWidget 的顺序, 与 visible_input_tools(mode) 的元组顺序**同源**
+        # (键名映射见 _tool_buttons; 档位只改显隐, 不改序)。
+        #
+        # 尺寸: 开关键 36×36、⋯ 36×36(沿用换皮前 ⋯ 的 36), ◇ 40×40、发送 48×40 ——
+        # "开关"与"动作"差一档是刻意的视觉区分, 不是漏改。样式(色/边框/圆角/hover/
+        # checked)一律认领 #GlassIconBtn, 尺寸留在代码里(QSS 分不清单个控件的尺寸)。
+        # 家族: 行内**所有字形键**(含 ⋯/◇/↑)统一等宽(px_mono_font, sub 档) —— 这
+        # 是 P3C-4 定下的口径(此前 ⋯ 是 app 默认无衬线, 是唯一例外; 理由与门禁见
+        # tests/test_chat_glass.py::test_input_row_glyphs_keep_the_mono_family)。
+        #
+        # 字形取 spec §4.1 那张图(🎙 ☎ 🎮 🐾): 与搬进来之前径向菜单里的图标同一套
+        # emoji 口径(系统彩色字体渲染, 故契约的 color 对它们不显色 —— 选中态由
+        # :checked 的光斑底 + 角色色边框表达, 那只键照样认领同一契约)。
+        self.voice_btn = self._make_tool_key("🎙", "语音输入", checkable=True)
+        self.voice_btn.toggled.connect(self._on_voice_toggled)
+        self.call_btn = self._make_tool_key("☎", "通话模式", checkable=True)
+        self.call_btn.toggled.connect(self._on_call_toggled)
+        self.game_mode_button = self._make_tool_key("🎮", "游戏模式", checkable=True)
+        self.game_mode_button.toggled.connect(self._on_game_mode_toggled)
+        self.pet_btn = self._make_tool_key("🐾", "显示/隐藏桌宠", checkable=True)
+        self.pet_btn.toggled.connect(self._on_pet_toggled)
+        for _btn in (self.voice_btn, self.call_btn, self.game_mode_button, self.pet_btn):
+            ia.addWidget(_btn)
+
+        # ⋯ = 溢出菜单(只装搬不进行内的那两项: 微信连接 / 搜索消息)
+        self.tool_menu_btn = self._make_tool_key("⋯", "更多功能")
+        self.tool_menu_btn.clicked.connect(self._show_tool_menu)
+        ia.addWidget(self.tool_menu_btn)
 
         # ── 发送按钮 ── 底 = 角色专属色实心 + 墨色(spec §4.1): 换皮前是
         # get_neon_button_style("primary") 的霓虹青渐变, 与角色无关(P3C-3)
@@ -218,24 +246,27 @@ class ChatView(QWidget):
         self.send_btn.clicked.connect(self._send)
         ia.addWidget(self.send_btn)
 
+        # 断点键名 → 控件(唯一映射表): _relayout_tools 只认这张表, 键名与
+        # layout_breakpoints.visible_input_tools 的元组逐字对应(测试侧另有一份
+        # 独立字面表, 免得两边一起错)。
+        self._tool_buttons = {
+            "mic": self.voice_btn, "call": self.call_btn,
+            "game": self.game_mode_button, "pet": self.pet_btn,
+            "more": self.tool_menu_btn, "send": self.send_btn,
+        }
+        # 当前行内工具组的档位(None = 还没算过 → 首次调用必定应用一次)
+        self._tools_mode = None
+
         layout.addWidget(self.input_container)
 
-        # ── 隐藏工具按钮（由折叠菜单代理） ──
-        self.voice_btn = QPushButton()
-        self.voice_btn.setCheckable(True)
-        self.voice_btn.toggled.connect(self._on_voice_toggled)
-
-        self.call_btn = QPushButton()
-        self.call_btn.setCheckable(True)
-        self.call_btn.toggled.connect(self._on_call_toggled)
-
+        # ── 隐藏代理键(不进行内布局, 只作开关状态的载体) ──
+        # wechat: 微信桥接的入口在 ⋯ 菜单里, 但**状态**在 main_window 手上(它按
+        # wechat_btn.isChecked()/setChecked 驱动 start/stop), 故留一只不可见载体键。
+        # game_chat_btn: 只记 _game_chat_mode 这个内部标志 —— 与"游戏模式"(屏幕监控
+        # + Ctrl+G 那一只)不是一回事, 两者名字相近, 别再合并。
         self.game_chat_btn = QPushButton()
         self.game_chat_btn.setCheckable(True)
         self.game_chat_btn.toggled.connect(self._on_game_chat_toggled)
-
-        self.game_mode_button = QPushButton()
-        self.game_mode_button.setCheckable(True)
-        self.game_mode_button.toggled.connect(self._on_game_mode_toggled)
 
         self.wechat_btn = QPushButton()
         self.wechat_btn.setCheckable(True)
@@ -314,14 +345,90 @@ class ChatView(QWidget):
         # 否则重下发会把这个态按回常规色(#GlassInputHint 的 [over] 规则)。
         self._update_char_count()
 
+    def _make_tool_key(self, glyph, tip, checkable=False):
+        """建一只行内工具键 —— 认领 #GlassIconBtn, 尺寸/家族留在这里
+
+        样式(色/边框/圆角/hover/:checked 光斑)全部由契约出; 尺寸与家族 QSS 管不到。
+        家族统一等宽(口径见 init_ui 输入区那段与 family 门禁)。
+        checkable 由调用方给: 四个工具键是开关(语音/通话/游戏/宠物), 而 ⋯ 与 ◇ 是
+        按钮 —— 全勾选的话, 点一下 ⋯ 就陷进一个再也弹不出来的 checked 态。
+        """
+        btn = QPushButton(glyph)
+        btn.setObjectName("GlassIconBtn")
+        btn.setFont(px_mono_font(FONT_SIZES["sub"]))
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFixedSize(36, 36)
+        btn.setToolTip(tip)
+        btn.setCheckable(checkable)
+        return btn
+
+    # ── 断点: 工具组显隐(spec §4.2) ────────────────────
+
+    def _relayout_tools(self, mode):
+        """按档位显隐行内工具组 —— **只改可见性, 不重建控件**; 跨档才动手
+
+        返回 True 表示档位变了(真的重排了), False 表示同档空转。
+
+        **由 main_window 的 resizeEvent 转达**(取宽度 → 问档位 → 调这里): 本视图
+        不监听自己的 resize —— 档位只由窗口像素宽决定(layout_breakpoints 的立论),
+        两侧各算一次就是两套真相。
+
+        "跨档才执行"不是优化而是必须: resizeEvent 在拖窗口时**每个像素**都会到,
+        不空转就是每像素重排一次布局。
+
+        不重建控件的原因: 四个开关键的状态属于用户(语音/通话/游戏/宠物) —— 重建会
+        把开着的游戏模式悄悄关掉。所以这里只有 setVisible。
+
+        窄档的**已知取舍(照纯函数字面执行, 别默默改 spec)**:
+          · _NARROW_TOOLS 不含 "more" → ⋯ 在窄档被隐藏。代价是 微信连接 / 搜索消息
+            在窄窗口下**没有任何入口**(它们只在溢出菜单里); 菜单**正开着**时收进窄档
+            也不会把它收走(它是顶层窗口, 按 Esc 或重新点一次 ⋯ 即关)。
+          · 于是 spec §4.2 那句"工具组**收进 ⋯**"在窄档并不成立: 工具是被**隐藏**
+            的, 不是搬进菜单 —— 菜单入口本身也在这批里被隐掉了。要改成"真收进"得先
+            改 layout_breakpoints._NARROW_TOOLS 与它的门禁(那是 spec 口径变更)。
+          · 主窗口 setMinimumSize(900, 600) → 真实窗口拖不到 800 以下, 故窄档在
+            **交付形态下不可达**(只有测试造得出)。要么降下界、要么把断点抬到 900,
+            属 spec 口径, 本轮只登记。
+
+        另: ◇(图片) 与字数统计**不**在这一组里(不在 §4.1 的工具组定义内), 窄档照旧
+        显示 —— 口径与理由见 tests 的 test_narrow_keeps_the_ungoverned_input_...。
+
+        **"只动必要的控件"是硬要求, 不是优化**: setVisible 会触发 ensurePolished,
+        而 Qt 的 QSS 样式数据是**首次 polish 那一刻**烘下来的 —— 谁在窗口 show() 之前
+        被拨过, 谁就把那一刻的令牌带进 show 之后(实测: ChatView 构造期令牌层还停在
+        light —— settings_panel 的构造会把模式翻成 light, 之后 apply_theme 才归位;
+        于是四只新键在深色档下画成**浅色**的底与墨, 而同一行里没被拨过的 ◇ 正常)。
+        跳过"已经是目标状态"的键, 宽/中档下这一发就变成纯空转, 谁都不会被提前
+        polish —— 这也正是启动路径(1200px → wide)不受该坑影响的原因。
+        残余(登记): 若将来把主窗口下界降到 800 以下(窄档**启动**), 构造期就会拨到
+        隐藏 → 那一刻仍会被提前 polish; 收口时与下界一并决定(或把首次转达推到
+        show 之后), 别在这里默默加 unpolish/polish —— 实测那三行既修不了该场景,
+        也没有任何门禁能钉住它。
+        """
+        if mode == self._tools_mode:
+            return False
+        self._tools_mode = mode
+        visible = set(visible_input_tools(mode))
+        for key, btn in self._tool_buttons.items():
+            want = key in visible
+            if (not btn.isHidden()) == want:
+                continue
+            btn.setVisible(want)
+        return True
+
     # ── 折叠菜单 ──────────────────────────────────────
 
     def _show_tool_menu(self):
+        """⋯ 溢出菜单 —— 只装**没搬进行内**的两项(微信连接 / 搜索消息)
+
+        语音/通话/游戏已搬成行内键(P3C-4), 菜单里再留一份就是同一功能的两个入口,
+        其中一个还看不到当前开关态。
+        菜单对象被缓存(只建一次) → 每次弹出都走 popup(), 由它按**当前令牌**重出
+        各项样式(P3C-3c 修的真缺陷)。搬运时**不许**绕开 popup: 一旦换成直接 show,
+        项的内联样式表就永远停在首次构造那一刻的角色色。
+        """
         if not hasattr(self, '_radial_menu'):
             self._radial_menu = RadialMenu(self)
-            self._radial_menu.add_item("🎤", "语音输入", lambda: self.voice_btn.toggle())
-            self._radial_menu.add_item("📞", "通话模式", lambda: self.call_btn.toggle())
-            self._radial_menu.add_item("🎮", "游戏模式", lambda: self.game_mode_button.toggle())
             self._radial_menu.add_item("🔍", "搜索消息", self._show_search)
             self._radial_menu.add_item("💬", "微信连接", lambda: self.wechat_btn.toggle())
         center = self.tool_menu_btn.mapToGlobal(self.tool_menu_btn.rect().center())
@@ -344,6 +451,13 @@ class ChatView(QWidget):
             self.chat_manager.start_screen_monitoring()
         else:
             self.chat_manager.stop_screen_monitoring()
+
+    def _on_pet_toggled(self, checked):
+        """宠物开关: 本视图只**转达**(桌宠浮层是 main_window 的 pet_overlay)
+
+        桌宠自己的右键菜单里只有"隐藏", 没有回来的入口 —— 这只键是第一个双向开关。
+        """
+        self.pet_toggled.emit(checked)
 
     def _on_wechat_toggled(self, checked):
         self.wechat_toggled.emit()

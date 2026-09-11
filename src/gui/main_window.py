@@ -95,6 +95,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 窗口宽度档位(spec §4.2); init_ui 里的 setGeometry 之后取才是真宽度
         from .layout_breakpoints import layout_mode
         self._layout_mode = layout_mode(self.width())
+        # 转达给输入行工具组(P3C-4): 档位的**唯一**驱动源是这里 —— chat_view 不监听
+        # 自己的 resize(宽窄只由窗口像素宽决定, 两侧各算一次就是两套真相)。
+        # 构造期这一发是必须的: 窗口若一开始就是窄档(测试/未来的下界调整), 不转达
+        # 就没人会调 _relayout_tools, 六个键会一直全显示。宽/中档下它是纯空转
+        # (六个键本来就在显示) —— 空转是刻意的, 见 _relayout_tools 里 ensurePolished
+        # 那段: 此刻的令牌层还停在 light, 谁在这时被拨过谁就会把浅色样式带进 show。
+        self.chat_view._relayout_tools(self._layout_mode)
 
         # 微信控制器（依赖 init_ui 创建的 _wechat_status 标签）
         from .wechat_controller import WeChatController
@@ -132,6 +139,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.pet_overlay = DesktopOverlay(persona=_p)
         self.pet_overlay.double_clicked.connect(self.show_and_raise)
         self.pet_overlay.show()
+        # 输入行的宠物键必须**如实**反映浮层现状(P3C-4): 这里是浮层唯一被显示的地方
+        # (桌宠右键菜单只有"隐藏"), 所以启动态 = 已显示 = 键已勾选。不这么设的话,
+        # 第一次点它是"勾上但什么都没发生"(setVisible(True) 打不开已经开着的浮层),
+        # 用户得点两下才关得掉。
+        self.chat_view.pet_btn.setChecked(True)
 
         # 桌宠行为引擎
         from ..services.desktop_pet import DesktopPet
@@ -258,7 +270,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         QShortcut(Qt.CTRL + Qt.Key_P, self, lambda: self._on_nav_persona(None))
         # Ctrl+Shift+Delete 清空聊天记录
         QShortcut(Qt.CTRL + Qt.SHIFT + Qt.Key_Delete, self, self._clear_all_messages)
-        # Ctrl+G 切换游戏模式
+        # Ctrl+G 切换游戏模式 —— P3C-4 起 game_mode_button 是**输入行里的行内键**
+        # (原先是不挂在任何布局里的隐藏代理键), 但取值路径不变: 它仍是 chat_view 的
+        # 属性。这一行按 bound method 取(不带括号) → 属性改名/搬走就是启动期
+        # AttributeError; 别顺手换成名字相近的 game_chat_btn(那只是游戏聊天标志)。
+        # 结构由 tests/test_chat_glass.py::test_ctrl_g_points_at_a_live_inline_game_key
+        # 钉住。
         QShortcut(Qt.CTRL + Qt.Key_G, self, self.chat_view.game_mode_button.toggle)
         # Esc 回聊天 —— 与点遮罩同一条"收掉全部抽屉"的路径(_on_nav_chat)
         self._esc_shortcut = QShortcut(Qt.Key_Escape, self, lambda: self._on_nav_chat(None))
@@ -650,6 +667,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         super().resizeEvent(event)
         from .layout_breakpoints import layout_mode
         self._layout_mode = layout_mode(self.width())
+        # 转达给输入行工具组(P3C-4)。拖窗口时本事件**每个像素**都会到, 跨档判断
+        # 在 _relayout_tools 里(同档直接返回 False, 不重排布局)。
+        self.chat_view._relayout_tools(self._layout_mode)
         # 实测锚点与窗口尺寸无关(900x600 ~ 3000x1500 都是 (48, 123): 图标栏右缘由
         # 固定边距决定、角色头部是定高), 重取只是防御布局改动; 这里真正要更新的是
         # 抽屉的宽高与遮罩的铺满范围
@@ -1414,6 +1434,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.chat_view.stop_requested.connect(self._handle_stop)
         self.chat_view.call_toggled.connect(self._handle_call_toggle)
         self.chat_view.voice_toggled.connect(self._handle_voice_toggle)
+        self.chat_view.pet_toggled.connect(self._handle_pet_toggle)
         self.chat_view.speak_stop_requested.connect(self.voice_service.stop_speaking)
         self.chat_view.wechat_toggled.connect(self._handle_wechat_toggle)
         self.chat_view.wechat_revoke_requested.connect(self._handle_wechat_revoke)
@@ -1708,6 +1729,19 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self.voice_service.start_recording(call_mode=False)
         else:
             self.voice_service.stop_recording()
+
+    def _handle_pet_toggle(self, checked):
+        """输入行的宠物键 → 桌宠浮层的开合(P3C-4; 此前只有 show, 没有回来的入口)
+
+        hasattr 守卫是**必需**的: 键在 init_ui 里就建好了, 而 pet_overlay 在 __init__
+        末尾才建 —— 两者之间若有任何路径拨到这只键, 裸引用就是 AttributeError。
+        (与 _tick_pet / _on_pet_clicked 同一口径。)
+        已知残余: 用户走桌宠右键菜单的"隐藏"时不会回写按钮状态(那条路径直连
+        hide(), 不经过控制台) —— 要同步得给 DesktopOverlay 加可见性回调, 属周边
+        改造(P4/P5), 本轮只登记。
+        """
+        if hasattr(self, 'pet_overlay'):
+            self.pet_overlay.setVisible(bool(checked))
 
     def _on_voice_recognized(self, text):
         if text and text.strip():

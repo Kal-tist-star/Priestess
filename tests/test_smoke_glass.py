@@ -947,6 +947,49 @@ def test_resize_relayouts_drawers_and_updates_mode(main_window, qapp):
     assert layout_mode(1000) == "mid" and layout_mode(1500) == "wide"   # 档位真换过
 
 
+def test_resize_drives_the_tool_breakpoints_and_the_pet_key(main_window, qapp):
+    """主窗口 resizeEvent 必须把宽度档位**转达**给输入行工具组 + 宠物键真开合浮层
+
+    P3C-4 的转达点就在 resizeEvent(取宽度 → 问档位 → 转达), 而工具组自己**不**监听
+    自己的 resize —— 所以"档位算对了但没转达"是这条路径上最可能的断法(chat_view
+    侧的门禁只查 _relayout_tools 的行为, 查不出"没人调它")。
+
+    窄档这里要先把下界清掉: init_ui 的 setMinimumSize(900, 600) 让真实窗口**拖不到
+    800 以下**, 800 断点在交付形态下不可达(已登记 —— 要么降下界要么把断点抬到
+    900, 属 spec 口径变更, 本轮不动) —— 靠 setMinimumSize(0, 0) 才造得出。
+    """
+    from src.gui import layout_breakpoints as lb
+
+    _realize(main_window, qapp)
+    cv = main_window.chat_view
+
+    def shown():
+        # isHidden() 而不是 isVisible(): 这里断的是"档位把哪些键显示出来了"
+        return {k for k, w in cv._tool_buttons.items() if not w.isHidden()}
+
+    assert set(cv._tool_buttons) == {"mic", "call", "game", "pet", "more", "send"}, \
+        f"工具键表变了: {sorted(cv._tool_buttons)}"
+    assert cv.pet_btn.isChecked() and main_window.pet_overlay.isVisible(), \
+        "启动态: 宠物键与浮层的可见性必须一致, 否则第一次点击是个空点"
+    for width, height, mode in ((1500, 900, lb.MODE_WIDE), (1000, 700, lb.MODE_MID)):
+        main_window.resize(width, height)
+        _pump(qapp, 100)
+        assert main_window._layout_mode == mode, f"{width}px 的档位算错了"
+        assert shown() == set(lb.visible_input_tools(mode)), \
+            f"{width}px: 窗口缩放没转达到工具组({sorted(shown())})"
+    main_window.setMinimumSize(0, 0)            # 见 docstring
+    main_window.resize(700, 600)
+    _pump(qapp, 100)
+    assert main_window._layout_mode == lb.MODE_NARROW
+    assert shown() == {"mic", "send"}, f"窄档没收工具组: {sorted(shown())}"
+
+    # 宠物键 = 桌宠第一个双向入口(右键菜单里只有"隐藏")
+    cv.pet_btn.setChecked(False)
+    assert not main_window.pet_overlay.isVisible(), "宠物键关不掉浮层"
+    cv.pet_btn.setChecked(True)
+    assert main_window.pet_overlay.isVisible(), "宠物键打不开浮层"
+
+
 def test_rail_has_one_divider_and_a_styled_more_menu(main_window):
     """Rail 右缘的分隔线由 #GlassRail 的 border-right 提供, 不能再插一条 QFrame
 
