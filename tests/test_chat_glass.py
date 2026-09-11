@@ -289,3 +289,73 @@ def test_no_legacy_theme_colors_in_message_stream():
                     and node.func.id == "theme":
                 bad.append(f"{fn.name}:{node.lineno}")
     assert not bad, f"消息流里仍有旧 theme() 取色: {bad}"
+
+
+def test_markdown_colors_come_from_tokens(qapp):
+    """markdown 配色必须来自令牌层, 且深浅两档不同、随角色变化"""
+    from src.gui import styles
+    from src.utils.markdown_renderer import get_theme_markdown_colors
+
+    out = {}
+    for mode in ("dark", "light"):
+        styles.set_theme_mode(mode)
+        out[mode] = get_theme_markdown_colors()
+    assert out["dark"] != out["light"], \
+        "深浅两档的 markdown 配色相同 —— is_dark 死分支还在(scanline_enabled 恒 False)"
+
+    styles.set_persona_accent("silver_wolf")
+    a = get_theme_markdown_colors()
+    styles.set_persona_accent("flare")
+    b = get_theme_markdown_colors()
+    assert a != b, "切角色后 markdown 配色没变(说明仍是写死的银狼紫)"
+    styles.set_theme_mode("dark")
+    styles.set_persona_accent("silver_wolf")
+
+
+def test_markdown_renderer_has_no_hardcoded_colors():
+    """AST 扫: 渲染器里不得出现字面色值
+
+    P3B 之前这里有一张 18 个硬编码色的表 + 两处写死的 code 色(#f38ba8/#6c7086),
+    浅色档还全是固定银狼紫, 与角色无关。
+    """
+    import ast
+    import re
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "src", "utils", "markdown_renderer.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    bad = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if re.search(r"#[0-9a-fA-F]{6}\b", node.value):
+                bad.append(f"{node.lineno}: {node.value[:40]}")
+    assert not bad, f"渲染器里仍有字面色值: {bad}"
+
+
+def test_code_block_text_is_readable(qapp):
+    """代码块文字/行内 code 对代码块底 >= 4.5(正文级, 代码是等宽小字);
+    链接色按 UI 元素级 >= 3.0
+
+    四角色 × 两模式全跑。实测数据(协调方预先算过):
+      角色主色压在 bg_input 上 —— 深色 4.77/10.74/9.32/6.17;
+      浅色 5.00/3.34/3.34/5.62 —— 流萤与凯尔希的浅色档只有 3.34。
+    所以行内 code 用 code_text(= text_primary, 全组合 13.5+), 只有链接用角色色。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS, contrast_ratio
+    from src.utils.markdown_renderer import get_theme_markdown_colors
+
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                c = get_theme_markdown_colors()
+                r = contrast_ratio(c["code_text"], c["code_bg"])
+                assert r >= 4.5, \
+                    f"{mode}/{persona}: code_text 对 code_bg {r:.2f} < 4.5"
+                rl = contrast_ratio(c["link_color"], c["code_bg"])
+                assert rl >= 3.0, \
+                    f"{mode}/{persona}: link_color 对 code_bg {rl:.2f} < 3.0"
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")

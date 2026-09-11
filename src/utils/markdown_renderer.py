@@ -27,39 +27,68 @@ def _get_base_font_size():
         return 13
 
 
-def get_theme_markdown_colors() -> dict:
-    """从当前主题生成 Markdown 渲染色值——深色/浅色自适应"""
-    try:
-        from ..gui.styles import theme
-        t = theme()
-        is_dark = t.scanline_enabled  # night theme has scanline_enabled=True
-    except Exception:
-        is_dark = True
+_HEX_RE = re.compile(r"#([0-9a-fA-F]{6})")
+_RGBA_RE = re.compile(
+    r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)")
 
-    if is_dark:
-        return {
-            "code_bg": "#1e1e2e",
-            "code_text": "#cdd6f4",
-            "code_border": "#313244",
-            "link_color": "#89b4fa",
-            "quote_border": "#6c7086",
-            "quote_bg": "#1e1e2e",
-            "heading_color": "#cba6f7",
-            "hr_color": "#45475a",
-            "list_bullet": "#a6e3a1",
-        }
-    else:
-        return {
-            "code_bg": "#f5f0ff",
-            "code_text": "#4a4458",
-            "code_border": "#d8d0f0",
-            "link_color": "#6c5ce7",
-            "quote_border": "#b8b0d8",
-            "quote_bg": "#f0ecff",
-            "heading_color": "#6c5ce7",
-            "hr_color": "#d8d0f0",
-            "list_bullet": "#6c5ce7",
-        }
+
+def _to_rgb(color: str) -> tuple:
+    """颜色字符串 → (r, g, b, alpha); 支持 #RRGGBB 与 rgb()/rgba()"""
+    m = _HEX_RE.fullmatch(color)
+    if m:
+        h = m.group(1)
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 1.0)
+    m = _RGBA_RE.fullmatch(color)
+    if m:
+        alpha = float(m.group(4)) if m.group(4) else 1.0
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), alpha)
+    raise ValueError(f"无法解析的颜色: {color!r}")
+
+
+def _opaque(color: str, backdrop) -> str:
+    """把半透明色压到底色上, 返回不透明 #RRGGBB
+
+    令牌层深色底座的 bg_input/bg_card 是 rgba(255,255,255,0.06) 这类半透明值
+    (为 QSS 插值设计)。这里需要实色有两个理由:
+      1. 代码块底是对比度门禁的参照面, contrast_ratio 只接受 #RRGGBB;
+      2. 压出来的实色 == Qt 把半透明底逐层混合后的观感, 免得肉眼再猜一次。
+    backdrop 传已不透明的令牌(如 bg_start 画布底), 链条到此为止。
+    """
+    fg = _to_rgb(color)
+    if fg[3] >= 1.0:
+        return color
+    bg = _to_rgb(backdrop)
+    return "#%02x%02x%02x" % tuple(
+        round(fg[3] * fg[i] + (1 - fg[3]) * bg[i]) for i in range(3)
+    )
+
+
+def get_theme_markdown_colors() -> dict:
+    """从令牌层生成 Markdown 渲染色值
+
+    P3B 之前这里是两张写死的表(深色 9 个 Catppuccin 色 / 浅色 9 个固定银狼紫),
+    且深浅判断借的是扫描线开关 —— 而两套主题该开关恒为 False(P2 起扫描线全关),
+    于是**深色档一直拿浅色配色**。现在改成: 判据用令牌层的模式, 色值全部取自令牌。
+
+    行内 code 的文字色用 code_text(= text_primary) 而非 link_color: 角色主色压在
+    bg_input 上, 浅色档流萤/凯尔希只有 3.34, 够不上正文级 4.5(见 test_chat_glass)。
+    行内 code 靠背景/边框与正文区分, 不靠文字色。
+    """
+    from ..gui import styles
+    t = styles.resolved_tokens()
+    p = t["primary"]
+    return {
+        "code_bg": _opaque(t["bg_input"], t["bg_start"]),
+        "code_text": t["text_primary"],
+        "code_border": t["border"],
+        "text_secondary": t["text_secondary"],   # 代码块语言标签等弱化前景色
+        "link_color": p,
+        "quote_border": t["border"],
+        "quote_bg": t["bg_hover"],
+        "heading_color": p,
+        "hr_color": t["border_soft"],
+        "list_bullet": p,
+    }
 
 
 def render_markdown(text: str, theme_colors: dict = None) -> str:
@@ -77,17 +106,7 @@ def render_markdown(text: str, theme_colors: dict = None) -> str:
 
     # 默认主题色
     if theme_colors is None:
-        theme_colors = {
-            "code_bg": "#1e1e2e",
-            "code_text": "#cdd6f4",
-            "code_border": "#313244",
-            "link_color": "#89b4fa",
-            "quote_border": "#6c7086",
-            "quote_bg": "#1e1e2e",
-            "heading_color": "#cba6f7",
-            "hr_color": "#45475a",
-            "list_bullet": "#a6e3a1",
-        }
+        theme_colors = get_theme_markdown_colors()
 
     lines = text.split('\n')
     html_parts = []
@@ -232,7 +251,7 @@ def _render_inline(text: str, theme_colors: dict) -> str:
         r'`([^`]+)`',
         lambda m: (
             f'<code style="background:{theme_colors["code_bg"]};'
-            f'color:#f38ba8;padding:1px 6px;border-radius:4px;'
+            f'color:{theme_colors["code_text"]};padding:1px 6px;border-radius:4px;'
             f'font-family:Consolas,monospace;font-size:{base - 1}px;">'
             f'{m.group(1)}</code>'
         ),
@@ -279,7 +298,12 @@ def _render_code_block(code: str, lang: str, theme_colors: dict) -> str:
     lang_label = ""
     if lang:
         lang_label = (
-            f'<div style="font-size:{base - 2}px;color:#6c7086;padding:6px 12px 0 12px;'
+            # P3B-5 订正: 语言标签按计划取 quote_border(即 border 令牌), 目检实测对比
+            # 只有深色 1.43 / 浅色 1.12 —— 边框色当文字色用, 浅色档完全看不见(旧值是一
+            # 支看得见的静音灰, 属回归)。改用同样弱化但可读的 text_secondary:
+            # 深色 10.6 / 浅色 8.6。quote_border 仍留给引用块左边框(那里语义正确)。
+            f'<div style="font-size:{base - 2}px;color:{theme_colors["text_secondary"]};'
+            f'padding:6px 12px 0 12px;'
             f'font-family:Consolas,monospace;">{escape(lang)}</div>'
         )
 
