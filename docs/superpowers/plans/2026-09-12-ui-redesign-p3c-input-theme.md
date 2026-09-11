@@ -105,7 +105,33 @@ def test_enter_sends_message(chat, mods, 应发送, 应留字):
 
 ---
 
-### Task 1: 主题切换刷新（修用户实测的 bug，可独立验收）
+### Task 1: 主题切换刷新（修用户实测的 bug）✅ 已完成（5 个提交）
+
+> **提交链**：`20b852f`（`refresh_theme()` + 接线 + 门禁）→ `ab6ba2d`（启动路径补刷新）→ `a487411`（启动路径补齐标题栏/角色头部 + 门禁升级为期望色断言）→ `726ecc8`（收敛为唯一出口）→ `9d82079`（门禁三处加固 + `personaHeader` 样式单出口）。全量 **164 passed**。
+>
+> **设计口径（本轮定盘，后续沿用）**：主窗口自身的主题面刷新**唯一出口 = `MainWindow.apply_theme()`**（全局主题 + 主窗 QSS + 字号 + `chat_view.refresh_theme()` + `_refresh_theme_surfaces()`）；启动与切换都必经它。`_propagate_theme()`（订阅 `theme_changed`）只做附属面板/抽屉/Rail —— **别再往里加刷新调用**（`main_window.py` 原位置有"别再加回来"的指路注释）。
+>
+> **实施中挖出并一并修掉的两处**：
+> 1. **启动路径同症**（规格审查的探针）：`init_ui()` 早于 `apply_theme()`，用户存过 `ui.theme="light"` 时重启后聊天区/输入行/发送键/标题栏/角色头部仍是深色，要手动切一次才修好。
+> 2. `_style_input_box` 整体并入 `refresh_theme()` 后删除（唯一调用者）。`init_ui` 里 `thinking_row.setStyleSheet("background: transparent;")` **刻意豁免**（不在七处内、与主题无关；但它是"中间层挂样式表"，Task 7 动那三个控件前必须先删）。
+>
+> **门禁强度（逐行删除矩阵，每行单独删、跑整个主题用例文件，无一行全绿）**：
+> ```
+> C1 scroll / C2 input_container / C3 tool_menu_btn / C4 input_field /
+> C5 char_count / C6 image_btn / C7 send_btn        -> 各杀 3 条(全部)
+> H-titlebar 标题栏底 / H-headerbg 角色头部底        -> 各杀 2 条(切换+启动)
+> H-name / H-desc / H-tagline 头部三处文字色        -> 各杀 2 条
+> A-chat / A-surfaces = apply_theme 的两处刷新调用  -> 各杀 2 条
+> ```
+> 首轮门禁只钉住七处里的 **1** 处（采样点量到的是**层叠结果**而非目标控件：删滚动区样式后采样点落到同样随主题变的中央渐变），升级为"期望色断言 + `childAt` 顶层判定"后才全部杀红。
+>
+> **计划自身的三处订正（实施中推翻）**：① 计数统一为**七处**（Architecture 段原写"6 处"）；② grep 门禁要写明 `thinking_row` 是刻意豁免；③ **变异基线更新** —— "注释掉接线必须变红"在收敛为唯一出口后不再成立，正确基线是"删 `apply_theme()` 里的 `chat_view.refresh_theme()` / `_refresh_theme_surfaces()`"（各自杀 2 条）。
+>
+> **残余风险（登记）**：期望色来自**旧 `Theme` 对象** —— Task 3/5 把这七面迁到玻璃契约时这些等值断言会响亮地红（这正是它该有的行为，届时同步更新样式来源表）；按钮 hover 态（发送键/⋯键/图片键走另一组渐变）未纳入期望值，Task 3/4 动输入行时按同一口径补。
+>
+> **下面 Step 1–4 是原始任务书**（实际执行时按上述口径扩了：启动路径、七处计数、门禁升级）。
+
+
 
 **Files:**
 - Modify: `src/gui/chat_view.py`（新增 `refresh_theme()`；`__init__` 改调它）
@@ -162,7 +188,35 @@ python -m pytest tests/ -q          # 全量 153+ 不得回归
 
 ---
 
-### Task 2: 字号收口（一处来源 · px 不 pt）
+### Task 2: 字号收口（一处来源 · px 不 pt）✅ 已完成（4 个提交）
+
+> **提交链**：`85d267c`（主体：`scaled_px` + 三个 px 出口 + `glass_qss(t, scale=1.0)` + 气泡/时间戳改 px）→ `79b0a7d`（时间戳**恢复等宽家族** + 聊天区残留 pt 收口 + 结构门禁）→ `316dfab`（头像字形收口 + 门禁扩面/两向检查）→ `01ad71a`（门禁收窄声明 + `DESIGN_BASE_PX` 归一 + 出口名悬挂检查 + 四处 docstring）。全量 **169 passed**。
+>
+> **落地口径**：`design_tokens.scaled_px(px, base)`（纯 stdlib）+ `DESIGN_BASE_PX = 13`（**唯一基准常数**，8 处字面量已归一）+ `styles.chat_font_px()` / `px_font()` / `px_mono_font()`（一律 `setPixelSize`；家族跟随换皮前的选择 —— 气泡/头像=无衬线，时间戳/分隔线/里程碑/加载更多=等宽）。实际取值：
+>
+> | base | 正文（气泡） | 时间戳（hint 档） |
+> |---|---|---|
+> | 13（设计基准） | 13px | 11px |
+> | 19（用户验收档） | 19px | 16px |
+> | 12（app 默认） | 12px | 10px |
+>
+> **实测坐实的根因**：`mono_font(11)` 在 base=19 下 = 16pt → **120 DPI 下 26.7px** —— 正是用户截图里"时间戳比正文还大"的数。
+>
+> **五条实测结论（都写进了代码注释/门禁，别再重新发现）**：
+> 1. **QSS 的 `font-size` 会在 polish 时覆写控件字体** → 字号断言必须**渲染前**读，只查 `grab()` 之后会被 QSS 悄悄盖住（变异②假绿）。
+> 2. **Qt 的 HTML CSS `px` 与 `setPixelSize` 同单位**（同一 nowrap 片段 `idealWidth` 60.0 vs 60.0；pt 口径 96.0 ≈1.6×）→ 这就是 AI 气泡 `setFont` 也要改 px 的理由（量自然宽度的 span 不带 font-size、继承控件字体）。
+> 3. **虚函数（`paintEvent` 等）里未捕获异常 → 进程静默 abort**（`0xC0000409`，stderr 全空、连 `faulthandler` 都拿不到 traceback）→ 所以"出口名悬挂"必须用**不渲染**的静态检查先拦（见下）。
+> 4. 本机离屏 `_available_families() == set()`（家族数 0）→ 无衬线侧落兜底 `"sans-serif"`（不在表内），**无衬线方向的家族断言在本机不成立**（等宽侧能断言只因兜底项恰在表内）；今后要补这个方向，请照头像那条测试去断"出口函数被调用"。
+> 5. `round()`（px 侧）与 `int()` 截断（pt 侧）同设计值会差 1px；`round()` 是银行家舍入（当前各档不落 `.5`）—— 见 M3 登记。
+>
+> **新增门禁**：`test_bubble_fonts_scale_from_one_source`（逐档三源同值）、`test_chat_text_fonts_are_px_from_one_source`、`test_chat_stream_chrome_fonts_are_px`、`test_avatar_glyph_uses_px_exit`（自绘字形挂钩出口调用）、**`test_no_unexempted_pt_fonts_in_chat_view_and_widgets`**（AST 扫调用形态 + `pt-ok:` 白名单 + 两向检查 + 豁免点计数）、**`tests/conftest.py` 的 session 级 autouse 悬挂检查**（凡被调用且名字含 `font` 的标识符必须在同模块内有绑定；`pytest.exit(returncode=1)` 单条报告，先于任何 Qt 用例执行）。
+>
+> **与任务书的出入（实施中修正）**：① Step 4 原写 `px_font(...)`，实际用 `px_mono_font(...)`（裁定 A：只改单位、不改观感）；② Step 3 之外还改了 **AI 气泡的 `setFont`** —— 必要性已由规格审查的独立探针证实（非镀金）；③ 门禁"断言墨迹高度"按改写口径执行（本机离屏无字体）。
+>
+> **登记（未做）**：M3（两把尺子的取整规则不同，T8 收口时对齐）、M7（里程碑图标与头像字形是**判断性设计值**，需真机目视；"字形 = 头像尺寸/4"作为设计意图记在此处 —— 测试注释是它此前唯一的出处）、`glass_qss(t, bubble_px=None)` 的签名建议（比 float `scale` 更"字面同源"，暂不动）、生产侧给自绘/定时器路径加 try/except 落 `crash.log`（excepthook 够不着虚函数异常）。
+> **未覆盖面（已写进门禁的 `_KNOWN_GAPS`）**：`sw_decor.PixelLabel` 三处（思考中/`■ STOP`/通话状态）→ **Task 7**；`radial_menu.py:32` 的 `mono_font(16)`（⋯ 菜单）→ **Task 3**。
+
+
 
 **Files:**
 - Modify: `src/gui/design_tokens.py`（新增纯函数 `scaled_px`）
@@ -219,6 +273,12 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 ---
 
 ### Task 3: 输入行换皮（玻璃契约 + 角色色发送键）
+
+> **开工前必读（Task 1/2 落地后的三处前置）**：
+> 1. **玻璃样式怎么下发**：输入行现在没有任何 `apply_glass` 覆盖（样式是内联的）。换成契约后必须有下发点 —— 建议在 `ChatView.refresh_theme()` 里对输入行容器 `apply_glass(...)`，这样"构造 + 主题切换"仍共用 Task 1 建立的唯一出口；**别**再留内联样式表做兜底（那样两个来源会再次分叉）。
+> 2. **会顶红的三处既有断言，必须同步更新（不是删）**：① `tests/test_chat_glass.py` 的 `_PT_ALLOWED_SITES` 白名单里那三件套（`char_count`/`image_btn`/`send_btn`）—— 换契约后它们不该再豁免，删掉豁免并让结构门禁保持两向检查通过；② `tests/test_chat_theme_switch.py` 的期望色**取自旧 `Theme`**，输入行那几面迁到令牌后必然变红 —— 改成从令牌推导（这正是它该有的行为）；③ 若有断言钉着 `get_input_area_style` / `get_neon_button_style` 的输出，一并迁。
+> 3. **`radial_menu.py:32` 的 `mono_font(16)`**（⋯ 菜单）已登记给本任务 —— 它随工具组/菜单一起换（Task 4 也会碰这块，两者协调：菜单项文字归本任务的取色口径，工具组显隐归 Task 4）。
+
 
 **Files:**
 - Modify: `src/gui/chat_view.py:143-296`（input_container / tool_menu_btn / input_field / char_count / image_btn / send_btn）
@@ -311,6 +371,14 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 3. `settings_panel.py:196-200` **`_add_form_row` 框套框**：容器挂内联 `padding: 8px` → 整行子树收不到契约；且每行一个 `GlassCard` 边框，标签看着像输入框。
 4. **退出确认对话框半截皮**：深色主体 + 白色系统标题栏 + 白底黑字按钮。
 5. 标题栏下缘青色分隔线、角色头部取色（浅色 tagline 对比度偏低）、`#GlassDrawerSurface` 右缘线被填充子控件盖住、`⋯` 菜单指示三角。
+6. **标题栏 logo 的 `color: {t.neon_cyan}`**（Task 1 质量审查实测）：两条路径都不刷 —— `_propagate_theme` 只重发 `get_titlebar_style()`，不含子控件，所以**切主题后 ◆ 字形仍是旧色**。属文字色、离屏无字体不可像素断言。
+7. **沙箱 fixture 抽取**：`tests/test_chat_theme_switch.py` 与 `tests/test_smoke_glass.py` 的 MainWindow 沙箱逐字重复约 150 行 → 抽 `tests/_mw_sandbox.py` 供两边调用（保留"不 import 对方 fixture"的初衷）。⚠️ **在那之前 MainWindow 不得新增第 5 个延迟回调** —— 现为 4 个（`_db_health_check`/`_check_api_health`/`_auto_start_wechat`/`_update_realtime_info`），两份沙箱各 patch 一次，新增一处漏一边就是沙箱逃逸。
+8. 命名不统一：`ChatView.refresh_theme()` vs `MainWindow/SettingsPanel.apply_theme()` vs `MainWindow._refresh_theme_surfaces()` —— 后来人写新视图时会掷硬币，收口时统一。
+
+**归 Task 7（声波/思考/通话换色）的前置**
+9. `thinking_row` 那行 `background: transparent`（`chat_view.py:120`）**必须先删**，否则 `thinking_label`/`stop_btn`/`NeonRing` 拿不到祖先契约（中间层截断）。
+10. `char_count` 的颜色有**两个写入者**：`refresh_theme()` 写常规色、`_update_char_count()` 写超限色且**硬编码 `#ff2d78`**（`chat_view.py:462`）—— 迁令牌时只改一处会留下这条霓虹粉。
+
 
 **P5（清理）**
 6. 停掉 `bg_grid`（六边形）/ `scanline` 的默认渲染。
