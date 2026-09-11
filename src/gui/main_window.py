@@ -1416,7 +1416,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         这两面在 init_ui 里按当时的令牌烘死(_create_titlebar → get_titlebar_style,
         _create_persona_header), 原先**只有 _propagate_theme 刷**, 于是启动路径漏刷:
         ui.theme=light 的用户重启后标题栏/角色头部仍是 #1c1230(实测, 手动切一次才
-        正常)。与 ChatView.refresh_theme 同理, 切换与启动两条路径共用本方法。
+        正常)。与 ChatView.refresh_theme 同理 —— **只由 apply_theme() 调用**(P3C-1d):
+        它是"主窗口自身各面反映当前主题"的唯一出口, 启动与切换都必经它; 在
+        _propagate_theme 里再刷一遍是冗余且零覆盖的重复(实测删掉它三条用例全绿)。
 
         角色头部那段原来挂着 `isVisible()` 守卫, 这里**去掉** —— 头部在
         _create_persona_header 末尾是 hide() 的, 而 __init__ 里 _update_persona_ui()
@@ -1462,13 +1464,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 但要重刷整棵树(样式 + 图标墨色), 否则 QSS 不会按新令牌重新解析
         self._refresh_rail()
 
-        # chat_view / 标题栏 / 角色头部的重发**不在这里** —— 归 apply_theme()
-        # (P3C-1c 裁定): 切换路径 _on_theme_switch 必先走 apply_theme()
-        # (set_theme → apply_theme → theme_changed.emit → 这里), 两处都写就是
-        # 冗余且零覆盖 —— 实测留着那行时把它与 apply_theme 里的都删掉测试仍全绿,
-        # 即"注释掉接线必须变红"这条变异基线在切换路径上已失效。唯一出口在
-        # apply_theme() 的"刷新聊天界面"段。
-        self._refresh_theme_surfaces()
+        # 主窗口**自身**的主题面(chat_view 的七处样式表 + 标题栏 + 角色头部)
+        # 不在这里刷 —— 归 apply_theme()(P3C-1c/1d 裁定): 切换路径 _on_theme_switch
+        # 必先走 apply_theme()(set_theme → apply_theme → theme_changed.emit → 这里),
+        # 它是唯一出口。本方法只负责**附属面板/抽屉**这部分: settings_panel 重刷、
+        # 抽屉销毁重建(颜色烘在内容里)、Rail 重刷、激活态复位。
+        # 曾经这里还各留了一行 chat_view.refresh_theme() 与 _refresh_theme_surfaces(),
+        # 两处都是冗余且零覆盖(实测删掉后三条用例全绿) → 已删, 别再加回来。
 
     # ── 消息处理 ──────────────────────────────────────
 
