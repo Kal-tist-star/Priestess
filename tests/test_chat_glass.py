@@ -487,6 +487,87 @@ def test_ai_bubble_background_composites_the_card_token(chat):
 
 
 # ══════════════════════════════════════════════════════════
+#  P3C-2: 字号收口(一处来源 · px 不 pt)
+# ══════════════════════════════════════════════════════════
+
+def _rule_font_px(qss, sel):
+    """取某条规则里的 font-size 像素值"""
+    m = re.search(re.escape(sel) + r"\s*\{([^}]*)\}", qss)
+    assert m, f"规则缺失: {sel}"
+    fm = re.search(r"font-size:\s*(\d+)px", m.group(1))
+    assert fm, f"{sel} 没有 font-size"
+    return int(fm.group(1))
+
+
+def test_chat_text_fonts_are_px_from_one_source(chat, qapp):
+    """聊天区三处承载文字(用户气泡/AI 气泡/时间戳)必须同一把尺子: px, 一个出口
+
+    根因(用户实测): 同屏三套尺子 —— 用户气泡 13px(QSS 常量)、AI 气泡 ≈24px
+    (markdown HTML 的 font-size)、时间戳 ≈26px(QFont 的第二个参数是 **pt**,
+    本机 120 DPI 下 13pt 实测 ≈21.7px)。"契约用 px + 旧代码用 pt"混用必然错位。
+
+    本机离屏平台**没有字体**(QFontDatabase 家族数 0): 画不出字也量不到墨迹,
+    所以断的是确定性的声明值 —— QSS 里的 font-size 字面量 / markdown HTML 的
+    font-size / 控件的 pixelSize(), 不依赖字体库。
+
+    变异实测(两条都必须红):
+      ① apply_glass 不把 scale 传给 glass_qss → ① 就红(下发的契约停在 13px,
+         期望 19px); 下面的 ②~⑤ 自然也不再被执行
+      ② px_font 改回 setPointSize → ③ 红(pixelSize()=-1 pointSize()=19);
+         单独探针复核 ④ 同样红(pixelSize()=-1 pointSize()=16)——
+         两处都是 setPointSize 的确定信号, 不依赖字体库
+    """
+    from PyQt5.QtWidgets import QLabel, QWidget
+    from src.gui import styles
+    from src.gui.design_tokens import FONT_SIZES, scaled_px
+    from src.gui.glass_decor import apply_glass
+    from src.utils.markdown_renderer import get_theme_markdown_colors, render_markdown
+
+    base = 19
+    try:
+        styles.set_base_font_size(base)
+        # 下发点自己算 scale(= base/13), 不向调用方要口径 —— 字号只有一个出口
+        apply_glass(chat.msg_container)
+        chat.clear_messages()
+        chat._add_message("user", "你好", "银狼")
+        chat._add_message("assistant", "回复", "银狼")
+
+        want = styles.chat_font_px()
+        assert want == scaled_px(FONT_SIZES["sub"], base) == base, want
+
+        # ① 契约侧: 两条气泡字号必须相等, 且 == 出口
+        qss = chat.msg_container.styleSheet()
+        u, a = _rule_font_px(qss, "#GlassUserBubble"), _rule_font_px(qss, "#GlassAiBubble")
+        assert u == a == want, \
+            f"气泡字号没跟上用户字号: 用户 {u}px / AI {a}px / 出口 {want}px"
+
+        # ② markdown 正文与气泡同一个数(HTML 里的显式 font-size 就是它)
+        html = render_markdown("段落", get_theme_markdown_colors())
+        assert f"font-size:{want}px" in html, \
+            f"markdown 正文没走同一个出口:\n{html[:200]}"
+
+        # ③ 用户气泡的字体 = 量宽度用的那个字体(Step 3)
+        #    ⚠️ 必须**在渲染前**读: QSS 的 font-size 会在 polish 时覆写控件字体,
+        #    只查 grab() 之后的话,"用 pt 量宽度"这个缺陷会被 QSS 悄悄盖住。
+        ub = chat.findChildren(QWidget, "GlassUserBubble")[-1]
+        assert ub.font().pixelSize() == want, (
+            f"用户气泡字体不是像素字号(气泡宽度就是用它量的): "
+            f"pixelSize()={ub.font().pixelSize()} pointSize()={ub.font().pointSize()}")
+
+        # ④ 时间戳: 走 px。setPointSize 会让 pixelSize() 恒为 -1 —— 变异信号
+        ts = chat.findChildren(QLabel, "GlassBubbleTime")[-1]
+        assert ts.font().pixelSize() == scaled_px(FONT_SIZES["hint"], base), (
+            f"时间戳不是像素字号: pixelSize()={ts.font().pixelSize()} "
+            f"pointSize()={ts.font().pointSize()}")
+
+        chat.grab()   # 像素/字体断言前先渲染一帧(项目口径)
+        assert ub.font().pixelSize() == want, \
+            f"渲染后气泡字体与出口不一致: {ub.font().pixelSize()} != {want}"
+    finally:
+        styles.set_base_font_size(13)
+
+
+# ══════════════════════════════════════════════════════════
 #  键盘: 回车发送(2026-09-12 用户实测报障)
 # ══════════════════════════════════════════════════════════
 

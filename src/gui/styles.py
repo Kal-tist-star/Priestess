@@ -269,6 +269,40 @@ def sans_font(size: int = 12) -> QFont:
 
 
 # ============================================================
+#  聊天区字号（P3C-2）—— px 口径, 一个出口
+#  ⚠️ 聊天区（气泡/时间戳/其 markdown 正文）一律用这两个, 不再用上面的
+#     sans_font/mono_font: 那两个的第二个参数是 **pt**(QFont 的构造口径),
+#     本机 logicalDotsPerInch=120 时 13pt 按 120/72 换算 ≈21.7px, 与 QSS 的
+#     13px 同屏并排就是一大一小。区外旧代码（main_window/settings_panel 等,
+#     P4/P5 范围）继续用 sans_font/mono_font。
+# ============================================================
+
+def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
+    """聊天区字号唯一出口(px): 令牌设计值 × 用户缩放(相对默认 13)"""
+    return _dt.scaled_px(design_px, _base_font_size)
+
+
+def px_font(design_px: int) -> QFont:
+    """返回**像素字号**的 QFont(不是 pt) —— 与 QSS 的 px 同一把尺子
+
+    setPixelSize 而非 setPointSize: QFont(name, size) 的 size 是 pt, 随 DPI
+    变化(本机 logicalDotsPerInch=120 → 13pt 按 120/72 换算 ≈21.7px), 而 QSS 的
+    font-size: Npx 就是 N 像素, 两者放在同一个气泡上必然对不齐。
+    家族解析沿用 _available_families。
+    """
+    size = chat_font_px(design_px)
+    families = _available_families()
+    for name in ["Microsoft YaHei", "Noto Sans SC", "SimHei"]:
+        if name in families:
+            f = QFont(name)
+            f.setPixelSize(size)
+            return f
+    f = QFont("sans-serif")
+    f.setPixelSize(size)
+    return f
+
+
+# ============================================================
 #  颜色工具
 # ============================================================
 

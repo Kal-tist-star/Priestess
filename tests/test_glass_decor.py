@@ -224,6 +224,50 @@ def test_key_rules_use_the_expected_token():
         assert f"font-size: {t['font_sizes']['sub']}px" in body(qss, "#GlassAiBubble"), mode
 
 
+def test_bubble_fonts_scale_from_one_source():
+    """两条气泡契约的字号必须同步缩放, 且与聊天区字号出口 styles.chat_font_px() 同值
+
+    P3C-2: 换皮后用户气泡走 QSS 的 13px, AI 气泡的文字走 markdown HTML 的
+    显式 px, 时间戳走 QFont —— 三套尺子。这条把契约侧钉到唯一出口上, 并覆盖
+    用户字号 10~24 全档(数值上界由 set_base_font_size 自己 clamp)。
+
+    本机离屏平台**没有字体**画不出字也量不到墨迹, 所以断的是**声明值**:
+    QSS 里的 font-size 字面量 —— 确定性, 不依赖字体库。
+
+    变异实测: 把 glass_qss 的 scale 写死 1.0(忽略入参) → 本用例红。
+    """
+    import re
+    from src.gui import design_tokens as dt
+    from src.gui import styles
+    from src.gui.glass_decor import glass_qss
+
+    def font_px(qss, sel):
+        m = re.search(re.escape(sel) + r"\s*\{([^}]*)\}", qss)
+        assert m, f"规则缺失: {sel}"
+        fm = re.search(r"font-size:\s*(\d+)px", m.group(1))
+        assert fm, f"{sel} 没有 font-size"
+        return int(fm.group(1))
+
+    t = dt.resolve("silver_wolf", "dark")
+    # 默认 scale=1.0 必须保持设计稿原值 —— 默认口径一变, 既有门禁
+    # (test_key_rules_use_the_expected_token 的 13px 字面量)整片漂移
+    default_qss = glass_qss(t)
+    assert font_px(default_qss, "#GlassUserBubble") == dt.FONT_SIZES["sub"]
+    assert font_px(default_qss, "#GlassAiBubble") == dt.FONT_SIZES["sub"]
+
+    try:
+        for base in range(10, 25):
+            styles.set_base_font_size(base)
+            want = styles.chat_font_px()
+            assert want == dt.scaled_px(t["font_sizes"]["sub"], base), base
+            qss = glass_qss(t, styles.get_base_font_size() / 13)
+            u, a = font_px(qss, "#GlassUserBubble"), font_px(qss, "#GlassAiBubble")
+            assert u == a == want, \
+                f"base={base}: 用户气泡 {u}px / AI 气泡 {a}px / 出口 {want}px 三处不一致"
+    finally:
+        styles.set_base_font_size(13)
+
+
 def test_drawer_and_header_are_themed_in_both_modes():
     """抽屉与标题条在深浅两色下都必须有色 —— 缺失即透明穿帮"""
     import re

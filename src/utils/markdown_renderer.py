@@ -19,10 +19,15 @@ from html import escape
 
 
 def _get_base_font_size():
-    """获取基础字体大小"""
+    """聊天正文基础字号(px) —— 走聊天区唯一出口 styles.chat_font_px()
+
+    P3C-2: 这个值原先直接取 get_base_font_size()(用户字号原值)。数值一样
+    (chat_font_px 就是"令牌 sub 值 × 用户缩放"), 但来源必须收敛成一个出口 ——
+    否则气泡 QSS 与正文 HTML 各拿各的, 又是一次"三套尺子"。
+    """
     try:
-        from ..gui.styles import get_base_font_size
-        return get_base_font_size()
+        from ..gui.styles import chat_font_px
+        return chat_font_px()
     except Exception:
         return 13
 

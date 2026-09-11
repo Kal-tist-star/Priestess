@@ -23,7 +23,7 @@ from PyQt5.QtGui import (
 )
 
 from .styles import (
-    theme, mono_font, sans_font, resolved_tokens,
+    theme, mono_font, sans_font, resolved_tokens, px_font,
     get_neon_button_style, get_glass_input_style, get_menu_style,
     get_scrollable_style, get_input_area_style, color_alpha,
 )
@@ -685,7 +685,11 @@ class ChatView(QWidget):
         # 这里只认领 objectName; 内联 setStyleSheet 是替换语义, 写了就会盖掉契约。
         if role == "user":
             bubble = QLabel(display_content)
-            bubble.setFont(sans_font(13))
+            # 像素字号(不是 pt): 下面的 fontMetrics 就是用它量宽度的 —— 用 pt 量
+            # 到的是 13pt(本机 120 DPI 按 120/72 ≈21.7px)的字, 而真正渲染的是契约
+            # 里的 px, 于是气泡宽出一大截(用户实测: "你好"26px 的字装在 101px 的
+            # 气泡里)。P3C-2
+            bubble.setFont(px_font(FONT_SIZES["sub"]))
             bubble.setTextFormat(Qt.PlainText)
             bubble.setObjectName("GlassUserBubble")     # 角色色渐变 + bubble_me_text
 
@@ -711,7 +715,10 @@ class ChatView(QWidget):
             bubble.setReadOnly(True)
             bubble.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            bubble.setFont(sans_font(13))
+            # 像素字号: 下面量自然宽度用的 nowrap span 没有自带 font-size, 它继承的
+            # 就是这个控件字体 —— 用 pt 会按 21.7px 量出比实际渲染(契约 13px)宽
+            # 约 1.5 倍的气泡(P3C-2, 与用户气泡同一个口径)
+            bubble.setFont(px_font(FONT_SIZES["sub"]))
             # 契约规则挂在 QTextBrowser 自己身上, 靠 QStyleSheetStyle 传导给视口
             # (P3A-5 实测口径; 写给视口的后代选择器在那种情形下**无效**, 别加)
             bubble.setObjectName("GlassAiBubble")       # bg_card + 角色色 22% 描边
@@ -753,7 +760,9 @@ class ChatView(QWidget):
         if not is_continuation:
             ts_label = QLabel(msg_time.strftime("%H:%M"))
             ts_label.setObjectName("GlassBubbleTime")   # 色由契约出(取 text_hint)
-            ts_label.setFont(mono_font(FONT_SIZES["hint"]))   # spec §5: 11px
+            # spec §5: 11px —— 走 px 口径(mono_font 的第二个参数是 pt,
+            # 本机 120 DPI 下 11pt 按 120/72 换算 ≈18.3px, 比设计值大 60%)。P3C-2
+            ts_label.setFont(px_font(FONT_SIZES["hint"]))
 
             ts_row = QHBoxLayout()
             ts_row.setContentsMargins(4, 3, 4, 0)

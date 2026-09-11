@@ -41,7 +41,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。
-from .design_tokens import AI_BUBBLE_BORDER_ALPHA, bubble_gradient_line
+from .design_tokens import (AI_BUBBLE_BORDER_ALPHA, bubble_gradient_line,
+                            scaled_px)
 
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
@@ -62,10 +63,19 @@ def _rgba_from_hex(hex_color: str, alpha: float) -> str:
     return f"rgba({r},{g},{b},{alpha})"
 
 
-def glass_qss(t: dict) -> str:
-    """按令牌合成整页玻璃样式表。t = styles.resolved_tokens()"""
+def glass_qss(t: dict, scale: float = 1.0) -> str:
+    """按令牌合成整页玻璃样式表。t = styles.resolved_tokens()
+
+    scale: 用户字号相对设计基准 13 的倍数 —— apply_glass() 传
+    get_base_font_size()/13, 本模块**不 import styles**(保持零 Qt 依赖)。
+    默认必须是 1.0: base=13(默认档)下产出与换皮前逐字相同, 既有门禁
+    (test_glass_decor 断言 font-size: 13px 字面量)才不会漂移。
+    """
     p = t["primary"]                    # 角色主色(已按模式折叠)
     r = t["radius"]
+    # 气泡字号: 两条契约走**同一个**数, 且与 styles.chat_font_px() 同源
+    # (P3C-2 之前用户气泡恒 13px、AI 气泡的文字却是 markdown HTML 的另一个值)
+    bubble_px = scaled_px(t['font_sizes']['sub'], round(13 * scale))
     # 浅色模式的光斑从"已折叠的 primary(即 light_primary)"派生(P1 指派);
     # 深色模式保持令牌原值, 零回归。
     # 浅色光斑上限实测(b725562 后, 对 bg_card): flare 0.17 / kelsier 0.19,
@@ -122,7 +132,7 @@ QWidget#settingsPanel {{
     border: none;
     border-radius: {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px {r['bubble']}px;
     padding: 10px 12px;
-    font-size: {t['font_sizes']['sub']}px;
+    font-size: {bubble_px}px;
 }}
 #GlassAiBubble {{
     background: {t['bg_card']};
@@ -130,7 +140,7 @@ QWidget#settingsPanel {{
     border: 1px solid {_rgba_from_hex(p, AI_BUBBLE_BORDER_ALPHA)};
     border-radius: {r['bubble']}px {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px;
     padding: 10px 12px;
-    font-size: {t['font_sizes']['sub']}px;
+    font-size: {bubble_px}px;
 }}
 #GlassBubbleTime {{ color: {t['text_hint']}; background: transparent; border: none; }}
 /* ── 按钮 ── */
@@ -309,7 +319,9 @@ def apply_glass(widget):
     for name in CONTAINER_NAMES:
         for w in widget.findChildren(QWidget, name):
             w.setAttribute(Qt.WA_StyledBackground, True)
-    widget.setStyleSheet(glass_qss(t))
+    # 字号缩放由**下发点**算(不向调用方要口径): 与 styles.chat_font_px() 同源,
+    # 否则契约侧字号与控件/markdown 侧各说各话(P3C-2 的"三套尺子")。
+    widget.setStyleSheet(glass_qss(t, _styles.get_base_font_size() / 13))
     # 首次 polish 之前改样式表, 改动对根节点背景不生效(实测: 构造→切浅色→首帧
     # 仍渲染深色 #0d1117; 先渲染一帧再切就正常)。unpolish/polish 强制重解析,
     # 让"调用 apply_glass 后样式即当前"成为确定性契约(P3 会大量新建玻璃件)。

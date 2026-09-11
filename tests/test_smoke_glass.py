@@ -1057,8 +1057,11 @@ def test_drawer_content_uses_the_glass_surface_contract(main_window):
             f"{attr} 内容面的底不是契约的 overlay_bg"
         # 内容面的样式表必须**就是** apply_glass 下发的那一份(一字不差): 内联规则
         # 会整份盖掉契约(setStyleSheet 是替换不是合并), 而内联那份的底是
-        # 旧主题的 bg_gradient_start + 无圆角, 与契约值不同 —— 外观变更, 不是纯重构
-        assert qss == glass_qss(t), f"{attr} 内容面没走 apply_glass 的整份契约"
+        # 旧主题的 bg_gradient_start + 无圆角, 与契约值不同 —— 外观变更, 不是纯重构。
+        # P3C-2: 字号随用户设置缩放(本机 config 默认 font_size=12), 期望值按同一个
+        # 出口算 —— apply_glass 若不传 scale, 这里量到的是 13px 而期望是 12px, 仍红。
+        assert qss == glass_qss(t, styles.get_base_font_size() / 13), \
+            f"{attr} 内容面没走 apply_glass 的整份契约"
 
 
 def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
