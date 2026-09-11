@@ -41,7 +41,7 @@
 ## File Structure
 
 - Modify: `src/gui/chat_view.py` — **主战场**：`refresh_theme()`、字号、输入行换皮、工具组、断点、键盘
-- Modify: `src/gui/styles.py` — 新增 `px_font()` / `chat_font_px()`（px 口径的唯一出口）；`get_input_area_style` / `get_neon_button_style` 退场
+- Modify: `src/gui/styles.py` — 新增 `px_font()` / `px_mono_font()` / `chat_font_px()`（px 口径的唯一出口）+ `DESIGN_BASE_PX` 基准常数归一；`get_input_area_style` ✅ 已删（P3C-3 后零调用者）；**`get_neon_button_style` 并未退场**（`persona_view.py` 三处仍在用）—— 计划原文把两者并列写"退场"是错的，已按事实更正
 - Modify: `src/gui/glass_decor.py` — `glass_qss(t, scale=1.0)` 参数化（气泡字号随用户设置）；新增输入行契约
 - Modify: `src/gui/design_tokens.py` — 新增纯函数 `scaled_px(px, base)`
 - Modify: `src/gui/main_window.py` — `_propagate_theme` 调 `chat_view.refresh_theme()`；`Ctrl+1..4`；宠物开关
@@ -272,7 +272,25 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 ---
 
-### Task 3: 输入行换皮（玻璃契约 + 角色色发送键）
+### Task 3: 输入行换皮（玻璃契约 + 角色色发送键）✅ 已完成（4 个提交）
+
+> **提交链**：`346ca3e`（主体：三契约 + 容器契约 + 输入行内联样式全删 + 下发点进 `refresh_theme()` + `radial_menu` 取色迁令牌）→ `7356eae`（白名单逐项双射 + 两处理由校正 + ⋯/◇ hover 像素门禁）→ `84ae0cc`（径向菜单 `popup()` 按当前令牌重刷 + 删死函数 `get_input_area_style` + 三件套家族回等宽 + 六条顺手）→ `78b4b30`（`setWidthF` 修每帧异常 + **渲染级门禁** + 四处加固）→ `4dc5b27`（渲染门禁去 record 保留 + `paintEvent` 加 `try/finally: p.end()` + 钩子立论更正 + M11 改按令牌推导）。全量 **187 passed**。
+>
+> ⚠️ **门禁自身的坑（本轮踩到并修掉）**：那个渲染级门禁起初**证伪了自己的承诺** —— 变异态下全量 pytest 有 ~40% 概率 SIGSEGV 静默死（`exit=139` 无 summary）。机制：异常抛在 `p.end()` 之前 → `QPainter` 未收尾 → **`caplog` 保留的 LogRecord 经 `exc_info` → traceback → 帧**把它吊住 → 活过控件销毁 → GC 时打到已销毁的 paint device。修法两侧都做：门禁改用**不碰 `exc_info`** 的 `_ErrorSpy`（并 `caplog.clear()`），生产侧 `paintEvent` 加 `try/finally: p.end()`。修后变异 L **连跑 5 次**全是 `1 failed / 186 passed`、exit 1。**"断日志记录"的用例都可能踩这个坑，Task 7 加同类门禁时复用 `_ErrorSpy` 的形状。**
+>
+> **契约**：`OBJECT_NAMES` 19→22（`GlassIconBtn` / `GlassSendBtn` / `GlassInputHint`）、`CONTAINER_NAMES` 2→3（`inputContainer`）。发送键 = `primary` 实心 + `emphasis_text`（spec §4.1）；字数统计超限态走**动态属性选择器** `[over="true"]` → `error`（全仓第一处 `setProperty`，一举消掉"两个写入者 + 硬编码霓虹粉"）。
+>
+> **计划外但必需**：`main_window._update_persona_ui` 补一行 `chat_view.refresh_theme()` —— 输入行契约按"当时的令牌"烘，切角色不重发就停在旧角色色（实测：启动时角色已是普瑞赛斯、发送键却是构造期的银狼紫）。规格审查独立复现，判定为真缺陷。
+>
+> **挖出并修掉的既有缺陷**：① `radial_menu.py` 的 `pen.setWidth(1.5)`（PyQt5 的 `setWidth` 只收 int）**每帧抛 `TypeError`**（源自 `7752165`）→ 中心圆描边永远画不出来 + 展开动画期间每帧刷错误日志 + `grab()` 路径下可**静默 abort 进程**（裸进程 `exit=127` / pytest `exit=139`）。**这很可能就是日志里那几条"未捕获的异常"的来源**。② 附带发现：**搜索高亮自 P3B-4 起静默失效**（气泡不再有内联样式表 → `_show_search` 的 `replace` 成空操作）→ 见 P4 清单第 11 条。
+>
+> **新门禁**：输入行像素（发送键四角色 × 深浅、hover、子控件按 alpha 合成）、结构（输入行 `setStyleSheet` 计数 0 + AST 全文件）、家族（三件套 ∈ `MONO_FAMILIES`，另加 `⋯` 的**反向断言**）、字号、`neon-ok:` 白名单**逐项双射**（堵掉"换手"绕过）、径向菜单项跟随角色、**渲染级门禁**（popup + `processEvents` + 断言无 ERROR）、`item_qss` 纯函数断言、`set_persona_accent` **单一漏斗门禁**（AST 扫全 `src/`，只允许 `_update_persona_ui` 调用）。
+>
+> **口径落定**：① `refresh_theme()` 的**准入线** = 只允许 `apply_glass(玻璃根)` 与"非样式来源的可见状态重算"（当前唯一例子 `_update_char_count`）—— Task 5 把滚动区改成认领 `#GlassScroll` 时应走同一形状，别再添内联；② **被缓存且带样式的浮层必须在每次显示时按当前令牌重出**（径向菜单即此形状）；③ 口径纠正：`get_neon_button_style` **没有**退场（`persona_view.py` 三处仍在用），`get_input_area_style` 已删。
+>
+> **登记**：`⋯` 是否也统一成等宽（**观感变更**、非回归）→ T4/T8 设计决策；深色档发送键 hover 墨色对比 ≈2.98（银狼）—— 沿用先于本轮的主按钮配方，动它会牵动主按钮/Nav/Rail 选中态 → P5 或独立设计决策；渲染级门禁扩到 `sw_decor`/`WaveformWidget` 等自绘件 → T7；**无致命钩子时某些用例的异常会 abort 整个 pytest**（`exit=139`、无 summary）—— 排查此类"静默死亡"时的已知现象。
+
+
 
 > **开工前必读（Task 1/2 落地后的三处前置）**：
 > 1. **玻璃样式怎么下发**：输入行现在没有任何 `apply_glass` 覆盖（样式是内联的）。换成契约后必须有下发点 —— 建议在 `ChatView.refresh_theme()` 里对输入行容器 `apply_glass(...)`，这样"构造 + 主题切换"仍共用 Task 1 建立的唯一出口；**别**再留内联样式表做兜底（那样两个来源会再次分叉）。
@@ -377,7 +395,10 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 **归 Task 7（声波/思考/通话换色）的前置**
 9. `thinking_row` 那行 `background: transparent`（`chat_view.py:120`）**必须先删**，否则 `thinking_label`/`stop_btn`/`NeonRing` 拿不到祖先契约（中间层截断）。
-10. `char_count` 的颜色有**两个写入者**：`refresh_theme()` 写常规色、`_update_char_count()` 写超限色且**硬编码 `#ff2d78`**（`chat_view.py:462`）—— 迁令牌时只改一处会留下这条霓虹粉。
+10. ~~`char_count` 的颜色有**两个写入者**~~ ✅ **已由 P3C-3 修掉**（改成动态属性选择器 `[over="true"]` → `error` 令牌，两个写入者归一；并补了超限态门禁）。
+11. **搜索高亮自 P3B-4 起静默失效**（P3C-3 规格审查实测）：`_show_search` 靠对气泡的**内联样式表**做 `replace` 来高亮，而 P3B-4 之后气泡已无内联样式表 → `styleSheet()` 为 `''`、`''.replace(...)` 仍是 `''` → 高亮那半段是空操作（搜索框本身仍会弹）。`chat_view.py` 里该处已标注"失效(P3B-4 起) → 已登记"，免得后人当无主垃圾删掉。修法需重新设计高亮载体（气泡现在没有内联样式表可改）→ 归 P5 清理时一并处置。
+12. **测试期会写用户真实的 `logs/puresis.log`**（P3C-3 实测：变异 5 连跑后该文件累计 **45 条**"未捕获的异常"）。原因：`src/utils/logger.py` 的 `setup_logger` 把 handler 指到 `project_root()/logs`，而 pytest 会话从**收集期**起就已装上 app 的钩子与 RotatingFileHandler（模块级 `get_logger` 触发），测试沙箱只管 `settings.json`/`chats.db`/记忆目录，**不管日志**。`logs/` 在 `.gitignore` 内（不污染仓库）但确实是真实目录 → 收口时把测试期日志导到 tmp。
+13. **渲染级门禁扩面**（P3C-3 登记）：`sw_decor.PixelLabel` / `WaveformWidget` 等自绘件还没有"渲染一帧且无 ERROR"的覆盖 —— Task 7 动那批时按 `test_radial_menu_paints_without_raising` 的形态补（**记得用 `_ErrorSpy` 的不留 record 形状**）。
 
 
 **P5（清理）**
