@@ -1201,3 +1201,193 @@ def test_memory_refresher_actually_rereads_the_persona(main_window, qapp, tmp_pa
         "refresher 没重取记忆(函数体是 pass 也能过)"
     assert any(marker in lbl.text() for lbl in view.findChildren(QLabel)), \
         "refresher 只改了角色名, 没重读新角色的记忆文件(视图里看不到那份内容)"
+
+
+# ══════════════════════════════════════════════════════════════
+#  P3A-6 收口: 阶段整合终审的五项必修
+# ══════════════════════════════════════════════════════════════
+
+def _label_ink(widget, role):
+    """控件某个色角色的**最终下发值** —— 取调色板而不是字形像素
+
+    QSS 的 `color` 会被 QStyleSheetStyle 写进控件的调色板(QPushButton →
+    ButtonText, QLabel → WindowText), 取它既能拿到"真的落到控件上"的值, 又与
+    字体渲染无关(本机 ff 平台的字形像素受抗锯齿影响, 纯墨像素可能只有几个)。
+    """
+    from PyQt5.QtGui import QPalette
+    pal = {QPalette.ButtonText: QPalette.ButtonText,
+           QPalette.WindowText: QPalette.WindowText}[role]
+    return widget.palette().color(pal).name()
+
+
+def _face_under(win, widget, img, inset=3):
+    """控件矩形里出现最多的颜色 = **合成后**的真实底色
+
+    控件自己的 grab() 只有字形不透明(Rail 项的背景是 transparent), 拿不到底;
+    必须从整窗合成图上取 —— 深色档 Rail 的底是半透明白纱叠在窗口渐变上
+    (rgba(255,255,255,0.06) 叠出来是 #292143), 不是任何单个令牌值。
+    """
+    import collections
+    from PyQt5.QtCore import QPoint
+    r = widget.geometry()
+    # 必须 mapTo(win, QPoint(0,0)) —— geometry() 是**父坐标**下的矩形, 拿它当
+    # 控件局部坐标去 mapTo 会把偏移算两遍(实测落到窗口外, 取回一个无效像素色,
+    # 让门禁以"另一个颜色"变红而不是因为真缺陷)。
+    tl = widget.mapTo(win, QPoint(0, 0))
+    assert 0 <= tl.x() and 0 <= tl.y() and \
+        tl.x() + r.width() <= win.width() and tl.y() + r.height() <= win.height(), \
+        f"{widget.toolTip()!r} 的矩形 {tl.x()},{tl.y()} {r.width()}x{r.height()} 落在窗口外"
+    box = collections.Counter()
+    for y in range(tl.y() + inset, tl.y() + r.height() - inset):
+        for x in range(tl.x() + inset, tl.x() + r.width() - inset):
+            box[img.pixel(x, y)] += 1
+    from PyQt5.QtGui import QColor
+    return QColor(box.most_common(1)[0][0]).name()
+
+
+def test_rail_text_is_readable_on_its_own_background(main_window, qapp):
+    """Rail 上**带文字**的控件必须可读 —— #GlassRailItem 缺 color 时回落调色板黑
+
+    P3A-6 终审实测(深色): 契约没有 color 规则, ⋯ 的文字回落到
+    palette ButtonText = #000000, 而按钮底合成后是 #2b2344 → 1.43:1, 视觉 API
+    独立确认"几乎看不见"。⋯ 是「数据仪表盘」与「新建会话」的**唯一入口**。
+    三个导航键是纯图标无文字, 所以门禁必须至少命中一个带文字的控件, 否则它
+    就是空跑的 —— ⋯ 的文字是 Rail 上唯一的文字。
+    """
+    from PyQt5.QtGui import QPalette
+    from PyQt5.QtWidgets import QPushButton
+    from src.gui import styles
+    from src.gui.design_tokens import contrast_ratio
+
+    _realize(main_window, qapp)
+    hits = 0
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            main_window._refresh_rail()
+            _pump(qapp, 60)
+            for checked in (False, True):        # 勾选态的底是角色色光斑, 也要过
+                main_window._rail_more.setChecked(checked)
+                _pump(qapp, 60)
+                img = main_window.grab().toImage()
+                for btn in main_window._sidebar.findChildren(QPushButton):
+                    if not btn.text():
+                        continue
+                    hits += 1
+                    ink = _label_ink(btn, QPalette.ButtonText)
+                    bg = _face_under(main_window, btn, img)
+                    ratio = contrast_ratio(ink, bg)
+                    assert ratio >= 3.0, \
+                        f"{mode}/checked={checked} Rail 文字不可读: 墨 {ink} 底 {bg} " \
+                        f"{ratio:.2f}:1 < 3.0(⋯ 的菜单是数据/新建会话的唯一入口)"
+        assert hits, "Rail 上没有带文字的控件 —— 本门禁空跑了"
+    finally:
+        main_window._rail_more.setChecked(False)
+        styles.set_theme_mode("dark")
+
+
+def test_history_header_icons_are_drawn_at_their_display_size(main_window, qapp):
+    """历史抽屉头部的图标必须"原生画多大就显示多大"
+
+    P3A-6 终审实测: 图标按 22px 画(IconProvider.instance(22))却 setIconSize(18,18)
+    —— 与 P3A-3 在 Rail 上修过的同类(24 画 / 20 显示, 描边变粗变糊)。实测原生 18
+    显示 18 有 36 个纯墨像素, 原生 22 显示 18 则是 **0 个纯墨**(全被抗锯齿糊掉)。
+    availableSizes() 查的是 QIcon 里实际装了哪个尺寸的位图, 显示层缩放骗不过它。
+    """
+    from PyQt5.QtWidgets import QPushButton
+
+    _realize(main_window, qapp)
+    main_window._on_nav_history(None)
+    _pump(qapp, 400)
+    content = main_window._history_drawer.content
+    btns = [b for b in content.findChildren(QPushButton) if not b.icon().isNull()]
+    assert len(btns) >= 2, f"历史抽屉头部的图标按钮少于 2 个: {len(btns)}"
+    for b in btns:
+        assert b.icon().availableSizes() == [b.iconSize()], \
+            f"图标按钮 {b.toolTip()!r} 原生 {b.icon().availableSizes()} != " \
+            f"显示 {b.iconSize()} —— 位图被缩放, 描边会糊"
+
+
+def test_open_drawers_follow_the_persona_accent(main_window, qapp):
+    """切角色后, **开着**的抽屉标题色必须跟着走 —— 否则同一只抽屉里新旧两套色
+
+    P3A-6 终审实测: 切到流萤后 Rail 已换色, 但角色/数据/历史三只抽屉的标题恒为旧
+    主题的 #00e5ff(t.neon_cyan, 与角色无关), 只有记忆抽屉跟随(它用令牌 primary)。
+    修法两件一起: chrome 改认领 #GlassDrawerTitle 契约(色 = 令牌 primary) +
+    切角色重开还开着的抽屉(内容是按角色烘出来的, 不重开就跟不上)。
+    """
+    from PyQt5.QtGui import QPalette
+    from PyQt5.QtWidgets import QLabel
+    from src.gui import styles
+
+    _realize(main_window, qapp)
+    try:
+        for attr, opener, _w in _DRAWERS:
+            getattr(main_window, opener)(None)
+            _pump(qapp, 400)
+            assert getattr(main_window, attr).is_open, f"前置: {attr} 没开"
+            main_window._update_persona_ui("流萤")
+            _pump(qapp, 400)
+            lbl = getattr(main_window, attr).content.findChild(QLabel, "GlassDrawerTitle")
+            assert lbl is not None, \
+                f"{attr} 里没有 #GlassDrawerTitle 标题 —— 四只抽屉的口径不一致"
+            want = styles.resolved_tokens()["primary"]
+            got = _label_ink(lbl, QPalette.WindowText)
+            assert got == want, \
+                f"{attr} 切角色后标题色 {got} != 新角色 primary {want}(还留着旧角色的色)"
+    finally:
+        styles.set_persona_accent("silver_wolf")
+
+
+def test_new_session_from_sidebar_hides_every_drawer(main_window, qapp, monkeypatch):
+    """⋯「新建会话」必须收掉**全部**抽屉 —— 手写三行 hide 漏了数据与记忆
+
+    P3A-6 终审实测: _new_session_from_sidebar 手写 _hide_settings/_hide_history/
+    _hide_persona_panel, 数据抽屉开着点「新建会话」不会被收 —— 正是
+    _hide_other_drawers docstring 要根除的"加一只抽屉要改五处"。
+    确认框必须挡掉: _confirm_new_session() 走 QMessageBox.exec_(), 一弹就把测试挂死。
+    """
+    from PyQt5.QtCore import QEvent
+
+    _realize(main_window, qapp)
+    monkeypatch.setattr(type(main_window), "_confirm_new_session", lambda self: True)
+    for attr, opener, _w in _DRAWERS:
+        getattr(main_window, opener)(None)
+        _pump(qapp, 400)
+        assert getattr(main_window, attr).is_open, f"前置: {attr} 没开"
+
+        main_window._new_session_from_sidebar()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        for other, _o, _ww in _DRAWERS:
+            d = getattr(main_window, other, None)
+            if d is not None:
+                assert not d.is_open, f"新建会话后 {other} 还开着(漏收)"
+        assert not main_window.settings_panel.is_expanded, "新建会话后设置面板还开着"
+
+
+def test_titlebar_gear_is_exclusive_with_drawers(main_window, qapp):
+    """标题栏 ⚙ 与抽屉必须互斥, 并且要复位 Rail 的勾选态
+
+    P3A-6 终审实测: 历史抽屉开着点 ⚙ → 历史未被收, 且 Rail 的 history 键一直勾着。
+    根因: _toggle_settings 只做 slide_in/slide_out, 而 _on_nav_settings 才调
+    _hide_other_drawers(None) + _reset_nav_except("settings")。
+    """
+    _realize(main_window, qapp)
+    main_window._on_nav_history(None)
+    _pump(qapp, 400)
+    assert main_window._history_drawer.is_open, "前置: 历史抽屉没开"
+
+    main_window._toggle_settings()
+    _pump(qapp, 400)
+    assert main_window.settings_panel.is_expanded, "⚙ 没打开设置面板"
+    assert not main_window._history_drawer.is_open, "⚙ 打开设置时历史抽屉还开着"
+    assert main_window._nav_buttons["settings"].isChecked(), "设置开着, 设置键没勾上"
+    assert not main_window._nav_buttons["history"].isChecked(), \
+        "设置开着, 历史键还勾着(Rail 勾选态没复位)"
+
+    main_window._toggle_settings()
+    _pump(qapp, 400)
+    assert not main_window.settings_panel.is_expanded, "⚙ 再按一次没收起设置"
+    assert not any(b.isChecked() for b in main_window._nav_buttons.values()), \
+        "设置收起后 Rail 上还留着勾选态"
+    assert not main_window._rail_more.isChecked() and not main_window._rail_avatar.active

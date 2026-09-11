@@ -26,6 +26,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassRail         图标栏(Rail)容器 —— 46px, 右缘 1px 分隔线
   GlassRailItem     图标栏内的项(QPushButton/头像位) —— 选中态是 :checked,
                     不是 GlassNav 的 ::item:selected(Rail 是按钮列不是列表)
+  GlassDrawerTitle  抽屉 chrome 标题(◆ 历史 / ◆ 切换角色 / ◆ 数据仪表盘 / 记忆页标题)
+                    —— 色 = 令牌 primary, 切角色跟着走(P3A-6)
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
@@ -35,7 +37,7 @@ OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll", "GlassSlider", "GlassProgress",
                 "GlassNav", "GlassSurface", "GlassDrawerSurface",
-                "GlassRail", "GlassRailItem")
+                "GlassRail", "GlassRailItem", "GlassDrawerTitle")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader")
@@ -177,15 +179,25 @@ QWidget#settingsPanel {{
 }}
 #GlassRailItem {{
     background: transparent;
+    color: {t['text_secondary']};
     border: none;
     border-left: 2px solid transparent;
     border-radius: {r['button']}px;
 }}
-#GlassRailItem:hover {{ background: {t['bg_hover']}; }}
+#GlassRailItem:hover {{ background: {t['bg_hover']}; color: {t['text_primary']}; }}
 /* 选中态 = 角色色左缘条 + 光斑底(spec §5「图标栏项」: 激活=角色色 18% 底 + 左缘 2px 条) */
 #GlassRailItem:checked {{
     background: {glow};
+    color: {t['text_primary']};
     border-left: 2px solid {p};
+}}
+/* ── 抽屉 chrome 标题(◆ 历史 / ◆ 切换角色 / ◆ 数据仪表盘 / 记忆页标题) ──
+   P3A-6: 四只抽屉的标题原先各写各的旧主题色(t.neon_cyan, 与角色无关), 切角色后
+   Rail 换了色而抽屉标题恒为旧霓虹青 —— 同一屏两套色。契约统一取令牌 primary,
+   与 Rail 的激活态同一口径(spec §5「激活=角色色」)。 */
+#GlassDrawerTitle {{
+    color: {p};
+    background: transparent;
 }}
 /* ── 滑块 ── */
 #GlassSlider::groove:horizontal {{

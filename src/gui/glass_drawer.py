@@ -7,13 +7,21 @@ QPropertyAnimation", 宽度各写各的(330/420/340), titlebar 高度也各写�
 
 本模块只负责"移动与开合", 不关心内容控件内部实现: 传进来的 content 原样使用。
 几何计算抽成模块级纯函数, 可无 QApplication 测试。
+
+**锚点必须实测**(P3A-6): `drawer_geometry` / `GlassDrawer` / `_Backdrop.sync_to_host`
+的 left/top 都是**必填**, 主窗口传 `_drawer_anchor()` 的实测值(48, 123)。下面那组
+常量(RAIL_WIDTH=46 / drawer_top()=120)只是"为什么不能用常量"的说明性参照 ——
+常量算不出标题栏与角色头部之间那道 NeonDivider(3px), 也算不出 main_layout 左右
+各 2px 的边距, 会压住角色头部最后 3px、盖掉图标栏右缘 2px。生产路径不得使用它们。
 """
 from typing import NamedTuple
 
 from PyQt5.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt
 from PyQt5.QtWidgets import QWidget
 
-from .layout_breakpoints import RAIL_WIDTH   # 单一来源, 不要再写死 46
+# 单一来源, 不要再写死 46。P3A-6 起只作"常量锚点是错的"这条说明的参照与
+# test_glass_drawer 的单一来源检查用, 生产路径不再消费它(锚点走实测)。
+from .layout_breakpoints import RAIL_WIDTH
 
 HEADER_TITLEBAR_H = 42     # QWidget#titleBar 固定高(main_window.py:243)
 PERSONA_HEADER_H = 78      # QWidget#personaHeader 固定高(main_window.py:459)
@@ -33,7 +41,12 @@ class DrawerGeom(NamedTuple):
 
 
 def drawer_top() -> int:
-    """抽屉顶边: 标题栏 + 角色头部之下"""
+    """常量参照: 标题栏 + 角色头部的高度和(**不是**生产可用的锚点)
+
+    实测真值是 123(= 42 + NeonDivider 3 + 78), 而且还会随着 main_layout 的边距
+    变化 —— 所以抽屉顶边一律取 `_drawer_anchor()` 的实测值。本函数留着只为说明
+    "常量差在哪"(120 vs 123)与给几何单测当参照。
+    """
     return HEADER_TITLEBAR_H + PERSONA_HEADER_H
 
 
@@ -49,7 +62,7 @@ def widget_alive(obj) -> bool:
     return obj is not None and not sip.isdeleted(obj)
 
 
-def drawer_geometry(parent_w, parent_h, width, left=None, top=None) -> DrawerGeom:
+def drawer_geometry(parent_w, parent_h, width, left, top) -> DrawerGeom:
     """算出抽屉的尺寸与起止位置。
 
     起点在图标栏左侧(完全移出可视区), 终点贴图标栏右缘 —— 这样滑出后
@@ -58,12 +71,21 @@ def drawer_geometry(parent_w, parent_h, width, left=None, top=None) -> DrawerGeo
     比抽屉还窄时不钳, 抽屉会伸出窗口右缘, 而终点恒为图标栏右缘 —— 越界部分
     永远收不回来。
 
-    left/top 为 None 时用常量默认值(RAIL_WIDTH / 42+78); 主窗口应传**实测锚点** ——
-    常量算不出标题栏与角色头部之间那道 NeonDivider(3px), 也算不出 main_layout
-    左右各 2px 的边距: 实测会压住角色头部最后 3px、盖掉图标栏右缘 2px。
+    **left/top 必填(P3A-6)**: 必须是图标栏右缘 / 角色头部下缘的**实测**位置
+    (主窗口走 `MainWindow._drawer_anchor()`, 实测 (48, 123))。以前这两个参数有
+    默认值(RAIL_WIDTH / 42+78 = 46/120), 而**那套默认值本身就是错的** —— 常量
+    算不出标题栏与角色头部之间那道 NeonDivider(3px), 也算不出 main_layout 左右
+    各 2px 的边距, 实测会压住角色头部最后 3px、盖掉图标栏右缘 2px; 新调用方照抄
+    测试里的写法就会拿到那套错的。现在没有默认值, 传漏了直接 TypeError。
+    本模块的 `RAIL_WIDTH` / `drawer_top()` 只剩"说明为什么不能用常量"的参照作用,
+    **生产路径不得使用**。
+
+    底边仍取 `parent_h`(不是实测值): 与左/上不同, 窗口底部**没有别的控件要避让**
+    —— main_layout 的下边距 2px 只是一条窗口渐变, 让抽屉盖住它反而没有缝; 而左侧
+    要让开图标栏、上方要让开角色头部, 盖住它们就是真缺陷。二选一取"盖到底"。
     """
-    top = drawer_top() if top is None else int(top)
-    left = RAIL_WIDTH if left is None else int(left)
+    top = int(top)
+    left = int(left)
     w = max(0, min(int(width), int(parent_w) - left))
     h = max(int(parent_h) - top, 0)      # 窗口过矮时钳到 0, 负高度会画出错乱矩形
     return DrawerGeom(w, h, left - w, top, left, top)
@@ -72,7 +94,7 @@ def drawer_geometry(parent_w, parent_h, width, left=None, top=None) -> DrawerGeo
 class _Backdrop(QWidget):
     """点一下即关闭的透明遮罩; 位于抽屉之下。
 
-    **不覆盖图标栏**(从锚点起, 默认 RAIL_WIDTH): 否则抽屉开着时点图标栏会被
+    **不覆盖图标栏**(从实测锚点 48 起): 否则抽屉开着时点图标栏会被
     遮罩吃掉, 用户得点两次才能从"历史"切到"设置" —— 而 _on_nav_settings 本身
     写的"先收其他面板再开自己"正是为了支持一次点击直达。顺带也让图标栏区域的
     窗口拖拽不被吞掉。
@@ -85,11 +107,14 @@ class _Backdrop(QWidget):
         self.setObjectName("GlassDrawerBackdrop")
         self.hide()
 
-    def sync_to_host(self, left=None):
-        """铺满 host, 但让开图标栏那一条(左缘与抽屉内容面同一锚点)"""
-        left = RAIL_WIDTH if left is None else int(left)
-        self.setGeometry(left, 0,
-                         max(self._host.width() - left, 0),
+    def sync_to_host(self, left):
+        """铺满 host, 但让开图标栏那一条(左缘与抽屉内容面同一锚点)
+
+        left 必填: 默认值 RAIL_WIDTH 会让遮罩盖住图标栏右缘 2px(实测锚点 48),
+        而遮罩正是"点图标栏切抽屉"要被让开的那一条 —— 见 drawer_geometry。
+        """
+        self.setGeometry(int(left), 0,
+                         max(self._host.width() - int(left), 0),
                          self._host.height())
 
     def mousePressEvent(self, event):
@@ -101,16 +126,17 @@ class GlassDrawer(QObject):
     """把一个已有的内容控件变成覆盖式抽屉(不改内容控件实现)"""
 
     def __init__(self, host: QWidget, content: QWidget, width: int, parent=None,
-                 left=None, top=None):
+                 *, left, top):
         super().__init__(parent or host)
         self._host = host
         self._content = content
         self._width = int(width)
-        # 贴住的两条边(host 坐标系); None = 用模块常量。调用方(主窗口)应传实测
-        # 锚点, 见 drawer_geometry。锚点与窗口尺寸无关(定高 + 固定边距), 用
-        # relayout(left, top) 可重新指定, 属防御性接口。
-        self._left = left
-        self._top = top
+        # 贴住的两条边(host 坐标系), **必填**(P3A-6): 必须是实测锚点, 见
+        # drawer_geometry —— 旧的 None → 模块常量默认值那套算出来是错的。
+        # 锚点与窗口尺寸无关(定高 + 固定边距), 用 relayout(left, top) 可重新指定,
+        # 属防御性接口。
+        self._left = int(left)
+        self._top = int(top)
         self._anim = None
         self._open = False
         # 收起态先藏好: 内容若早于 host.show() 建好, Qt 的显示级联会连它一起

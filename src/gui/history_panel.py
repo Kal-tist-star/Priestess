@@ -11,12 +11,21 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, QTimer, QSize
 from PyQt5.QtGui import QIcon
-from .styles import theme, mono_font, sans_font, color_alpha, get_menu_style
+# P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
+# 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
+from .styles import (mono_font, sans_font, color_alpha, get_menu_style,
+                     resolved_tokens)
 from .icons import IconProvider
 from .toast import Toast
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# 历史抽屉头部图标按钮的原生绘制尺寸。必须与 setIconSize 同源 —— P3A-6 终审实测:
+# 原先是 instance(22) 画、setIconSize(18,18) 显示, 与 P3A-3 在 Rail 上修过的同类
+# (24 画 20 显示): 实测原生 18 显示 18 有 36 个纯墨像素, 原生 22 显示 18 是 0 个
+# 纯墨(全被抗锯齿糊掉, 描边发虚)。测试用 QIcon.availableSizes() 钉住这份同源。
+HISTORY_HEADER_ICON_PX = 18
 
 
 class HistoryPanelMixin:
@@ -34,10 +43,17 @@ class HistoryPanelMixin:
             d.close()
 
     def _build_history_into(self, content):
-        """把会话历史的内容建进抽屉内容面 — 现代设计(开合/宽度由 GlassDrawer 管)"""
+        """把会话历史的内容建进抽屉内容面 — 现代设计(开合/宽度由 GlassDrawer 管)
+
+        P3A-6: chrome 取色从旧 `Theme` 换成令牌层。旧写法用 `t.neon_cyan`(与角色
+        无关的固定霓虹青), 切角色后 Rail 换了色而这只抽屉的标题/分隔线/选中态恒为
+        旧的青 —— 同一屏两套色。标题走 #GlassDrawerTitle 契约(色 = 令牌 primary),
+        其余取令牌同色系。
+        """
         from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QLabel, QPushButton
-        t = theme()
-        icons = IconProvider.instance(22)
+        t = resolved_tokens()
+        p = t["primary"]
+        icons = IconProvider.instance(HISTORY_HEADER_ICON_PX)
 
         panel = content
         panel.setObjectName("GlassDrawerSurface")
@@ -48,13 +64,15 @@ class HistoryPanelMixin:
         # 标题栏（增高以确保文字完整显示）
         header = QWidget()
         header.setFixedHeight(44)
-        header.setStyleSheet(f"background: {t.header_bg};")
+        header.setStyleSheet(f"background: {t['bg_hover']};")
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(16, 0, 8, 0)
         title = QLabel("◆ HISTORY")
+        title.setObjectName("GlassDrawerTitle")
         title.setFont(mono_font(10))
         title.setMinimumWidth(110)
-        title.setStyleSheet(f"color: {t.neon_cyan}; background: transparent; border: none; font-weight: 700; padding: 0px;")
+        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 内联 color 会整份盖掉契约
+        title.setStyleSheet("background: transparent; border: none; font-weight: 700; padding: 0px;")
         hlay.addWidget(title)
         hlay.addStretch()
 
@@ -62,12 +80,12 @@ class HistoryPanelMixin:
         new_btn = QPushButton()
         new_btn.setFixedSize(28, 28)
         new_btn.setIcon(icons.plus())
-        new_btn.setIconSize(QSize(18, 18))
+        new_btn.setIconSize(QSize(HISTORY_HEADER_ICON_PX, HISTORY_HEADER_ICON_PX))
         new_btn.setCursor(Qt.PointingHandCursor)
         new_btn.setToolTip("新建会话")
         new_btn.setStyleSheet(f"""
-            QPushButton {{ background: {color_alpha(t.neon_cyan, 8)}; border: 1px solid {color_alpha(t.neon_cyan, 15)}; border-radius: 7px; }}
-            QPushButton:hover {{ background: {color_alpha(t.neon_cyan, 18)}; border-color: {t.neon_cyan}; }}
+            QPushButton {{ background: {color_alpha(p, 8)}; border: 1px solid {color_alpha(p, 15)}; border-radius: 7px; }}
+            QPushButton:hover {{ background: {color_alpha(p, 18)}; border-color: {p}; }}
         """)
         new_btn.clicked.connect(self._new_session_from_history)
         hlay.addWidget(new_btn)
@@ -76,12 +94,13 @@ class HistoryPanelMixin:
         clear_btn = QPushButton()
         clear_btn.setFixedSize(28, 28)
         clear_btn.setIcon(icons.settings())
-        clear_btn.setIconSize(QSize(18, 18))
+        clear_btn.setIconSize(QSize(HISTORY_HEADER_ICON_PX, HISTORY_HEADER_ICON_PX))
         clear_btn.setCursor(Qt.PointingHandCursor)
         clear_btn.setToolTip("清空聊天记录")
+        err = t["error"]
         clear_btn.setStyleSheet(f"""
-            QPushButton {{ background: {color_alpha(t.error, 8)}; border: 1px solid {color_alpha(t.error, 15)}; border-radius: 7px; }}
-            QPushButton:hover {{ background: {color_alpha(t.error, 18)}; border-color: {t.error}; }}
+            QPushButton {{ background: {color_alpha(err, 8)}; border: 1px solid {color_alpha(err, 15)}; border-radius: 7px; }}
+            QPushButton:hover {{ background: {color_alpha(err, 18)}; border-color: {err}; }}
         """)
         clear_btn.clicked.connect(self._clear_all_messages)
         hlay.addWidget(clear_btn)
@@ -93,9 +112,9 @@ class HistoryPanelMixin:
         close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.setStyleSheet(f"""
             QPushButton {{
-                color: {t.text_secondary}; background: transparent; border: none; border-radius: 8px;
+                color: {t['text_secondary']}; background: transparent; border: none; border-radius: 8px;
             }}
-            QPushButton:hover {{ color: {t.neon_pink}; background: {color_alpha(t.neon_pink, 10)}; }}
+            QPushButton:hover {{ color: {p}; background: {color_alpha(p, 10)}; }}
         """)
         close_btn.clicked.connect(self._hide_history)
         hlay.addWidget(close_btn)
@@ -104,7 +123,7 @@ class HistoryPanelMixin:
         # 分隔线
         div = QFrame()
         div.setFixedHeight(1)
-        div.setStyleSheet(f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {t.neon_cyan}, stop:1 transparent); border: none;")
+        div.setStyleSheet(f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p}, stop:1 transparent); border: none;")
         layout.addWidget(div)
 
         # 会话列表
@@ -112,19 +131,19 @@ class HistoryPanelMixin:
         session_list.setObjectName("historyList")
         session_list.setStyleSheet(f"""
             QListWidget {{
-                background: {t.bg_gradient_start};
+                background: {t['overlay_bg']};
                 border: none; outline: none; padding: 4px;
             }}
             QListWidget::item {{
-                color: {t.text_primary}; padding: 10px 12px; margin: 2px 4px;
+                color: {t['text_primary']}; padding: 10px 12px; margin: 2px 4px;
                 border-radius: 8px; background: transparent; border: none;
                 font-size: 12px;
             }}
             QListWidget::item:selected {{
-                background: {t.sidebar_active}; color: {t.neon_cyan};
+                background: {color_alpha(p, 18)}; color: {p};
             }}
             QListWidget::item:hover {{
-                background: {color_alpha(t.neon_cyan, 8)};
+                background: {color_alpha(p, 8)};
             }}
         """)
         session_list.itemDoubleClicked.connect(self._on_history_item_clicked)
@@ -231,8 +250,12 @@ class HistoryPanelMixin:
             Toast.success(self, f"已导出到 {path.split('/')[-1]}")
 
     def _confirm_new_session(self) -> bool:
-        """新建会话确认对话框"""
-        t = theme()
+        """新建会话确认对话框
+
+        P3A-6: 对话框样式取令牌层(与抽屉同一套色), 默认键 = 角色色。
+        """
+        t = resolved_tokens()
+        p = t["primary"]
         persona_name = ""
         if self.chat_manager.current_session:
             persona_name = self.chat_manager.current_session.persona_id
@@ -253,34 +276,34 @@ class HistoryPanelMixin:
 
         dialog.setStyleSheet(f"""
             QMessageBox {{
-                background: {t.bg_card};
-                color: {t.text_primary};
-                border: 1px solid {t.border};
+                background: {t['bg_card']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
                 border-radius: 12px;
             }}
             QMessageBox QLabel {{
-                color: {t.text_primary};
+                color: {t['text_primary']};
                 background: transparent;
                 font-size: 13px;
             }}
             QMessageBox QPushButton {{
-                background: {t.bg_hover};
-                color: {t.text_primary};
-                border: 1px solid {t.border};
+                background: {t['bg_hover']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
                 border-radius: 8px;
                 padding: 8px 20px;
                 min-width: 90px;
                 font-size: 13px;
             }}
             QMessageBox QPushButton:hover {{
-                border-color: {t.neon_cyan};
-                color: {t.neon_cyan};
-                background: {color_alpha(t.neon_cyan, 8)};
+                border-color: {p};
+                color: {p};
+                background: {color_alpha(p, 8)};
             }}
             QMessageBox QPushButton:default {{
-                background: {color_alpha(t.neon_cyan, 15)};
-                border-color: {t.neon_cyan};
-                color: {t.neon_cyan};
+                background: {color_alpha(p, 15)};
+                border-color: {p};
+                color: {p};
             }}
         """)
         return dialog.exec_() == QMessageBox.Yes
@@ -298,12 +321,17 @@ class HistoryPanelMixin:
         Toast.success(self, "新会话已创建")
 
     def _new_session_from_sidebar(self):
-        """从侧边栏创建新会话（带确认）"""
+        """从侧边栏创建新会话（带确认）
+
+        收面板必须走 _hide_other_drawers(None): 原先手写 _hide_settings /
+        _hide_history / _hide_persona_panel 三行, 漏了数据与记忆两只 —— 数据抽屉
+        开着点「新建会话」不会被收(P3A-6 终审实测), 正是那份 docstring 要根除的
+        "加一只抽屉要改五处"。
+        """
         if not self._confirm_new_session():
             return
+        self._hide_other_drawers(None)
         self._hide_settings()
-        self._hide_history()
-        self._hide_persona_panel()
         session = self.chat_manager.new_session_for_current_persona()
         self.chat_view._messages_loaded = False
         self.chat_view.clear_messages()
@@ -312,8 +340,11 @@ class HistoryPanelMixin:
         Toast.success(self, "新会话已创建")
 
     def _clear_all_messages(self):
-        """清空当前会话所有聊天记录（带确认）"""
-        t = theme()
+        """清空当前会话所有聊天记录（带确认）
+
+        P3A-6: 对话框样式取令牌层(与抽屉同一套色); 危险键用令牌 error。
+        """
+        t = resolved_tokens()
         if not self.chat_manager.current_session:
             Toast.warning(self, "没有活跃的会话")
             return
@@ -332,28 +363,28 @@ class HistoryPanelMixin:
 
         dialog.setStyleSheet(f"""
             QMessageBox {{
-                background: {t.bg_card};
-                color: {t.text_primary};
-                border: 1px solid {t.border};
+                background: {t['bg_card']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
                 border-radius: 12px;
             }}
             QMessageBox QLabel {{
-                color: {t.text_primary};
+                color: {t['text_primary']};
                 background: transparent;
                 font-size: 13px;
             }}
             QMessageBox QPushButton {{
-                background: {t.bg_hover};
-                color: {t.text_primary};
-                border: 1px solid {t.border};
+                background: {t['bg_hover']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
                 border-radius: 8px;
                 padding: 8px 20px;
                 min-width: 90px;
                 font-size: 13px;
             }}
             QMessageBox QPushButton:hover {{
-                border-color: {t.error};
-                color: {t.error};
+                border-color: {t['error']};
+                color: {t['error']};
                 background: {color_alpha(t.error, 8)};
             }}
         """)

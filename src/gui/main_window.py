@@ -38,7 +38,14 @@ from .history_panel import HistoryPanelMixin
 # 图标栏图标的原生绘制尺寸。必须与按钮的 setIconSize 同源 —— P3A-3 质量审查实测:
 # _reset_nav_except 曾硬写 instance(24) 而按钮是 20, 于是首次点任意导航键, 三个
 # 图标全被换成"24px 画好再缩到 20"的另一套位图(6 key×2 态×2 模式全部不同),
-# 描边立刻变粗变糊; 附带 20↔24 反复重建 provider, 缓存整体丢弃。
+# 描边立刻变粗变糊。
+#
+# 附带代价(P3A-6 终审 C4, 现状已订正为 20 ↔ 18, 不再是 20↔24): IconProvider.instance()
+# 是**单例置换**语义(`if _instance is None or _instance._size != size: 重建`), 所以
+# 尺寸不一致时不是"两套 provider 并存", 而是**后开的那处把前一处整个换掉**: 开一次
+# 历史抽屉(18px)就把 Rail 的 20px provider 丢掉, 回到 Rail 再重建一次、缓存全清。
+# 所以尺寸只该有两处来源 —— 本常量与 history_panel.HISTORY_HEADER_ICON_PX ——
+# 且各处图标按钮都必须与自己那次 instance() 的尺寸同源(测试用 availableSizes() 钉住)。
 RAIL_ICON_PX = 20
 
 
@@ -690,10 +697,18 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     # ── 设置面板 ──────────────────────────────────────
 
     def _toggle_settings(self):
+        """标题栏 ⚙ 开合设置面板 —— 必须与 _on_nav_settings 同一套语义
+
+        P3A-6 终审实测: 旧实现只做 slide_in/slide_out, 于是历史抽屉开着点 ⚙ 时
+        历史不会被收(两块浮层叠着), Rail 的 history 键也一直勾着。开的那一侧
+        直接复用 _on_nav_settings(它含 _hide_other_drawers(None) + 勾选态复位),
+        收起的一侧按"回聊天"复位勾选态。
+        """
         if self.settings_panel.is_expanded:
             self.settings_panel.slide_out()
+            self._reset_nav_except("chat")
         else:
-            self.settings_panel.slide_in(self.rect())
+            self._on_nav_settings(None)
 
     def _hide_settings(self):
         self.settings_panel.slide_out()
@@ -704,6 +719,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     # _propagate_theme 都遍历它 —— 加抽屉只需在这里补一行。
     _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420,
                       "_history_drawer": 340, "_memory_drawer": 340}
+
+    # 抽屉属性名 → 打开它的方法。切角色后要重开还开着的那只(内容是按角色烘出来的),
+    # 集合同样只认这张表: 加第五只抽屉时这里与 _DRAWER_WIDTHS 各补一行即可。
+    _DRAWER_OPENERS = {"_persona_drawer": "_show_persona_panel",
+                       "_data_drawer": "_show_data_panel",
+                       "_history_drawer": "_show_history",
+                       "_memory_drawer": "_show_memory_drawer"}
 
     def _drawer_width(self, attr: str) -> int:
         return self._DRAWER_WIDTHS[attr]
@@ -814,8 +836,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             d.close()
 
     def _build_persona_into(self, content):
-        """把角色切换面板的内容建进抽屉内容面(开合/宽度由 GlassDrawer 管)"""
-        t = theme()
+        """把角色切换面板的内容建进抽屉内容面(开合/宽度由 GlassDrawer 管)
+
+        chrome 取令牌层(P3A-6): 标题走 #GlassDrawerTitle 契约(色 = primary),
+        标题条/分隔线/关闭键取同色系令牌 —— 旧写法用 t.neon_cyan(与角色无关),
+        切角色后这只抽屉的标题恒为旧霓虹青, 与已换色的 Rail 同屏两套色。
+        """
+        t = resolved_tokens()
+        p = t["primary"]
         panel = content
         panel.setObjectName("GlassDrawerSurface")
         layout = QVBoxLayout(panel)
@@ -825,25 +853,27 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 标题栏
         header = QWidget()
         header.setFixedHeight(44)
-        header.setStyleSheet(f"background: {t.header_bg};")
+        header.setStyleSheet(f"background: {t['bg_hover']};")
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 切换角色")
+        title.setObjectName("GlassDrawerTitle")
         title.setFont(sans_font(12))
-        title.setStyleSheet(f"color:{t.neon_cyan};background:transparent;font-weight:700;")
+        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 内联 color 会整份盖掉契约
+        title.setStyleSheet("background: transparent; font-weight: 700;")
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
         close_btn.setCursor(Qt.PointingHandCursor)
-        close_btn.setStyleSheet(f"color:{t.text_secondary};background:transparent;border:none;border-radius:8px;")
+        close_btn.setStyleSheet(f"color:{t['text_secondary']};background:transparent;border:none;border-radius:8px;")
         close_btn.clicked.connect(self._hide_persona_panel)
         hlay.addWidget(close_btn)
         layout.addWidget(header)
 
         div = QFrame()
         div.setFixedHeight(1)
-        div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{t.neon_cyan},stop:1 transparent);border:none;")
+        div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{p},stop:1 transparent);border:none;")
         layout.addWidget(div)
 
         # 滚动区域 —— 认领 #GlassScroll: 底由契约给(transparent → 露出抽屉内容面的
@@ -1111,8 +1141,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             d.close()
 
     def _build_data_into(self, content):
-        """把数据仪表盘的内容建进抽屉内容面 — 现代简洁设计(开合/宽度由抽屉管)"""
-        t = theme()
+        """把数据仪表盘的内容建进抽屉内容面 — 现代简洁设计(开合/宽度由抽屉管)
+
+        chrome 取令牌层(P3A-6), 口径与角色/历史/记忆三只一致: 标题走
+        #GlassDrawerTitle 契约(色 = primary), 标题条/分隔线取同色系令牌。
+        """
+        t = resolved_tokens()
+        p = t["primary"]
         panel = content
         panel.setObjectName("GlassDrawerSurface")
 
@@ -1123,25 +1158,27 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 标题栏
         header = QWidget()
         header.setFixedHeight(44)
-        header.setStyleSheet(f"background:{t.header_bg};")
+        header.setStyleSheet(f"background:{t['bg_hover']};")
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 数据仪表盘")
+        title.setObjectName("GlassDrawerTitle")
         title.setFont(sans_font(13))
-        title.setStyleSheet(f"color:{t.neon_cyan};background:transparent;font-weight:700;")
+        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 内联 color 会整份盖掉契约
+        title.setStyleSheet("background: transparent; font-weight: 700;")
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
         close_btn.setCursor(Qt.PointingHandCursor)
-        close_btn.setStyleSheet(f"color:{t.text_secondary};background:transparent;border:none;border-radius:8px;")
+        close_btn.setStyleSheet(f"color:{t['text_secondary']};background:transparent;border:none;border-radius:8px;")
         close_btn.clicked.connect(self._hide_data_panel)
         hlay.addWidget(close_btn)
         layout.addWidget(header)
 
         div = QFrame()
         div.setFixedHeight(1)
-        div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{t.neon_cyan},stop:1 transparent);border:none;")
+        div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{p},stop:1 transparent);border:none;")
         layout.addWidget(div)
 
         # 滚动区域同样走 #GlassScroll 契约(底与滚动条), 不再内联旧主题皮肤
@@ -1768,10 +1805,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self.pet_overlay.set_persona(persona_name)
         if hasattr(self, 'pet_engine'):
             self.pet_engine.set_persona(persona_name)
-        # 记忆按角色存储, 切角色后若记忆抽屉开着需要重取(否则还显示上一个角色的记忆)
-        d = getattr(self, "_memory_drawer", None)
-        if d is not None and d.is_open:
-            self._show_memory_drawer()
+        # 四只抽屉的内容与 chrome 色都是**开抽屉那一刻**按当时的角色烘出来的:
+        # 切角色时不重开, 里面的角色色/角色数据就还是上一个角色的(P3A-6 终审实测:
+        # 切到流萤后 Rail 已换色, 角色/数据/历史三只抽屉的标题恒为旧霓虹青)。
+        # 重开只针对**当前开着**的那只(至多一只, 互斥由 _on_nav_* 保证)。
+        for attr, opener in self._DRAWER_OPENERS.items():
+            d = getattr(self, attr, None)
+            if d is not None and d.is_open:
+                getattr(self, opener)()
 
     def _update_status(self):
         try:

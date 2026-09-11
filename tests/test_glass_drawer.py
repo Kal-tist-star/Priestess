@@ -10,6 +10,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+# 锚点(P3A-6 起必填): 模块里的常量默认值(46/120)本身就是错的 ——
+# 会压图标栏右缘 2px、压角色头部 3px, 生产永远传实测锚点, 所以
+# drawer_geometry/GlassDrawer 的 left/top 已改为必填。本文件统一用实测值
+# 48/123; 几何规则(起止/钳位/动画)与锚点取值无关, 换任何值断言都成立。
+LEFT, TOP = 48, 123
+
 from src.gui.glass_drawer import (
     HEADER_TITLEBAR_H, PERSONA_HEADER_H, RAIL_WIDTH, drawer_geometry, drawer_top,
 )
@@ -23,14 +29,14 @@ def test_drawer_top_clears_both_bars():
 
 def test_drawer_geometry_starts_off_screen_ends_right_of_rail():
     """起点在图标栏左侧(完全看不见), 终点贴图标栏右缘(spec §4.1)"""
-    g = drawer_geometry(parent_w=1200, parent_h=750, width=330)
-    assert (g.width, g.height) == (330, 750 - drawer_top())
-    assert (g.start_x, g.start_y) == (RAIL_WIDTH - 330, drawer_top())
-    assert (g.end_x, g.end_y) == (RAIL_WIDTH, drawer_top())
-    # 终点不能压住图标栏
-    assert g.end_x >= RAIL_WIDTH
-    # 起点必须完全在可视区外
-    assert g.start_x + g.width <= RAIL_WIDTH
+    g = drawer_geometry(parent_w=1200, parent_h=750, width=330, left=LEFT, top=TOP)
+    assert (g.width, g.height) == (330, 750 - TOP)
+    assert (g.start_x, g.start_y) == (LEFT - 330, TOP)
+    assert (g.end_x, g.end_y) == (LEFT, TOP)
+    # 终点不能压住图标栏 —— 实测锚点(48)比图标栏宽(46)多出的 2px 是窗口左边距
+    assert g.end_x > RAIL_WIDTH
+    # 起点(抽屉右缘)必须落在锚点上: 再往右就露进可视区了
+    assert g.start_x + g.width == LEFT
 
 
 def test_geometry_accepts_measured_anchors(qapp):
@@ -66,9 +72,9 @@ def test_geometry_accepts_measured_anchors(qapp):
 
 def test_drawer_geometry_survives_tiny_window():
     """窗口比抽屉还矮时高度不得为负(负高度会让 Qt 画出错乱矩形)"""
-    g = drawer_geometry(parent_w=900, parent_h=100, width=330)
+    g = drawer_geometry(parent_w=900, parent_h=100, width=330, left=LEFT, top=TOP)
     assert g.height == 0
-    g2 = drawer_geometry(parent_w=900, parent_h=drawer_top() + 1, width=420)
+    g2 = drawer_geometry(parent_w=900, parent_h=TOP + 1, width=420, left=LEFT, top=TOP)
     assert g2.height == 1
 
 
@@ -79,10 +85,10 @@ def test_three_panels_share_one_geometry_rule(qapp):
     """
     from src.gui.glass_drawer import drawer_geometry, drawer_top
     for width in (330, 420, 340):        # persona / data / history 三个宽度
-        g = drawer_geometry(1200, 750, width)
-        assert g.start_y == drawer_top() == 120
-        assert g.end_x == 46
-        assert g.height == 750 - 120
+        g = drawer_geometry(1200, 750, width, LEFT, TOP)
+        assert g.start_y == TOP == 123
+        assert g.end_x == LEFT == 48
+        assert g.height == 750 - TOP
 
 
 @pytest.fixture(scope="module")
@@ -99,12 +105,12 @@ def test_drawer_open_close_moves_content(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host); content.setObjectName("GlassDrawerSurface")
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
 
     assert not d.is_open
     d.open(animate=False)          # 动画要事件循环驱动, 测试里用非动画路径
-    g = drawer_geometry(1200, 750, 330)
+    g = drawer_geometry(1200, 750, 330, LEFT, TOP)
     assert d.is_open
     assert content.x() == g.end_x and content.y() == g.end_y
     assert content.width() == g.width
@@ -126,10 +132,10 @@ def test_animated_open_starts_off_screen(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open()                      # 默认 animate=True
-    g = drawer_geometry(1200, 750, 330)
+    g = drawer_geometry(1200, 750, 330, LEFT, TOP)
     assert content.x() == g.start_x and content.y() == g.start_y
     host.close()
 
@@ -143,7 +149,7 @@ def test_backdrop_click_closes(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
     assert d.is_open
@@ -174,11 +180,11 @@ def test_animated_open_actually_completes(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open()
     _run_loop(qapp, 400)                    # 250ms 动画 + 余量
-    g = drawer_geometry(1200, 750, 330)
+    g = drawer_geometry(1200, 750, 330, LEFT, TOP)
     assert content.x() == g.end_x, f"动画没走完: x={content.x()} 期望 {g.end_x}"
     host.close()
 
@@ -194,7 +200,7 @@ def test_animated_close_slides_back_and_hides(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
     d.close()
@@ -216,7 +222,7 @@ def test_open_shows_content_and_backdrop(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     content.hide()                 # 生产顺序: 内容在 host 已显示后才建/重建,
                                    # 必须靠 open() 自己 show 出来
@@ -237,7 +243,7 @@ def test_close_is_idempotent(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.close(); d.close()          # 未开 → 两次都必须安全
     assert not d.is_open
@@ -261,20 +267,20 @@ def test_relayout_follows_host_in_both_states(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
 
     d.open(animate=False)
     host.resize(1000, 700); d.relayout()
-    g = drawer_geometry(1000, 700, 330)
+    g = drawer_geometry(1000, 700, 330, LEFT, TOP)
     assert content.x() == g.end_x and content.height() == g.height
     host.resize(1600, 900); d.relayout()
-    assert d.backdrop.width() == 1600 - RAIL_WIDTH, "relayout 没同步遮罩宽度"
+    assert d.backdrop.width() == 1600 - LEFT, "relayout 没同步遮罩宽度"
     assert d.backdrop.height() == 900
 
     d.close_now()
     host.resize(900, 650); d.relayout()
-    g2 = drawer_geometry(900, 650, 330)
+    g2 = drawer_geometry(900, 650, 330, LEFT, TOP)
     assert content.x() == g2.start_x and content.height() == g2.height
     assert content.isHidden(), "relayout 把收起的内容又显示出来了"
     host.close()
@@ -285,7 +291,7 @@ def test_content_property_returns_the_content(qapp):
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     assert d.content is content
     assert d.backdrop.isHidden(), "构造后遮罩必须是藏着的(否则一上来就吞点击)"
 
@@ -320,11 +326,11 @@ def test_backdrop_leaves_the_rail_clickable(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
-    assert d.backdrop.x() >= RAIL_WIDTH, f"遮罩压住图标栏: x={d.backdrop.x()}"
-    assert d.backdrop.width() <= 1200 - RAIL_WIDTH
+    assert d.backdrop.x() == LEFT, f"遮罩左缘没对准图标栏右缘: x={d.backdrop.x()}"
+    assert d.backdrop.width() == 1200 - LEFT
     host.close()
 
 
@@ -334,11 +340,11 @@ def test_drawer_geometry_clamps_width_to_available():
     生产上宽度写死 330/420/340; 窗口被拖得比抽屉还窄时不钳, 抽屉会伸出窗口
     右缘(而且终点恒为图标栏右缘, 越界部分永远收不回来)。
     """
-    g = drawer_geometry(parent_w=200, parent_h=750, width=330)
-    assert g.width == 200 - RAIL_WIDTH == 154
-    assert g.start_x + g.width == RAIL_WIDTH     # 起点仍完全在可视区外
-    assert g.end_x == RAIL_WIDTH
-    g2 = drawer_geometry(parent_w=20, parent_h=750, width=330)   # 比图标栏还窄
+    g = drawer_geometry(parent_w=200, parent_h=750, width=330, left=LEFT, top=TOP)
+    assert g.width == 200 - LEFT == 152
+    assert g.start_x + g.width == LEFT           # 起点仍完全在可视区外
+    assert g.end_x == LEFT
+    g2 = drawer_geometry(parent_w=20, parent_h=750, width=330, left=LEFT, top=TOP)   # 比图标栏还窄
     assert g2.width == 0
 
 
@@ -353,7 +359,7 @@ def test_construction_leaves_content_hidden(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     assert content.isHidden(), "构造后内容没被收起 —— 收起态会漏出内容面"
     host.close()
@@ -372,7 +378,7 @@ def test_content_gets_styled_background_attribute(qapp):
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     assert content.testAttribute(Qt.WA_StyledBackground)
 
 
@@ -388,10 +394,10 @@ def test_close_slides_from_current_position(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
-    g = drawer_geometry(1200, 750, 330)
+    g = drawer_geometry(1200, 750, 330, LEFT, TOP)
     content.move(-128, g.end_y)          # 模拟滑入到一半
 
     d.close()
@@ -411,17 +417,17 @@ def test_relayout_does_not_jump_mid_animation(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
-    g = drawer_geometry(1200, 750, 330)
+    g = drawer_geometry(1200, 750, 330, LEFT, TOP)
     content.move(-128, g.end_y)          # 模拟滑入到一半
 
     host.resize(1000, 700); d.relayout()
-    g2 = drawer_geometry(1000, 700, 330)
+    g2 = drawer_geometry(1000, 700, 330, LEFT, TOP)
     assert content.x() == -128, "relayout 把动画途中的内容硬拽到了终点"
     assert content.height() == g2.height
-    assert d.backdrop.width() == 1000 - RAIL_WIDTH
+    assert d.backdrop.width() == 1000 - LEFT
 
     d.close_now()
     d.relayout()                          # 收起态: 必须回到新几何的起点
@@ -444,7 +450,7 @@ def test_dispose_removes_backdrop_and_content(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     bd = d.backdrop                # 提前抓住引用: C++ 对象销毁后属性不一定还在
     host.show()
     d.open(animate=False)
@@ -473,7 +479,7 @@ def test_public_methods_survive_deleted_content(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
     content.deleteLater()
@@ -496,7 +502,7 @@ def test_dispose_survives_already_deleted_content(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
     content.deleteLater()
@@ -523,7 +529,7 @@ def test_close_now_hides_backdrop_after_content_deleted(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
     assert d.backdrop.isVisible()
@@ -551,7 +557,7 @@ def test_close_hides_backdrop_after_content_deleted(qapp):
 
     host = QWidget(); host.resize(1200, 750)
     content = QWidget(host)
-    d = GlassDrawer(host, content, width=330)
+    d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
     host.show()
     d.open(animate=False)
     assert d.is_open and d.backdrop.isVisible()
@@ -563,4 +569,26 @@ def test_close_hides_backdrop_after_content_deleted(qapp):
     assert not d.is_open
     assert d.backdrop.isHidden(), "内容被外部销毁后 close() 留下了一块活的遮罩"
     assert host.childAt(600, 400) is not d.backdrop, "聊天区仍被遮罩命中测试吞掉"
+    host.close()
+
+
+def test_anchors_are_required_not_defaulted():
+    """left/top 必须**必填** —— 旧的常量默认值(46/120)本身就是错的
+
+    P3A-6 终审 A7: 常量锚点会压图标栏右缘 2px、压角色头部最后 3px。生产永远传
+    实测锚点, 但新调用方照抄本文件的写法就可能拿到那套错的; 现在传漏直接
+    TypeError(而不是静默画出一个压住角色头部的抽屉)。
+    """
+    import pytest
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.glass_drawer import GlassDrawer, _Backdrop, drawer_geometry
+
+    with pytest.raises(TypeError):
+        drawer_geometry(1200, 750, 330)
+    host = QWidget()
+    content = QWidget(host)
+    with pytest.raises(TypeError):
+        GlassDrawer(host, content, 330)
+    with pytest.raises(TypeError):
+        _Backdrop(None, host).sync_to_host()
     host.close()

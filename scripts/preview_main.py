@@ -23,12 +23,15 @@
    完整的 `_on_theme_switch()`(apply_theme + _propagate_theme)刷新路径。
    ⚠️ 已知遗留(属 P4「周边换皮」, 本脚本不改生产代码): 标题栏里的
    QLabel(logo/标题/版本徽记)颜色是 `_create_titlebar` 里用旧 theme() 烘死的,
-   切主题不会重刷 —— 浅色图里那几处文字仍是深色档。
+   切主题不会重刷。**注意这只在"运行期切主题"时显形** —— 本脚本是在构造窗口
+   **之前**就 set_theme(), 所以浅色图里那几处文字是**真浅色档**(实测 PURESIS
+   13.92:1), 不是深色档残留(P3A-6 终审订正)。
 3. **窗口是 FramelessWindowHint + WA_TranslucentBackground**, 整窗 grab() 带
    alpha、四角透明 —— 存图前先合成到不透明底, 否则角上发透明/发黑。
 
 ────────────────────────────────────────────────────────────────────────
-P3A-6 逐张目检的发现(都**不**由 P3A 引入, 故本任务不改生产代码, 记在这里当 P4 待办):
+P3A-6 逐张目检的发现(下面这些**都**不由 P3A 引入; 其中 c 与 e 的文字色部分已在
+P3A-6 收口轮修掉, 其余属 P4/P3B, 本脚本不改生产代码):
   a. **标题栏**整条仍在旧 `Theme` 上: 内部 QLabel(◆ logo / PURESIS / v4 徽记 /
      `// 角色名`)的颜色是 `_create_titlebar` 构造期烘死的, 切主题只重下发背景
      (`get_titlebar_style()`), 文字色不跟着走。
@@ -36,13 +39,17 @@ P3A-6 逐张目检的发现(都**不**由 P3A 引入, 故本任务不改生产�
      Theme 的 `text_secondary`/`text_hint`, 不是令牌层 + `_PERSONA_INFO` 里硬编码的
      徽记色), 实测渲染对比度: 深色 tagline **1.77:1**、浅色 tagline 2.27:1、
      浅色描述 4.13:1 —— 深色那行基本读不出来(浅色 13.92:1 的只有角色名)。
-  c. **历史抽屉**内容面还是旧皮肤(`historyList` 的 `background:
+  c. ~~**历史抽屉**内容面还是旧皮肤(`historyList` 的 `background:
      theme().bg_gradient_start` + 霓虹标题条), 故它在浅色下与背后聊天区同色、
-     看不出是一块浮层(属 P4「历史视图新皮」)。
+     看不出是一块浮层~~ —— **P3A-6 收口已修**: 列表底改 `overlay_bg`、标题走
+     #GlassDrawerTitle 契约、按钮/分隔线/选中态取令牌 primary, 浅色下抽屉体
+     (#f7f8fc)与聊天区(#ede4ff)已可区分。剩下的历史**条目布局**仍属 P4。
   d. **聊天区与输入行**整体仍是旧主题(发送键在深色下是旧霓虹青、在浅色下是令牌
      紫), 属 P3B。
-  e. 图标栏「⋯」是 QToolButton, 未压掉 `::menu-indicator`, 按钮右下角多出一个
-     小三角(与 ⋯ 叠在一起)。
+  e. 图标栏「⋯」按钮右下角多出一个小三角(与 ⋯ 叠在一起): 它是 QPushButton 挂了
+     QMenu, 未压掉 `::menu-indicator` 子控件(P3A-6 终审订正: 不是 QToolButton)。
+     —— 同一处的**文字色**缺陷已在本轮修掉(#GlassRailItem 补 color, 深色下原为
+     1.43:1 的调色板黑), 三角是纯装饰残留。
 对比度口径: 取该区域在真实渲染图上的底色与众数墨色, 用
 `design_tokens.contrast_ratio` 算 WCAG 比值(阈值 3.0, 与 P2 的浅色门禁同口径)。
 
@@ -158,17 +165,51 @@ def _drawer_viewport_point(win, attr):
     return QPoint(p.x() + 4, p.y() + 4)
 
 
-def _readability(img, tokens, drawer_pt=None) -> str:
-    """按令牌正文色算取样点的对比度 + 深色下白板面积占比
+def _rail_report(img, win, tokens):
+    """图标栏**逐控件**自检 —— 每个可见控件取"面"色, 带文字的再取"墨"色
+
+    只取一个固定坐标会漏: P3A-6 终审实测自检取 (23, 400), 永远扫不到 y≈727 的
+    ⋯, 于是终端上"图标栏 12.76:1"全绿, 而 ⋯ 的 1.43:1(调色板黑叠深底)就在同一根
+    栏里。Rail 上只有 ⋯ 有文字, 所以"有字"那一路必须按调色板查墨色, 不能只看面。
+    """
+    import collections
+    from PyQt5.QtGui import QPalette
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.design_tokens import contrast_ratio
+    out = []
+    for w in win._sidebar.findChildren(QWidget):
+        if w.isHidden() or w.width() < 8 or w.height() < 8:
+            continue
+        r = w.geometry()
+        tl = w.mapTo(win, QPoint(0, 0))
+        box = collections.Counter()
+        for y in range(tl.y() + 3, tl.y() + r.height() - 3):
+            for x in range(tl.x() + 3, tl.x() + r.width() - 3):
+                box[img.pixel(x, y)] += 1
+        if not box:
+            continue
+        face = QColor(box.most_common(1)[0][0]).name()
+        name = w.objectName() or type(w).__name__
+        if hasattr(w, "text") and w.text():
+            ink = w.palette().color(QPalette.ButtonText).name()
+            out.append(f"{name}(有字) 墨 {ink} 面 {face} {contrast_ratio(ink, face):.2f}:1")
+        else:
+            out.append(f"{name} 面 {face} "
+                       f"对正文 {contrast_ratio(tokens['text_primary'], face):.2f}:1")
+    return out
+
+
+def _readability(img, tokens, win, drawer_pt=None) -> str:
+    """逐控件/取样点算对比度 + 深色下白板面积占比
 
     这是"交图前先看一眼"的机器口径: P3A-5 交过一张"深色下 82% 面积是白底、
     正文对比度 1.04:1"的图, 靠规格审查才发现。这里把同一件事印在终端上。
     """
     from src.gui.design_tokens import contrast_ratio
-    probes = [("图标栏", QPoint(23, 400)), ("聊天区", QPoint(600, 400))]
+    parts, bad = list(_rail_report(img, win, tokens)), []
+    probes = [("聊天区", QPoint(600, 400))]
     if drawer_pt is not None:
         probes.append(("抽屉视口", drawer_pt))
-    parts, bad = [], []
     for name, pt in probes:
         if not (0 <= pt.x() < img.width() and 0 <= pt.y() < img.height()):
             continue
@@ -237,11 +278,13 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path) -> dict:
     img = _flatten(win.grab(), bg).toImage()
     img.save(str(base.with_suffix(".png")))
     out[""] = base.with_suffix(".png")
-    print(f"  {out['']}   {_readability(img, tokens)}")
+    print(f"  {out['']}   {_readability(img, tokens, win)}")
 
-    # 抽屉态: 走真实入口建抽屉, 但必须用非动画路径 —— 没有事件循环推动画,
-    # 抽屉会停在起点(x = 图标栏左缘之外), 截出来根本看不见抽屉
-    win._show_history()
+    # 抽屉态: 走**导航入口**(不是 _show_history 直呼) —— 互斥/勾选态复位都在
+    # _on_nav_* 包装器里, 直呼绕过了它们(P3A-6 终审 A6)。
+    # 但必须用非动画路径: 没有事件循环推动画, 抽屉会停在起点(x = 图标栏左缘之外),
+    # 截出来根本看不见抽屉。
+    win._on_nav_history(None)
     d = win._history_drawer
     if d._anim is not None:          # _show_history 起的那段动画要掐掉, 否则位置被它推走
         d._anim.stop()
@@ -252,7 +295,7 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path) -> dict:
     img_d = _flatten(win.grab(), bg).toImage()
     img_d.save(str(base) + "_drawer.png")
     out["_drawer"] = Path(str(base) + "_drawer.png")
-    print(f"  {out['_drawer']}   {_readability(img_d, tokens, drawer_pt)}")
+    print(f"  {out['_drawer']}   {_readability(img_d, tokens, win, drawer_pt)}")
 
     # 收尾: 不能 close()(closeEvent 会弹模态 QMessageBox, 无人应答就挂住)
     win.hide()

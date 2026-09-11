@@ -1085,7 +1085,12 @@ git commit -m "feat(ui): P3A-5 接上记忆视图(孤儿→图标栏入口) + �
 3. 窗口是 `FramelessWindowHint + WA_TranslucentBackground`，整窗 `grab()` **带 alpha、四角透明** —— 存图前先合成到不透明底，否则角上发透明/发黑。
 
 **收尾顺带项（P3A-5 质量审查判"可放行"，故并入本任务）:**
-- `glass_decor.py` 里 `#GlassScroll` 那段机制注释**按实测口径订正**：缺陷值是**调色板 Window 色**（默认 `#efefef`，与模式无关）而非 Base；且"写给视口的选择器"其实**也有效**（原注释说无效是错的，两个审查员结论相反，区分条件是**状态在 polish 期建立** —— 写进样式表有效，builder 时机直接 `vp.setStyleSheet` 会被冲回）。规则本身保留（与全仓既有写法一致）。
+- `glass_decor.py` 里 `#GlassScroll` 那段机制注释**按实测口径订正**：缺陷值是**调色板 Window 色**（默认 `#efefef`，与模式无关）而非 Base。规则本身保留（与全仓既有写法一致）。
+  - ⚠️ **本行后半句已作废（P3A-6 修正）**：原文写"写给视口的选择器其实**也有效**（写进样式表有效，builder 时机直接 `vp.setStyleSheet` 会被冲回）"，该结论**无法复现**。P3A-6 在真实记忆抽屉上的 A/B 实测（脚本 `%TEMP%\crops\vp_variants.py`，未入库）：
+    - 删掉 `#GlassScroll` 的 background 规则 → 视口 `#efefef`（缺陷复现）；
+    - 把背景改写成指向视口的后代选择器**写进样式表** → 视口**仍是** `#efefef`；额外 polish 视口/滚动区、或让规则先于 polish 存在，都不改变结果；
+    - 直接 `viewport().setStyleSheet(...)` → 生效，且先设视口再下发祖先样式表**不会**被冲回。
+    所以代码注释现在按这组实测落笔（并留了"两位审查员结论相反、日后再测出不同结论请把复现步骤写在那里"的提示），**不要**照本条旧文改回去。
 - `glass_decor.py` 模块 docstring 的契约表里，`GlassScroll` 条目补上"规则里的 `background` 是硬要求：视口缺它就会吃调色板 Window 底变白板"。
 - **记忆 refresher 的断言升级**：现在只钉 `_memory_view.persona_name == "流萤"`，而变异"只改名不重取数据"**全绿通过**（127 passed）。改成在沙箱记忆目录里给新角色写一份可辨别的记忆，断言刷新后**视图里真的出现该内容**（或 spy `MemoryService._load` 被以新角色名调用）。
 - 视口门禁里历史分支的硬编码 `#efefef` 改成比对 `viewport.palette().window().color()`（字面量绑死在"当前调色板默认值"上，将来调色板被主题化会静默失效）。
@@ -1209,6 +1214,17 @@ writing-plans skill 的要求是「每个 Task 给出可直接执行的完整代
 
 - **P3A（本文件）** — 布局骨架。产出可运行、可验收的新布局（Rail + 抽屉 + 断点 + 记忆视图），自身完整。
 - **P3B（待写）** — 聊天区与输入行换皮：气泡走 `GlassAiBubble`/`GlassUserBubble` 契约（`bubble_me_stops` 渐变 130°、`bubble_me_text`；AI 气泡 = `bg_card` + 角色色 22% 描边）；统一 `_add_message` / `_add_message_at_top` / `display_stream_start` 三处重复实现；修 `src/utils/markdown_renderer.py:35` 的 `is_dark = t.scanline_enabled` **死分支**（两套主题该值都是 `False` → 深色下 markdown 一直按浅色取色）与其**全硬编码色值**；输入行工具组按 `layout_breakpoints.visible_input_tools()` 落地；Esc / Ctrl+1..4 快捷键。
+
+**P3A 终审交接下来的 P3B/P4 待办（2026-09-11 整合终审）：**
+
+- **断点三件产物在 P3A 里零消费**（A8）：`_layout_mode` 只被写、无读者；`visible_input_tools` 与 `CHAT_MAX_WIDTH` 全仓无生产调用点。即 spec §8.3「断点行为符合 §4.2」目前**只有规则、没有行为** —— P3A 结束时把窗口从 3000px 拖到 700px，界面没有任何变化。P3B 消费它们时，`CHAT_MAX_WIDTH` 那条门禁才有意义（现在等于"用门禁钉一个还不存在的功能"）。
+- **`Esc` 的归属已过期**（C3）：本文档 Self-Review 里写「Esc → P3B」，但 P3A-4 已经实现了（`main_window.py` 的 `QShortcut(Qt.Key_Escape, ...)`）。P3B 清单里要把它拆出去，别重复实现。
+- **`_DRAWER_WIDTHS` 号称"唯一真相"但有两处绕过**（C6）：`_update_persona_ui` 与 `_new_session_from_sidebar`。
+- **死 import**（C5，P3A **之前**就存在，非本阶段引入）：`main_window.py` 的 `get_global_stylesheet` / `get_sidebar_nav_style` / `QParallelAnimationGroup` / `QSequentialAnimationGroup` / `QFont`；其中 `styles.get_sidebar_nav_style` 与 `styles.get_global_stylesheet` 全仓零消费者。
+- **仍未纳入门禁的行为**（终审 §3 明确列出）：`_show_*` 直呼时的互斥、抽屉内容点缀色是否跟随角色、抽屉头部/历史列表仍用旧 Theme 令牌、抽屉底边与内容区底边的关系。
+  - **P3A-6 收口轮已处理其中三条**（2026-09-11）：抽屉 chrome 点缀色改令牌层并由 `#GlassDrawerTitle` 契约统一、切角色重开还开着的抽屉（门禁 `test_open_drawers_follow_the_persona_accent` 四只全测）；历史列表底改 `overlay_bg`；抽屉 left/top 改**必填**并把"底边取 host.height()"的理由写进 `drawer_geometry` docstring。
+  - **仍未处理**：`_show_*` 直呼时的互斥（本轮只把预览脚本改成走 `_on_nav_history`，生产入口没动）、抽屉内容面除标题外的点缀色（角色卡片的 `_PERSONA_INFO["color"]` 等）。
+- **P4 侧**：`scripts/preview_main.py` 头部已维护 a~e 五条（标题栏烘焙色、角色头部 tagline 1.77:1、历史抽屉内容面旧皮肤、聊天区/输入行旧主题、「⋯」指示三角）。终审另补两条：**浅色档角色头部青色徽记 1.22:1**（`NeonBadge`：accent on `color_alpha(accent,15)`）、历史抽屉视口豁免在 P4 换皮时应收紧。
 
 **P3B 需一并决定：`Ctrl+P` 的开合语义。** P3A-3 修掉了一个潜伏崩溃——`main_window.py:234` 原本是 `lambda: self._nav_buttons["persona"].toggle()`，而新 Rail 的 `_nav_buttons` 只有 `history/memory/settings`，按下 `Ctrl+P` 必然 `KeyError`。当时改为 `lambda: self._on_nav_persona(None)`（恒开）。差异是"抽屉已开时再按 Ctrl+P 不会关"。P3A-3 时判为可接受（抽屉另有遮罩点击与关闭按钮两条关闭路径，且新 Rail 已无 persona 按钮需要同步勾选态）；重接快捷键时一并定夺是否恢复 toggle。
 

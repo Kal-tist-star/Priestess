@@ -41,9 +41,11 @@ class MemoryView(QWidget):
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
 
-        # 标题
+        # 标题 —— 认领 #GlassDrawerTitle(抽屉 chrome 标题的统一契约, 色 = 令牌
+        # primary), 与角色/数据/历史三只抽屉的标题同口径; P3A-6 之前这里是
+        # #GlassSectionTitle(色 = text_primary), 切角色时不跟着走
         title = QLabel(f"「{self.persona_name}」对你的了解")
-        title.setObjectName("GlassSectionTitle")
+        title.setObjectName("GlassDrawerTitle")
         title.setStyleSheet("font-size: 14px; font-weight: 700;")
         layout.addWidget(title)
 
