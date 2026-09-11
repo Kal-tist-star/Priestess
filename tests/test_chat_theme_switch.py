@@ -479,49 +479,6 @@ def test_font_size_change_reaches_the_input_row(main_window):
         _pump(main_window)
 
 
-def test_persona_accent_has_one_funnel():
-    """`set_persona_accent` 只允许在 `_update_persona_ui` 里调用(AST 扫 src/)
-
-    Task 6 要加 `Ctrl+1..4` 切角色 —— 那是**第二个入口**。本轮的输入行/契约/门禁
-    全都建立在"切角色 = 走 _update_persona_ui(它负责重发所有按角色烘死的面)"这条
-    不变式上; 谁绕过它直调令牌层, 就会出现"Rail 换了、输入行没换"这类半截皮, 而
-    现有门禁查的是"调了之后对不对", 查不出"根本没调"。这条把漏斗钉住, 给 Task 6
-    一个明确的落点(新入口请复用 _update_persona_ui, 别自己 set_persona_accent)。
-
-    只扫 src/(测试里随便调 —— 它们本来就是手动切令牌的); 只扫**调用形态**,
-    注释/docstring 里提一句不该变红。
-    """
-    import ast
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    allowed = ("src/gui/main_window.py", "_update_persona_ui")
-    hits = []
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, "src")):
-        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-        for fn in sorted(filenames):
-            if not fn.endswith(".py"):
-                continue
-            path = os.path.join(dirpath, fn)
-            rel = os.path.relpath(path, root).replace(os.sep, "/")
-            tree = ast.parse(open(path, encoding="utf-8").read())
-            # 记录每个 Call 所处的函数(顶层为 "")
-            owners = {}
-            for fn_node in ast.walk(tree):
-                if isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    for node in ast.walk(fn_node):
-                        owners.setdefault(id(node), fn_node.name)
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-                if name != "set_persona_accent":
-                    continue
-                if (rel, owners.get(id(node), "")) != allowed:
-                    hits.append(f"{rel}:{node.lineno} (in {owners.get(id(node), '<module>')})")
-    assert not hits, (
-        f"set_persona_accent 只允许在 {allowed[0]} 的 {allowed[1]}() 里调用"
-        f"(唯一漏斗): {hits}")
-
-
 def test_icon_keys_hover_is_token_derived(main_window):
     """⋯/◇ 的 hover 底 = bg_hover 令牌压在**输入行容器**上 —— 像素级
 

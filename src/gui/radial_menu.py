@@ -107,6 +107,11 @@ class RadialMenu(QWidget):
         五个项两套色。选"在 popup 重刷"而不是"在 refresh_theme 里重建整个菜单":
         菜单不是常驻面(只在弹出时可见), 开时取当前令牌最自然, 也不必把工具组的
         构造逻辑从 _show_tool_menu 搬走(那是 Task 4 的范围)。
+
+        **边界(已知残余)**: 只在**每次弹出时**取当前令牌 —— 菜单**开着的时候**切
+        角色/切主题, 这五个项不会即时跟随(盘底会跟, 因为它每帧重绘)。要做到即时
+        跟随得订阅"令牌变了"的通知, 那是把第三类东西塞进 refresh_theme() 的准入线
+        (那里只放没有别的重建路径的面), 本任务明确不做 —— 用户重新点一次 ⋯ 即可。
         """
         for item in self._items:
             item.refresh_theme()
@@ -174,7 +179,14 @@ class RadialMenu(QWidget):
         center_gradient.setColorAt(1, QColor(color_alpha(tok["primary"], 10)))
         p.setBrush(QBrush(center_gradient))
         pen = QPen(QColor(color_alpha(tok["primary"], 40)))
-        pen.setWidth(1.5)
+        # setWidthF 而不是 setWidth: QPen.setWidth 是 **int** 槽, 传 1.5 会抛
+        # TypeError —— 而它抛在 p.setPen(pen) **之前**, 于是 ①中心圆的描边永远画不
+        # 出来(笔还是上一行的 Qt.NoPen), ②展开动画期间**每帧**刷一条未捕获异常,
+        # ③这类虚函数异常在默认钩子下直接带走进程(本机实测: 裸进程 exit=127
+        # 且**无任何输出**; 整份 pytest 同因 exit=139, 连 summary 都打不出来)。
+        # 该行源自更早的提交(7752165), 不是 P3C-3 引入; 由
+        # tests/test_chat_glass.py::test_radial_menu_paints_without_raising 钉住。
+        pen.setWidthF(1.5)
         p.setPen(pen)
         p.drawEllipse(125, 125, 50, 50)
 

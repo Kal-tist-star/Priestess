@@ -922,6 +922,84 @@ def test_input_row_glyphs_keep_the_mono_family(chat):
             f"{attr} 的字号 {f.pixelSize()}px != 出口 {want}px({tier} 档)")
 
 
+def test_persona_accent_has_one_funnel():
+    """`set_persona_accent` 只允许在 `_update_persona_ui` 里调用(AST 扫 src/)
+
+    Task 6 要加 `Ctrl+1..4` 切角色 —— 那是**第二个入口**。本轮的输入行/契约/门禁
+    全都建立在"切角色 = 走 _update_persona_ui(它负责重发所有按角色烘死的面)"这条
+    不变式上; 谁绕过它直调令牌层, 就会出现"Rail 换了、输入行没换"这类半截皮, 而
+    现有门禁查的是"调了之后对不对", 查不出"根本没调"。这条把漏斗钉住, 给 Task 6
+    一个明确的落点(新入口请复用 _update_persona_ui, 别自己 set_persona_accent)。
+
+    只扫 src/(测试里随便调 —— 它们本来就是手动切令牌的); 只扫**调用形态**,
+    注释/docstring 里提一句不该变红(P3B 的 display_stream 门禁踩过这类假阳性)。
+
+    已知盲区(与 pt 门禁同源, 启发式而非证明, 收口时再扩):
+      · 导入别名 —— `from ..gui.styles import set_persona_accent as spa`, 再调 `spa(...)`;
+      · 动态取属性 —— `getattr(styles, "set_persona_accent")(...)`;
+      · 属性形态的**间接**中转(如先 `f = set_persona_accent` 再 `f(...)`)。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    allowed = ("src/gui/main_window.py", "_update_persona_ui")
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(os.path.join(root, "src")):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for fn in sorted(filenames):
+            if not fn.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, fn)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            tree = ast.parse(open(path, encoding="utf-8").read())
+            # 记录每个 Call 所处的函数(顶层为 "")
+            owners = {}
+            for fn_node in ast.walk(tree):
+                if isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for node in ast.walk(fn_node):
+                        owners.setdefault(id(node), fn_node.name)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if name != "set_persona_accent":
+                    continue
+                if (rel, owners.get(id(node), "")) != allowed:
+                    hits.append(f"{rel}:{node.lineno} (in {owners.get(id(node), '<module>')})")
+    assert not hits, (
+        f"set_persona_accent 只允许在 {allowed[0]} 的 {allowed[1]}() 里调用"
+        f"(唯一漏斗): {hits}")
+
+
+def _dispose_menu(menu, qapp):
+    """菜单是顶层窗口 + 带运行中的动画组, 必须显式收干净(照 chat fixture 的口径)"""
+    from PyQt5.QtCore import QEvent
+    if menu._anim_group is not None:
+        menu._anim_group.stop()
+    menu.hide()
+    menu.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def _nonfatal_excepthook():
+    """把"虚函数异常 → 静默 abort"换成 App 的语义(记成 ERROR), 返回旧钩子
+
+    照 src/utils/logger.py 的 excepthook 语义(不调 setup_logger: 它会往真实 logs/
+    写文件)。**凡是会渲染菜单的用例都必须装它**: 菜单的 paintEvent 一旦抛异常,
+    PyQt5 的默认钩子会让整个 pytest 进程静默消失(本机实测 exit=139/127, 无 summary)
+    —— 那样连红灯都报不出来, 更别说报在哪。
+    """
+    import logging
+    import sys
+    real = sys.excepthook
+
+    def hook(exc_type, exc_value, exc_tb):
+        logging.getLogger("puresis").error(
+            "未捕获的异常", exc_info=(exc_type, exc_value, exc_tb))
+
+    sys.excepthook = hook
+    return real
+
+
 def test_radial_menu_items_follow_the_persona(chat, qapp):
     """⋯ 菜单的**项**必须跟着当前角色色 —— 菜单被缓存, 只在弹出时重刷
 
@@ -931,32 +1009,99 @@ def test_radial_menu_items_follow_the_persona(chat, qapp):
     且原先零门禁覆盖。修法: 项样式收成 item_qss(tok) 单出口, popup() 时逐项重刷。
 
     门禁取"切角色 → 再开一次 → 项的样式表里是新角色色(且旧色已不在)"。
+    期望色**一律从 resolved_tokens() 推导**(不写死角色键/模式 —— 那种写法把"当前
+    是深色档"当成了隐式前提)。
+
+    已知残余(不在本用例覆盖): 菜单**开着时**切角色不会即时跟随(见 popup 的边界说明)。
     """
-    from PyQt5.QtCore import QEvent, QPoint
+    import sys
+    from PyQt5.QtCore import QPoint
     from src.gui import styles
-    from src.gui.design_tokens import ACCENTS
     from src.gui.radial_menu import RadialMenu
+    real_hook = _nonfatal_excepthook()   # 渲染抛异常时别把整个进程带走(见其 docstring)
     menu = RadialMenu()
     try:
-        old = ACCENTS["silver_wolf"].primary
-        new = ACCENTS["flare"].primary
         styles.set_persona_accent("silver_wolf")
+        old = styles.resolved_tokens()["primary"]
         menu.add_item("🎤", "语音输入", lambda: None)
         menu.popup(QPoint(400, 300))
         assert old in menu._items[0].styleSheet(), "首次弹出就没取到当前角色色"
 
         styles.set_persona_accent("flare")
+        new = styles.resolved_tokens()["primary"]
+        assert new != old, "两个角色色相同, 本用例失去意义"
         menu.popup(QPoint(400, 300))
         sheet = menu._items[0].styleSheet()
         assert new in sheet, "切角色后菜单项没跟着换色(项样式表烘死在首次打开那一刻)"
         assert old not in sheet, f"切角色后菜单项还留着旧角色色 {old}"
     finally:
-        if menu._anim_group is not None:
-            menu._anim_group.stop()
-        menu.hide()
-        menu.deleteLater()
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        sys.excepthook = real_hook
+        _dispose_menu(menu, qapp)
         styles.set_persona_accent("silver_wolf")
+
+
+def test_radial_menu_item_qss_uses_the_float_safe_tokens():
+    """item_qss 的圆盘底必须取 overlay_bg 的 rgba —— 换成深色档的 bg_card 会静默画黑
+
+    bg_card 在深色档是字符串 "rgba(255,255,255,0.06)"; color_alpha() 内部走
+    QColor(那个串) → 解析失败时 fail-silent 成 (0,0,0,255) → 菜单项底变**纯黑**;
+    而"新色在 / 旧色不在"那条门禁照样绿(角色色墨还在)。item_qss 是纯函数, 直接断
+    字符串就能拦住, 不必等像素(纯黑与深底在离屏抓帧里不好区分)。
+    """
+    from src.gui import design_tokens as dt
+    from src.gui.radial_menu import item_qss
+    from src.gui.styles import color_alpha
+    for mode in ("dark", "light"):
+        t = dt.resolve("silver_wolf", mode)
+        qss = item_qss(t)
+        assert color_alpha(t["overlay_bg"], 95) in qss, mode      # 常态 stop:1
+        assert color_alpha(t["overlay_bg"], 90) in qss, mode      # hover stop:1
+        assert "rgba(0,0,0" not in qss, f"{mode}: 有解析失败退化成黑的色值"
+
+
+def test_radial_menu_paints_without_raising(chat, qapp, caplog):
+    """菜单**渲染**过程不得抛异常 —— 样式表字符串对不上, 只有"画得出来"管这条
+
+    真缺陷(源自更早的 7752165, **不是** P3C-3 引入): paintEvent 里
+    `pen.setWidth(1.5)` —— PyQt5 的 QPen.setWidth 是 **int** 槽, 传 float 抛
+    TypeError。三层后果: ①它抛在 p.setPen(pen) 之前 → 中心圆的描边**永远画不出来**
+    (笔还停在上一次的 Qt.NoPen); ②展开动画期间**每帧**刷一条未捕获异常;
+    ③这类虚函数异常在默认钩子下直接带走进程 —— 本机实测两种读数: 裸进程
+    exit=127 且**无任何输出**, 整份 pytest 同因 exit=139(连 summary 都没有);
+    与 chat_widgets.py:53 / glass_drawer.py:264 记的是同一条机制。
+
+    做法: 先装一个**非致命**的 excepthook(App 的 src/utils/logger.py 就是这语义:
+    把未捕获异常记成 ERROR; 这里不调 setup_logger, 因为它会往真实 logs/ 写文件),
+    再 popup + 跑事件循环 + grab 一帧, 最后断"没有任何 ERROR 记录"。没有这个钩子的话
+    变异状态下整个 pytest 进程会静默消失, 连红灯都报不出来 —— 同一文件里会渲染菜单的
+    另一条用例也因此装了同一个钩子(_nonfatal_excepthook)。
+
+    变异: setWidthF 改回 setWidth(1.5) → 本用例红(全量: 1 failed / 186 passed,
+    进程活着; 且失败信息里带着两条 paintEvent 的 TypeError)。
+    """
+    import logging
+    import sys
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtWidgets import QApplication
+    from src.gui.radial_menu import RadialMenu
+
+    real_hook = _nonfatal_excepthook()
+    menu = RadialMenu()
+    try:
+        menu.add_item("🎤", "语音输入", lambda: None)
+        with caplog.at_level(logging.ERROR):
+            menu.popup(QPoint(400, 300))     # show → paintEvent
+            QApplication.processEvents()
+            menu.grab()                       # 再渲染一帧
+            QApplication.processEvents()
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert not errors, (
+            f"菜单渲染抛了 {len(errors)} 条异常 —— 虚函数里的未捕获异常在默认钩子下"
+            f"会让整个进程静默 abort: "
+            + " | ".join(r.getMessage() for r in errors))
+    finally:
+        sys.excepthook = real_hook
+        _dispose_menu(menu, qapp)
 
 
 def test_send_button_hover_uses_the_primary_recipe(chat):
