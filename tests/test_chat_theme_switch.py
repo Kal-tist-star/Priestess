@@ -212,11 +212,18 @@ def _surfaces(win):
     | 面 | 样式来源 | 期望色 |
     |---|---|---|
     | 聊天区底 | get_scrollable_style() 的 QScrollArea background | bg_gradient_start |
-    | 输入框 | ChatView.refresh_theme() 里 QTextEdit 的 background | bg_card |
+    | 输入框 | ChatView.refresh_theme() 里 QTextEdit 的 background | bg_card **或** bg_hover |
     | ⋯菜单键 / 图片键 | 同上(QPushButton background) | bg_card |
     | 输入行底 | get_input_area_style() 的 #inputContainer | header_bg |
     | 标题栏 | get_titlebar_style() 的 #titleBar | header_bg |
-    | 角色头部 | _refresh_theme_surfaces() 的 #personaHeader | header_bg |
+    | 角色头部 | get_persona_header_style() 的 #personaHeader | header_bg |
+
+    输入框为什么收两个色(P3C-1e): 它的 QSS 有 `QTextEdit:focus { background:
+    bg_hover }` 分支, 而 _on_nav_chat() 会 setFocus() —— 现在这条用例没人碰焦点
+    所以量到 bg_card, 但**将来任何"先回聊天再断言"的用例(Task 4/6 要动导航)会
+    量到 bg_hover 而假红**。收两色比在 fixture 里 clearFocus() 稳: 后者只在构造
+    那一刻有效, 代码里任何一次 setFocus 都能把它推翻, 而这里对两种焦点态都成立
+    (删掉输入框那行样式表时两色都不满足 → 仍然杀红, 覆盖没丢)。
 
     发送键期望色是 **None** —— 它是 primary→primary_dim 的水平渐变, 单点像素只是
     其中一个混合值, 由 _assert_surfaces 单独按"落在两令牌张成的色盒内"判定。
@@ -224,7 +231,7 @@ def _surfaces(win):
     cv = win.chat_view
     return [
         ("聊天区底", CHAT_PT, lambda t: t.bg_gradient_start, cv.scroll),
-        ("输入框", INPUT_PT, lambda t: t.bg_card, cv.input_field),
+        ("输入框", INPUT_PT, lambda t: (t.bg_card, t.bg_hover), cv.input_field),
         ("⋯菜单键", _center(win, cv.tool_menu_btn), lambda t: t.bg_card,
          cv.tool_menu_btn),
         ("图片键", _center(win, cv.image_btn), lambda t: t.bg_card, cv.image_btn),
@@ -233,6 +240,17 @@ def _surfaces(win):
         ("角色头部", HEADER_PT, lambda t: t.header_bg, win._persona_header),
         ("发送键", _center(win, cv.send_btn), None, cv.send_btn),
     ]
+
+
+# 头部三处 + 字数统计: **像素断不了**的面, 改核对样式表字符串(P3C-1e)
+# —— 头部是文字色(离屏平台没有字体 → 画不出来), 字数统计自身 background:
+# transparent 且同样只有文字色。期望值仍是主题推导(不是写死色号)。
+_TEXT_SURFACES = (
+    ("_header_name", "text_primary", "角色名"),
+    ("_header_desc", "text_secondary", "角色描述"),
+    ("_header_tagline", "text_hint", "口头禅"),
+    ("char_count", "text_hint", "字数统计(在 chat_view 上)"),
+)
 
 
 def _covered_by_bubble(widget, win):
@@ -261,12 +279,16 @@ def _sample_all(win):
 
 def _assert_surfaces_match_theme(win, ctx):
     """每个采样点: ①真的落在它要量的控件上 ②像素等于该主题下的**期望色**
+    ③像素断不了的文字色面, 核对样式表字符串里出现该主题的令牌值
 
     ①是"点落偏了会静默变绿"的护栏(P3B 踩过: 断言像素前必须先 grab() 一帧);
     用 childAt 取该点最顶层控件 —— 只判"在不在 area 里"是拦不住的, 滚动区覆盖
     整个聊天区, 采样点落进气泡也会过。所以额外判"不被消息气泡盖住"。
     ②是 P3C-1c 的加强: 只断言"变了"时, 采样点量到的是**层叠结果** —— 删掉滚动区
     样式后它会透出中央渐变(照样随主题变), 逐行删除矩阵里那样是绿的。
+    ③补的是头部三处文字色 + 字数统计(P3C-1e 前它们是零覆盖, 删掉对应那一行
+    三条用例全绿): 都是"离屏无字体画不出来 / 底是 transparent"的面, 只能核对
+    样式表 —— 期望值仍是主题推导, 不是写死色号。
     """
     from PyQt5.QtGui import QColor
     from src.gui.styles import theme
@@ -285,13 +307,16 @@ def _assert_surfaces_match_theme(win, ctx):
                 f"{ctx}: {name} = {got} 不在 {t.primary}→{t.primary_dim} 的渐变内")
         else:
             want = expect(t)
-            assert got == want, f"{ctx}: {name} = {got}, 期望 {want}(当前主题的令牌色)"
+            ok = got in want if isinstance(want, tuple) else got == want
+            assert ok, f"{ctx}: {name} = {got}, 期望 {want}(当前主题的令牌色)"
 
-    # 第 8 处(字数统计)没有像素可断: 它自身 background: transparent, 而离屏平台
-    # 没有字体 → 文字色画不出来(本机口径, 见文件头)。只能核对样式表字符串 ——
-    # 它现在只有 refresh_theme 这一个写者(输入框为空时 _update_char_count 不动样式)。
-    assert t.text_hint in win.chat_view.char_count.styleSheet(), \
-        f"{ctx}: 字数统计的取色没跟着主题刷新"
+    for attr, token_name, label in _TEXT_SURFACES:
+        holder = win.chat_view if attr == "char_count" else win
+        sheet = getattr(holder, attr).styleSheet()
+        want = getattr(t, token_name)
+        assert want in sheet, (
+            f"{ctx}: {label}({attr}) 的文字色没跟着主题刷新 —— "
+            f"样式表里没有当前主题的 {token_name}={want}: {sheet!r}")
 
 
 def test_chat_area_follows_theme_switch(main_window):

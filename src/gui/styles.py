@@ -723,6 +723,22 @@ def get_titlebar_style() -> str:
     """
 
 
+def get_persona_header_style() -> str:
+    """角色头部样式(P3C-1e)
+
+    单出口的理由与 get_titlebar_style 相同: 这段 QSS 原先是**两份字面量**
+    (main_window 的 _create_persona_header 构造期一份、_refresh_theme_surfaces
+    刷新型一份), 改色时漏改一份就是"切主题只换一半"的经典漂移。
+    """
+    t = _current
+    return f"""
+        QWidget#personaHeader {{
+            background: {t.header_bg};
+            border-bottom: 1px solid {t.divider};
+        }}
+    """
+
+
 # ============================================================
 #  旧 API 兼容层 — 供 settings_view / persona_view / memory_view 使用
 #  新代码请不要使用这些

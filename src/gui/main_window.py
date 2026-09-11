@@ -18,7 +18,8 @@ from PyQt5.QtGui import QIcon, QFont, QColor, QPainter, QPen, QLinearGradient, Q
 
 from .styles import (
     theme, mono_font, sans_font, set_theme, get_global_stylesheet, get_menu_style,
-    get_sidebar_nav_style, get_titlebar_style, color_alpha, set_persona_accent,
+    get_sidebar_nav_style, get_titlebar_style, get_persona_header_style,
+    color_alpha, set_persona_accent,
     resolved_tokens,
 )
 from .layout_breakpoints import RAIL_WIDTH
@@ -454,12 +455,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         header = QWidget()
         header.setObjectName("personaHeader")
         header.setFixedHeight(78)
-        header.setStyleSheet(f"""
-            QWidget#personaHeader {{
-                background: {t.header_bg};
-                border-bottom: 1px solid {t.divider};
-            }}
-        """)
+        # 单出口 styles.get_persona_header_style()(P3C-1e): 原先与
+        # _refresh_theme_surfaces 里各写一份字面量, 改色漏改一份就是漂移
+        header.setStyleSheet(get_persona_header_style())
 
         layout = QHBoxLayout(header)
         layout.setContentsMargins(20, 10, 16, 10)
@@ -1086,6 +1084,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         set_theme(theme_name)
         self.config_manager.set("ui.theme", "light" if theme_name == "day" else "dark")
         self.apply_theme()
+        # ⚠️ 不变式: **发射前必须先 apply_theme()**。本信号全仓只有这一个发射点,
+        # 而订阅方 _propagate_theme() 只负责附属面板/抽屉(settings_panel、抽屉重建、
+        # Rail) —— 主窗口**自身**的主题面(chat_view 七处样式表、标题栏、角色头部)
+        # 全靠上面那行, 订阅方不会代劳(P3C-1c/1d 删除重复调用时的裁定)。
+        # 将来若要新增发射点, 先让它也走 apply_theme(); 否则会出现"面板换了、
+        # 聊天区/chrome 还是旧皮"的半截主题, 而门禁(只测这一条路径)抓不到。
         self.theme_changed.emit(theme_name)
 
     def _on_config_changed(self, key_path: str, value):
@@ -1428,12 +1432,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         t = theme()
         self._titlebar.setStyleSheet(get_titlebar_style())
         if hasattr(self, '_persona_header'):
-            self._persona_header.setStyleSheet(f"""
-                QWidget#personaHeader {{
-                    background: {t.header_bg};
-                    border-bottom: 1px solid {t.divider};
-                }}
-            """)
+            self._persona_header.setStyleSheet(get_persona_header_style())
             self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
             self._header_desc.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none;")
             if hasattr(self, '_header_tagline'):
