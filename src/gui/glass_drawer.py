@@ -261,7 +261,9 @@ class GlassDrawer(QObject):
         """内容控件是否还在 —— 它可能已被 deleteLater()。
 
         危险路径: resizeEvent → relayout(), 这是在 Qt 虚拟函数里调的,
-        抛未捕获异常会让 PyQt5 直接 abort 整个进程。
+        抛未捕获异常会让**没装自定义 excepthook 的宿主**(PyQt 默认钩子)
+        直接丢掉整个进程(实测 exit 127、无 summary); 正式 App 装了 main.py 的
+        钩子 ⇒ 进程存活、只留一条 crash.log(口径见 tests/conftest.py 顶部)。
         """
         return widget_alive(self._content)
 

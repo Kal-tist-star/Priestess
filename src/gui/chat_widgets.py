@@ -50,8 +50,11 @@ class AvatarLabel(QLabel):
         - `ref()` 为 None: Python 包装已被回收 —— **这一条就足以修掉实测到的
           缺陷**(切角色/切主题会 clear_messages() 销毁消息控件, 之后旧代码的
           强引用表仍握着它们, 每 100ms 抛一次 `RuntimeError: wrapped C/C++
-          object ... has been deleted`; 在 Qt 定时器回调里抛未捕获异常, PyQt5
-          会调 qFatal 中止进程)。独立验证过: 只留这一条, 测试也全绿。
+          object ... has been deleted`; 在 Qt 定时器回调里抛未捕获异常, **没装自定义
+          excepthook 的宿主**(PyQt 默认钩子)会 qFatal 掉整个进程 —— 实测 exit 127、
+          无 summary; 装了钩子的宿主则只是记一条(crash.log / logs/puresis.log)。
+          口径与登记见 tests/conftest.py 顶部的 P3C-9 更正)。独立验证过: 只留这一条,
+          测试也全绿。
         - `sip.isdeleted(av)`: 包装还活着但 C++ 对象已销毁 —— 只有**别处仍持有
           Python 引用**时才会走到。属防御性(与 glass_drawer.widget_alive 同口径),
           非本缺陷的必需项; 留着是因为"谁持有引用"不由这里决定。
@@ -122,52 +125,61 @@ class AvatarLabel(QLabel):
         return self._active
 
     def paintEvent(self, event):
+        """画头像(光晕 + 圆形裁剪 + 角色色圆环)
+
+        **try/finally 收尾(P3C-9)**: 帧内任何异常都会让 `p.end()` 不被执行, 而未收尾
+        的 QPainter 会被 traceback 的帧链拴住、活过控件销毁, 之后某次 GC 打到已销毁
+        的 paint device 上 → **访问违例**(实测 exit=139, 连 summary 都打不出来)。
+        形态与注释照 radial_menu.py / WaveformWidget 的 paintEvent(P3C-3e / P3C-7d
+        的现场) —— 本件是最后一个漏补的(本阶段的字号改动动过它内部的 px_font 行)。
+        """
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        cx, cy = self.width() // 2, self.height() // 2
-        r = self._size // 2
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
+            cx, cy = self.width() // 2, self.height() // 2
+            r = self._size // 2
 
-        # 外发光光晕
-        glow_alpha = int(20 + 25 * (1 + math.sin(AvatarLabel._shared_phase)))
-        t = resolved_tokens()
-        glow_color = QColor(t["primary"] if self._pixmap else self._bg_color)
-        glow_color.setAlpha(glow_alpha)
-        gradient = QRadialGradient(cx, cy, r + 4)
-        gradient.setColorAt(0.6, glow_color)
-        gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(gradient))
-        p.drawEllipse(cx - r - 4, cy - r - 4, (r + 4) * 2, (r + 4) * 2)
+            # 外发光光晕
+            glow_alpha = int(20 + 25 * (1 + math.sin(AvatarLabel._shared_phase)))
+            t = resolved_tokens()
+            glow_color = QColor(t["primary"] if self._pixmap else self._bg_color)
+            glow_color.setAlpha(glow_alpha)
+            gradient = QRadialGradient(cx, cy, r + 4)
+            gradient.setColorAt(0.6, glow_color)
+            gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(gradient))
+            p.drawEllipse(cx - r - 4, cy - r - 4, (r + 4) * 2, (r + 4) * 2)
 
-        # 裁剪圆形
-        path = QPainterPath()
-        path.addEllipse(cx - r, cy - r, r * 2, r * 2)
-        p.setClipPath(path)
+            # 裁剪圆形
+            path = QPainterPath()
+            path.addEllipse(cx - r, cy - r, r * 2, r * 2)
+            p.setClipPath(path)
 
-        if self._pixmap:
-            p.drawPixmap(cx - r, cy - r, r * 2, r * 2, self._pixmap)
-        else:
-            p.fillRect(cx - r, cy - r, r * 2, r * 2, QColor(self._bg_color))
-            p.setPen(QColor("white"))
-            # 头像字形 = 头像尺寸的四分之一(r = size//2, 再取半), 走 px 出口 ——
-            # 原先 sans_font 的第二个参数是 **pt**: 本机 120 DPI 下 8pt 按 120/72
-            # 换算 ≈13.3px, 而设计意图是 8px, 大了 1.67 倍(与气泡/时间戳同一个
-            # 缺陷, P3C-2c)。家族沿用原选择(无衬线)。
-            p.setFont(px_font(r // 2))
-            p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignCenter, self._text)
+            if self._pixmap:
+                p.drawPixmap(cx - r, cy - r, r * 2, r * 2, self._pixmap)
+            else:
+                p.fillRect(cx - r, cy - r, r * 2, r * 2, QColor(self._bg_color))
+                p.setPen(QColor("white"))
+                # 头像字形 = 头像尺寸的四分之一(r = size//2, 再取半), 走 px 出口 ——
+                # 原先 sans_font 的第二个参数是 **pt**: 本机 120 DPI 下 8pt 按 120/72
+                # 换算 ≈13.3px, 而设计意图是 8px, 大了 1.67 倍(与气泡/时间戳同一个
+                # 缺陷, P3C-2c)。家族沿用原选择(无衬线)。
+                p.setFont(px_font(r // 2))
+                p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignCenter, self._text)
 
-        # 霓虹圆环 —— 令牌层角色色; 激活态更亮更粗
-        p.setClipping(False)
-        ring_alpha = int(50 + 40 * (1 + math.sin(AvatarLabel._shared_phase)))
-        if self._active:
-            ring_alpha = min(255, ring_alpha + 90)
-        ring_color = QColor(self.ring_color())
-        ring_color.setAlpha(ring_alpha)
-        p.setPen(QPen(ring_color, 2.5 if self._active else 1.5))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(cx - r - 1, cy - r - 1, (r + 1) * 2, (r + 1) * 2)
-
-        p.end()
+            # 霓虹圆环 —— 令牌层角色色; 激活态更亮更粗
+            p.setClipping(False)
+            ring_alpha = int(50 + 40 * (1 + math.sin(AvatarLabel._shared_phase)))
+            if self._active:
+                ring_alpha = min(255, ring_alpha + 90)
+            ring_color = QColor(self.ring_color())
+            ring_color.setAlpha(ring_alpha)
+            p.setPen(QPen(ring_color, 2.5 if self._active else 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(cx - r - 1, cy - r - 1, (r + 1) * 2, (r + 1) * 2)
+        finally:
+            p.end()
 
 
 class WaveformWidget(QWidget):

@@ -371,8 +371,14 @@ def test_primary_button_readable_in_light_mode():
     assert dt.ACCENTS["silver_wolf"].primary_glow in dark_qss
 
 
-def test_send_button_ink_readable_in_light_mode():
+def test_send_button_ink_readable_in_light_mode_token_arithmetic():
     """浅色档: 发送键墨色(emphasis_text)对**点缀色实心底** >= 3.0(四角色全过)
+
+    ⚠️ **同名异实**(P3C-9 改名区分): 另有一条名字极像的渲染级用例
+    `tests/test_chat_glass.py::test_send_button_ink_is_readable_in_light_mode_rendered`
+    —— 那条在**真实控件上量像素**(契约声明值 + 抓帧底色), 本条是**纯令牌算术**
+    (resolve + glass_qss, 无 Qt、无渲染)。两条都要有: 这条管"配色表本身达标",
+    那条管"真的画出来了 && 画出来的就是这个色"。
 
     spec §4.1「发送按钮 = 点缀色实心」: 底是角色主色**本身**(不是光斑), 所以直接
     拿两个令牌算, 不必像主按钮那条先按 alpha 合成。实测四角色浅色档:

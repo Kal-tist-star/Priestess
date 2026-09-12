@@ -86,6 +86,19 @@ def setup_environment():
 
     import traceback as _tb
     def excepthook(exc_type, exc_value, exc_tb):
+        # 本钩子是**唯一**接得住虚函数异常的地方(P3C-9 终审实测更正):
+        #   · 没装自定义 excepthook 的宿主(PyQt 默认钩子 —— 例如只 import
+        #     `src.gui.*` 的最小复现 / 裸脚本)下, paintEvent / resizeEvent / 定时器
+        #     回调里的未捕获异常 = Windows fatal exception, **exit 127、无 summary、
+        #     静默死**;
+        #   · 本钩子装上之后**能收到**它, 进程存活、这里落一条 traceback。
+        #     crash.log 里 162 条 `radial_menu.py ... in paintEvent` 与下面这个写入
+        #     格式逐字对应 —— 那正是用户报障前最后一次运行的现场。
+        #   · 所以"excepthook 够不着虚函数异常"是**错的说法**, 别据此去给自绘件/
+        #     定时器路径加 try/except 兜底; 真正要记的是"没装钩子的进程没人接得住"。
+        # 📌 P4/P5 登记: crash.log 现 2.3MB / 7893 条(**没有任何代码或脚本读它**,
+        #    自 2026-06-03 起没轮转)—— 给它一条读取/轮转路径, 或并入 logs/ 的
+        #    RotatingFileHandler。口径全文见 tests/conftest.py 顶部的 P3C-9 更正。
         try:
             with open(os.path.join(_app_dir, "crash.log"), "a", encoding="utf-8") as f:
                 f.write(f"[{datetime.datetime.now()}] 未捕获的异常:\n")

@@ -123,6 +123,150 @@ def test_panel_claims_every_contract(panel):
     assert not (legacy & claimed), f"旧 objectName 复活: {legacy & claimed}"
 
 
+# ══════════════════════════════════════════════════════════
+#  契约**生产者的可达性**(P3C-9): 把注释里的结论变成可跟踪的数字
+# ══════════════════════════════════════════════════════════
+# 生产者 = 真的去认领这个 objectName 的地方(`setObjectName("<契约名>")`, 只认字面量
+# 实参)。契约表(glass_qss)是**规格**, 生产者才是**消费方** —— 一条契约可以有名、
+# 有规则、有断言却**没有一个控件吃它**(P3A-4 的历史缺陷: 三个抽屉 builder 各写各的
+# 内联, 而 #GlassDrawerSurface 那条规则送不到任何控件)。
+#
+# 口径(定版 —— 两条轴的判据不同, 见用例 docstring 的立论):
+#   · **零活生产者 → 红**, 除非该名字在下面的登记表里(逐条带理由 + 计数断言,
+#     口径同 test_chat_glass 的 _PANEL_GHOSTS: 新增缺口必须**显式登记**, 而
+#     生产者被删/被加回来同样会红)。
+#   · **单生产者 → 只报读数**(钉住数字, 不报红): 加消费者是正常演进, 报红会惩罚
+#     改善; 但这个读数是 M1「`apply_glass(self)` 的 10KB 契约只有一条可达」的量化,
+#     变了必须有人看一眼再更新。
+#   · **预览沙箱(`scripts/`)** 与 **死文件** 不算生产者: 前者不是交付形态(认领了也
+#     没有用户可见的界面吃到), 后者零导入 —— 若把它们算进来, `GlassPrimaryBtn` 会
+#     显得"有人消费", 而那正是本条要戳破的假象。
+_DEAD_SOURCE_FILES = ("src/gui/settings_view.py", "src/gui/persona_view.py")
+
+_UNPRODUCED_CONTRACTS = {
+    "GlassPrimaryBtn": "src/ 里零生产点(唯一的生产点在预览沙箱 scripts/preview_glass.py; "
+                       "死文件 settings_view.py 只把它当**字符串**列在按钮表里, 不是 "
+                       "setObjectName) —— 主按钮真正落地时认领(P4)",
+    "GlassTab": "唯一生产点在死文件 settings_view.py 的选项卡初始化里 —— 现役三个"
+                "面板都没有 QTabWidget(P4/P5)",
+}
+
+# 读数(2026-09-12 实测): 25 条识别契约里 **13 条只有一个生产点**; 连 3 条容器契约
+# 一起算是 16/28。数字变了先看方向 —— 变多=契约面变窄(有人删了消费者), 变少=变宽 ——
+# 再更新这里与用例 docstring。
+_SINGLE_PRODUCER_READING = 13
+
+
+def _app_source_files():
+    """全 App 源码 (相对路径, 文本) —— 含 main.py 与 src/**/*.py
+
+    ⚠️ 读文件必须 `utf-8-sig`: **main.py 带 BOM**, 裸 utf-8 下 ast.parse 直接
+    SyntaxError(本门禁第一版就栽在这上面)。
+    """
+    import glob
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    paths = sorted(glob.glob(os.path.join(root, "src", "**", "*.py"), recursive=True))
+    paths.append(os.path.join(root, "main.py"))
+    out = []
+    for p in paths:
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        out.append((rel, open(p, encoding="utf-8-sig", errors="ignore").read()))
+    return out
+
+
+def _object_name_producers(sources):
+    """`setObjectName("<契约名>")` 的生产点 → {契约名: ["文件:行", ...]}
+
+    只认**字面量**实参: 变量/拼接出来的名字静态看不见(启发式而非证明, 与
+    test_chat_glass 的 pt 门禁同款边界)。真要用变量, 请顺手登记进
+    _UNPRODUCED_CONTRACTS 并写理由 —— 那种写法会被算成"零生产者"。
+    """
+    import ast
+    from src.gui.glass_decor import CONTAINER_NAMES, OBJECT_NAMES
+    names = set(OBJECT_NAMES) | set(CONTAINER_NAMES)
+    out = {}
+    for rel, src in sources:
+        for node in ast.walk(ast.parse(src)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "setObjectName" and len(node.args) == 1
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and node.args[0].value in names):
+                out.setdefault(node.args[0].value, []).append(f"{rel}:{node.lineno}")
+    return out
+
+
+def _importers_of(sources, module: str):
+    """哪些文件 **import** 了这个模块(按模块基名匹配) —— 注释里提一句不算
+
+    (inventory.py 的"零引用"启发式是纯字符串匹配, 所以它判不出 persona_view 这类
+    "只在注释里被点名"的死文件; 这里按 Import/ImportFrom 节点判, 才算数。)
+    """
+    import ast
+    self_files = {rel for rel, _ in sources
+                  if os.path.basename(rel) == module + ".py"}
+    hits = []
+    for rel, src in sources:
+        for node in ast.walk(ast.parse(src)):
+            mods = []
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                mods = [(node.module or "")] + [a.name for a in node.names]
+            if any(m.split(".")[-1] == module for m in mods):
+                hits.append(rel)
+    return sorted({h for h in hits if h not in self_files})
+
+
+def test_every_contract_has_a_reachable_producer():
+    """每条契约必须有一个**活得着**的生产者, 否则它只是纸面规则
+
+    立论: 契约表是规格、生产者是消费方, 两者脱钩时**没有任何读数会发现** ——
+    P3A-4 就是这么过去的(三条内容面各写各的内联样式表, `#GlassDrawerSurface`
+    那条规则一个控件都没吃到, 而契约表、字符串断言、渲染冒烟全绿)。本用例把
+    "谁在吃这张表"变成数字:
+
+      · **零活生产者 → 红**(除非在 _UNPRODUCED_CONTRACTS 里登记过 + 带理由)。
+        今天那两条: `GlassPrimaryBtn` / `GlassTab` —— 前者只被预览沙箱认领, 后者的
+        唯一生产点在零导入的死文件里。它们对后来者是**误导**(看着像有消费者),
+        所以必须逐条登记、计数钉住: 新增缺口会红, 缺口被填上(生产者加回来)也会红,
+        逼着人来删登记(口径同 test_chat_glass 的 _PANEL_GHOSTS)。
+      · **单生产者 → 只报读数**: 13/25(见 _SINGLE_PRODUCER_READING)。它是 M1
+        「`apply_glass(self)` 的 10KB 契约在当前这一支只有一条可达」的量化读数;
+        数值变了要有人确认方向后更新, 但**不**把"有人加了消费者"判成红。
+      · **死文件与预览沙箱不算生产者**, 且"死"由本用例自己核(见下) —— 登记表里
+        写"零导入"却其实有人导入, 比不登记更糟。
+    """
+    from src.gui.glass_decor import OBJECT_NAMES
+
+    sources = _app_source_files()
+
+    # 0) 登记表的前提: _DEAD_SOURCE_FILES 必须真的零导入
+    for rel in _DEAD_SOURCE_FILES:
+        module = os.path.basename(rel)[:-3]
+        importers = _importers_of(sources, module)
+        assert not importers, (
+            f"{rel} 在 _DEAD_SOURCE_FILES 里(当作零导入的死文件), 但被这些文件 "
+            f"import 了: {importers} —— 要么它不是死的, 要么把它从登记表里删掉")
+
+    producers = _object_name_producers(sources)
+    live = {n: [s for s in producers.get(n, [])
+                if s.split(":")[0] not in _DEAD_SOURCE_FILES]
+            for n in set(OBJECT_NAMES)}
+
+    zero = {n for n, sites in live.items() if not sites}
+    assert zero == set(_UNPRODUCED_CONTRACTS), (
+        f"零生产者的契约集变了: 实测 {sorted(zero)}, 登记表 "
+        f"{sorted(_UNPRODUCED_CONTRACTS)} —— 新出现的缺口请**登记并写理由**"
+        f"(它有规则、没控件吃); 已被填上的(有生产者了)请从登记表删掉")
+
+    single = sorted(n for n, sites in live.items() if len(sites) == 1)
+    assert len(single) == _SINGLE_PRODUCER_READING, (
+        f"单生产者读数变了: 实测 {len(single)} 条(single={single}), "
+        f"钉住的是 {_SINGLE_PRODUCER_READING} —— 变多看是契约面变窄还是有人删了"
+        f"消费者, 变少看是不是有人加了消费者; 确认方向后更新本文件的读数与 docstring")
+
+
 @pytest.mark.parametrize("mode", ["dark", "light"])
 def test_drawer_paints_its_own_opaque_background(panel, mode):
     """抽屉根节点必须真的画出不透明底 —— P2-3c 的核心回归哨

@@ -57,6 +57,13 @@ from collections import Counter
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "windows")   # 口径 1: 要文字就得上真实平台
+if os.environ.get("QT_QPA_PLATFORM") != "windows":
+    # setdefault 不覆盖已设的值 ⇒ 环境里若是 offscreen, 会**静默**降级成零字体出图
+    # (本机离屏平台 families() 为 0, 图上一个字都不上屏)。出声, 别让它悄悄发生。
+    # ⚠️ 这条是**模块级**打印(早于 main() 里那句 stdout 重配), 所以只用 ASCII 前缀:
+    # 带 ⚠️ 的话在 GBK 控制台上会以 UnicodeEncodeError 收场(实测踩过)。
+    print(f"[!] 环境里已设 QT_QPA_PLATFORM={os.environ['QT_QPA_PLATFORM']!r} —— "
+          f"本次出图**不带字**(离屏平台在本机零字体); 要带字请先 unset 它。")
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 
@@ -413,9 +420,12 @@ def build_overview(saved: dict):
                                                 Qt.SmoothTransformation)
                 p.drawPixmap(x, y + (cell_h - pix.height()) // 2, pix)
                 p.setPen(QColor("#e6edf3"))
+                # ⚠️ 窄档在交付形态下**不可达**(主窗口 setMinimumSize(900, 600)) ——
+                # 总览图是最先被看到的那张, 图注里必须说清, 免得被读成活行为。
+                band_label = "宽档" if band == "wide" else "窄档(不可达, 纯前瞻)"
                 p.drawText(x + 2, y + cell_h + 18,
                            f"{'浅色' if mode == 'light' else '深色'} · "
-                           f"{'宽档' if band == 'wide' else '窄档'}(窗口 {win_w}px)")
+                           f"{band_label}(窗口 {win_w}px)")
     finally:
         p.end()
     out = OUT_DIR / "input_row_overview.png"

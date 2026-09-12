@@ -72,6 +72,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "windows")   # 要文字就得上真实平台
+if os.environ.get("QT_QPA_PLATFORM") != "windows":
+    # setdefault 不覆盖已设的值 ⇒ 环境里若是 offscreen, 会**静默**降级成零字体出图
+    # (本机离屏平台 families() 为 0, 图上一个字都不上屏)。出声, 别让它悄悄发生。
+    # ⚠️ 这条是**模块级**打印(早于 main() 里那句 stdout 重配), 所以只用 ASCII 前缀:
+    # 带 ⚠️ 的话在 GBK 控制台上会以 UnicodeEncodeError 收场(实测踩过)。
+    print(f"[!] 环境里已设 QT_QPA_PLATFORM={os.environ['QT_QPA_PLATFORM']!r} —— "
+          f"本次出图**不带字**(离屏平台在本机零字体); 要带字请先 unset 它。")
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 

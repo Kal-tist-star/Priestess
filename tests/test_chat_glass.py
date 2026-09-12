@@ -161,7 +161,8 @@ def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
     AvatarLabel._instances 是**类级强引用表**(注释误写"弱引用"), 强引用让
     __del__ 永不触发 → 表只增不减; 而共享 100ms 定时器会对表里每个头像调
     isVisible()。切角色/切主题都会 clear_messages() 销毁头像, 于是每秒 10 次
-    RuntimeError(实测), 且被 logger excepthook 兜住——换掉 hook 就会 abort。
+    RuntimeError(实测), 且被 logger excepthook 兜住(口径 P3C-9: **没装钩子**的宿主下
+    同一异常是 exit 127 静默死 —— 见 tests/conftest.py 顶部那段更正)。
     """
     import weakref
     from PyQt5 import sip
@@ -699,11 +700,20 @@ _PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py",
 #     10pt~~ ✅ P3C-7 已清: 三件套改认领契约后, 字号由 setFont(px_mono_font(10/11))
 #     给(那些设计值不在令牌三档里, 只换单位不换观感), sw_decor 的这两处 pt 用法
 #     就此退场 —— 门禁扫的是文件(见 _PT_SCAN_FILES), 而 sw_decor 里仍有聊天区
-#     之外的 pt 用法(NeonBadge 等, P4/P5 范围), 故这一条文件级登记保留。
+#     之外的 pt 用法(NeonBadge 等, P4/P5 范围), 故这一条登记保留。
 # (radial_menu.py:32 的 mono_font(16) 已由 P3C-3 换成 px_mono_font, 故它现在在
 #  扫描面内、不再是盲区。)
 # 两向检查挡不住它们: 被扫文件里确有 px 出口调用, 检查集非空。
-_KNOWN_GAPS = ("src/gui/sw_decor.py",)
+#
+# ⚠️ **收窄到行(P3C-9)**: 原先只登记到**文件** —— 而 P3C-7 之后该文件里只剩 **1 处**
+# pt 用法(`NeonBadge.setFont(_try_mono_font(9))`, 聊天区之外; 该行 9pt 在本机 120 DPI
+# 下 ≈15px)。文件级登记会把"这个文件又长出一处 pt"也算进已知缺口, 太粗。
+# ⚠️ 注意 `_try_mono_font` **不在** `_PT_EXITS` 里(QFont 的第二个参数是 pt, 但出口名
+# 不带 `mono_font` 前缀就被扫不到) —— 这正是它需要登记的原因。
+# 行号会漂 ⇒ 下面的门禁自己核"登记不腐"两件事(见 test_... 里的 _KNOWN_GAPS 段):
+#   ① 该文件确实**不在**扫描面内(缺口 = "不在扫描面", 不是豁免);
+#   ② 那一行确实还有一个 pt 口径的调用(哪天迁成 px, 就必须删掉这条登记)。
+_KNOWN_GAPS = ("src/gui/sw_decor.py:500",)
 
 # 字号出口的两套口径。pt 那套要豁免, px 那套是目标。
 _PT_EXITS = ("mono_font", "sans_font")
@@ -740,6 +750,19 @@ def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
     """
     import ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    # _KNOWN_GAPS 的"登记不腐"两核(定义处写了理由): 缺口=**不在扫描面内** + 那一行
+    # 确实还是 pt 口径。少任何一条, 这条登记要么过期、要么在骗人。
+    for gap in _KNOWN_GAPS:
+        rel, lineno = gap.rsplit(":", 1)
+        assert rel not in _PT_SCAN_FILES, (
+            f"{gap} 已在扫描面内(_PT_SCAN_FILES) —— 缺口与豁免是两件事, 请删掉这条登记")
+        gap_line = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
+        line = gap_line[int(lineno) - 1]
+        assert any(e + "(" in line for e in _PT_EXITS + ("_try_mono_font",)), (
+            f"{gap} 那一行已经没有 pt 口径的字体调用了(迁成 px 了?), "
+            f"请删掉这条登记: {line.strip()[:60]}")
+
     bad, scanned = [], []
     for rel in _PT_SCAN_FILES:
         lines = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
@@ -880,8 +903,13 @@ def test_send_button_is_the_persona_accent(chat):
         chat.refresh_theme()
 
 
-def test_send_button_ink_is_readable_in_light_mode(chat):
+def test_send_button_ink_is_readable_in_light_mode_rendered(chat):
     """浅色档: 发送键墨色取自契约(emphasis_text), 对**渲染出来的底** >= 3.0
+
+    ⚠️ **同名异实**(P3C-9 改名区分): 另有一条名字极像的纯算术用例
+    `tests/test_glass_decor.py::test_send_button_ink_readable_in_light_mode_token_arithmetic`
+    —— 那条只算令牌(无 Qt), 本条在**真实控件上量**: 墨色断契约声明值、底色断抓帧
+    像素(离屏没有字体 ⇒ 墨迹画不出来, 两件事合起来才是"看得清"的近似)。
 
     算法口径同 tests/test_glass_decor.py::test_primary_button_readable_in_light_mode。
     离屏平台没有字体 → 墨迹画不出来, 所以"墨色"断契约声明值、"底色"断渲染像素,
@@ -1193,6 +1221,58 @@ def test_radial_menu_paints_without_raising(chat, qapp, caplog):
             _dispose_menu(menu, qapp)
 
 
+def test_avatar_label_paints_without_raising(qapp, caplog):
+    """头像**渲染**过程不得抛异常 —— 它是全仓最后一个裸 `p.end()` 的自绘件
+
+    P3C-9 补: `AvatarLabel.paintEvent` 原先没有 try/finally(同文件的 WaveformWidget
+    在 P3C-7d 补了、漏了它; 本阶段的字号改动也动过它内部的 px_font 行)。终审实测
+    (副本里往它注入 `raise RuntimeError`): **Windows fatal exception 0xc0000374
+    (堆损坏) / exit 127 / 无 summary / 零红灯** —— 整套 219 条结果被带走, 后面任何
+    门禁都没机会报红; 补上 try/finally 之后才变成"报红且进程活着"。所以本用例是
+    那条**变异可红**的门禁。
+
+    形态照 test_radial_menu_paints_without_raising: 只留字符串的 `_ErrorSpy` +
+    收尾 clear 掉 pytest 自己保留的 record(record.exc_info 会拴住未收尾的 QPainter,
+    活过控件销毁 → GC 访问违例)。钩子只负责把渲染异常变成**可断言的 ERROR 记录**。
+
+    收尾: AvatarLabel 有**类级**弱引用表 + 100ms 共享定时器 ⇒ 必须停表 + clear
+    (口径同 chat fixture: 只 clear 不停表, 定时器会对着已销毁的对象继续 tick)。
+    """
+    import logging
+    import sys
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QApplication
+    from src.gui.chat_widgets import AvatarLabel
+
+    spy = _ErrorSpy()
+    logging.getLogger("puresis").addHandler(spy)
+    real_hook = None
+    av = None
+    try:
+        real_hook = _nonfatal_excepthook()
+        av = AvatarLabel("测", size=48)      # 无图分支: 走 fillRect + px_font 那一路
+        av.show()                            # show 才有首帧 polish
+        QApplication.processEvents()
+        av.grab()                            # 渲染一帧
+        QApplication.processEvents()
+        assert not spy.messages, (
+            f"头像渲染抛了 {len(spy.messages)} 条异常: " + " | ".join(spy.messages))
+    finally:
+        logging.getLogger("puresis").removeHandler(spy)
+        spy.messages.clear()          # 只留字符串也不留残余引用
+        caplog.clear()                # pytest 自己保留的 record 同样会拴住 traceback
+        if real_hook is not None:
+            sys.excepthook = real_hook
+        if av is not None:
+            av.hide()
+            av.deleteLater()
+            qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        AvatarLabel._instances.clear()
+        if AvatarLabel._shared_timer is not None:
+            AvatarLabel._shared_timer.stop()
+            AvatarLabel._shared_timer = None
+
+
 def test_send_button_hover_uses_the_primary_recipe(chat):
     """发送键 hover = 光斑底 + 角色色墨 —— 像素级, 与 #GlassPrimaryBtn 互为逆态
 
@@ -1393,7 +1473,11 @@ def test_chat_view_takes_no_legacy_neon_colors():
     大小写**不是**盲区: 比对前统一 lower()。出口名悬挂那类硬缺陷另有 conftest 的
     session 级检查兜。
 
-    **Task 7 落地后请把头三条从头删掉**, 本表自然收窄。
+    **白名单随 P3C-7 收窄到 1 条**(原四条里三条是声波/思考/通话的霓虹串, 那轮改成
+    认领契约后按"逐项匹配"的另一向必须删掉, 否则零命中会把本条打红); 余下那一条是
+    **缺陷登记**、不是换皮范围也不是死代码(搜索高亮自 P3B-4 起静默失效, 修它要重造
+    高亮载体 ⇒ 归 P5)。**别再往这张表里加条目**: 它现在是"已知缺陷"名单, 不是豁免
+    通道 —— 新写霓虹色一律当场红。
 
     只扫**字面量/调用形态**, 不扫注释: 注释里提一句不该变红(P3B 的 display_stream
     门禁踩过这个假阳性)。docstring 是字符串常量, 所以本文件里别再写这两个色号。
@@ -1489,7 +1573,8 @@ def test_event_filter_survives_construction_window(chat):
     输入行那段; 原先这里写的是两个行号, 它们随 P3C 几轮改动早已漂移 ⇒ 改成
     相对位置描述, 不再跟着行号过期)
     —— 构造期到达该标签的 polish/paint 事件会让过滤器抛 AttributeError
-    (PyQt 把它打到 stderr; 在严格的 excepthook 下会直接 abort)。
+    (PyQt 把它打到 stderr; 没装自定义钩子的宿主下会直接带走进程 —— 口径见
+    tests/conftest.py 顶部那段 P3C-9 更正)。
     """
     from PyQt5.QtCore import QEvent
 
@@ -2855,7 +2940,8 @@ def test_thinking_and_call_state_paint_without_raising(chat, qapp, caplog):
     P3C-3 登记 13: 这批自绘件(PixelLabel/PixelButton/NeonRing/WaveformWidget/
     BackgroundGrid)此前没有渲染级覆盖。它们全在"点一下才出现"的面里: 思考行与
     通话态平时是隐藏的, 换色改动若在 paintEvent 里抛(如色值取值写错), 用户要等到
-    真发一条消息才看得见 —— 而虚函数里的未捕获异常在本项目实测会静默带走进程。
+    真发一条消息才看得见 —— 而虚函数里的未捕获异常在**没装钩子**的宿主下会静默
+    带走进程(exit 127、无 summary; 口径见 tests/conftest.py 顶部的 P3C-9 更正)。
 
     ⚠️ **必须用不保留 record 的 _ErrorSpy**(见其 docstring: caplog 保留的
     exc_info → traceback → 帧 会把未收尾的 QPainter 吊过控件销毁 → GC 访问违例)。

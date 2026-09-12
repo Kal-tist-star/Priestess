@@ -75,13 +75,25 @@ def _puresis_logs_land_in_tmp():
 
     日志留在 tmp 不删: 会话崩一次时那份 traceback 就在 `puresis_test_logs_*` 里,
     与用户真实日志互不污染(也方便出问题时就地看)。
+
+    **作用域**(如实 —— 上一版 docstring 说得比代码宽): 本门禁只核
+    `logging.getLogger("puresis")` 上的 `FileHandler`(那是 `setup_logger` 建的
+    那一个)。别的路径(第三方库自建 handler / 直接 `open()` 写文件 / 别的 logger)
+    不在覆盖内 —— 要覆盖得先让它也走 `get_logger`。
+
+    **红的方式**: 走 `pytest.exit(..., returncode=1)` 只打**一份**读数, 与同文件
+    上面那条字体悬挂检查一致 —— session 级 autouse fixture 用 `assert` 报红会被
+    **每个用例各报一次**(实测 219 errors, 逐字相同, 信息量为零); 单条读数 + 退出码
+    1 在 CI 上等价于红灯, 但看得见。
     """
     from src.utils.logger import get_logger
     get_logger(__name__)
     stale = [p for p in _app_log_files() if _TEST_LOG_DIR not in p.parents]
-    assert _app_log_files() and not stale, (
-        f"测试期日志没有落到 tmp({stale or '一个文件 handler 都没有'}) —— "
-        f"落点应当是 {_TEST_LOG_DIR}")
+    if not _app_log_files() or stale:
+        pytest.exit(
+            f"测试期日志没有落到 tmp({stale or '一个文件 handler 都没有'}) —— "
+            f"落点应当是 {_TEST_LOG_DIR}。记录在案的那次实测: 每跑一次全量就往用户"
+            f"真实的 logs/puresis.log 追加 94 行。", returncode=1)
     yield
 
 
@@ -89,12 +101,31 @@ def _puresis_logs_land_in_tmp():
 #  出口名悬挂检查(P3C-2d, 审查 I3)
 # ══════════════════════════════════════════════════════════
 # 为什么整条检查挂在 conftest 的 session 级 autouse 上, 而不是写进某个 test_*.py:
-#   PyQt5 对**虚函数**(paintEvent / sizeHint 等)里未捕获的异常是 **abort 整个
-#   进程**, 不是失败一个用例 —— 实测把 chat_widgets 的 px_font 改成 px_fontx
-#   (悬挂名)后, 渲染类用例直接把解释器带走(0xC0000409, stderr 全空), 后面的
-#   门禁连报红的机会都没有; 若悬挂的恰是 px 出口, 那些断言则**永远不会有红**。
+#   虚函数(paintEvent / sizeHint / 定时器回调等)里未捕获的异常**会让整个进程消失**,
+#   不是失败一个用例 —— 实测把 chat_widgets 的 px_font 改成 px_fontx(悬挂名)后,
+#   渲染类用例直接把解释器带走(0xC0000409, stderr 全空), 后面的门禁连报红的机会都
+#   没有; 若悬挂的恰是 px 出口, 那些断言则**永远不会有红**。
 #   所以这条检查必须: ①先于任何 Qt 用例执行(session 级 autouse fixture 在第一个
 #   用例的其它 fixture 之前装配); ②不 import Qt(纯 AST, 毫秒级)。
+#
+#   ⚠️ **口径更正(P3C-9 终审实测)**: 旧说法"PyQt5 对虚函数异常一律 abort 进程"
+#   把两件事混成了一件, 而它们的行为完全不同:
+#     · **没装自定义 excepthook 的进程**(PyQt 默认钩子; 例如只把 `src.gui.*`
+#       import 进来的最小复现) ⇒ Windows fatal exception, **exit 127、无 summary、
+#       静默死**(radial_menu 那条 setWidth 的历史缺陷实测)。
+#     · **装了钩子的进程** ⇒ 异常被**收到**、进程存活: main.py 的 crash.log 钩子里
+#       162 条 `radial_menu.py ... in paintEvent` 的 traceback 与它的写入格式逐字
+#       对应; src.utils.logger 装的钩子同理(它写 logs/puresis.log)。
+#       ⇒ 所以"excepthook 够不着虚函数异常"是**错的**; 真正要记的是"**没装钩子的
+#       进程没有人接得住它**"。
+#     · pytest 会话里两条都不成立(会话从收集期起就装上了 app 的 logger 钩子) ——
+#       但**不许依赖它**: 删掉钩子/换个进程就回到 exit 127, 而"先红"的价值正在于
+#       让这类名字在**任何**宿主下都有人管。同理, 门禁本身不 import Qt。
+#
+#   📌 **新事实登记(P3C-9, 归 P4/P5)**: `crash.log` 现 2.3MB / 7893 条"未捕获的
+#   异常"(其中 162 条是 radial_menu.paintEvent), **自 2026-06-03 起没有轮转、也
+#   没有任何代码或脚本读它** —— 它是用户报障前最后一次运行的现场, 该给它一条
+#   读取/轮转路径(或与 logs/ 的 RotatingFileHandler 合并)。
 #
 # 规则: 凡**被调用**且名字里含 "font" 的标识符, 必须能在同模块内找到绑定 ——
 #   import / from-import(含别名) / def / class / 赋值 / 参数 / for 目标 /
@@ -167,5 +198,6 @@ def _font_exit_names_must_be_bound():
     if bad:
         pytest.exit(
             "字体出口名悬挂(模块内没有 import/定义) —— 这类名字一旦在 paintEvent "
-            "等虚函数里被调到, PyQt5 会 abort 整个进程, 后面的门禁根本没机会报红。"
+            "等虚函数里被调到, 整个进程会消失(没装自定义 excepthook 的宿主下实测 "
+            "exit 127、无 summary), 后面的门禁根本没机会报红。"
             "请补 import 或改回正确名字:\n  " + "\n  ".join(bad), returncode=1)
