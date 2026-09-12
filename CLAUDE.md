@@ -66,6 +66,10 @@ scripts/                 # preview_*.py（预览）/ probe_*.py（现场探针�
 - **玻璃契约**：控件在 `glass_decor.py` 认领 `objectName`，样式由 `glass_qss()` 从**祖先**下发。
   控件**不得**自带内联样式表：它落在更近的一层，声明的属性会以更高优先级压过契约
   （"就近级联覆盖"，不是"截断"）。
+- **自带内联表的控件**（非契约件，如自建弹窗）：契约件禁止内联表；非契约件的内联表必须
+  `#objectName` 限定（禁裸类型/裸声明），且不得与契约同名属性冲突。
+  为什么：裸选择器在**本控件子树**内相当于 `*{...}`，会连子孙一起匹配；而更近一层声明的
+  同名属性即使选择器更弱也会赢 —— 于是远处一个不相干的控件悄悄改了契约件的颜色。
 - **已踩过的 Qt 坑**（改 UI 前扫一眼 `memory/`）：`WA_StyledBackground` 不设则背景不画；
   首次 polish 前量尺寸/取字体是错的；`QScrollArea.setWidget()` 会顺手打开 autoFillBackground；
   `QTextEdit/QTextBrowser` 的 `setTextWidth()` 会被基类在 resize 时改成视口宽。
