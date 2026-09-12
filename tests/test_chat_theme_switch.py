@@ -245,6 +245,23 @@ def _max_channel_delta(c1, c2):
     return max(abs(a[i] - b[i]) for i in range(3))
 
 
+def _composite_over_int_alpha(top, backdrop, alpha):
+    """把 `styles.color_alpha(色, alpha)` 那种 **0-255 整数 alpha** 的色压到不透明底上
+
+    与 _composite_over 分成两个函数是刻意的: 那个按本仓**令牌**的 rgba 写法解释第 4 位
+    (0-1 小数, 见 _parse_color), 而 color_alpha() 出的是整数。实测 Qt 把
+    `rgba(r,g,b,10)` 读作 alpha=10/255; 反过来 `rgba(r,g,b,0.0392)` 渲染出来是**另一个
+    色**(小数形式在 QSS 里并不等于那个小数)。两者混用会算出被 QColor 夹到 255 的假期
+    望色 —— 那种假期望色既可能假红, 也可能让真缺陷蒙过去。
+    """
+    from PyQt5.QtGui import QColor
+    c, d = QColor(top), QColor(backdrop)
+    a = alpha / 255.0
+    return QColor(*[round(v * a + dv * (1 - a))
+                    for v, dv in ((c.red(), d.red()), (c.green(), d.green()),
+                                  (c.blue(), d.blue()))]).name()
+
+
 def _central_gradient_at(win, y):
     """主窗口中央渐变在窗口坐标 y 处的像素 —— "聊天区底"的实际来源
 
@@ -574,6 +591,60 @@ def test_icon_keys_hover_is_token_derived(main_window):
         if _max_channel_delta(hover, want_hover) > 2:
             bad.append(f"{name} hover {hover} != bg_hover 压在容器底 "
                        f"{backdrop} 上的 {want_hover}")
+    assert not bad, "; ".join(bad)
+
+
+def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
+    """标题栏三只键的 hover **填充** = 令牌色按 `color_alpha(色, 10)` 压条底 —— 像素级
+
+    P4-3 之后条上那几件的色才由 get_titlebar_style() 从条下发; 改前它们各挂内联表,
+    色是旧 Theme 的霓虹常量(与角色无关, 切角色永远不变)。
+
+    **为什么必须落像素, 而不是"断 QSS 字符串"就够了** —— 质量审查实测三条能全绿蒙
+    过去的变异: 整条删掉 `#titleBarMin:hover` 规则、把 ⚙ 的 hover `background` 换成
+    transparent、把三只键的基色一起改红。断字符串只看得见声明, 看不见这些。
+    也不接受"离屏造不出 hover"这个理由: Enter 事件在本平台**是**稳定可复现的(仓里已
+    有四处同款技法, 见上面 ⋯/◇ 那条与 test_chat_glass 的发送键), 实测连测三次像素
+    完全一致。唯一让步是 hover 的**字形墨色** —— 离屏零字体, 且 `:hover` 的 `color`
+    不写进调色板(实测 Enter 前后 ButtonText 完全相同), 那半面留在
+    test_smoke_glass::titlebar_accented_widgets_have_no_inline_sheet 里断字符串。
+    """
+    from PyQt5.QtCore import QEvent, QPoint
+    from PyQt5.QtWidgets import QApplication, QPushButton
+
+    from src.gui import styles
+
+    _pump(main_window)
+    bad = []
+    for idx, mode in ((0, "night"), (1, "day")):
+        main_window.settings_panel._theme_combo.setCurrentIndex(idx)   # 走真实信号链
+        _pump(main_window)
+        tk = styles.resolved_tokens()
+        bar_bg = styles.theme().header_bg
+        for obj_name, key in (("titleBarSettings", "primary"),
+                              ("titleBarMin", "text_secondary"),
+                              ("titleBarClose", "error")):
+            btn = main_window._titlebar.findChild(QPushButton, obj_name)
+            if btn is None:
+                bad.append(f"{mode}: 标题栏里没有 {obj_name}")
+                continue
+            tl = btn.mapTo(main_window, QPoint(0, 0))
+            x, y = tl.x() + btn.width() // 2, tl.y() + 3   # 偏上 3px: 避开字形
+            base = _px(main_window, x, y)
+            QApplication.sendEvent(btn, QEvent(QEvent.Enter))
+            _pump(main_window)
+            hover = _px(main_window, x, y)
+            QApplication.sendEvent(btn, QEvent(QEvent.Leave))
+            _pump(main_window)
+            want = _composite_over_int_alpha(tk[key], bar_bg, 10)
+            if hover == base:
+                bad.append(f"{mode}/{obj_name} 的 Enter 事件没翻动 :hover"
+                           f"(本用例失去意义)")
+            elif _max_channel_delta(hover, want) > 2:
+                bad.append(f"{mode}/{obj_name} hover {hover} != 令牌 {key} 的 "
+                           f"color_alpha(…, 10) 压在条底 {bar_bg} 上的 {want}")
+    main_window.settings_panel._theme_combo.setCurrentIndex(0)        # 归位
+    _pump(main_window)
     assert not bad, "; ".join(bad)
 
 

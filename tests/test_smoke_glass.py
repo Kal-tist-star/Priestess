@@ -2604,3 +2604,222 @@ def test_data_drawer_cards_use_the_token_accent(main_window, qapp):
         main_window._on_theme_switch("night")
         styles.set_theme_mode("dark")
         _restore_persona(main_window, qapp)
+
+
+# ── P4-3: 标题栏角色色收口(◆ logo / ⚙ ✕ 的 hover / v4 徽记) ──────────────────
+#
+# 标题栏整条原先只把**底色**收在 get_titlebar_style() 里, 条内那几件各写各的内联表
+# (◆ logo 与 ⚙ hover 取旧 Theme 的 neon_cyan、✕ hover 取 neon_pink、三只键基色取旧
+# text_hint), 色是构造期烘死的、且与角色无关。而切主题与切角色都只重发那一份
+# #titleBar QSS —— 条内这几件一个都不跟着走: 浅色档留着深色档那支霓虹青, 切了角色
+# 也还是那支与角色无关的霓虹青。收敛后条内色由**条**统一下发(认领 objectName),
+# 控件身上零内联表。
+#
+# ⚠️ NeonBadge 是 QLabel 的**子类**, 且它自带的样式表用的是裸 `QLabel{...}` ——
+# 所以这里的标尺一律 `#titleBarXxx`: 用裸类型选择器会连着徽记一起匹配(整棵子树)。
+# ⚠️ hover 的**填充**另有一条像素门禁, 在 test_chat_theme_switch.py 里(那个文件有
+# 合成/取样工具)。这里只断 hover 的**声明**, 因为 :hover 的**字形墨色**在离屏平台
+# 既画不出来也不写进调色板(实测 Enter 前后 ButtonText 相同) —— 别以为这两个文件
+# 里的 hover 断言是重复的, 它们各自守一半。
+
+
+def _qss_rule(qss: str, selector: str) -> str:
+    """取 QSS 里某条规则的声明体
+
+    两个已知的边界:
+      · 只对"整条选择器"或**逗号组里的最后一项**有效 —— 组内前几项后面跟的是逗号
+        而不是 `{`, 正则匹配不到, 于是**响亮地**断言失败(不是静默取错块);
+      · 同名规则出现两次时取第一个。
+    用途仅限 hover 的**声明**那一半(墨色画不出来), 其余的面一律走 _label_ink / 像素。
+    """
+    import re
+    m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", qss)
+    assert m, f"QSS 里没有 {selector} 这条规则"
+    return m.group(1)
+
+
+def _contrast_ratio(fg: str, bg: str) -> float:
+    """WCAG 对比度 —— 用来断 spec §8.2 的"可读 ≥3:1"底线
+
+    口径与仓里既有的一致(0-255 直方图无关, 用相对亮度公式); 逐档算, 不写死比值。
+    """
+    def _lum(hex_color: str) -> float:
+        h = hex_color.lstrip("#")
+        ch = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        ch = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    l1, l2 = sorted((_lum(fg), _lum(bg)), reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+
+def _titlebar_button(win, obj_name):
+    from PyQt5.QtWidgets import QPushButton
+    btn = win._titlebar.findChild(QPushButton, obj_name)
+    assert btn is not None, f"标题栏里没有 {obj_name}(objectName 被改掉了?)"
+    return btn
+
+
+def test_titlebar_accented_widgets_have_no_inline_sheet(main_window, qapp):
+    """条上带角色色的那几件: 认领 objectName + **零内联表**, 色由条下发
+
+    两条都要: 只断"条上有规则"是不够的 —— 控件自己的内联表落在更近的一层, 会
+    压过条上那份(就近级联覆盖, P4-2 在抽屉数据卡上刚吃过)。
+    变异: 给 logo 挂回内联 `color: #00e5ff` → 本条红; ✕ 的 hover 改回
+    theme().neon_pink → 本条红。
+    """
+    from PyQt5.QtWidgets import QLabel
+
+    from src.gui import styles
+
+    _realize(main_window, qapp)
+    bar_qss = main_window._titlebar.styleSheet()
+    tok = styles.resolved_tokens()
+
+    logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
+    assert logo is not None, "◆ logo 没认领 #titleBarLogo"
+    assert logo.styleSheet() == "", \
+        f"◆ logo 自带内联表, 会压过条上那份: {logo.styleSheet()!r}"
+    assert "#titleBarLogo" in bar_qss, "条上没有 #titleBarLogo 这条规则"
+
+    for name in ("titleBarSettings", "titleBarMin", "titleBarClose"):
+        btn = _titlebar_button(main_window, name)
+        assert btn.styleSheet() == "", f"{name} 自带内联表: {btn.styleSheet()!r}"
+        assert f"#{name}" in bar_qss, f"条上没有 #{name} 这条规则"
+
+    # hover 色: 齿轮 = 角色色, 关闭 = 令牌 error(语义是"关闭/破坏性", 且按模式折叠)
+    hover_gear = _qss_rule(bar_qss, "QPushButton#titleBarSettings:hover")
+    hover_close = _qss_rule(bar_qss, "QPushButton#titleBarClose:hover")
+    assert tok["primary"] in hover_gear, f"⚙ 的 hover 没取角色色: {hover_gear!r}"
+    assert tok["error"] in hover_close, f"✕ 的 hover 没取令牌 error: {hover_close!r}"
+
+
+def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
+    """三只键的基色 = 令牌 `text_hint`, 且对条底 ≥3:1(spec §8.2) —— 两档都断
+
+    P4-3 之前基色是构造期烘死的旧 `Theme.text_hint`, 它**两档都不达标**: 深色档
+    #4a3870 对 #1c1230 只有 1.77:1、浅色档 #9999b0 对 #ede4ff 2.27:1。浅色那条改前
+    看不见 —— 基色烘死在**深色档**、切浅色不重发, 深墨压浅底反而是"错色高对比"的
+    8.20:1; 一旦让它跟着主题走(P4-3 做的), 旧值的 2.27:1 才露出来。所以本轮把基色
+    一并换到令牌层: 深 5.79 / 浅 3.01, 两档都过线。
+    这条同时钉"取色来源"与"可读性底线" —— 换回旧 Theme、或换成任何更暗的一支都会红。
+    变异: `tok['text_hint']` → `t.text_hint` → 本条红(两档都不达标)。
+    """
+    from PyQt5.QtGui import QPalette
+
+    from src.gui import styles
+
+    _realize(main_window, qapp)
+    bad = []
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            tok = styles.resolved_tokens()
+            bar_bg = styles.theme().header_bg
+            floor = _contrast_ratio(tok["text_hint"], bar_bg)
+            if floor < 3.0:
+                bad.append(f"{mode}: 令牌 text_hint 对条底 {bar_bg} 只有 {floor:.2f}:1")
+            for name in ("titleBarSettings", "titleBarMin", "titleBarClose"):
+                btn = _titlebar_button(main_window, name)
+                ink = _label_ink(btn, QPalette.ButtonText)
+                if ink != tok["text_hint"]:
+                    bad.append(f"{mode}: {name} 基色 {ink} != 令牌 text_hint "
+                               f"{tok['text_hint']}")
+                got = _contrast_ratio(ink, bar_bg)
+                if got < 3.0:
+                    bad.append(f"{mode}: {name} 基色 {ink} 对条底 {bar_bg} 只有 "
+                               f"{got:.2f}:1")
+        assert not bad, "; ".join(bad)
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+
+
+@pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
+def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name):
+    """只切主题(**不**重调 _update_persona_ui)条上的角色色也要跟
+
+    ◆ logo 的色在条上那份 QSS 里, 切主题时**本来**就会被重设(只要没人挂内联表);
+    v4 徽记是例外 —— NeonBadge.set_color() 把色烘进控件**自己**的样式表, 不单独
+    重发就停在深色档。这条把两者一起钉住。
+    参数化两个角色: 只测一个的话, 把色写死成那一个也全绿(P4-2 实测的盲区)。
+    变异: _refresh_theme_surfaces 改回只设条样式(不调 _refresh_titlebar) → 本条
+    在徽记那半变红; 条上 #titleBarLogo 的色写死 #00e5ff → 也在本条变红。
+    """
+    from PyQt5.QtGui import QPalette
+    from PyQt5.QtWidgets import QLabel
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    _realize(main_window, qapp)
+    want_dark = resolve(persona_name, "dark")["primary"]
+    want_light = resolve(persona_name, "light")["primary"]
+    assert want_dark != want_light, "前置: 该角色两档主色相同, 本条无区分度"
+    try:
+        main_window._on_theme_switch("night")
+        main_window._update_persona_ui(persona_name)
+        qapp.processEvents()
+        logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
+        got_logo_dark = _label_ink(logo, QPalette.WindowText)
+        got_badge_dark = _label_ink(main_window._titlebar_version_badge, QPalette.WindowText)
+
+        main_window._on_theme_switch("day")      # 只动主题, 不重下发角色
+        qapp.processEvents()
+        got_logo_light = _label_ink(logo, QPalette.WindowText)
+        got_badge_light = _label_ink(main_window._titlebar_version_badge, QPalette.WindowText)
+
+        assert got_logo_dark == want_dark, f"深色档 ◆ {got_logo_dark} != {want_dark}"
+        assert got_logo_light == want_light, (
+            f"切浅色后 ◆ {got_logo_light} 没跟到 {want_light} —— 没人重发条上那份 QSS?")
+        assert got_badge_dark == want_dark, f"深色档 v4 徽记 {got_badge_dark} != {want_dark}"
+        assert got_badge_light == want_light, (
+            f"切浅色后 v4 徽记 {got_badge_light} 没跟到 {want_light} —— 徽记的色是"
+            f"烘进自己样式表的, 不单独重发就不动")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)
+
+
+def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
+    """切角色(不切主题)条上的角色色要跟着换 —— 它挂在 _update_persona_ui 唯一漏斗上
+
+    P4-3 之前这里是构造期烘死的 neon_cyan/neon_pink: 切到流萤/普瑞赛斯后同屏的
+    Rail、输入行、角色头部都换好了, 条上还亮着上一个角色的色(P3C-3 同款病)。
+    变异: 删掉 _update_persona_ui 里的 self._refresh_titlebar() → 本条红。
+    """
+    from PyQt5.QtGui import QPalette
+    from PyQt5.QtWidgets import QLabel
+
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS, resolve
+
+    _realize(main_window, qapp)
+    here = main_window.chat_manager.current_session
+    here_name = here.persona_id if here else ""
+    assert here_name, "前置: 夹具没有当前会话"
+    mode = styles.get_theme_mode()
+    want_here = resolve(here_name, mode)["primary"]
+    # 目标角色**从令牌层的角色表里挑**(不写死名字): 夹具的会话角色是随人设配置变的,
+    # 写死谁都会在某个人的机器上变成"前置不成立"; 顺带避开"两个角色同色"的无区分度。
+    others = [a.label for a in ACCENTS.values()
+              if a.label != here_name and resolve(a.label, mode)["primary"] != want_here]
+    assert others, f"前置: 没有与 {here_name}({want_here}) 在主色上不同的角色"
+    other, want_other = others[0], resolve(others[0], mode)["primary"]
+    try:
+        main_window._update_persona_ui(here_name)
+        qapp.processEvents()
+        logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
+        badge = main_window._titlebar_version_badge
+        assert _label_ink(logo, QPalette.WindowText) == want_here, "前置: 起点就不是当前角色色"
+
+        main_window._update_persona_ui(other)
+        qapp.processEvents()
+        got_logo = _label_ink(logo, QPalette.WindowText)
+        got_badge = _label_ink(badge, QPalette.WindowText)
+        assert got_logo == want_other, f"切角色后 ◆ 仍是 {got_logo}, 应为 {want_other}"
+        assert got_badge == want_other, f"切角色后 v4 徽记仍是 {got_badge}, 应为 {want_other}"
+    finally:
+        _restore_persona(main_window, qapp)

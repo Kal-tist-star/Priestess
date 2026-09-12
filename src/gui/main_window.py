@@ -320,14 +320,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.setSpacing(10)
 
         # Logo — 霓虹发光菱形
+        # P4-3: 色由 get_titlebar_style() 的 #titleBarLogo 下发(角色色), 这里**不许**
+        # 再挂内联表 —— 它离控件更近, 会压过条上那份(就近级联覆盖)。
         logo = QLabel("◆")
+        logo.setObjectName("titleBarLogo")
         logo.setFont(mono_font(13))
-        logo.setStyleSheet(f"""
-            color: {t.neon_cyan};
-            background: transparent;
-            border: none;
-            font-weight: bold;
-        """)
         layout.addWidget(logo)
 
         # 标题
@@ -342,9 +339,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """)
         layout.addWidget(title)
 
-        # 版本标签
-        version_badge = NeonBadge("v4", t.neon_cyan)
-        layout.addWidget(version_badge)
+        # 版本标签 —— 角色色徽记(P4-3 同 P4-2 的头部标签: 色走令牌层,
+        # 且切角色/切主题都要重下发 —— set_color() 烘进控件**自己**的样式表,
+        # 不落在 get_titlebar_style() 的覆盖范围里。重发在 _refresh_titlebar)
+        self._titlebar_version_badge = NeonBadge("v4", resolved_tokens()["primary"])
+        layout.addWidget(self._titlebar_version_badge)
 
         # 角色指示
         self._persona_label = QLabel("")
@@ -374,29 +373,23 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         layout.addStretch()
 
-        # 标题栏按钮
-        for text, slot, hover_color in [
-            ("⚙", self._toggle_settings, t.neon_cyan),
-            ("─", self.showMinimized, t.text_secondary),
-            ("✕", self.close, t.neon_pink),
+        # 标题栏按钮 —— 基色与各 hover 色都在 get_titlebar_style() 里按 objectName
+        # 分发(P4-3)。原先三只共用一段内联表、只有 hover 色不同, 于是只能靠循环变量
+        # 传色; 现在名字就是取色键。
+        # ⚠️ 别给单只挂回内联表 —— 它落在**更近**的一层, 会压过条上下发的同名属性
+        # (就近级联覆盖, 见 CLAUDE.md「UI 口径」)。注意别把这条理由写成"裸类型选择器
+        # 会漏到条外": 实测**不会** —— 控件自己的表只命中它自己, 条自己的表也只往下
+        # 命中子树, 不向上、不向兄弟。真正会扫到整棵子树的是**把裸类型选择器挂在条上**。
+        for obj_name, text, slot in [
+            ("titleBarSettings", "⚙", self._toggle_settings),
+            ("titleBarMin", "─", self.showMinimized),
+            ("titleBarClose", "✕", self.close),
         ]:
             btn = QPushButton(text)
+            btn.setObjectName(obj_name)
             btn.setFixedSize(38, 30)
             btn.setFont(mono_font(11))
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: transparent;
-                    color: {t.text_hint};
-                    border: none;
-                    border-radius: 6px;
-                    font-weight: bold;
-                }}
-                QPushButton:hover {{
-                    color: {hover_color};
-                    background: {color_alpha(hover_color, 10)};
-                }}
-            """)
             btn.clicked.connect(slot)
             layout.addWidget(btn)
 
@@ -1618,6 +1611,24 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.chat_view.wechat_revoke_requested.connect(self._handle_wechat_revoke)
         self.theme_changed.connect(self._propagate_theme)
 
+    def _refresh_titlebar(self):
+        """重下发标题栏的角色色(P4-3) —— 条上那几件 + v4 徽记
+
+        两个调用点, 缺一个就是"只跟一半":
+          · _refresh_theme_surfaces() —— 切主题。角色色按模式折叠(浅色档取
+            light_primary), 不重发则浅色档留着深色档的色;
+          · _update_persona_ui() —— 切角色(唯一漏斗)。不重发则条上还亮着上一个
+            角色的色, 而同屏的 Rail / 输入行 / 角色头部都已换好(P3C-3 同款病)。
+
+        条内那几件的色由 get_titlebar_style() 从**条**统一下发(控件身上零内联表),
+        所以这里给条设一次就够。条内**不跟条走**的有两件, 只列举不等于穷尽:
+          · v4 徽记 —— NeonBadge.set_color() 把色烘进它**自己**的样式表, 必须单独
+            再喊一声(与 _refresh_theme_surfaces 里头部风格标签那段同理);
+          · StatusDot —— 自绘, 色是 sw_decor 里的类常量(状态语义色), 本轮不动。
+        """
+        self._titlebar.setStyleSheet(get_titlebar_style())
+        self._titlebar_version_badge.set_color(resolved_tokens()["primary"])
+
     def _refresh_theme_surfaces(self):
         """重下发**构造期烘死**的那几面: 标题栏 + 角色头部(P3C-1c)
 
@@ -1634,7 +1645,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         守卫会让整段被跳过(那正是本缺陷的一半)。给隐藏控件下发样式表本就无害。
         """
         t = theme()
-        self._titlebar.setStyleSheet(get_titlebar_style())
+        # 标题栏的角色色(◆ logo / ⚙ ✕ 的 hover / v4 徽记)整段走这一个出口
+        self._refresh_titlebar()
         if hasattr(self, '_persona_header'):
             self._persona_header.setStyleSheet(get_persona_header_style())
             self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
@@ -2053,6 +2065,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 令牌层变了 → 图标栏的样式(角色色)与图标墨色都得跟着重画
         self._refresh_rail_avatar(persona_name)
         self._refresh_rail()
+        # P4-3: 标题栏同理 —— 条上那几件现在取的是**角色色**(令牌 primary/error),
+        # 而它们是构造期按**旧 Theme 的霓虹常量**烘死的(neon_cyan/neon_pink: 与角色
+        # 无关, 切角色永远不变)。改走令牌层之后就挂在同一个唯一漏斗上重发。
+        self._refresh_titlebar()
         # P3C-3: 聊天区输入行同理 —— 它整段是 refresh_theme() 按**当时的令牌**烘出来
         # 的(发送键的实心角色色、工具键 hover、输入框 focus 边框), 不重发就会停在
         # 切角色前那个色。实测(离屏): 启动时角色已是普瑞赛斯, 发送键却还是银狼紫

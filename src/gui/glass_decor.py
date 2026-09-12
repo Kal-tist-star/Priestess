@@ -52,6 +52,14 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
                          #panelHeader 同形。两种写法在本机都画得出来(探针:
                          QFrame 不设 WA_StyledBackground 时 `QWidget#x` 与 `#x`
                          都正常着色), 所以这里**不**依赖类型前缀做任何保证。
+
+非契约的同名限制(⚠️ 别往上面两张表里加):
+  标题栏的 `#titleBarLogo` / `#titleBarSettings` / `#titleBarMin` / `#titleBarClose`
+  是 `styles.get_titlebar_style()` **局部**认领的(P4-3), 不在 OBJECT_NAMES /
+  CONTAINER_NAMES 里, 也不由 glass_qss() 下发 —— 那四件的色只从 get_titlebar_style()
+  一个出口走。之所以不进契约: 契约件的样式表由祖先统一下发, 而标题栏那几件的取值键
+  就是**角色色**(primary/error), 与 Glass* 那套配方不同源。它们之间唯一的硬约束是
+  **不得给单只挂内联表** —— 就近级联覆盖, 会压过条上下发的同名属性。
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。

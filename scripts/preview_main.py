@@ -21,9 +21,11 @@
    "深色外壳 + 浅色抽屉"的假浅色图(P3A-5 的 16 张全是这样)。所以这里在
    **构造 MainWindow 之前**就 set_theme()/set_persona_accent(), 构造完再走一次
    完整的 `_on_theme_switch()`(apply_theme + _propagate_theme)刷新路径。
-   ⚠️ 已知遗留(属 P4「周边换皮」, 本脚本不改生产代码): 标题栏里的
-   QLabel(logo/标题/版本徽记)颜色是 `_create_titlebar` 里用旧 theme() 烘死的,
-   切主题不会重刷。**注意这只在"运行期切主题"时显形** —— 本脚本是在构造窗口
+   ⚠️ 已知遗留(属 P4/P5「周边换皮」, 本脚本不改生产代码): 标题栏里仍有 QLabel
+   的颜色是 `_create_titlebar` 里用旧 theme() 烘死的, 切主题不会重刷 —— **P4-3
+   之后只剩三件纯文字**: `PURESIS`(旧 text_primary)、`// 角色名` 与微信状态
+   (旧 text_hint)。◆ logo 与 v4 徽记已迁走(走 `get_titlebar_style()` +
+   `_refresh_titlebar()`)。**注意那只在"运行期切主题"时显形** —— 本脚本是在构造窗口
    **之前**就 set_theme(), 所以浅色图里那几处文字是**真浅色档**(实测 PURESIS
    13.92:1), 不是深色档残留(P3A-6 终审订正)。
 3. **窗口是 FramelessWindowHint + WA_TranslucentBackground**, 整窗 grab() 带
@@ -32,9 +34,15 @@
 ────────────────────────────────────────────────────────────────────────
 P3A-6 逐张目检的发现(下面这些**都**不由 P3A 引入; 其中 c 与 e 的文字色部分已在
 P3A-6 收口轮修掉, 其余属 P4/P3B, 本脚本不改生产代码):
-  a. **标题栏**整条仍在旧 `Theme` 上: 内部 QLabel(◆ logo / PURESIS / v4 徽记 /
+  a. ~~**标题栏**整条仍在旧 `Theme` 上: 内部 QLabel(◆ logo / PURESIS / v4 徽记 /
      `// 角色名`)的颜色是 `_create_titlebar` 构造期烘死的, 切主题只重下发背景
-     (`get_titlebar_style()`), 文字色不跟着走。
+     (`get_titlebar_style()`), 文字色不跟着走。~~ —— **P4-3 已修一半**: 整条标题栏的
+     **强调色**(◆ logo / ⚙ ─ ✕ 的基色与 hover / v4 徽记)现在只从
+     `get_titlebar_style()` 一个出口下发, `_refresh_titlebar()` 挂在切主题与切角色两个
+     漏斗上, 那几件控件已不带内联表。**剩下三件纯文字没动**(`PURESIS` / `// 角色名` /
+     微信状态) —— 归 P5, 与 `_TEXT_SURFACES` 同批。顺带订正本条旧措辞: 当时烘死它们的是
+     **旧 Theme 的霓虹常量**(neon_cyan/neon_pink), 与角色无关, 连切角色都永远不变 ——
+     不只是"切主题不重刷"。实测旧 `text_hint` 两档都不达标: 深 **1.77:1** / 浅 2.27:1。
   b. **角色头部**同理走旧 `Theme`(`_propagate_theme` 确实会重刷, 但取的是旧
      Theme 的 `text_secondary`/`text_hint`, 不是令牌层 + `_PERSONA_INFO` 里硬编码的
      徽记色), 实测渲染对比度: 深色 tagline **1.77:1**、浅色 tagline 2.27:1、

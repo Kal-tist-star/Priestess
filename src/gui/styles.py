@@ -763,13 +763,68 @@ def get_sidebar_nav_style() -> str:
 
 
 def get_titlebar_style() -> str:
-    """标题栏样式"""
+    """标题栏样式 —— **整条**标题栏色值的唯一出口
+
+    P4-3 之前这里只管条本身的底/圆角, 而条内那几件各写各的: ◆ logo 与 ⚙ 的 hover
+    取旧 `Theme` 的 neon_cyan、✕ 的 hover 取 neon_pink、三只键的基色取旧
+    `text_hint`、─ 的 hover 取旧 `text_secondary`, 都是构造期烘死的内联样式表;
+    v4 徽记则是把色烤进自己的样式表。而切主题/切角色都只重发**这一份** QSS
+    (见 MainWindow._refresh_titlebar 的两个调用点), 于是它们一个都不跟着走 ——
+    浅色档留着深色档那支霓虹青, 切了角色也还是那支与角色无关的霓虹青
+    (旧色是主题常量, 从来不是**任何**角色的色)。
+
+    顺带记一个被这轮暴露出来的既有缺陷: 旧 `Theme.text_hint` 两档都不达标 ——
+    深色档 #4a3870 对条底 1.77:1、浅色档 #9999b0 2.27:1(按令牌口径要求 ≥3:1)。
+    改前看不出浅色那条, 是因为基色烘死在**深色档**、切浅色不重发: 深墨压浅底
+    反而 8.20:1 的"错色高对比"。所以基色一并改令牌 `text_hint`(深 5.79 / 浅 3.01)。
+
+    药方与 get_persona_header_style 的"两份字面量"同源: 子控件的色也收进这一个
+    字符串, 由条统一下发。控件认领 objectName 之后**必须删掉自己的内联表** ——
+    就近级联覆盖, 留着内联表就会压过这里(P4-2 在抽屉数据卡上刚踩过)。
+
+    **本函数如今只剩一处旧 `Theme` 取色**: 底色的 `_current.header_bg` —— 它与
+    令牌层的对应面(bg_container 那层半透明白纱)**不是同色**, 换掉是一次可见的
+    换肤, 归 P5 的"旧 Theme 退场"(spec §9)。条内纯文字色三件(PURESIS / 角色名 /
+    微信状态)仍是各自的内联旧 `text_*`, 与角色头部的 _TEXT_SURFACES 一起归 P5。
+
+    ⚠️ 条内还有两件**不跟条走**的子件, 别以为"零内联表"就等于"跟着条走":
+    v4 徽记(自带样式表, 由 _refresh_titlebar 单独重发)与 StatusDot(自绘, 色是
+    sw_decor 里的类常量, 状态语义色, 本轮不动)。
+    """
     t = _current
+    tok = resolved_tokens()
     return f"""
         QWidget#titleBar {{
             background: {t.header_bg};
             border-top-left-radius: 8px;
             border-top-right-radius: 8px;
+        }}
+        QLabel#titleBarLogo {{
+            color: {tok['primary']};
+            background: transparent;
+            border: none;
+            font-weight: bold;
+        }}
+        QPushButton#titleBarSettings,
+        QPushButton#titleBarMin,
+        QPushButton#titleBarClose {{
+            background: transparent;
+            color: {tok['text_hint']};
+            border: none;
+            border-radius: 6px;
+            font-weight: bold;
+        }}
+        QPushButton#titleBarSettings:hover {{
+            color: {tok['primary']};
+            background: {color_alpha(tok['primary'], 10)};
+        }}
+        QPushButton#titleBarMin:hover {{
+            color: {tok['text_secondary']};
+            background: {color_alpha(tok['text_secondary'], 10)};
+        }}
+        QPushButton#titleBarClose:hover {{
+            color: {tok['error']};
+            background: {color_alpha(tok['error'], 10)};
         }}
     """
 

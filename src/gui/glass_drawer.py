@@ -23,8 +23,9 @@ from PyQt5.QtWidgets import QWidget
 # test_glass_drawer 的单一来源检查用, 生产路径不再消费它(锚点走实测)。
 from .layout_breakpoints import RAIL_WIDTH
 
-HEADER_TITLEBAR_H = 42     # QWidget#titleBar 固定高(main_window.py:243)
-PERSONA_HEADER_H = 78      # QWidget#personaHeader 固定高(main_window.py:459)
+HEADER_TITLEBAR_H = 42     # QWidget#titleBar 固定高(main_window._create_titlebar)
+PERSONA_HEADER_H = 78      # QWidget#personaHeader 固定高(main_window._create_persona_header)
+                           # (原注释写的是行号 243/459, 早已漂到 314/495 —— 改指函数名)
 
 SLIDE_IN_MS = 250          # spec §3.5: 位置滑入 ≤250ms
 SLIDE_OUT_MS = 200
