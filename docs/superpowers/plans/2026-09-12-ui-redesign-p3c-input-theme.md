@@ -390,7 +390,33 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 ---
 
-### Task 6: 键盘（`Ctrl+1..4` 切角色 / `Esc` 中止朗读 / `Ctrl+Enter` 门禁 / `Ctrl+P` 定案）
+### Task 6: 键盘（`Ctrl+1..4` 切角色 / `Esc` 中止朗读 / `Ctrl+Enter` 门禁 / `Ctrl+P` 定案）✅ 已完成（3 个提交）
+
+> **提交链**：`eddbeec`（实现 + 7 门禁）→ `6bdfb5b`（补一条共存断言）→ `96179a7`（面板补 `Ctrl+Enter` + **两条交叉门禁** + 四处措辞改准）→ `8e58b6b`（交叉门禁改准覆盖口径 + 幽灵条目护栏 + 补决定性命中理由）。全量 **209 passed**，`-q -s | grep -c '^Traceback'` = 0。（注：提交标题里出现了两个 `P3C-6b`，历史不改写，记作 6b/6c。）
+>
+> **`Esc` 两态之争 —— 已定案：保留现行为**（质量审查**独立推翻**了规格审查的建议，理由是本仓的几何事实）：抽屉的遮罩是 `(轨道右缘, 0, 剩余宽, 全高)` 且 `open()` 里 `raise_()` 过 ⇒ **它盖住输入行与 `call_status_label`**，那个状态下"鼠标点状态标签停朗读"本就被物理挡住。若改成"先收浮层"，**朗读中 + 抽屉开时没有任何一次按键/点击能停音频**；而现行为下抽屉还有三条退路（`Ctrl+P` / 点遮罩 / 再按一次 Esc）。这条理由已写进 `_on_esc` 的 docstring（原先只写了"信号顺序不可靠"，那是另一个论点）。
+>
+> **两条交叉门禁的覆盖口径已改准**（质量审查指出"宣称大于实际"）：① Enter 家族的扫描作用域从"整个 `chat_view.py`"收到 **`ChatView.eventFilter` 的方法子树**（原先三条共用 `Key_Return` ⇒ 退化成"文件里出现过该键名"，删掉 Ctrl+Enter 分支仍绿）；② `Ctrl+1..4` 四条令牌**全核**（原先只核 `Key_1`）；③ 沙箱发现的轴从"谁写了那个循环形状"换成 **"谁构造了 `MainWindow()`"**（那才是沙箱的定义；今天恰好 3 个文件，第 4 份一出生就被管）；④ `_PANEL_GHOSTS` 从"一行就能闭嘴"改成**逐条带理由 + 计数断言**（故意的摩擦）。门禁自己的边界也已自曝：不核修饰键分支语义、按名不认别名。
+>
+> **一条可复用的测试事实（本轮实测，别再重新发现）**：`QTest.keyClick` 的送达门槛在本机离屏下是 **`isVisible()`**，**不是** `isActiveWindow()` —— 用例中途弹 Toast 会让 `QApplication.activeWindow()` 变成那只 `ToastWidget`（真机不会：Toast 带 `WA_ShowWithoutActivating`），但按键照样送达；而 `hide()` 之后按键真的不到。`_press` 的前置断言据此写成 `assert win.isVisible()`（写成 `isActiveWindow()` 会假红）。
+
+
+>
+> **落地**：`Esc` = **状态判据的显式两态**（`CallState.SPEAKING` → `speak_stop_requested.emit()`；否则 `_on_nav_chat`）；`Ctrl+1..4` → `_switch_persona_by_index`（顺序**现取** `persona_manager.get_all_personas()`、不硬编码；越界早退；落点复用 `_on_persona_card_clicked` → **`_update_persona_ui` 唯一漏斗**，运行时实测恰好 1 次）；`Ctrl+P` → `_toggle_persona_drawer`（开着走 `_on_nav_chat`、关着走 `_on_nav_persona`）；`Ctrl+K` 面板同步（含 `Ctrl+Enter`）。
+> **两处判断的实测结论**：① `Ctrl+P`（摆出列表）与 `Ctrl+1..4`（直接换人）**语义正交**，无需互斥；抽屉开着切人时抽屉保持打开、**卡片高亮也跟着走**（机制：`_update_persona_ui` 尾部重开还开着的那只）。② **连按以最后一次为准**：第二次按下重入 `_animate_persona_transition`，`setGraphicsEffect` 换目标 + `_persona_fade_*` 重绑 ⇒ 第一对动画失去引用、`finished` 不触发；终态 session/label/令牌层三者一致、`graphicsEffect() is None`。
+>
+> **新门禁（9 条）**：`Ctrl+1..4` 逐位（断言淡出期未落库 + 令牌层跟随）、越界空操作、抽屉开着切人不关抽屉、`Esc` 三态、`Ctrl+P` 开→关→再开、连按取最后一次、`Ctrl+K` 面板列新键，**外加两条交叉门禁**：
+> - `test_shortcut_panel_entries_are_backed_by_an_implementation` —— 面板每条键必须在**实现处**（`QShortcut` 键位实参 / 事件过滤器）找得到；未分类的键直接红；已知幽灵条目（`Caps Lock` 按住说话，**全仓查无实现**）显式登记在 `_PANEL_GHOSTS`。**这条当场逮到本实现自己一处**：`Ctrl+1..4` 原先是 `for` 循环、键名藏在 `enumerate` 元组里，AST 扫不到 → 改成四条显式注册（顺带免了 lambda 捕获循环变量）。
+> - `test_sandbox_patches_every_delayed_callback` —— 自动发现所有含该 patch 形状的测试文件（三份，将来第 4 份也覆盖），其回调集合必须等于 `MainWindow` 里 `QTimer.singleShot(ms, self.<方法>)` 的 AST 集合。红线口径 = "**新增第 5 个不算错，但三份必须同时补**"（把 P4 登记项 7 的人工红线上成了机器门禁）。
+>
+> **登记**：
+> ① **`Esc` 两态的不一致（待用户拍板）** —— 计划 Step 1 的字面读法是"朗读中优先中止朗读"，但它使**同语义的两条入口行为相反**（点遮罩收抽屉 / 朗读中按 Esc 只中止朗读、不收抽屉），且不可逆动作压过了可逆动作。规格审查给出两个备选：**(首选) 有浮层开着就先收、否则再中止朗读**；或"两件都做"（实测 `_on_nav_chat` 的副作用插进中止动作无害）。改它要同步改 `test_esc_...` 的名字与第二条断言。**保留现行为，等用户定。**
+> ② `Caps Lock` 幽灵条目（面板写了、全仓无实现）→ 已在门禁里登记；若要真做 push-to-talk 是独立功能。
+> ③ `_switch_persona_by_index` 只挡上界（`index=-1` 会负索引绕尾）；键盘表只喂 0..3 故不可达。
+> ④ 漏斗门禁只认**直接调用**形态（别名/`getattr` 盲区，门禁 docstring 已自曝）。
+> ⑤ **第 3 份主窗口沙箱 fixture**（`tests/test_chat_glass.py` 新段）：规格审查建议**接受**（搬进 smoke 是本仓明文否决的反模式；现在抽共享模块时机不对，且 T7 马上要动 `chat_view/chat_widgets`）。它已与另两份**分叉**（多 `show/setActiveWindow`、令牌层归位、Toast 清账、无 `resolved_tokens` 探针）⇒ P4 登记项 7 抽取时必须把这四点一并保住。
+
+
 
 **Files:**
 - Modify: `src/gui/main_window.py:243-263`（快捷键表）、`chat_view.py:353`（Enter 分支）
