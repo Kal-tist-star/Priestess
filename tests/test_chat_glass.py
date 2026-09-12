@@ -3425,3 +3425,38 @@ def test_chat_column_fills_most_of_the_window(chat):
     assert chat.msg_container.width() >= int(area * 0.72), (
         f"消息列 {chat.msg_container.width()}px 只占聊天区 {area}px 的 "
         f"{chat.msg_container.width() / area:.0%} —— 两侧空白又回来了")
+
+
+def test_user_bubble_height_is_ours_not_the_layouts(chat):
+    """用户气泡的高度必须由**我们自己**算(字体高 + 上下内边距), 不能交给布局
+
+    为什么: 布局给的高度来自 polish 时的 sizeHint —— **首次 show 之前(或契约还没
+    下发时)拿到的是不含 QSS padding 的那一份**(实测 20px, 而文本要 39px), 文字被
+    塞进一个内容区 ≈0 的矩形里, 只剩顶端几个像素 —— 就是用户报的"我的气泡框里最后
+    一个字只能显示一半"(现场: 2026-09-12 12:01 截图里那颗正好 20px 高的气泡)。
+    这与 AI 气泡那条(P3D-1 的"排完再量")是同一族病: **别让布局/polish 的时序决定
+    尺寸**。区别是用户气泡是 QLabel, 高度可以当场算死, 不需要等排版。
+
+    按**值**断而不是按 ≥: 夹具里布局会把这个 label 拉高(实测 143px), 不自己定高
+    就必然红 —— 这条守的就是"高度是我们给的"。
+    """
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QLabel
+
+    chat._add_message("user", "你好", "银狼")
+    # ⚠️ 这条必须**真的超过**限宽 640-24=616px(≈48 个全角字)才会走换行档 ——
+    # 短了会静默落到单行档, 换行档那半条断言就永远是空转。
+    chat._add_message("user", "今晚还打吗 我这边刚上号 你要是也想上就说一声 我们一起排"
+                              " 顺便把昨天那局复盘一下 我看你中路那波其实可以早点交技能", "银狼")
+    chat.grab()
+    labs = [w for w in chat.findChildren(QLabel) if w.objectName() == "GlassUserBubble"]
+    assert len(labs) >= 2, f"没找到两条用户气泡(实际 {len(labs)})"
+    short, long = labs[-2], labs[-1]
+    fm = short.fontMetrics()
+    assert short.height() == fm.height() + 20, (
+        f"单行用户气泡高 {short.height()}px != 字体高 {fm.height()} + padding 20 —— "
+        f"高度又交给布局了(布局在 polish 前给的是不含 padding 的 sizeHint)")
+    assert long.wordWrap(), "这条本该走换行档(否则下面那半条断言是空转)"
+    need = fm.boundingRect(0, 0, long.width() - 24, 10000, Qt.TextWordWrap, long._msg_content).height()
+    assert long.height() - 20 >= need, (
+        f"换行档用户气泡内容区 {long.height() - 20}px < 文本需要 {need}px")

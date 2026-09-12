@@ -937,6 +937,7 @@ class ChatView(QWidget):
 
         MAX_BUBBLE = 640
         PAD_LR = 24      # 气泡契约的水平内边距 padding: 10px 12px → 12+12
+        PAD_V = 20       # 垂直内边距 10+10(下面用户气泡自算高度要用)
         AI_BORDER = 2    # AI 气泡另有一条 border: 1px solid → 左右各 1
 
         # ── 气泡 ── 样式一律由 glass_qss 的契约出(底/圆角/字号/内边距),
@@ -951,16 +952,27 @@ class ChatView(QWidget):
             bubble.setTextFormat(Qt.PlainText)
             bubble.setObjectName("GlassUserBubble")     # 角色色渐变 + bubble_me_text
 
+            # 宽**和**高都在这儿自算 —— 两个方向都不能赌布局给的 sizeHint:
+            # 布局的高度来自 polish 时的 sizeHint, 而**首次 show 之前(或契约还没下发
+            # 时)拿到的是不含 QSS padding 的那一份**(实测 20px, 而文本要 39px),
+            # 文字被塞进一个内容区≈0 的矩形里, 只剩顶端几个像素 —— 就是用户报的
+            # "我的气泡框里最后一个字只能显示一半"(现场: 2026-09-12 12:01 的报障
+            # 截图, 那颗气泡正好 20px 高、字被切在中间)。P3D-2
             fm = bubble.fontMetrics()
             text_w = fm.horizontalAdvance(display_content)
             # stylesheet padding: 10px上下 12px左右 → 左右共24px (无描边, 故不加 AI_BORDER)
             if text_w > MAX_BUBBLE - PAD_LR:
                 bubble.setWordWrap(True)
                 bubble.setFixedWidth(MAX_BUBBLE)
-                bubble.setMinimumHeight(20)
+                # 换行档按**同样的字距**自己排一遍取高度(boundingRect 给的是紧框,
+                # 与 QLabel 实际用的行距可能差 1px, 故留 2px 余量)
+                need_h = fm.boundingRect(0, 0, MAX_BUBBLE - PAD_LR, 10000,
+                                         Qt.TextWordWrap, display_content).height()
+                bubble.setFixedHeight(need_h + PAD_V + 2)
             else:
                 bubble.setWordWrap(False)
                 bubble.setFixedWidth(text_w + PAD_LR)
+                bubble.setFixedHeight(fm.height() + PAD_V)
 
             _add_shadow(bubble)
             content_col.addWidget(bubble)
