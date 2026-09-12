@@ -692,10 +692,12 @@ _PT_ALLOW_MARK = "pt-ok:"
 _PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py",
                   "src/gui/radial_menu.py")
 
-# 本门禁**已知未覆盖**的聊天区 pt 文本(审查 I1 实测, 登记而不扩面 —— 扩了会提前
-# 吃掉 T7 的范围):
-#   sw_decor.PixelLabel 三处  —— 思考中 11pt(≈18.3px) / ■ STOP 10pt / 通话状态 10pt
-#                                -> Task 7(声波/思考/通话换色)
+# 本门禁**已知未覆盖**的聊天区 pt 文本(审查 I1 实测, 登记而不扩面):
+#   ~~sw_decor.PixelLabel 三处 —— 思考中 11pt(≈18.3px) / ■ STOP 10pt / 通话状态
+#     10pt~~ ✅ P3C-7 已清: 三件套改认领契约后, 字号由 setFont(px_mono_font(10/11))
+#     给(那些设计值不在令牌三档里, 只换单位不换观感), sw_decor 的这两处 pt 用法
+#     就此退场 —— 门禁扫的是文件(见 _PT_SCAN_FILES), 而 sw_decor 里仍有聊天区
+#     之外的 pt 用法(NeonBadge 等, P4/P5 范围), 故这一条文件级登记保留。
 # (radial_menu.py:32 的 mono_font(16) 已由 P3C-3 换成 px_mono_font, 故它现在在
 #  扫描面内、不再是盲区。)
 # 两向检查挡不住它们: 被扫文件里确有 px 出口调用, 检查集非空。
@@ -1345,20 +1347,17 @@ def test_input_row_has_no_inline_stylesheets():
 # 或把标记删了, 两种都会红)。
 _LEGACY_COLOR_MARK = "neon-ok:"
 
-# 当前唯一获准保留的四处 —— 按「文件 + 行内目标」钉住, 免得白名单被顺手扩大成
-# "哪里都能写 neon-ok"。四条**并不都属于同一个任务**, 逐条写明归属:
-#   · 前三条 = Task 7(声波/思考/通话换色)的范围 —— call_status_label /
-#     thinking_label / stop_btn 三处霓虹串, 它的任务书原文写着"三处霓虹串改令牌
-#     取色", Files 也对得上;
-#   · 第四条 = **缺陷登记**(不是 T7 的范围, 也不是单纯的死代码): 搜索高亮那行。
-#     P3B-4 之后气泡身上已无内联样式表, 于是 `child.styleSheet()` 实测为 '',
-#     `''.replace(...)` 仍是 '' —— _show_search 自那时起**静默失效**(点下去什么都
-#     不发生)。改准它要重造高亮口径(契约/动态属性), 属功能修复而非换皮, 本轮只
-#     登记不动手。
+# 当前唯一获准保留的一处 —— 按「文件 + 行内目标」钉住, 免得白名单被顺手扩大成
+# "哪里都能写 neon-ok"。P3C-7 之前的四条里有三条是"声波/思考/通话换色"的范围
+# (call_status_label / thinking_label / stop_btn 三处霓虹串), 它们已随那轮改成
+# 认领契约 ⇒ 这三条必须删掉, 否则"白名单条目被 0 个
+# 命中点匹配"会把本条门禁打红(逐项匹配的另一向)。
+# 余下这一条 = **缺陷登记**(不是换皮的范围, 也不是单纯的死代码): 搜索高亮那行。
+#  P3B-4 之后气泡身上已无内联样式表, 于是 `child.styleSheet()` 实测为 '',
+#  `''.replace(...)` 仍是 '' —— _show_search 自那时起**静默失效**(点下去什么都
+#  不发生)。改准它要重造高亮口径(契约/动态属性), 属功能修复而非换皮, 本轮只
+#  登记不动手。
 _LEGACY_ALLOWED_SITES = (
-    "src/gui/chat_view.py:self.call_status_label = PixelLabel",
-    "src/gui/chat_view.py:self.thinking_label = PixelLabel",
-    "src/gui/chat_view.py:self.stop_btn = PixelButton",
     "src/gui/chat_view.py:border: 2px solid #00e5ff; border-color: #00e5ff;",
 )
 

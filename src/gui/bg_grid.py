@@ -11,22 +11,34 @@ from PyQt5.QtWidgets import QWidget
 from PyQt5.QtCore import Qt, QTimer, QPointF
 from PyQt5.QtGui import QPainter, QColor, QPen, QPainterPath, QBrush
 
-from .styles import theme
+from .styles import resolved_tokens
 
 
 MODE_HEX = "hex"
 MODE_GRID = "grid"
 MODE_DOT = "dot"
 
+# 底纹的透明度 —— 换皮前那条硬编码霓虹青就是 ~2% alpha, 观感权重保持不动
+# (P3C-7 只换色相, 不换浓淡)。
+TINT_ALPHA = 5
+
 
 class BackgroundGrid(QWidget):
-    """背景底纹 — 六边形(默认) / 网格 / 点阵 + 可选漂移动画"""
+    """背景底纹 — 六边形(默认) / 网格 / 点阵 + 可选漂移动画
+
+    色调: 默认跟随令牌层(P3C-7)。旧代码是硬编码的霓虹青 `QColor(0,229,255,5)`
+    —— 与角色无关, 而 P3C-5 之后聊天区视口是透明的, 这层**真的看得见了**
+    (旧皮肤的不透明视口把它盖住), 于是它也成了露在外面的霓虹遗产。
+    取令牌(当前 primary, alpha 保持 TINT_ALPHA)而不是中性灰: UI 其余部分一律
+    "激活=角色色", 另立一套中性配色就是把唯一真相源掰成两份。
+    `set_tint`/`set_color` 仍可显式覆盖(显式优先)。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._mode = MODE_HEX
-        self._color = QColor(0, 229, 255, 5)  # 霓虹青 ~2% alpha
+        self._color = None                    # None = 跟随令牌(当前 primary)
         self._drift_offset = 0.0
         self._drift_x = 0.0
         self._drift_y = 0.0
@@ -46,8 +58,16 @@ class BackgroundGrid(QWidget):
         self.update()
 
     def set_color(self, color: QColor):
-        self._color = color
+        self._color = QColor(color)
         self.update()
+
+    def tint_color(self) -> QColor:
+        """底纹色 —— 未显式指定时跟随令牌层的当前角色色(每帧读, 不烘死)"""
+        if self._color is not None:
+            return QColor(self._color)
+        c = QColor(resolved_tokens()["primary"])
+        c.setAlpha(TINT_ALPHA)
+        return c
 
     def enable_drift(self, enabled: bool = True):
         self._drift_enabled = enabled
@@ -79,19 +99,21 @@ class BackgroundGrid(QWidget):
         # 只绘制可见区域
         self._visible_rect = event.rect()
 
+        # 取色一次、传给三个分支: 每帧读令牌 ⇒ 切角色/切主题无刷新钩子也能跟随
+        color = self.tint_color()
         if self._mode == MODE_HEX:
-            self._paint_hex(p)
+            self._paint_hex(p, color)
         elif self._mode == MODE_DOT:
-            self._paint_dot(p)
+            self._paint_dot(p, color)
         else:
-            self._paint_grid(p)
+            self._paint_grid(p, color)
 
         p.end()
 
-    def _paint_hex(self, p: QPainter):
+    def _paint_hex(self, p: QPainter, color: QColor):
         """六边形蜂窝底纹（只绘制可见区域）"""
         hex_size = self._hex_size
-        pen = QPen(self._color, 0.6)
+        pen = QPen(color, 0.6)
         p.setPen(pen)
 
         row_h = hex_size * 1.5
@@ -135,10 +157,10 @@ class BackgroundGrid(QWidget):
         path.closeSubpath()
         painter.drawPath(path)
 
-    def _paint_grid(self, p: QPainter):
+    def _paint_grid(self, p: QPainter, color: QColor):
         """方格底纹（只绘制可见区域）"""
         grid_size = 36
-        pen = QPen(self._color, 0.4)
+        pen = QPen(color, 0.4)
         p.setPen(pen)
 
         vr = getattr(self, '_visible_rect', None)
@@ -156,13 +178,13 @@ class BackgroundGrid(QWidget):
         for y in range(y_start, y_end + grid_size, grid_size):
             p.drawLine(x_start, y, x_end, y)
 
-    def _paint_dot(self, p: QPainter):
+    def _paint_dot(self, p: QPainter, color: QColor):
         """点阵底纹（只绘制可见区域）"""
         spacing = 24
         dot_r = 1.2
 
         p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(self._color))
+        p.setBrush(QBrush(color))
 
         vr = getattr(self, '_visible_rect', None)
         if vr:

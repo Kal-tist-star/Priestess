@@ -162,31 +162,40 @@ class ChatView(QWidget):
         layout.addWidget(self.waveform_widget)
 
         # ── 通话状态文字 ──
-        # 三处霓虹串(通话状态/思考中/■ STOP)是旧调色板的最后据点, 归 Task 7
-        # (声波/思考/通话换色) —— 由 tests/test_chat_glass.py::
-        # test_chat_view_takes_no_legacy_neon_colors 的 neon-ok 白名单钉住
-        self.call_status_label = PixelLabel("", "#00e5ff", 10)  # neon-ok: → Task 7
+        # P3C-7: 三处旧霓虹串(通话状态/思考中/■ STOP 的 #00e5ff 与 #ff2d78)已改
+        # **认领契约** —— 控件零内联样式表, 色从玻璃根(ChatView, 见 refresh_theme
+        # 的 apply_glass(self))下发, 切角色/切主题跟着走(换皮前它们是 PixelLabel/
+        # PixelButton 的构造参数, 色烘在控件自己的样式表里, 切角色纹丝不动)。
+        # 字号不写进契约: 10/11 不在令牌三档里, 硬套会顺手改观感(同径向菜单 16 档
+        # 的裁定), 由控件的 setFont(px_mono_font(...)) 给(Task 2 的 px 出口)。
+        self.call_status_label = PixelLabel("", None, 10)
+        self.call_status_label.setObjectName("GlassCallStatus")
         self.call_status_label.setAlignment(Qt.AlignCenter)
         self.call_status_label.hide()
         self.call_status_label.installEventFilter(self)  # 朗读中点击可中止
         layout.addWidget(self.call_status_label)
 
         # ── 思考动画 + 停止按钮 ──
+        # 不给思考行写样式表(P3C-7 删掉了那行 "background: transparent"): 裸
+        # QWidget 不设样式表时不画底, 与它等价; 而它夹在玻璃根与
+        # thinking_label/stop_btn 之间 —— 自带样式表就成了"中间层", 把整支的契约
+        # 截断(plan 登记 9 的前置, 那条链上必须没有第二个样式来源)。
         self.thinking_row = QWidget()
-        self.thinking_row.setStyleSheet("background: transparent;")
         self.thinking_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         thinking_layout = QHBoxLayout(self.thinking_row)
         thinking_layout.setContentsMargins(28, 3, 28, 3)
 
-        # 加载环
+        # 加载环(自绘, 每帧读令牌)
         self._loading_ring = NeonRing(self, size=28)
         thinking_layout.addWidget(self._loading_ring)
 
-        self.thinking_label = PixelLabel("", "#ff2d78", 11)  # neon-ok: → Task 7
+        self.thinking_label = PixelLabel("", None, 11)
+        self.thinking_label.setObjectName("GlassThinkingLabel")
         thinking_layout.addWidget(self.thinking_label)
         thinking_layout.addStretch()
 
-        self.stop_btn = PixelButton("■ STOP", "#ff2d78")  # neon-ok: → Task 7
+        self.stop_btn = PixelButton("■ STOP")
+        self.stop_btn.setObjectName("GlassStopBtn")
         self.stop_btn.clicked.connect(self._on_stop)
         self.stop_btn.hide()
         thinking_layout.addWidget(self.stop_btn)
@@ -409,8 +418,8 @@ class ChatView(QWidget):
           apply_theme() 每次切换都 clear+load 重排消息, clear_messages() 里已经
           apply_glass 一次; 并进来就是同一件事的第二份拷贝(与"令牌来源不同"无关,
           输入行容器用的是同一个来源)。
-        - thinking_row 的 `background: transparent`: 与主题无关的透明底
-          (它也是 Task 7 的前置: 那行样式表把思考行整棵子树的契约截断了)。
+        (原第三处 "不并进来" 的 thinking_row `background: transparent` 已随 P3C-7
+        删掉 —— 思考行三件套改认领契约后, 那行样式表会把整支的送达截断。)
         """
         # 玻璃根(滚动区那一支): 一次下发覆盖 滚动区/视口/包装层 —— 别改成
         # apply_glass(self.scroll)(那等于给滚动区一份自己的样式表, 截断整棵子树)
@@ -585,7 +594,7 @@ class ChatView(QWidget):
             return True
         # ② 输入框回车发送: Shift+回车换行, Ctrl+回车同 spec §快捷键(发送)
         # getattr 不是防御性写法, 是**必需**: 本过滤器在构造期就装到了
-        # call_status_label 上(:115), 而 input_field 到 :184 才创建 —— 那期间
+        # call_status_label 上(它比 input_field 早建), 那期间
         # 到达该标签的 polish/paint 事件会走到这一行, 直接写 `obj is
         # self.input_field` 会抛 AttributeError(实测构造一次连撞数条, 被日志
         # 记成"未捕获的异常"; test_chat_glass 里那条 construction_window 用例钉住)。

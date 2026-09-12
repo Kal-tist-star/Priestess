@@ -1202,8 +1202,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 全靠上面那行, 订阅方不会代劳(P3C-1c/1d 删除重复调用时的裁定)。
         # ("七处内联样式表"是 P3C-3/P3C-5 之前的说法: 输入行与滚动区先后改由
         #  apply_glass 下发契约, 这七处**主题面**已全部走契约。说法收窄成"主题面"
-        #  是必要的 —— chat_view 里仍有别的 setStyleSheet(thinking_row 的透明底/
-        #  里程碑卡片/时间分隔线/贴纸等), 只是都与主题无关、不在本行负责的面上。)
+        #  是必要的 —— chat_view 里仍有别的 setStyleSheet(里程碑卡片/时间分隔线/
+        #  贴纸/加载更多按钮等), 只是都与主题无关、不在本行负责的面上。
+        #  P3C-7 起 thinking_row 的透明底也不在其中了: 思考行三件套改认领契约,
+        #  那行"中间层样式表"已删。)
         # 将来若要新增发射点, 先让它也走 apply_theme(); 否则会出现"面板换了、
         # 聊天区/chrome 还是旧皮"的半截主题, 而门禁(只测这一条路径)抓不到。
         self.theme_changed.emit(theme_name)

@@ -40,6 +40,10 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
                     hover 翻到主按钮配方(光斑底 + 角色色墨)
   GlassInputHint    输入行提示(字数统计) —— text_hint 色 + hint 档字号;
                     超限态走动态属性选择器 [over="true"] → error 色
+  GlassCallStatus   通话态状态文字(聆听中/正在回复/朗读中) —— 角色色墨(P3C-7;
+                    旧代码是 PixelLabel 的构造参数 #00e5ff = neon_cyan)
+  GlassThinkingLabel 思考中的那行文字 —— 同上(旧代码是 #ff2d78 = neon_pink)
+  GlassStopBtn      ■ STOP 键 —— 透明底 + 角色色描边/墨(P3C-7; 旧同上)
 
 容器契约(CONTAINER_NAMES, 非 Glass* 前缀, 按真实 objectName 认领):
   QWidget#settingsPanel  覆盖式抽屉根节点 —— 必须有不透明底, 否则盖不住下层内容
@@ -61,7 +65,8 @@ OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassRail", "GlassRailItem", "GlassDrawerTitle",
                 "GlassUserBubble", "GlassAiBubble",
                 "GlassBubbleTime",
-                "GlassIconBtn", "GlassSendBtn", "GlassInputHint")
+                "GlassIconBtn", "GlassSendBtn", "GlassInputHint",
+                "GlassCallStatus", "GlassThinkingLabel", "GlassStopBtn")
 
 # 抽屉/浮层容器: 这些是既有 objectName, 不套用 Glass* 命名(改名会牵动 main_window)
 CONTAINER_NAMES = ("settingsPanel", "panelHeader", "inputContainer")
@@ -248,6 +253,34 @@ QWidget#settingsPanel {{
     font-size: {hint_px}px;
 }}
 #GlassInputHint[over="true"] {{ color: {t['error']}; }}
+/* ── 思考行 / 通话态(P3C-7) ──
+   这三条是旧霓虹串的落点: call_status_label 的 #00e5ff(neon_cyan) 与
+   thinking_label / stop_btn 的 #ff2d78(neon_pink)。它们原先走
+   PixelLabel/PixelButton 的**构造参数** —— 色烘在控件自己的内联样式表里,
+   切角色纹丝不动。现在与输入行同一形状: 控件零内联, 色从玻璃根(ChatView)下发。
+   字号**不在这里**: 10/11 不在令牌三档(body/sub/hint)里, 硬套会顺手改观感
+   (同径向菜单 16 档的裁定) ⇒ 由控件的 setFont(px_mono_font(...)) 给(Task 2 的
+   px 出口), 这里只管色/形。 */
+#GlassCallStatus, #GlassThinkingLabel {{
+    color: {p};
+    background: transparent;
+    border: none;
+    font-weight: 600;
+}}
+/* STOP 键: 旧形状是"透明底 + 1px 描边 + 同色墨"(圆角 6px), 这里只换色 +
+   圆角归到按钮令牌(9px) —— 唯一的观感差异就是这 3px 圆角。 */
+#GlassStopBtn {{
+    background: transparent;
+    color: {p};
+    border: 1px solid {p};
+    border-radius: {r['button']}px;
+    padding: 5px 14px;
+    font-weight: 600;
+}}
+/* hover/pressed 沿用主按钮配方(光斑底 + 角色色墨), 底仍保持透明 ——
+   旧 STOP 键的 hover 就是同色 15% 光斑, 与 {glow} 同档。 */
+#GlassStopBtn:hover {{ background: {glow}; }}
+#GlassStopBtn:pressed {{ background: {p}; color: {t['emphasis_text']}; }}
 /* combo 下拉弹窗不是 combo 本身, 得靠后代选择器(QAbstractItemView);
    不写这条时弹窗用 palette 默认值 —— 深色面板里会弹出一块亮白浮层 */
 #GlassInput QAbstractItemView {{

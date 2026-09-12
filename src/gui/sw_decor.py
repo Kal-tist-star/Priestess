@@ -25,7 +25,7 @@ from PyQt5.QtGui import (
 )
 
 from .splash_screen import _try_mono_font
-from .styles import theme, color_alpha
+from .styles import theme, color_alpha, px_mono_font, resolved_tokens
 
 
 # ============================================================
@@ -325,34 +325,47 @@ class StatusDot(QWidget):
 # ============================================================
 
 class PixelButton(QPushButton):
-    """霓虹发光按钮 — 青色边框 + hover发光扩散"""
-    def __init__(self, text="", color="#00e5ff", parent=None):
+    """发光按钮 — 角色色描边/墨 + hover 光晕
+
+    color=None(默认) = **不写任何内联样式表**, 色由祖先的玻璃契约给(认领
+    objectName, 见 glass_qss 的 #GlassStopBtn)。这是刻意的: 控件自己挂一份
+    样式表就是"最近的、身上有样式表的祖先", 契约到不了它, 色又会停在构造那一刻
+    (P3B-4/P3C-1 反复踩过的那条线)。显式给色时保留旧行为(自成一体的内联样式),
+    供聊天区之外的装饰用途。hover 光晕本来就是自绘的 ⇒ 那一层每帧读当前令牌。
+    """
+    def __init__(self, text="", color=None, parent=None):
         super().__init__(text, parent)
-        self._color = QColor(color)
-        self._color_hex = color
+        self._color = color                  # None = 跟随祖先契约/令牌
         self._hover = False
         self.setCursor(Qt.PointingHandCursor)
-        self.setFont(_try_mono_font(10))
+        # 字号: 旧代码是 _try_mono_font(10) —— 第二个参数是 **pt**, 本机 120 DPI
+        # 下按 120/72 换算 ≈16.7px; 设计意图是 10px。改走 Task 2 的 px 出口。
+        self.setFont(px_mono_font(10))
         self.setFixedHeight(30)
         self.setMinimumWidth(60)
-        self.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                color: {color};
-                border: 1px solid {color};
-                padding: 5px 14px;
-                border-radius: 6px;
-                font-weight: 600;
-                letter-spacing: 1px;
-            }}
-            QPushButton:hover {{
-                background: {color_alpha(color, 15)};
-                border-color: {color};
-            }}
-            QPushButton:pressed {{
-                background: {color_alpha(color, 30)};
-            }}
-        """)
+        if color is not None:
+            self.setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent;
+                    color: {color};
+                    border: 1px solid {color};
+                    padding: 5px 14px;
+                    border-radius: 6px;
+                    font-weight: 600;
+                    letter-spacing: 1px;
+                }}
+                QPushButton:hover {{
+                    background: {color_alpha(color, 15)};
+                    border-color: {color};
+                }}
+                QPushButton:pressed {{
+                    background: {color_alpha(color, 30)};
+                }}
+            """)
+
+    def ink(self) -> str:
+        """描边/墨色 —— 显式色优先, 否则跟随令牌层的当前角色色(#RRGGBB)"""
+        return self._color or resolved_tokens()["primary"]
 
     def enterEvent(self, event):
         self._hover = True
@@ -369,7 +382,7 @@ class PixelButton(QPushButton):
         if self._hover:
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing)
-            glow = QColor(self._color)
+            glow = QColor(self.ink())        # 每帧读令牌: 切角色/切主题即时跟随
             glow.setAlpha(20)
             p.setPen(Qt.NoPen)
             p.setBrush(glow)
@@ -382,11 +395,24 @@ class PixelButton(QPushButton):
 # ============================================================
 
 class PixelLabel(QLabel):
-    """等宽代码标签 — 代码字体"""
-    def __init__(self, text="", color="#00e5ff", size=12, parent=None):
+    """等宽代码标签 — 代码字体; 字号走 px 出口(Task 2), 色可显式给也可留给契约
+
+    color=None(默认) = **不写任何内联样式表**: 让祖先的玻璃契约供色(认领
+    objectName, 见 glass_qss 的 #GlassCallStatus / #GlassThinkingLabel)。理由与
+    PixelButton 同: 控件自己挂一份样式表, 契约就到不了它 —— 色会停在构造那一刻,
+    切角色/切主题都不动(正是"构造期烘死"那一类)。显式给色时保留旧行为。
+    """
+    def __init__(self, text="", color=None, size=12, parent=None):
         super().__init__(text, parent)
-        self.setFont(_try_mono_font(size))
-        self.setStyleSheet(f"color: {color}; background: transparent; border: none; font-weight: 600;")
+        self._color = color                  # None = 跟随祖先契约/令牌
+        # 字号: 旧代码是 _try_mono_font(size) —— 第二个参数是 **pt**, 本机 120 DPI
+        # 下按 120/72 换算(11pt ≈ 18.3px), 与 QSS 的 px 同屏并排就是一大一小。
+        # 设计值保持原样(10/11 不在令牌三档 body/sub/hint 里, 硬套会顺手改观感 ——
+        # 同径向菜单 16 档的裁定), 只换单位 ⇒ Task 2 的 px 出口。
+        self.setFont(px_mono_font(size))
+        if color is not None:
+            self.setStyleSheet(f"color: {color}; background: transparent; "
+                               f"border: none; font-weight: 600;")
 
 
 # ============================================================
@@ -572,8 +598,21 @@ class GlowBorderWidget(QWidget):
 #  霓虹进度环
 # ============================================================
 
+# 跟踪环(text_hint 的压低版)的 alpha —— 旧皮跟的是旧主题的 border 深紫, 在深色
+# 底上大约就是这个量级。**不能用令牌 border**: 深色档的 border/border_soft/
+# scrollbar_* 都是 `rgba(...)` 串, 那是只给 QSS 的格式 —— QColor("rgba(...)")
+# 解析失败且**不报错**, 直接喂给 QPen 会静默画成纯黑(实测: 跟踪环变成一圈 #000000)。
+# 自绘件要用带 alpha 的色, 按令牌格式契约从 **#hex** 令牌派生。
+RING_TRACK_ALPHA = 50
+
+
 class NeonRing(QWidget):
-    """霓虹进度环 — 用于加载状态"""
+    """霓虹进度环 — 用于加载状态(思考中的那只)
+
+    取色每帧从令牌层来(P3C-7): 跟踪环 = text_hint 压低到 RING_TRACK_ALPHA,
+    旋转弧 = emphasis_stops 的两端 —— 换皮前取旧 Theme 的 neon_cyan→neon_pink,
+    与角色无关, 切角色纹丝不动。环形是自绘件, 每帧重画 ⇒ 不需要任何刷新钩子。
+    """
 
     def __init__(self, parent=None, size=40):
         super().__init__(parent)
@@ -584,6 +623,16 @@ class NeonRing(QWidget):
         self._timer.start(30)
         self.hide()
 
+    def track_color(self) -> QColor:
+        """跟踪环的色 —— 每帧从令牌取(text_hint 压低到 RING_TRACK_ALPHA)
+
+        单出口: paintEvent 与门禁读的是同一份口径。取 **#hex** 令牌派生而不是
+        令牌 border —— 深色档的 border 是 rgba 串, 见 RING_TRACK_ALPHA 的说明。
+        """
+        c = QColor(resolved_tokens()["text_hint"])
+        c.setAlpha(RING_TRACK_ALPHA)
+        return c
+
     def _tick(self):
         self._angle = (self._angle + 8) % 360
         self.update()
@@ -591,21 +640,22 @@ class NeonRing(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        t = theme()
+        tok = resolved_tokens()
 
         cx, cy = self.width() // 2, self.height() // 2
         r = min(cx, cy) - 4
 
-        # 背景环
-        bg_pen = QPen(QColor(t.border), 2)
+        # 跟踪环
+        bg_pen = QPen(self.track_color(), 2)
         p.setPen(bg_pen)
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
 
-        # 旋转弧
+        # 旋转弧: 角色专属色的强调渐变(令牌 emphasis_stops, 已按模式折叠)
+        arc0, arc1 = tok["emphasis_stops"]
         grad = QLinearGradient(cx - r, cy, cx + r, cy)
-        grad.setColorAt(0.0, QColor(t.neon_cyan))
-        grad.setColorAt(1.0, QColor(t.neon_pink))
+        grad.setColorAt(0.0, QColor(arc0))
+        grad.setColorAt(1.0, QColor(arc1))
         arc_pen = QPen(QBrush(grad), 3)
         arc_pen.setCapStyle(Qt.RoundCap)
         p.setPen(arc_pen)

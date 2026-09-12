@@ -171,7 +171,14 @@ class AvatarLabel(QLabel):
 
 
 class WaveformWidget(QWidget):
-    """声波纹 — 32 根竖条 + 青色→品红渐变 + 余辉效果 + 30fps"""
+    """声波纹 — 32 根竖条 + 角色色渐变 + 余辉效果 + 30fps
+
+    渐变的两个端点是令牌 bubble_me_stops(角色专属色的双色渐变, 已按模式折叠)——
+    换皮前是**算式硬编码**的 r=0→255 / g=229→0 / b=255, 即青→品红: 与角色无关的
+    旧霓虹调色板, 切角色纹丝不动。这里是 QPainter 自绘 ⇒ 每帧读令牌, 不需要任何
+    刷新钩子(切角色/切主题下一帧就跟随)。
+    30fps 重绘是既有行为, 保留不动(禁止逐帧动画的约定只针对桌宠)。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -204,15 +211,19 @@ class WaveformWidget(QWidget):
         bar_w = max(4, (w - (num_bars - 1) * 3) / num_bars)
         cy = h // 2
 
+        # 渐变端点: 令牌的用户气泡双色渐变(逐柱线性过渡)
+        stop0, stop1 = resolved_tokens()["bubble_me_stops"]
+        c0, c1 = QColor(stop0), QColor(stop1)
+
         for i, level in enumerate(self._bars):
             x = int(i * (bar_w + 3))
             bar_h = max(2, int(level * cy * 0.9))
 
-            # 渐变色：cyan → pink
+            # 渐变色：令牌端点 stop0 → stop1
             ratio = i / max(num_bars - 1, 1)
-            r = int(0 + ratio * 255)
-            g = int(229 - ratio * 229)
-            b = int(255 - ratio * 0)
+            r = int(c0.red() + ratio * (c1.red() - c0.red()))
+            g = int(c0.green() + ratio * (c1.green() - c0.green()))
+            b = int(c0.blue() + ratio * (c1.blue() - c0.blue()))
 
             # 当前柱
             color = QColor(r, g, b, 200)
