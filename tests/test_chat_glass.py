@@ -207,7 +207,9 @@ def _px(widget, x, y):
 def test_bubbles_claim_the_contracts(chat):
     """气泡必须认领契约 objectName —— 样式由 glass_qss 统一出, 不再内联
 
-    内联 setStyleSheet 会盖掉契约(Qt 里两者都是替换语义), 所以认领与内联互斥:
+    内联 setStyleSheet 会盖掉契约 —— 控件自己那份落在**更近的一层**, 声明的属性
+    以更高优先级压过契约(就近级联覆盖, 判别表见 tests/test_smoke_glass.py::
+    test_midlayer_stylesheet_is_near_cascade_not_truncation)。所以认领与内联互斥:
     这里同时断言气泡身上没有内联样式表。
     """
     chat._add_message("user", "你好", "银狼")
@@ -822,7 +824,7 @@ def test_input_row_claims_the_contracts(chat):
             f"{attr} 认领的是 {w.objectName()!r}, 期望 {name!r}"
     for attr in _INPUT_ROW[1:]:
         w = getattr(chat, attr)
-        assert not w.styleSheet(), f"{attr} 仍有内联样式表(替换语义会盖死契约)"
+        assert not w.styleSheet(), f"{attr} 仍有内联样式表(它声明的属性会就近压过契约)"
 
 
 def test_input_row_contract_face_is_the_container(chat):
@@ -1338,7 +1340,7 @@ def test_input_row_has_no_inline_stylesheets():
         if isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name) \
                 and v.value.id == "self" and v.attr in _INPUT_ROW:
             hits.append(f"{rel}:{node.lineno} self.{v.attr}.setStyleSheet")
-    assert not hits, f"输入行控件仍有内联样式表(替换语义会盖死契约): {hits}"
+    assert not hits, f"输入行控件仍有内联样式表(它声明的属性会就近压过契约): {hits}"
     missing = [a for a in _INPUT_ROW if f"self.{a}" not in src]
     assert not missing, f"扫描面失效: 这些控件名已不在 {rel} 里: {missing}"
 
@@ -2287,13 +2289,15 @@ def test_ctrl_g_points_at_a_live_inline_game_key(chat):
 # ══════════════════════════════════════════════════════════
 
 def test_scroll_claims_the_glass_contract(chat):
-    """滚动区认领 #GlassScroll 且身上零内联样式表 —— 契约必须真的到得了它
+    """滚动区认领 #GlassScroll 且身上零内联样式表 —— 契约必须真的送到它
 
     原先 self.scroll 自己挂着 get_scrollable_style()(旧主题平底 bg_gradient_start):
-    它既把**整棵子树**的样式来源截断(口径见 init_ui 末尾那段), 又让聊天区底永远
-    停在旧主题口径(切浅色时它读的是与令牌层同步的 styles 当前主题, 所以不露馅)。
-    迁到玻璃底后: 底由 #GlassScroll 契约给(transparent → 透出主窗口渐变), 契约从
-    **最近的、身上有样式表的祖先**送到滚动区。
+    它自己声明的 background 会以**更近的 depth** 压过玻璃契约里同名那条(机制口径
+    P3C-7d 改准: 就近级联覆盖, 不是"截断" —— 判别表见
+    tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_truncation),
+    又让聊天区底永远停在旧主题口径(切浅色时它读的是与令牌层同步的 styles 当前主题,
+    所以不露馅)。迁到玻璃底后: 底由 #GlassScroll 契约给(transparent → 透出主窗口
+    渐变), 契约从祖先链上那份带 #GlassScroll 的样式表来。
 
     这条断的是**来源**(结构): 契约在哪份样式表里 + 滚动区身上不许有 —— 不是
     "像素恰好等于某个色"(值可能恰好不变, 见 tests/test_chat_theme_switch 的说明)。
@@ -2302,7 +2306,7 @@ def test_scroll_claims_the_glass_contract(chat):
     assert chat.scroll.objectName() == "GlassScroll", \
         f"滚动区没认领 #GlassScroll(当前 {chat.scroll.objectName()!r})"
     assert not chat.scroll.styleSheet(), \
-        "滚动区仍带内联样式表 —— 替换语义会截断整棵子树的样式来源"
+        "滚动区仍带内联样式表 —— 它声明的属性会就近压过契约里同名的那条"
     cur = chat.scroll.parentWidget()
     while cur is not None and not cur.styleSheet():
         cur = cur.parentWidget()
@@ -2408,15 +2412,16 @@ def test_scroll_and_wrapper_never_carry_a_stylesheet():
     两种写法都扫(照 test_input_row_has_no_inline_stylesheets 的口径):
       ① `self.<attr>.setStyleSheet(...)` —— 方法调用形态;
       ② `apply_glass(self.<attr>)` / `setStyleSheet(self.<attr>)` —— 实参形态
-         (apply_glass 内部就是 setStyleSheet(替换语义), 同一个坑换个入口)。
+         (apply_glass 内部就是 setStyleSheet, 同一个坑换个入口)。
 
-    滚动区: 底由玻璃根下发的 #GlassScroll 给("最近的带样式祖先"那条链)。它自己挂
-    一份就是替换语义 —— P3B-4 在消息行链上实测过(气泡底全透)。
-    包装层: 它是**纯几何层**。Qt 的样式来源取"最近的、身上有样式表的祖先" ——
-    包装层挂了样式表, 它就变成 msg_container 那一支的来源, 把玻璃根(ChatView)那
-    一路截断。今天 msg_container 自己带着契约(apply_glass), 所以气泡还活着, 但
-    "包装层零样式表"是让两条路径同时成立的**唯一**形状; 且带可见底时会当场盖住
-    身后的渐变(本文件的白板用例会红)。
+    滚动区: 底由祖先那份契约里的 #GlassScroll 给。它自己挂一份就是"更近的一层",
+    P3B-4 在消息行链上实测过症状(气泡底全透) —— 机制是**就近级联覆盖**(裸声明 →
+    `*`; 判别表见 tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_
+    cascade_not_truncation), 不是"截断来源"。
+    包装层: 它是**纯几何层**。包装层挂了样式表就落在比 msg_container 更近的一层上,
+    声明的属性压过那份契约。今天 msg_container 自己带着契约(apply_glass), 所以气泡
+    还活着, 但"包装层零样式表"是让两条路径同时成立的**唯一**形状; 且带可见底时会
+    当场盖住身后的渐变(本文件的白板用例会红)。
 
     两向检查: 这两个属性名必须仍出现在文件里, 否则扫描面失效会让本门禁静默空转。
     """
@@ -2448,7 +2453,7 @@ def test_scroll_and_wrapper_never_carry_a_stylesheet():
         for arg in node.args:
             if _is_guarded_attr(arg):
                 hits.append(f"{rel}:{node.lineno} {name}(self.{arg.attr})")
-    assert not hits, f"滚动区/包装层仍有样式下发(契约会被截断/底会被盖住): {hits}"
+    assert not hits, f"滚动区/包装层仍有样式下发(会就近压过契约/底会被盖住): {hits}"
     missing = [a for a in guarded if f"self.{a}" not in src]
     assert not missing, f"扫描面失效: 这些控件名已不在 {rel} 里: {missing}"
 
@@ -2483,17 +2488,20 @@ def _show_thinking_row(chat):
 def test_thinking_row_claims_the_contracts(chat):
     """思考行三件套必须认领契约; 子控件零内联 —— 与输入行同款口径
 
-    认领与内联互斥(Qt 的样式来源是"最近的、身上有样式表的祖先", 控件自己挂
-    一份就是替换语义), 所以三件套身上必须零样式表, 色由**玻璃根**下发。
-    链上同样不得有中间层: thinking_row 那行 `background: transparent` 正好
-    夹在 ChatView 与 thinking_label/stop_btn 之间 —— 它是 Task 7 的前置
-    (plan 登记 9), 不删则契约到不了那一支。
+    认领与内联互斥: 控件自己挂的那份样式表落在**更近的一层**, 它声明了的属性会以
+    更高优先级压过契约(就近级联覆盖, 不是"截断"; 判别表见 tests/test_smoke_glass.py
+    ::test_midlayer_stylesheet_is_near_cascade_not_truncation)。所以三件套身上必须
+    零样式表, 色由**玻璃根**下发。
+    链上同样不得有中间层: thinking_row 那行 `background: transparent` 夹在 ChatView
+    与 thinking_label/stop_btn 之间, 裸声明被解析成 `*` ⇒ 匹配这两个认领控件, 且
+    depth 比契约近 ⇒ 压掉契约里同名属性(它是 Task 7 的前置, plan 登记 9)。
     """
     for attr, name in _THINKING_ROW_CONTRACTS.items():
         w = getattr(chat, attr)
         assert w.objectName() == name, \
             f"{attr} 认领的是 {w.objectName()!r}, 期望 {name!r}"
-        assert not w.styleSheet(), f"{attr} 仍有内联样式表(替换语义会盖死契约)"
+        assert not w.styleSheet(), \
+            f"{attr} 仍有内联样式表(它声明的属性会就近压过契约)"
     sheet = chat.styleSheet()
     for name in _THINKING_ROW_CONTRACTS.values():
         assert f"#{name}" in sheet, f"{name} 没从玻璃根(ChatView)下发"
@@ -2609,6 +2617,27 @@ def _composite(fg_hex, bg_hex, alpha):
         for chan in ("red", "green", "blue"))
 
 
+# 自绘件像素门禁的**已知底色**: 裸 grab() 的画布是未初始化的(裸控件没有底),
+# α 很低的图层在那里与噪声同量级 —— 渲到预填这个色的画布上才能逐字节断。
+_MARKER = "#00ff00"
+
+
+def _render_on_marker(widget, w, h, marker=_MARKER):
+    """把 widget 的**当前尺寸换成 (w, h)** 后渲到预填 marker 色的画布上
+
+    flags=0: 不画窗口底(否则画布先被窗口背景盖一层, 预填色就没了)。返回整幅
+    QImage, 由调用方取点(取样点按各控件的几何算, 见各用例)。
+    """
+    from PyQt5.QtGui import QColor, QImage
+    from PyQt5.QtWidgets import QWidget
+    widget.resize(w, h)
+    widget.grab()                       # 渲染一帧: 布局/polish 归位
+    img = QImage(widget.size(), QImage.Format_ARGB32_Premultiplied)
+    img.fill(QColor(marker))
+    widget.render(img, flags=QWidget.RenderFlags(0))
+    return img
+
+
 def test_waveform_bars_follow_the_persona(chat):
     """声波条的**非背景像素主色**必须随角色变 —— 四角色 × 深浅两档
 
@@ -2657,7 +2686,7 @@ def test_waveform_bars_follow_the_persona(chat):
 
 
 def test_bg_grid_tint_follows_the_tokens(chat):
-    """底纹色调 = 令牌 primary(alpha 不变) —— 不再是硬编码的霓虹青
+    """底纹色调 = 令牌 primary(alpha 不变) —— **取色出口与渲染像素都断**
 
     P3C-5 之后聊天区视口是透明的, 这层底纹**真的看得见了**(旧皮肤的不透明视口
     把它盖住) —— 于是它那条 `QColor(0, 229, 255, 5)` 也成了露在外面的霓虹遗产。
@@ -2665,13 +2694,20 @@ def test_bg_grid_tint_follows_the_tokens(chat):
     部分同一口径("激活=角色色"), 而换成中性灰会把"角色专属色"这条唯一真相源
     掰成第二套配色。
 
-    α=5 的线压出来只有 ~2/255 的差, 抓帧里与未初始化底噪声同量级 ⇒ 断的是
-    该控件自己的取色出口(渲染像素不可靠, 理由同"离屏没有字体")。
+    **两条断言缺一不可**(P3C-7d 补第二条): 只断取色出口时, "绘制层改回霓虹青、
+    `tint_color()` 一字不改"能全绿绕过 —— 出口对 ≠ 真用它画。
+    像素侧: α=5 在**裸 grab** 的画布上(裸控件没有底)与噪声同量级, 所以渲到
+    **预填已知底色**的画布上(flags=0 不画窗口底) —— MODE_DOT 的点阵圆心是全覆盖
+    像素 ⇒ 该像素恰好 = primary 以 α5 压到底色上的合成值(八格逐字节相等)。
     """
+    from PyQt5.QtGui import QColor
     from src.gui import styles
+    from src.gui.bg_grid import MODE_DOT, TINT_ALPHA
     from src.gui.design_tokens import ACCENTS
     g = chat.bg_grid
+    old_mode = g._mode
     try:
+        g.set_mode(MODE_DOT)
         for mode in ("dark", "light"):
             styles.set_theme_mode(mode)
             for persona in ACCENTS:
@@ -2682,9 +2718,18 @@ def test_bg_grid_tint_follows_the_tokens(chat):
                 assert c.name() == tok["primary"], (
                     f"{mode}/{persona}: 底纹色 {c.name()} != 令牌 primary "
                     f"{tok['primary']}")
-                assert c.alpha() == 5, (
-                    f"{mode}/{persona}: 底纹 alpha 从 5 变成 {c.alpha()}(权重变了)")
+                assert c.alpha() == TINT_ALPHA, (
+                    f"{mode}/{persona}: 底纹 alpha 从 {TINT_ALPHA} 变成 "
+                    f"{c.alpha()}(权重变了)")
+                img = _render_on_marker(g, 120, 80)
+                dot = QColor(img.pixel(24, 24)).name()
+                want = _composite(tok["primary"], _MARKER, TINT_ALPHA)
+                assert dot == want, (
+                    f"{mode}/{persona}: 点阵圆心像素 {dot} != 期望合成值 {want} —— "
+                    f"取色口对不代表真用它画")
     finally:
+        g.resize(4000, 4000)                  # 还原 chat_view 给的几何
+        g.set_mode(old_mode)
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
         chat.refresh_theme()
@@ -2704,10 +2749,16 @@ def test_loading_ring_arc_follows_the_tokens(chat):
     令牌 border 时实测整圈变成 #000000)。断的是 track_color() 这个单出口而不是
     抓帧里的黑像素: "环里没有纯黑"会被**合法的**透明底抓帧误伤(控件没有底时
     grab 出来的画布本身就是黑的), 而这条只认"取色对不对"。
+
+    **跟踪环另断像素**(P3C-7d): 只断出口时, "绘制层改用 QColor(tok['border'])、
+    track_color() 一字不改"能全绿绕过 —— 而那颗 rgba 串喂给 QPen 正是上面那个坑。
+    取样点 6 点钟方向(裸露的环): 弧从 3 点钟起画 120°(视觉上向上的那半边), 所以
+    9 点钟那格是纯跟踪环 ⇒ 恰好 = text_hint 以 α50 压到**预填底色**上的合成值。
     """
     from PyQt5.QtGui import QColor
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS
+    from src.gui.sw_decor import RING_TRACK_ALPHA
     ring = chat._loading_ring
     _show_thinking_row(chat)
     try:
@@ -2717,7 +2768,7 @@ def test_loading_ring_arc_follows_the_tokens(chat):
                 styles.set_persona_accent(persona)
                 chat.refresh_theme()
                 ring._angle = 0                 # 定时器不在事件循环里 → 角度就钉住了
-                img = ring.grab().toImage()
+                img = _render_on_marker(ring, 28, 28)
                 tok = styles.resolved_tokens()
                 cx, cy = img.width() // 2, img.height() // 2
                 r = min(cx, cy) - 4
@@ -2726,9 +2777,17 @@ def test_loading_ring_arc_follows_the_tokens(chat):
                 assert _max_channel_delta(got, want) <= 2, (
                     f"{mode}/{persona}: 弧的渐变端点 {got} != 令牌 {want}")
                 track = ring.track_color()
-                assert track.name() == tok["text_hint"] and track.alpha() == 50, (
+                assert track.name() == tok["text_hint"] and \
+                    track.alpha() == RING_TRACK_ALPHA, (
                     f"{mode}/{persona}: 跟踪环取色 {track.name()}/α{track.alpha()} "
-                    f"!= 令牌 text_hint/α50(纯黑 = QColor 解析 rgba 串失败)")
+                    f"!= 令牌 text_hint/α{RING_TRACK_ALPHA}(纯黑 = QColor 解析 "
+                    f"rgba 串失败)")
+                # 像素侧: 9 点钟方向(弧只占 3 点钟起的 120°)是纯跟踪环
+                px = QColor(img.pixel(cx - r, cy)).name()
+                want_px = _composite(tok["text_hint"], _MARKER, RING_TRACK_ALPHA)
+                assert px == want_px, (
+                    f"{mode}/{persona}: 跟踪环像素 {px} != 期望合成值 {want_px} —— "
+                    f"取色口对不代表真用它画(改回 QColor(tok['border']) 就会这样)")
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")

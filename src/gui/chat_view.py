@@ -78,20 +78,23 @@ class ChatView(QWidget):
 
         # ── 消息滚动区 ──
         # 认领 #GlassScroll(P3C-5): 底由玻璃契约给(transparent → 透出主窗口渐变),
-        # 契约从**最近的、身上有样式表的祖先**送到它(下发点见 init_ui 末尾)。
-        # 认领与内联互斥: 滚动区自带一份样式表就是替换语义, 会把**整棵子树**的样式
-        # 来源截断(P3B-4 在消息行链上实测过), 而且样式停在构造那一刻、切主题不刷新
-        # (P3C-1)。旧皮肤 get_scrollable_style() 的平底 bg_gradient_start 就此退场
-        # —— 它同时也是"聊天区底永远是旧主题口径"的来源。
+        # 契约从祖先链上最近的那一份来(见 init_ui 末尾的下发点说明)。
+        # 认领与内联互斥: 滚动区自带一份样式表就落在**更近的一层**上 —— 它声明的
+        # 属性会以更高优先级压过契约(就近级联覆盖, 不是"截断": 判据与实测见
+        # tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_
+        # truncation), 而且样式停在构造那一刻、切主题不刷新(P3C-1)。旧皮肤
+        # get_scrollable_style() 的平底 bg_gradient_start 就此退场 —— 它同时也是
+        # "聊天区底永远是旧主题口径"的来源。
         self.scroll = QScrollArea()
         self.scroll.setObjectName("GlassScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         self.msg_container = QWidget()
-        # 不给消息容器写内联样式表(P3B-4): 契约的送达面见 init_ui 末尾 apply_glass
-        # 的说明 —— 谁身上挂了样式表, 谁就把它**整棵子树**的样式来源截断。裸
-        # QWidget 不设样式表时不画任何底, 与原先的 "background: transparent" 等价。
+        # 不给消息容器写内联样式表(P3B-4): 它自己声明的属性(如 background)会压过
+        # 契约里同名的那条, 于是气泡底全透 —— 就近级联覆盖的现场之一(机制见上面
+        # 那条用例)。裸 QWidget 不设样式表时不画任何底, 与原先的
+        # "background: transparent" 等价。
         self.msg_layout = QVBoxLayout(self.msg_container)
         self.msg_layout.setContentsMargins(20, 16, 20, 16)
         self.msg_layout.setSpacing(8)
@@ -99,8 +102,8 @@ class ChatView(QWidget):
 
         # ── 居中包装层(P3C-5, spec §4.2「聊天居中 max-width 760」) ──
         # 夹在滚动区与消息区之间, 职责只有一条: 把消息列限宽并居中。它是**纯几何
-        # 层** —— 零样式表、零 objectName 认领: 它一旦自带样式表, 就变成
-        # msg_container 那一支的"最近带样式祖先"(把 ChatView 玻璃根那一路截断),
+        # 层** —— 零样式表、零 objectName 认领: 它一旦自带样式表, 就落在比
+        # msg_container 更近的一层上, 声明的属性会压过那份契约(就近级联覆盖),
         # 而带可见底时更会当场盖住身后的渐变。
         #
         # ⚠️ **列的 stretch 因子是承重的**(实测): 只写 addStretch() + addWidget(列)
@@ -168,7 +171,7 @@ class ChatView(QWidget):
         # PixelButton 的构造参数, 色烘在控件自己的样式表里, 切角色纹丝不动)。
         # 字号不写进契约: 10/11 不在令牌三档里, 硬套会顺手改观感(同径向菜单 16 档
         # 的裁定), 由控件的 setFont(px_mono_font(...)) 给(Task 2 的 px 出口)。
-        self.call_status_label = PixelLabel("", None, 10)
+        self.call_status_label = PixelLabel("", size=10)
         self.call_status_label.setObjectName("GlassCallStatus")
         self.call_status_label.setAlignment(Qt.AlignCenter)
         self.call_status_label.hide()
@@ -177,9 +180,13 @@ class ChatView(QWidget):
 
         # ── 思考动画 + 停止按钮 ──
         # 不给思考行写样式表(P3C-7 删掉了那行 "background: transparent"): 裸
-        # QWidget 不设样式表时不画底, 与它等价; 而它夹在玻璃根与
-        # thinking_label/stop_btn 之间 —— 自带样式表就成了"中间层", 把整支的契约
-        # 截断(plan 登记 9 的前置, 那条链上必须没有第二个样式来源)。
+        # QWidget 不设样式表时不画底, 与它等价。而它**不能**再挂回去 —— 危险不在
+        # "截断"(那个说法不准, 见 tests/test_smoke_glass.py::test_midlayer_
+        # stylesheet_is_near_cascade_not_truncation), 在于**就近级联覆盖**: 那行的
+        # 裸声明会被解析成 `* {…}`, 匹配到 thinking_label/stop_btn 这两个认领控件,
+        # 且 depth 比契约近 ⇒ 它声明的属性直接压过契约(实测: 加回去之后 STOP 键
+        # 按下时的底从实心 primary 变成 #000000)。
+        # 判据是"中间层声明了契约也声明的属性, 且选择器匹配到子孙"。
         self.thinking_row = QWidget()
         self.thinking_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         thinking_layout = QHBoxLayout(self.thinking_row)
@@ -189,7 +196,7 @@ class ChatView(QWidget):
         self._loading_ring = NeonRing(self, size=28)
         thinking_layout.addWidget(self._loading_ring)
 
-        self.thinking_label = PixelLabel("", None, 11)
+        self.thinking_label = PixelLabel("", size=11)
         self.thinking_label.setObjectName("GlassThinkingLabel")
         thinking_layout.addWidget(self.thinking_label)
         thinking_layout.addStretch()
@@ -355,19 +362,29 @@ class ChatView(QWidget):
         # 重新 polish)。但**挂在哪一层**是硬要求, 实测口径如下(minimal repro 三组
         # 对照, P3B-4):
         #
-        #   Qt 取样式表的规则是"**最近的、身上有样式表的祖先**"——不是合并、也不是
-        #   按选择器特异度取胜。所以只要气泡与下发点之间还有任何一层挂了样式表,
-        #   它就会把整条链截断, 契约永远送不到气泡(实测: 气泡底全透)。
+        #   ⚠️ 机制口径 P3C-7d 改准(审查读 Qt 5.15.2 的 qstylesheetstyle.cpp +
+        #   合成树实测, 判别表见 tests/test_chat_glass.py::test_midlayer_
+        #   stylesheet_is_near_cascade_not_truncation): Qt **合并**祖先链上所有
+        #   样式表(沿 parentObject 走, 与本层有没有样式表无关), 合并时按远近赋
+        #   depth ⇒ **越近的层优先级越高, 且先于选择器特异度**; 无选择器的裸声明
+        #   会被解析成 `* {…}` ⇒ 匹配整棵子树。
+        #   所以中间层不是"截断送达", 而是**就近级联覆盖**: 它**声明了的**属性、
+        #   且选择器匹配到子孙的, 直接压过契约(实测: 近处的 `QWidget` 类型选择器
+        #   都压得过远处的 `#Target` ID 选择器); 没声明的属性照常从契约来 ——
+        #   这正是"恰好 `background: transparent` 出事、而别的不出事"的原因。
         #
         # 所以: ①下发点取 msg_container(消息行的直接容器), ②**消息行里不得再给
         # 容器写内联样式表** —— 这是 main_window._rebuild_drawer_content 记下的同一
         # 条口径(builder 不得再给内容面写内联样式表, 谁后写谁生效)。
-        # 原本这四处写的 "background: transparent" 恰好就是拦路的那四层, 必须让开;
-        # 裸 QWidget 不设样式表时不画底, 观感等价。
+        # 原本这四处写的 "background: transparent" 恰好就是压过气泡底的那四层
+        # (裸声明 → `*` → depth 更近), 必须让开; 裸 QWidget 不设样式表时不画底,
+        # 观感等价。
         #
-        # 不直接挂在 self.scroll 上的原因(P3C-5 复述): apply_glass 是替换语义, 挂到
-        # 滚动区就等于说"滚动区自己带样式表" —— 它的整棵子树(视口/包装层/消息行)
-        # 都断在它身上。滚动区的底改由**祖先**那份契约里的 #GlassScroll 给。
+        # 不直接挂在 self.scroll 上的原因(P3C-5 复述): apply_glass 就是"给这一层写
+        # 一份样式表", 挂到滚动区就等于说"滚动区自己带样式表" —— 它声明的属性
+        # (如 #GlassScroll 的 background: transparent)会以更近的 depth 压过祖先
+        # 那份契约里同名的那条(就近级联覆盖)。
+        # 滚动区的底改由**祖先**那份契约里的 #GlassScroll 给。
         apply_glass(self.msg_container)
 
         # ── 滚动区的契约从哪来(P3C-5 的下发形状) ──
@@ -400,8 +417,8 @@ class ChatView(QWidget):
         P3C-3: **输入行整段改走玻璃契约** —— 这里不再给那一批控件写任何内联样式表,
         只对**输入行容器**调一次 apply_glass: 契约以"最近的、身上有样式表的祖先"
         为送达面, 容器就是那一点, 它的子控件(含后加的, 如 P3C-4 的四个工具键)
-        全部吃到。别改成逐件 setStyleSheet —— 那既是替换语义(盖死契约), 又会退回
-        "两个来源"。
+        全部吃到。别改成逐件 setStyleSheet —— 那既会就近压过契约里同名的属性,
+        又会退回"两个来源"。
 
         **准入线**: 这里只放**没有别的重建路径**的面 ——
         - **本视图自己**(P3C-5 起): 滚动区那一支的玻璃根。滚动区认领 #GlassScroll
@@ -419,10 +436,12 @@ class ChatView(QWidget):
           apply_glass 一次; 并进来就是同一件事的第二份拷贝(与"令牌来源不同"无关,
           输入行容器用的是同一个来源)。
         (原第三处 "不并进来" 的 thinking_row `background: transparent` 已随 P3C-7
-        删掉 —— 思考行三件套改认领契约后, 那行样式表会把整支的送达截断。)
+        删掉 —— 思考行三件套改认领契约后, 那行的裸声明(→ `*`)会以更近的 depth
+        压过契约里的同名属性。机制与判别表见 init_ui 里"消息区契约样式下发"那段。)
         """
         # 玻璃根(滚动区那一支): 一次下发覆盖 滚动区/视口/包装层 —— 别改成
-        # apply_glass(self.scroll)(那等于给滚动区一份自己的样式表, 截断整棵子树)
+        # apply_glass(self.scroll)(那等于给滚动区一份自己的样式表: 它声明的属性
+        # 会以更近的 depth 压过本份契约里同名的那些)
         apply_glass(self)
         # 输入行: 契约 + 令牌, 一次下发整条行
         apply_glass(self.input_container)
@@ -657,7 +676,7 @@ class ChatView(QWidget):
 
         P3C-3: 两态的**文字色都来自 #GlassInputHint 契约**, 超限态走 QSS 的动态
         属性选择器(`[over="true"]` → error 色)。旧代码是往控件上写内联样式表,
-        且把超限色硬编码成旧主题的霓虹粉 —— 内联是替换语义(写上就把契约盖死),
+        且把超限色硬编码成旧主题的霓虹粉 —— 内联落在更近的一层(写上就压过契约),
         而它与 refresh_theme() 写的常规色还互为**两个写入者**: 切主题时超限色会被
         按回常规色(P4 登记 10)。
 
@@ -857,7 +876,8 @@ class ChatView(QWidget):
             self._last_msg_time = msg_time
 
         # 消息行及其内层容器一律**不设内联样式表** —— 见 init_ui 末尾 apply_glass
-        # 的说明: 中间层挂样式表会截断气泡到契约下发点的送达面。
+        # 的说明: 中间层声明的属性会以更近的 depth 压过契约里同名的那条
+        # (就近级联覆盖; 裸声明会被解析成 `*`, 匹配整棵子树)。
         row = QWidget()
         row_layout = QHBoxLayout(row)
         # 连续消息用更小边距
@@ -900,7 +920,7 @@ class ChatView(QWidget):
         PAD_V = 20
 
         # ── 气泡 ── 样式一律由 glass_qss 的契约出(底/圆角/字号/内边距),
-        # 这里只认领 objectName; 内联 setStyleSheet 是替换语义, 写了就会盖掉契约。
+        # 这里只认领 objectName; 内联 setStyleSheet 会就近压过契约里同名的属性。
         if role == "user":
             bubble = QLabel(display_content)
             # 像素字号(不是 pt): 下面的 fontMetrics 就是用它量宽度的 —— 用 pt 量

@@ -26,19 +26,19 @@ TINT_ALPHA = 5
 class BackgroundGrid(QWidget):
     """背景底纹 — 六边形(默认) / 网格 / 点阵 + 可选漂移动画
 
-    色调: 默认跟随令牌层(P3C-7)。旧代码是硬编码的霓虹青 `QColor(0,229,255,5)`
+    色调: 跟随令牌层(P3C-7)。旧代码是硬编码的霓虹青 `QColor(0,229,255,5)`
     —— 与角色无关, 而 P3C-5 之后聊天区视口是透明的, 这层**真的看得见了**
     (旧皮肤的不透明视口把它盖住), 于是它也成了露在外面的霓虹遗产。
     取令牌(当前 primary, alpha 保持 TINT_ALPHA)而不是中性灰: UI 其余部分一律
     "激活=角色色", 另立一套中性配色就是把唯一真相源掰成两份。
-    `set_tint`/`set_color` 仍可显式覆盖(显式优先)。
+    **没有显式覆盖的入口**: 旧的 set_tint/set_color 全仓零调用者, 留着就是本次
+    新造的不可达分支(P3C-7d 删) —— 要换色请改令牌。
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._mode = MODE_HEX
-        self._color = None                    # None = 跟随令牌(当前 primary)
         self._drift_offset = 0.0
         self._drift_x = 0.0
         self._drift_y = 0.0
@@ -53,18 +53,8 @@ class BackgroundGrid(QWidget):
         self._mode = mode
         self.update()
 
-    def set_tint(self, r, g, b, a):
-        self._color = QColor(r, g, b, a)
-        self.update()
-
-    def set_color(self, color: QColor):
-        self._color = QColor(color)
-        self.update()
-
     def tint_color(self) -> QColor:
-        """底纹色 —— 未显式指定时跟随令牌层的当前角色色(每帧读, 不烘死)"""
-        if self._color is not None:
-            return QColor(self._color)
+        """底纹色 —— 令牌层的当前角色色(每帧读, 不烘死)"""
         c = QColor(resolved_tokens()["primary"])
         c.setAlpha(TINT_ALPHA)
         return c
@@ -90,25 +80,35 @@ class BackgroundGrid(QWidget):
         self.update()
 
     def paintEvent(self, event):
+        """绘制底纹
+
+        **try/finally 收尾(P3C-7d)**: 帧内任何异常都会让 `p.end()` 不被执行, 而
+        "未收尾的 QPainter + 它的 paint device"会被 traceback 的帧链**长期拴住**
+        (测试侧保留 LogRecord 就是这条链: record.exc_info → traceback → 帧 →
+        QPainter), 等控件销毁后 GC 再碰到它 → **访问违例**(实测 exit=139, 连
+        summary 都打不出来)。收尾放进 finally 之后, 这类异常只剩"这一帧画到一半"。
+        同款形态见 radial_menu.py 的 paintEvent(那里是 P3C-3e 的现场)。
+        """
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
 
-        if self._drift_enabled:
-            p.translate(self._drift_x, self._drift_y)
+            if self._drift_enabled:
+                p.translate(self._drift_x, self._drift_y)
 
-        # 只绘制可见区域
-        self._visible_rect = event.rect()
+            # 只绘制可见区域
+            self._visible_rect = event.rect()
 
-        # 取色一次、传给三个分支: 每帧读令牌 ⇒ 切角色/切主题无刷新钩子也能跟随
-        color = self.tint_color()
-        if self._mode == MODE_HEX:
-            self._paint_hex(p, color)
-        elif self._mode == MODE_DOT:
-            self._paint_dot(p, color)
-        else:
-            self._paint_grid(p, color)
-
-        p.end()
+            # 取色一次、传给三个分支: 每帧读令牌 ⇒ 切角色/切主题无刷新钩子也能跟随
+            color = self.tint_color()
+            if self._mode == MODE_HEX:
+                self._paint_hex(p, color)
+            elif self._mode == MODE_DOT:
+                self._paint_dot(p, color)
+            else:
+                self._paint_grid(p, color)
+        finally:
+            p.end()
 
     def _paint_hex(self, p: QPainter, color: QColor):
         """六边形蜂窝底纹（只绘制可见区域）"""

@@ -1738,3 +1738,133 @@ def test_drawer_tables_are_keyed_alike(main_window):
     for attr, opener in type(main_window)._DRAWER_OPENERS.items():
         assert callable(getattr(main_window, opener, None)), \
             f"{attr} 的 opener {opener!r} 不存在 —— 切角色时这只抽屉不会重开"
+
+
+# ══════════════════════════════════════════════════════════
+#  样式来源的机制: **就近级联覆盖** ≠ 截断(P3C-7d 口径改准)
+# ══════════════════════════════════════════════════════════
+# 本项目此前到处写着"Qt 的样式来源是最近的、身上有样式表的祖先 ⇒ 中间层挂了样式表,
+# 祖先契约整棵子树都到不了(截断/替换语义)"。规格审查读 Qt 5.15.2 的
+# qstylesheetstyle.cpp 判定**它错了**, 并在合成控件树上给了下面这张判别表 ——
+# 这条口径是本项目最容易被写错的一条(它决定了"链上能不能挂中间层样式表"这条纪律的
+# 判据), 所以逐行钉住。真实出事的现场有两条: P3B-4 的气泡底全透、P3C-7 之前
+# thinking_row 那行 `background: transparent` 压掉 STOP 键 :pressed 的实心底。
+_CASCADE_MID = "#ff00ff"          # 中间层侧色(与契约色/标记色都不同)
+_CASCADE_CONTRACT_BG = "#123456"  # 契约侧背景(背景那条用)
+_CASCADE_MARKER = "#00ff00"       # 预填画布色
+
+
+def _cascade_tree(qapp, mid_qss):
+    """合成树 root → mid → target: 契约挂在 root(远处 ID 选择器), 样式表挂在 mid
+
+    契约色取**当前令牌**(不写死角色/模式); target 是认领控件(有 objectName)。
+    """
+    from PyQt5.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    from src.gui import styles
+    contract = styles.resolved_tokens()["primary"]
+    root = QWidget()
+    lay = QVBoxLayout(root)
+    mid = QWidget()
+    mid.setObjectName("cascadeMid")
+    mid_lay = QVBoxLayout(mid)
+    tgt = QLabel("")
+    tgt.setObjectName("CascadeTarget")
+    mid_lay.addWidget(tgt)
+    lay.addWidget(mid)
+    root.setStyleSheet(
+        f"#CascadeTarget {{ color: {contract}; background: {_CASCADE_CONTRACT_BG}; }}")
+    if mid_qss:
+        mid.setStyleSheet(mid_qss)
+    root.show()
+    qapp.processEvents()
+    tgt.grab()                        # 渲染一帧: 保证 polish 与布局归位
+    return root, tgt, contract
+
+
+def _cascade_dispose(root, qapp):
+    from PyQt5.QtCore import QEvent
+    root.hide()
+    root.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def _render_on_marker(widget, marker=_CASCADE_MARKER):
+    """把控件渲到**预填已知底色**的画布上, 取中心像素(flags=0: 不画窗口底)
+
+    裸 grab() 的画布是未初始化的(裸控件没有底), 于是"契约背景到底画没画"只能靠
+    与噪声比大小; 预填标记色之后, 透出标记 = 背景被压成透明, 是可以逐字节断的。
+    """
+    from PyQt5.QtGui import QColor, QImage
+    from PyQt5.QtWidgets import QWidget
+    img = QImage(widget.size(), QImage.Format_ARGB32_Premultiplied)
+    img.fill(QColor(marker))
+    widget.render(img, flags=QWidget.RenderFlags(0))
+    return QColor(img.pixel(widget.width() // 2, widget.height() // 2)).name()
+
+
+# 七行判别表: (场景, 中间层样式表模板({{M}} = 中间层侧色), 墨色该由谁给)
+_CASCADE_ROWS = (
+    ("中间层无样式表", None, "契约"),
+    ("中间层裸声明(无选择器 → 解析成 *)", "color: {M};", "中间层"),
+    ("中间层 QPushButton{color}(不匹配子孙)", "QPushButton {{ color: {M}; }}", "契约"),
+    ("中间层 QWidget#unrelated{color}(不匹配子孙)", "QWidget#unrelated {{ color: {M}; }}", "契约"),
+    ("中间层 QWidget#cascadeMid{color}(只匹配自己)", "QWidget#cascadeMid {{ color: {M}; }}", "契约"),
+    ("中间层 QWidget{color}(类型选择器匹配子孙)", "QWidget {{ color: {M}; }}", "中间层"),
+    ("中间层 #CascadeTarget{color}(ID 选择器匹配子孙)", "#CascadeTarget {{ color: {M}; }}", "中间层"),
+)
+
+
+def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
+    """判别表: 中间层的样式表不是"截断送达", 是**就近级联覆盖** —— 七行 + 背景一条
+
+    Qt 5.15.2 的实际行为(审查读 qstylesheetstyle.cpp + 合成树实测, 本用例逐行复现):
+      · `styleRules(obj)` 沿 `parentObject()` **合并所有祖先的样式表**, 与本层有没有
+        样式表无关 ⇒ "祖先规则到不了子树"不成立;
+      · 合并时按位置赋 `depth`: **越近的层优先级越高, 且先于选择器特异度** ——
+        第 6 行就是它(近处的 **类型**选择器压过远处的 **ID** 选择器);
+      · 无选择器的裸声明被解析成 `* {…}` ⇒ 匹配整棵子树(第 2 行 + 背景那条)。
+    ⇒ 危险判据是「**中间层声明了契约也声明的属性, 且选择器匹配到认领控件**」;
+    **没声明的属性照常从契约来** —— 这正是"恰好 background 出事、padding 不出事"的原因。
+    纪律不变(认领控件的链上别写中间层样式表), **理由与判据换掉**。
+
+    观测方式: 墨色读控件调色板(QSS 的 color 会写进 WindowText); 背景读预填标记色的
+    画布(裸声明把契约背景压成透明 ⇒ 标记原样透出)。期望值一律从两条来源现算,
+    不写死"应该等于哪个色号"。
+    """
+    from PyQt5.QtGui import QPalette
+
+    try:
+        for name, mid_tpl, who in _CASCADE_ROWS:
+            mid_qss = mid_tpl.format(M=_CASCADE_MID) if mid_tpl else None
+            root, tgt, contract = _cascade_tree(qapp, mid_qss)
+            try:
+                want = _CASCADE_MID if who == "中间层" else contract
+                got = tgt.palette().color(QPalette.WindowText).name()
+                assert got == want, (
+                    f"{name}: 墨色 {got}, 期望{who}的 {want} —— 判据变了, 先复核 "
+                    f"qstylesheetstyle 的合并规则")
+            finally:
+                _cascade_dispose(root, qapp)
+
+        # 背景那条: 旧口径下真实出事的属性(裸声明 → `*` → depth 更近 → 压掉契约)
+        root, tgt, _c = _cascade_tree(qapp, None)
+        try:
+            base = _render_on_marker(tgt)
+            assert base == _CASCADE_CONTRACT_BG, (
+                f"基线: 契约背景没画出来({base} != {_CASCADE_CONTRACT_BG}) —— "
+                f"本用例前提不成立(flags=0 是否会漏画 QSS 背景)")
+        finally:
+            _cascade_dispose(root, qapp)
+        root, tgt, _c = _cascade_tree(qapp, "background: transparent;")
+        try:
+            covered = _render_on_marker(tgt)
+            assert covered == _CASCADE_MARKER, (
+                f"裸声明没压过契约背景(像素 {covered}, 期望透出标记 "
+                f"{_CASCADE_MARKER}) —— 这条正是 thinking_row 那行样式表压掉 STOP 键 "
+                f":pressed 实心底的机制")
+        finally:
+            _cascade_dispose(root, qapp)
+    finally:
+        from PyQt5.QtCore import QEvent
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)

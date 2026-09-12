@@ -245,7 +245,7 @@ QWidget#settingsPanel {{
 #GlassSendBtn:hover {{ background: {glow}; color: {p}; }}
 /* 输入行提示(字数统计): 提示档文字, 不抢正文。超限态(>80%)经**动态属性**切到
    error 色 —— 旧代码是往控件上写内联样式表且硬编码 #ff2d78, 与 refresh_theme 的
-   常规色成为两个写入者(P4 登记 10); 内联还是替换语义, 写上就把契约盖死。 */
+   常规色成为两个写入者(P4 登记 10); 而内联落在更近的一层, 写上就压过契约。 */
 #GlassInputHint {{
     color: {t['text_hint']};
     background: transparent;
@@ -267,8 +267,19 @@ QWidget#settingsPanel {{
     border: none;
     font-weight: 600;
 }}
-/* STOP 键: 旧形状是"透明底 + 1px 描边 + 同色墨"(圆角 6px), 这里只换色 +
-   圆角归到按钮令牌(9px) —— 唯一的观感差异就是这 3px 圆角。 */
+/* STOP 键: 换皮前的形状与色来自 PixelButton 的**构造参数内联样式**(那个分支已随
+   P3C-7d 删掉, 因为它的唯一调用者改认领契约了), 这里与它**逐条对照**, 把"换色"
+   与"有意采纳配方"分开写清楚 —— 别读成"只有圆角差 3px":
+     · 底/描边/墨: #ff2d78(neon_pink) → 令牌 primary   ← 本轮的目的(去霓虹)
+     · border-radius: 旧 6px → 按钮令牌 {r['button']}px(设计系统归位)
+     · padding/font-weight: 与旧同(5px 14px / 600)
+     · letter-spacing: 旧声明有 1px, 这里补回 —— Qt 的 QSS **不支持**这个属性,
+       两处都是空转; 写它是为了"声明面不静默缩水", 不是为了观感
+     · :hover 底: 旧是 color_alpha(c,15) = **15/255 ≈ 5.9%** 纱(不是 15%), 这里用
+       主按钮配方的 {glow}(深色 25% / 浅色 10%)⇒ **比旧 STOP 更亮**, 属有意采纳配方
+     · :pressed 底: 旧是 color_alpha(c,30) ≈ 12% 纱, 这里用主按钮配方的 {p} 实心 +
+       emphasis_text 墨 ⇒ 按下时底从"淡纱"变"实心角色色", **观感差异最明显的一处**,
+       同样是有意采纳配方(实测基线按下时底 = 实心 primary) */
 #GlassStopBtn {{
     background: transparent;
     color: {p};
@@ -276,9 +287,9 @@ QWidget#settingsPanel {{
     border-radius: {r['button']}px;
     padding: 5px 14px;
     font-weight: 600;
+    letter-spacing: 1px;
 }}
-/* hover/pressed 沿用主按钮配方(光斑底 + 角色色墨), 底仍保持透明 ——
-   旧 STOP 键的 hover 就是同色 15% 光斑, 与 {glow} 同档。 */
+/* hover/pressed 采纳主按钮配方(光斑底 + 角色色墨), 见上面逐条对照 */
 #GlassStopBtn:hover {{ background: {glow}; }}
 #GlassStopBtn:pressed {{ background: {p}; color: {t['emphasis_text']}; }}
 /* combo 下拉弹窗不是 combo 本身, 得靠后代选择器(QAbstractItemView);
@@ -388,6 +399,15 @@ QWidget#settingsPanel {{
    日后再有人测出不同结论, 请把复现步骤一并写在这里而不是直接改掉本段。
    (视口选择器的写法: 滚动区选择器 + 子代组合符 + QWidget 与 qt_scrollarea_viewport
     这两个标识符。)
+   ⚠️ **机制口径 P3C-7d 改准**: 上面这组**观测**(指向视口的后代选择器无效、直接往
+   视口 setStyleSheet 有效、祖先之后重下发也不会冲回后者)都不变, 但解释不再用"祖先
+   样式表被本层截断/替换"那个说法 —— 它**不准**。Qt 5.15.2 的实际行为是**合并祖先链
+   上所有样式表 + 按远近赋 depth**: 越近的层优先级越高, 且**先于选择器特异度**;
+   于是"视口自己的那份声明压过祖先的"正是 depth 的直接结果(而不是"截断")。
+   判别表(七个场景, 含"近处的**类型**选择器压过远处的 **ID** 选择器")见
+   tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_truncation。
+   (注: 本模块注释里别写带井号的假选择器 —— test_all_contract_names_present 的反向
+   检查扫的是**生成的 QSS 全文**, 它剥色值但**不剥注释**, 会把它当契约外选择器。)
    用 transparent 而不是 overlay_bg: 露出的正是抽屉内容面的契约底, 滚动区放在别的
    面上时也不会糊成一块。 */
 #GlassScroll {{

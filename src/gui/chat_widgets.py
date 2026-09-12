@@ -202,40 +202,48 @@ class WaveformWidget(QWidget):
         self.update()
 
     def paintEvent(self, event):
+        """绘制 32 根竖条(当前柱 + 余辉)
+
+        **try/finally 收尾(P3C-7d)**: 帧内任何异常都会让 `p.end()` 不被执行, 而
+        未收尾的 QPainter 会被 traceback 的帧链拴住、活过控件销毁, 之后某次 GC
+        打到已销毁的 paint device 上 → **访问违例**(实测 exit=139, 无 summary)。
+        形态与注释照 radial_menu.py 的 paintEvent(P3C-3e 的现场)。
+        """
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
 
-        w = self.width()
-        h = self.height()
-        num_bars = len(self._bars)
-        bar_w = max(4, (w - (num_bars - 1) * 3) / num_bars)
-        cy = h // 2
+            w = self.width()
+            h = self.height()
+            num_bars = len(self._bars)
+            bar_w = max(4, (w - (num_bars - 1) * 3) / num_bars)
+            cy = h // 2
 
-        # 渐变端点: 令牌的用户气泡双色渐变(逐柱线性过渡)
-        stop0, stop1 = resolved_tokens()["bubble_me_stops"]
-        c0, c1 = QColor(stop0), QColor(stop1)
+            # 渐变端点: 令牌的用户气泡双色渐变(逐柱线性过渡)
+            stop0, stop1 = resolved_tokens()["bubble_me_stops"]
+            c0, c1 = QColor(stop0), QColor(stop1)
 
-        for i, level in enumerate(self._bars):
-            x = int(i * (bar_w + 3))
-            bar_h = max(2, int(level * cy * 0.9))
+            for i, level in enumerate(self._bars):
+                x = int(i * (bar_w + 3))
+                bar_h = max(2, int(level * cy * 0.9))
 
-            # 渐变色：令牌端点 stop0 → stop1
-            ratio = i / max(num_bars - 1, 1)
-            r = int(c0.red() + ratio * (c1.red() - c0.red()))
-            g = int(c0.green() + ratio * (c1.green() - c0.green()))
-            b = int(c0.blue() + ratio * (c1.blue() - c0.blue()))
+                # 渐变色：令牌端点 stop0 → stop1
+                ratio = i / max(num_bars - 1, 1)
+                r = int(c0.red() + ratio * (c1.red() - c0.red()))
+                g = int(c0.green() + ratio * (c1.green() - c0.green()))
+                b = int(c0.blue() + ratio * (c1.blue() - c0.blue()))
 
-            # 当前柱
-            color = QColor(r, g, b, 200)
-            p.setPen(Qt.NoPen)
-            p.setBrush(color)
-            rect_h = bar_h * 2
-            p.drawRoundedRect(x, cy - bar_h, int(bar_w), rect_h, 3, 3)
+                # 当前柱
+                color = QColor(r, g, b, 200)
+                p.setPen(Qt.NoPen)
+                p.setBrush(color)
+                rect_h = bar_h * 2
+                p.drawRoundedRect(x, cy - bar_h, int(bar_w), rect_h, 3, 3)
 
-            # 余辉（上一帧的高度，更暗）
-            prev_h = max(1, int(self._bars_prev[i] * cy * 0.9))
-            prev_color = QColor(r, g, b, 40)
-            p.setBrush(prev_color)
-            p.drawRoundedRect(x, cy - prev_h, int(bar_w), prev_h * 2, 3, 3)
-
-        p.end()
+                # 余辉（上一帧的高度，更暗）
+                prev_h = max(1, int(self._bars_prev[i] * cy * 0.9))
+                prev_color = QColor(r, g, b, 40)
+                p.setBrush(prev_color)
+                p.drawRoundedRect(x, cy - prev_h, int(bar_w), prev_h * 2, 3, 3)
+        finally:
+            p.end()
