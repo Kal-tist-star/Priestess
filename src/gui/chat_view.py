@@ -14,7 +14,7 @@ from typing import Optional
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton,
     QScrollArea, QFrame, QLabel, QSizePolicy, QGraphicsDropShadowEffect,
-    QMenu, QWidgetAction, QTextBrowser,
+    QMenu, QWidgetAction,
 )
 from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve, QEvent
 from PyQt5.QtGui import (
@@ -31,7 +31,7 @@ from .design_tokens import FONT_SIZES
 from .glass_decor import apply_glass
 from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, ScanlineOverlay, NeonRing
 from .bg_grid import BackgroundGrid
-from .chat_widgets import AvatarLabel, WaveformWidget
+from .chat_widgets import AvatarLabel, AiBubble, WaveformWidget
 from .chibi_pet import ChibiPet
 from .radial_menu import RadialMenu
 from ..utils.path_utils import project_root
@@ -935,9 +935,9 @@ class ChatView(QWidget):
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(2)
 
-        MAX_BUBBLE = 520
-        PAD_H = 24   # 水平内边距 (12+12) — 紧致适配
-        PAD_V = 20
+        MAX_BUBBLE = 640
+        PAD_LR = 24      # 气泡契约的水平内边距 padding: 10px 12px → 12+12
+        AI_BORDER = 2    # AI 气泡另有一条 border: 1px solid → 左右各 1
 
         # ── 气泡 ── 样式一律由 glass_qss 的契约出(底/圆角/字号/内边距),
         # 这里只认领 objectName; 内联 setStyleSheet 会就近压过契约里同名的属性。
@@ -953,8 +953,7 @@ class ChatView(QWidget):
 
             fm = bubble.fontMetrics()
             text_w = fm.horizontalAdvance(display_content)
-            # stylesheet padding: 10px上下 12px左右 → 左右共24px
-            PAD_LR = 24
+            # stylesheet padding: 10px上下 12px左右 → 左右共24px (无描边, 故不加 AI_BORDER)
             if text_w > MAX_BUBBLE - PAD_LR:
                 bubble.setWordWrap(True)
                 bubble.setFixedWidth(MAX_BUBBLE)
@@ -968,7 +967,11 @@ class ChatView(QWidget):
 
         else:
             from ..utils.markdown_renderer import render_markdown
-            bubble = QTextBrowser()
+            # 高度**不再手算**(P3D-1): AiBubble 会在排版后按 document 的真实高度
+            # 自己定高 —— 手算的那次用的是 setTextWidth 传进去的宽, 而 QTextBrowser
+            # 随后把它改成视口宽(比它窄 1px 描边 ×2), 末字因此换行并被固定高度裁掉。
+            # 现场与机制见 chat_widgets.AiBubble 的类注释。
+            bubble = AiBubble()
             bubble.setOpenExternalLinks(True)
             bubble.setReadOnly(True)
             bubble.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -986,7 +989,11 @@ class ChatView(QWidget):
             bubble.setHtml("<span style='white-space:nowrap;'>" + display_content.replace('\n', '<br>') + "</span>")
             doc = bubble.document()
             doc.setTextWidth(2000)  # 足够宽，不触发换行
-            natural_w = int(doc.idealWidth()) + 24  # 24=css padding(12+12)
+            # idealWidth() **自带**文档边距(documentMargin 4×2), 它在 textWidth 内部;
+            # 控件要额外多给的是 padding(24) + 描边(2) —— 少算这 2px, "刚好放得下"
+            # 的那一档就会被挤去换行(实测: （盯着屏幕发呆）= 8 字 104px, 视口只剩
+            # 102px → "呆）"换行 → 被裁)。
+            natural_w = int(doc.idealWidth()) + PAD_LR + AI_BORDER
             if natural_w > MAX_BUBBLE:
                 bubble.setFixedWidth(MAX_BUBBLE)
             else:
@@ -998,10 +1005,10 @@ class ChatView(QWidget):
             html = render_markdown(display_content, colors)
             html = html.replace('<body>', '<body style="line-height:1.6;">') if '<body>' in html else f'<body style="line-height:1.6;">{html}</body>'
             bubble.setHtml(html)
-            doc2 = bubble.document()
-            text_w = (MAX_BUBBLE if natural_w > MAX_BUBBLE else natural_w) - 24
-            doc2.setTextWidth(max(text_w, 16))
-            bubble.setFixedHeight(int(doc2.size().height()) + PAD_V)
+            # 高度**不在这儿算** —— AiBubble 按 document 排完的真实高度定高(类注释
+            # 里有现场)。原先那句 `setFixedHeight(doc2.size().height() + PAD_V)` 就是
+            # "吞字"的来源: 它量的是 setTextWidth 传进去的宽, 而这个宽随后会被基类
+            # 改成视口宽。
             _add_shadow(bubble)
             content_col.addWidget(bubble)
 

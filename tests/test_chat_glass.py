@@ -2733,7 +2733,10 @@ def test_scroll_claims_the_glass_contract(chat):
 
 
 def test_message_column_is_centred_and_capped(chat):
-    """消息列: 居中包装层 + 限宽 760; 1600 宽恰好 760 / 900 宽居中(spec §4.2)
+    """消息列: 居中包装层 + 限宽 900; 1600 宽恰好 900 / 窄窗不超过限宽
+
+    ⚠️ P3D-1 把限宽 760 提到 900(spec §4.2 的原值; 用户实测"聊天框外的空白占比
+    太大"), **判据没变**: 宽档恰好等于限宽 + 居中, 窄档不超过限宽。
 
     包装层是**纯几何层**(QWidget + QHBoxLayout + 两侧 stretch), 不得带任何样式表
     —— 理由见 test_scroll_and_wrapper_never_carry_a_stylesheet。
@@ -2745,7 +2748,7 @@ def test_message_column_is_centred_and_capped(chat):
     from PyQt5.QtCore import QPoint
     from src.gui import layout_breakpoints as lb
 
-    assert lb.CHAT_MAX_WIDTH == 760, "spec §4.2 的限宽口径变了(本门禁的期望值要随之更新)"
+    assert lb.CHAT_MAX_WIDTH == 900, "spec §4.2 的限宽口径变了(本门禁的期望值要随之更新)"
 
     wrap = chat.msg_container.parentWidget()
     assert chat.scroll.widget() is wrap, (
@@ -2759,8 +2762,8 @@ def test_message_column_is_centred_and_capped(chat):
     # 宽档: 视口够宽 → 消息列恰好等于限宽(不被拉伸, 也不被压窄)
     chat.resize(1600, 600)
     chat.grab()          # 离屏下 grab() 那一帧才会把布局激活到位(项目口径)
-    assert chat.msg_container.width() == 760, \
-        f"1600 宽下消息列 {chat.msg_container.width()}px != 760"
+    assert chat.msg_container.width() == 900, \
+        f"1600 宽下消息列 {chat.msg_container.width()}px != 900"
 
     # 窄档: 两侧留白必须相等(居中), 且不超过限宽
     chat.resize(900, 600)
@@ -2801,6 +2804,10 @@ def test_scroll_viewport_is_transparent_behind_the_message_column(chat):
     from PyQt5.QtWidgets import QWidget
 
     marker = QColor("#ff00ff")
+    # ⚠️ 视口必须**比限宽宽**, 否则消息列铺满视口、"列外"那个取样点就没了(下面
+    # 的 left > 20 是这条前提的哨)。P3D-1 把限宽提到 900 后, 夹具默认的 900 宽
+    # 刚好不再满足它 —— 撑到 1400 恢复前提, 与限宽的具体取值解耦。
+    chat.resize(1400, 600)
     chat.grab()                       # 先渲染一帧: 布局与 polish 归位
     img = QImage(chat.size(), QImage.Format_ARGB32_Premultiplied)
     img.fill(marker)
@@ -3309,3 +3316,112 @@ def test_thinking_and_call_state_paint_without_raising(chat, qapp, caplog):
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
         chat.refresh_theme()
+
+
+# ── P3D-1: 气泡吞字(末行落在视口外) ──────────────────────────────────
+#
+# 用户两次报"气泡吞字"/"最后的字只有半个", 截图里的三句分别显示成
+# "（盯着屏幕发" / "？忙去" / "…刷屏"。下面三条**原样取自 data/chats.db**
+# (67535/67534/67533), 不当场编 —— 编的句子量不出真实的字宽。
+_TAIL_CASES = [
+    "（盯着屏幕发呆）",
+    "？忙去了？",
+    "嗯 你好 你是复读机卡带了吗 半夜搁这儿刷屏呢",
+]
+
+
+def _doc_line_count(bubble):
+    """document **实际排出来**的总行数(不是 blockCount: 一个 block 可含多行)"""
+    blk = bubble.document().begin()
+    n = 0
+    while blk.isValid():
+        n += blk.layout().lineCount()
+        blk = blk.next()
+    return n
+
+
+@pytest.mark.parametrize("text", _TAIL_CASES)
+def test_ai_bubble_tail_is_not_clipped(chat, text):
+    """AI 气泡的末行必须在视口内 —— 且这几句短文本本该**一行**放下
+
+    根因(实测, 现场脚本 scripts/probe_bubble_clip.py): 构造气泡时手算高度用的是
+    `doc.setTextWidth()` 传进去的宽, 而 QTextBrowser 在 resizeEvent 里会把文档宽改成
+    **视口宽** = 控件宽 - padding(12×2) - border(1×2), 比手算值窄 2px ⇒ 末字换行,
+    而 setFixedHeight 只留了第一行的高度 ⇒ 第二行整行落在视口外, 一个字都看不见。
+    CJK 收尾标点不许行首("）""？")会把换行点再往前挪, 一次吞掉两字。
+
+    断的是**结果**(文档高 ≤ 视口高), 不是"有没有调某个函数" —— 换实现也得过。
+    """
+    chat.clear_messages()
+    chat._add_message("assistant", text, "银狼")
+    chat.grab()                     # 逼出一次完整布局(离屏平台同样走 resizeEvent)
+    b = _bubble_of(chat, "assistant")
+
+    assert _doc_line_count(b) == 1, (
+        f"这句本该一行放下, 实际排成 {_doc_line_count(b)} 行: {text!r} "
+        f"(控件宽 {b.width()}, 视口宽 {b.viewport().width()})")
+    doc_h = b.document().size().height()
+    assert b.viewport().height() >= doc_h - 0.5, (
+        f"AI 气泡吞字: 文档 {doc_h:.1f}px 高, 视口只有 {b.viewport().height()}px "
+        f"⇒ 末行被裁: {text!r}")
+    # 反方向也要锁: 高度得**贴着**排版结果。少了这条, 把高度交回 QTextEdit 的默认
+    # sizeHint(192) 也照样绿 —— 实测那一档气泡是 138x193(内容只有 36.5px 高)。
+    assert b.viewport().height() <= doc_h + 2, (
+        f"气泡比内容高出一截: 视口 {b.viewport().height()}px vs 文档 {doc_h:.1f}px "
+        f"—— 高度不是按排版结果定的: {text!r}")
+
+
+def test_ai_bubble_wrapped_lines_are_all_visible(chat):
+    """真要换行时, **每一行**都得露出来 —— 末行不许躲在视口外
+
+    这条与上面那条分工: 上面测"不该换行的别换行", 这条测"该换行的别裁行"。
+    只修宽度(idealWidth + padding + border)能过上面那条, 但换行档仍会被裁 ——
+    必须同时有 AiBubble 的"排完再量"。
+    """
+    long_text = ("哟 又上线了？这个点还不睡 又熬夜呢？我刚打完一把 你呢 "
+                 "别告诉我你又是打了一宿然后现在才想起来找我说话")
+    chat.clear_messages()
+    chat._add_message("assistant", long_text, "银狼")
+    chat.grab()
+    b = _bubble_of(chat, "assistant")
+
+    assert _doc_line_count(b) >= 2, "这条本该换行 —— 否则本用例没测到点子上"
+    doc_h = b.document().size().height()
+    assert b.viewport().height() >= doc_h - 0.5, (
+        f"换行档末行仍被裁: 文档 {doc_h:.1f}px / 视口 {b.viewport().height()}px")
+    assert b.viewport().height() <= doc_h + 2, (
+        f"换行档气泡没贴着内容: 视口 {b.viewport().height()}px / 文档 {doc_h:.1f}px")
+
+
+def test_user_bubble_text_fits_its_box(chat):
+    """用户气泡的可用宽 ≥ 文本宽 —— 末字不许被裁
+
+    用户气泡是 QLabel 且关掉了 wordWrap ⇒ 放不下时是**裁切**(不是省略号),
+    所以宽度算错 2px 就是"最后的字只有半个"。可用宽按契约的 padding 12+12 算,
+    但字体取**已 polish 的** fontMetrics —— 契约里的 font-size 是控件字体之外
+    的第二把尺子, 拿构造时那把量会漏(P3C-2 就是栽在这上面)。
+    """
+    for text in ("你好", "今晚还打吗 我这边刚上号"):
+        chat.clear_messages()
+        chat._add_message("user", text, "银狼")
+        chat.grab()
+        lab = _bubble_of(chat, "user")
+        avail = lab.width() - 24            # #GlassUserBubble 的 padding: 10px 12px
+        need = lab.fontMetrics().horizontalAdvance(text)
+        assert avail >= need, (
+            f"用户气泡文本被裁: 可用 {avail}px < 需要 {need}px ({text!r})")
+
+
+def test_chat_column_fills_most_of_the_window(chat):
+    """默认窗口下消息列要占满聊天区 3/4 以上 —— "空白占比太大"的回归门
+
+    P3D-1 之前限宽 760: 1200 的窗口里列只占 66%(两侧各 197px), 用户实测报
+    "聊天框外的空白占比太大"。这条按**比例**断, 不盯常量值 —— 改档位只要不把
+    空白放回去就仍然绿(常量本身在 tests/test_layout_breakpoints.py 另锁)。
+    """
+    chat.resize(1200, 750)
+    chat.grab()
+    area = chat.scroll.viewport().width()
+    assert chat.msg_container.width() >= int(area * 0.72), (
+        f"消息列 {chat.msg_container.width()}px 只占聊天区 {area}px 的 "
+        f"{chat.msg_container.width() / area:.0%} —— 两侧空白又回来了")

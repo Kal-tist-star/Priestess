@@ -1,11 +1,11 @@
-"""聊天视图 — 头像与声波纹控件（从 chat_view 拆分）"""
+"""聊天视图 — 头像 / AI 气泡 / 声波纹控件（从 chat_view 拆分）"""
 
 import os
 import math
 import weakref
 from typing import Optional
 
-from PyQt5.QtWidgets import QWidget, QLabel
+from PyQt5.QtWidgets import QWidget, QLabel, QTextBrowser
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import (
     QColor, QPainter, QPainterPath, QPixmap,
@@ -180,6 +180,50 @@ class AvatarLabel(QLabel):
             p.drawEllipse(cx - r - 1, cy - r - 1, (r + 1) * 2, (r + 1) * 2)
         finally:
             p.end()
+
+
+class AiBubble(QTextBrowser):
+    """AI 消息气泡 —— 高度由**真实排版结果**给出, 不是构造时手算的那个数
+
+    现场(用户两次报"气泡吞字", 截图里 `（盯着屏幕发呆）` 只画到"发"):
+    QTextBrowser 在 WidgetWidth 换行模式下, 每次 resizeEvent 都会把
+    `document().setTextWidth()` 设成**视口宽**; 视口 = 控件宽 - QSS padding(12×2)
+    - border(1×2)。chat_view 构造气泡时手算高度用的却是自己 setTextWidth 进去的
+    另一个值(少算那 1px 描边) —— 差这 2px 就够让末字换到第二行, 而 setFixedHeight
+    只留了第一行的高度: 第二行整行落在视口外, 一个字都看不见。
+    CJK 换行规则会放大它: "）"/"？" 这类收尾标点不许行首, 换行点被迫前挪,
+    于是"呆）"整块消失, 而"了？"消失时看起来只丢了半行。
+
+    这里改成**排完再量**: 高度永远是"当前 document 的实际高度 + 上下内缩", 两条
+    触发路径都要挂上 ——
+      · `documentSizeChanged`: 文档重排(换行数变了)时跟着长高;
+      · `resizeEvent`: 视口几何变了(控件宽变、或 polish 时 padding/描边才落地)
+        而文档尺寸没变时, 内缩那一项也得重算。
+    只挂后者会漏掉"宽度没变但字体被换大"那条路(QSS 的 font-size 恰恰是在首次
+    polish 才落到控件上的), 只挂前者会漏掉内缩变化。上下内缩量取
+    `height - viewport().height()`(由 QSS 说了算), 不在这儿抄第二份 padding 常量
+    —— 契约改了它自动跟。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.document().documentLayout().documentSizeChanged.connect(self._sync_height)
+
+    def _sync_height(self, *_):
+        vp = self.viewport()
+        if self.height() <= 0 or vp.height() <= 0:
+            return
+        inset = self.height() - vp.height()
+        if inset < 0:
+            return
+        # 向上取整: document 高度带小数(行高 1.6 倍), 截断那半像素就是白丢一行底边
+        want = int(math.ceil(self.document().size().height())) + inset
+        if want != self.height():
+            self.setFixedHeight(want)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)   # 先让基类把视口与文档排好, 再量
+        self._sync_height()
 
 
 class WaveformWidget(QWidget):

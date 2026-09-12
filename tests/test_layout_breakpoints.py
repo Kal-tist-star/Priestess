@@ -58,7 +58,9 @@ def test_constants_are_spec_values():
     P3B 的输入行都要按它们分支)。
     """
     assert lb.RAIL_WIDTH == 46
-    assert lb.CHAT_MAX_WIDTH == 760
+    # P3D-1: 限宽 760 → 900(用户实测"聊天框外的空白占比太大": 默认 1200 窗里
+    # 760 的列两侧各留 197px)。这条是**消费侧的字面读数**, 改常量必须一起改这里。
+    assert lb.CHAT_MAX_WIDTH == 900
     assert lb.WIDE_MIN == 1200
     assert lb.MID_MIN == 800
     assert lb.MODE_WIDE == "wide"
