@@ -15,14 +15,19 @@
    `QFontDatabase().families()` 返回 0 个族, 图上一个字都不上屏, 整片色块看不出
    字号/折行/对齐。脚本顶部 setdefault 了 QT_QPA_PLATFORM=windows。
 
-2. **视图压到 760×420**(P3B-3 实测口径)。窗口给宽松时, msg_layout 末尾那条
-   stretch 之外的消息行仍会被布局拉伸、内容在其中垂直居中 —— 同一条消息在不同
-   富余量下高度不同, 跨场景(角色/模式)就没法逐像素比。压到内容溢出后消息行拿到
-   的是自然高度, 四角色 × 深浅八张图的坐标才逐一对应。
+2. **视图压到 768×420**(P3B-3 实测口径; 宽度 P3C-5 收口修正)。窗口给宽松时,
+   msg_layout 末尾那条 stretch 之外的消息行仍会被布局拉伸、内容在其中垂直居中 ——
+   同一条消息在不同富余量下高度不同, 跨场景(角色/模式)就没法逐像素比。压到内容
+   溢出后消息行拿到的是自然高度, 四角色 × 深浅八张图的坐标才逐一对应。
 
    但溢出后**视口只装得下前几百像素**, 贴纸/长消息会被截掉。所以抓的是
-   `msg_container`(消息列)本身: 限宽 760 之后它与视口同宽(VIEW_W=760 → 折行一致),
-   高度是整列的自然高。
+   `msg_container`(消息列)本身, 高度是整列的自然高。
+
+   ⚠️ **宽度必须是 768, 不是 760**(P3C-5 收口实测): 列的折行宽由
+   `CHAT_MAX_WIDTH=760` 封顶, 而视口 = 视图宽 − **8px 竖向滚动条** ⇒ 旧值
+   VIEW_W=760 时视口只有 752、列被压到 752 —— 与真机(视口 ≥892 → 列恰好 760)
+   **永久差 8px 折行**。VIEW_W=768 ⇒ 视口恰好 760 ⇒ 与真机逐字相同的折行宽度
+   (跨场景比像素本来就自洽, 这一改是把"自洽"对上"真机")。
 
    底色(P3C-5 改口径): 滚动区认领 #GlassScroll 之后, 聊天区那片像素是**透出来的
    主窗口中央渐变**(main_window 给 centralWidget 画的竖直 qlineargradient), 不再是
@@ -78,7 +83,7 @@ OUT_DIR = ROOT / ".superpowers" / "preview"
 
 ALL_PERSONAS = ("silver_wolf", "flare", "kelsier", "puresis")
 MODES = ("dark", "light")
-VIEW_W, VIEW_H = 760, 420      # 口径 2: 压到内容溢出
+VIEW_W, VIEW_H = 768, 420      # 口径 2: 压到内容溢出(768 = 760 列宽 + 8px 滚动条)
 
 # 时间锚点固定 —— 见 docstring「时间戳显式传入」
 BASE_TIME = datetime(2026, 9, 11, 14, 30)
@@ -431,9 +436,13 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path, sticker: Path):
 
     # 交叉核对(P3C-5 改口径): 比的不再是"预填色 == 视口画的色"(视口透明后恒假、
     # 每次告警), 而是"视口**有没有**在画底" —— 透明时抓帧兜底就是**调色板
-    # Window 色**, 所以条带等于它才说明视图自己什么都没画。视口哪天又自己画底
-    # (退回旧皮肤 / 被祖先样式表截断), 条带就是那个色, 这里会响: 预填的中央渐变
-    # 与真实渲染不再一致。
+    # Window 色**, 所以条带等于它才说明视图自己什么都没画。视口哪天又自己画底,
+    # 条带就是那个色, 这里会响: 预填的中央渐变与真实渲染不再一致。
+    #
+    # 口径(P3C-7d 改准): 视口自己挂样式表**不是**"把祖先契约截断"——Qt 会合并
+    # 祖先链上所有样式表并按远近赋 depth(就近级联覆盖), 它**声明了的**属性才压过
+    # 契约(判别表见 tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_
+    # cascade_not_truncation); 而视口只要声明了 background 就够让这里响。
     default_bg = QApplication.palette().window().color().name()
     real, _ = _dom(_hist(view.grab().toImage(),
                          QRect(view.width() - 12, 0, 6, view.height()), 3))
@@ -525,6 +534,14 @@ def build_overview(saved: dict):
 
 def main():
     from src.gui.design_tokens import resolve_accent
+
+    # 控制台口径(收口补): 本机默认代码页是 GBK, 而读数里有 ✓/⚠️ —— 不换 UTF-8 的话
+    # 第一张图的读数就会以 UnicodeEncodeError 收场(实测: 图上"✓ 渐变"那个字符),
+    # 恰好在最需要看读数的时候。errors="replace" 保证再怪的字符也只掉一个字。
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
 
     if len(sys.argv) > 2:
         combos = ((sys.argv[1], sys.argv[2]),)

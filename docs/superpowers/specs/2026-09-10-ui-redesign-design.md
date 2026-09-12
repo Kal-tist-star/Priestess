@@ -93,14 +93,26 @@
 - 抽屉：从图标栏右侧滑出（250ms），宽 320-420px，**覆盖**而非挤压聊天；点击遮罩/Esc 关闭。
   - *落地（P3A，2026-09-11）*：抽屉顶边与左缘**取实测控件位置**（`MainWindow._drawer_anchor()` = 图标栏右缘 +1px、角色头部下缘 +1px，实测窗口 900×600 ~ 3000×1500 恒为 `(48, 123)`），**不得写死常量** —— 常量「标题栏 42 + 角色头部 78 = 120」漏掉标题栏与角色头部之间那道 `NeonDivider` 的 3px、以及 `main_layout` 左右各 2px 的边距，实测会让抽屉压住角色头部最后 3px、盖掉图标栏右缘 2px。四只抽屉宽度 330（角色）/ 420（数据）/ 340（历史）/ 340（记忆），共用 `GlassDrawer` 一套几何与互斥规则。
 - 输入行工具组固定顺序：`麦克风 · 通话 · 游戏模式 · 宠物 · ⋯(溢出) · 发送`；发送按钮=点缀色实心。
+  - *落地（P3C-3，2026-09-12）*：发送键认领 `#GlassSendBtn` —— 底 = 令牌 `primary`（**实心角色色**；预览实测面像素与令牌逐通道相等）、墨 = `emphasis_text`，hover 翻到主按钮配方（`primary_glow` 光斑底 + 角色色墨，与 `#GlassPrimaryBtn` 互为逆态）。换皮前它走 `get_neon_button_style("primary")` 的霓虹青渐变 `#00d0e7` —— 整屏唯一与角色无关的高饱和色，切角色纹丝不动。
+  - 行内其余五键（麦克风/通话/游戏/宠物/⋯）与 ◇ 图片键同认领 `#GlassIconBtn`（hover/`:checked` 取角色色光斑 + 角色色边框）；字数统计认领 `#GlassInputHint`（超限态走动态属性选择器 `[over="true"]` → `error` 色，替掉了原先"两个写入者"的写法）。**尺寸不进契约**（工具键 36×36、◇ 40×40、发送 48×40）：QSS 分不清单个控件的尺寸。
 
 ### 4.2 尺寸适应（断点）
 - `≥1200px`：图标栏 + 聊天居中 max-width 760；抽屉仍为覆盖式（"固定为常驻右栏"明确列入范围外后续可选，本期不做）。
 - `800–1200px`：聊天占满（限宽 760 居中）。
 - `<800px`：图标栏保留；输入行工具组收进 ⋯，只留 麦克风+发送。
+  - *落地（P3C-4/5，2026-09-12）*：
+    - **限宽 760 已消费**（此前 `CHAT_MAX_WIDTH` 零消费者）：滚动区与消息列之间夹一层**零样式表的纯几何包装层**，列 `setMaximumWidth(760)` 且 stretch 因子取 1。⚠️ 因子是承重的：只写左右 `addStretch()` 时列只拿自己的 sizeHint（空消息流 ≈40px，限宽形同虚设）。实测：1600→列恰好 760（左右各 420）、900→760（左右各 70）、760→600（列被视口压窄）。
+    - **档位显隐已消费**（此前 `visible_input_tools` 零消费者），驱动源是**窗口**宽而非聊天区宽：`MainWindow.resizeEvent` → `layout_mode(self.width())` → `ChatView._relayout_tools(mode)`（聊天区自己不监听 resize —— 两侧各算一次就是两套真相）。
+    - 两处与上面那行字面口径**有出入，按实现记**：① 窄档的工具是被**隐藏**、不是"收进 ⋯"——⋯ 本身也在这批里被隐掉（要改成真收进，得先改 `_NARROW_TOOLS` 与它的门禁）；② 主窗口 `setMinimumSize(900, 600)` ⇒ **`<800` 档在交付形态下不可达**（只有测试造得出），属"纯函数前瞻"，**别当活行为读**。
+    - 不受断点治理的两件：◇ 图片键与字数统计（它们不在上面 §4.1 的"工具组"定义内，窄档照旧显示）。
 
 ### 4.3 键盘
 `Ctrl+Enter` 发送（保持）；`Esc` 关抽屉/中止朗读；`Ctrl+1..4` 切角色。
+
+- *落地（P3C-6，2026-09-12）*：
+  - **`Esc` 的优先级已定案：朗读中优先中止朗读，否则收抽屉。** 它使"同语义的两条入口行为相反"（点遮罩=收抽屉；朗读中按 Esc=只中止朗读、不收抽屉），取舍理由是本仓的**几何事实**：抽屉遮罩是 `(图标栏右缘, 0, 剩余宽, 全高)` 且 `open()` 里 `raise_()` 过 ⇒ 它**物理盖住**输入行与 `call_status_label`，那个状态下"鼠标点状态标签停朗读"本就被挡住。若改成"先收浮层"，**朗读中 + 抽屉开时没有任何一次按键/点击能停音频**；而现行为下抽屉还有三条退路（`Ctrl+P` / 点遮罩 / 再按一次 Esc）。实现是**显式两态**（`CallState.SPEAKING` → 中止；否则收抽屉），不靠信号顺序。
+  - `Ctrl+1..4` 切第 1..4 个角色：顺序**现取** `PersonaManager` 的列表（不硬编码角色名），落点复用角色卡片的漏斗；`Ctrl+P` 改成 toggle（摆出/收掉角色抽屉）；`Ctrl+K` 面板同步收录 `Ctrl+Enter`。
+  - 面板条目有门禁：每条键必须在**实现处**（`QShortcut` 实参 / 事件过滤器）找得到；已知幽灵条目 `Caps Lock`（按住说话，全仓查无实现）显式登记。
 
 ## 5. 组件规格
 
@@ -121,6 +133,18 @@
 | 桌面宠物 | 不改交互与素材，仅移除旧发光特效代码（已禁用）；选中态用角色色影 |
 | 波形/通话态 | 波形颜色=角色色；"朗读中·点击停止"保留 |
 
+> **字号口径的落地（P3C-2，2026-09-12）**：§3.3 的三档（主 15 / 次 13 / 弱 11）落成
+> `FONT_SIZES = {body:15, sub:13, hint:11}` + 唯一基准常数 `DESIGN_BASE_PX = 13`；
+> 实际像素 = `scaled_px(设计值, 用户字号)`（线性缩放、下限 8）。用户字号 = 设置里的
+> `font_size`（默认 = `DESIGN_BASE_PX` ⇒ **恒等映射、零漂移**），所以"令牌 × 用户缩放"
+> 是唯一口径，QSS 侧由 `glass_qss(t, scale)` 出、控件侧由 `px_font/px_mono_font` 出。
+> ⚠️ **只走 px，不走 pt**：本机 125% 缩放时 `logicalDotsPerInch=120` ⇒ pt 会被
+> ×1.667（设计稿假设 ×1.333），而 QSS 的 px 不受影响 —— 两套尺子同屏必然错位
+> （P3C-2 实测三套：用户气泡 13px[QSS] / AI 气泡 ≈24px[markdown HTML 的 px] /
+> 时间戳 ≈26px[QFont 的 pt]）。pt 出口（`sans_font/mono_font`）如今只剩 `sw_decor.py`
+> 这个**文件级**缺口（聊天区扫描的 `_KNOWN_GAPS`）；聊天区自己的 pt 豁免表已是**空表**
+> （输入行三件套最后三处已随换皮走契约给字号）—— 新代码一律 px。
+
 ## 6. 实现架构
 
 ### 6.1 令牌层（改造 `src/gui/styles.py`）
@@ -132,10 +156,13 @@
 - 角色色切换的过渡：仅对支持动画的容器做 250ms 颜色过渡；QSS 全量切换是瞬时的（可接受），后续如需平滑再增加"两帧过渡"优化（范围外）。
 
 ### 6.2 组件层
-- `sw_decor.py`：保留 `PixelLabel/PixelButton/StatusDot/NeonDivider` 等像素件用于 logo/徽记场景；玻璃件由新文件 `glass_decor.py` 承载 —— `glass_qss(t)` 生成整页样式表，`apply_glass(widget)` 施加到控件子树。
-  **已落地的识别契约**（`setObjectName` 即认领；P3/P4 复用，见 `glass_decor.OBJECT_NAMES`）：
-  `GlassSurface / GlassCard / GlassSectionTitle / GlassPrimaryBtn / GlassSecondaryBtn / GlassInput / GlassSwitch / GlassTab / GlassScroll / GlassSlider / GlassNav`
-  **容器契约**（非 `Glass*` 前缀，按既有 objectName 认领，见 `CONTAINER_NAMES`）：`settingsPanel`（抽屉根）、`panelHeader`（抽屉标题条）。
+- `sw_decor.py`：像素件**分两类，取色口径互斥**（P3C-7 定案，权威说明在该文件顶部的"取色约定"）：
+  - **需认领契约**：`PixelLabel` / `PixelButton` —— 它们**不能自带色**（P3C-7d 删掉了 `color` 形参），色（墨/描边/底）由祖先的玻璃契约下发（`#GlassCallStatus` / `#GlassThinkingLabel` / `#GlassStopBtn`）。**没有契约祖先时它们没有样式**（标签回落到调色板默认墨、按钮连边框与底都没有）⇒ 只该用在玻璃契约子树里。
+  - **`color` 形参自成一体的老约定**：`NeonBadge`（主窗口的角色徽记）/ `PixelDivider` / `NeonCorner` —— 构造时给色、内联样式表，任何位置可用。
+  - ⚠️ 原口径"保留这些像素件**用于 logo/徽记场景**"**已与实现不符**：今天要走那条路，得先给它们一条取色通路 —— 要么在那个场景里**自建契约子树**（推荐），要么改用 `color` 形参那一类。别把"给 `PixelLabel/PixelButton` 传色"的能力加回来（那会同时复活"两个来源"）。`StatusDot` / `NeonDivider` 不在此列：两者都无 `color` 形参，前者是状态点、后者仍是主窗口标题栏下那条 3px 分隔线（走主窗口自己的样式）。
+  玻璃件由新文件 `glass_decor.py` 承载 —— `glass_qss(t)` 生成整页样式表，`apply_glass(widget)` 施加到控件子树。
+  **已落地的识别契约**（`setObjectName` 即认领；P3/P4 复用）：**25 条** = `len(glass_decor.OBJECT_NAMES)`，**注册表就是这个元组、不在本文档里逐条复抄**（上一版在这里抄了 11 条，P3 一过就过期了）。构成：P2 的 11 条（`GlassSurface/Card/SectionTitle/PrimaryBtn/SecondaryBtn/Input/Switch/Tab/Scroll/Slider/Nav`）+ P3A 的 5 条（`GlassProgress/DrawerSurface/Rail/RailItem/DrawerTitle`）+ P3B 的气泡 3 条（`GlassUserBubble/AiBubble/BubbleTime`）+ P3C-3 的输入行 3 条（`GlassIconBtn/SendBtn/InputHint`）+ P3C-7 的通话/思考/停止 3 条（`GlassCallStatus/ThinkingLabel/StopBtn`）。
+  **容器契约**（非 `Glass*` 前缀，按既有 objectName 认领，见 `CONTAINER_NAMES`）：**3 条** —— `settingsPanel`（抽屉根）、`panelHeader`（抽屉标题条）、`inputContainer`（底部输入行横条，P3C-3）。
   ⚠️ **实现硬约束**：自定义 `QWidget` 子类不设 `WA_StyledBackground` 时，样式表里的 `background` **根本不绘制** —— 抽屉根节点曾因此全透、下层聊天气泡透上来（P2-3c 实测）。`apply_glass` 已对根节点与容器契约统一设置。`glass_qss` 保持零 Qt 依赖（Qt import 放在函数内），故可无 `QApplication` 测试。
 - 删除/停用：扫描线 `ScanlineOverlay`、六边形网格 `bg_grid` 的默认启用（保留代码但从主界面路由中移除，减少视觉噪音）。
 - 气泡渲染在 `chat_widgets.py` 内改样式 + 角色色参数化。
@@ -181,6 +208,7 @@
 | 强调件（渐变徽记）文字色未定 | 统一 `#0b0f16`（令牌 `EMPHASIS_TEXT`）：浅端实测均 ≥3.0（最低 5.69）；**全停靠点口径最低 3.08**（普瑞赛斯浅色起点 `#6a48c8`）。P2 实现时用对比度测试复核；若 P2 需把文字压在渐变暗侧，需重新取值 |
 | 迁移期间新旧混杂 | 兼容层保证可运行；按阶段推进，每阶段跑测试 |
 | 浅色 text_hint 可读性 | 由 #8a93a6 两轮压暗至 #7a8698（对输入框底 3.33、卡片底 3.69、主背景暗端 bg_end 3.125），并纳入文字三档门禁（bg_input/bg_card/bg_end 三锚点） |
+| **浅色档时间戳对比度——残余决策，留 P5 拍板**（P3C-5 登记，2026-09-12） | 时间戳直接坐在**聊天区底**上，而那片底现在是**主窗口中央渐变**、其定义仍取自旧 `Theme`（浅色 `#ede4ff → #e2d8f6`）⇒ `text_hint #7a8698` 对最暗端只有 **2.704**（可见区间 frac≈0.16–0.9 几乎整片在 3.0 之下，读数 2.75–2.98）。而**令牌层**自己的浅色渐变是 `#f2f4f9 → #e9ecf5`，同一墨色算得 **3.125** ✅ —— 即**令牌门禁是绿的、屏幕上画的却是旧色板**（"两套色板并存"的直接后果）。正解是 **P5 把主窗口渐变迁到令牌层**（不是调 `text_hint` 把数字压过去）。⚠️ 迁完**最坏也只有 3.125**（只高于线 4%）⇒ "要不要再调浅色 `text_hint`，或给时间戳一个底色/气泡、别让它直接坐在裸渐变上"是**残余决策**，在此备查、由 P5 定，别让实现者猜 |
 
 ---
 

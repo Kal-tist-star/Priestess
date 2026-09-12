@@ -72,7 +72,8 @@ class HistoryPanelMixin:
         title.setObjectName("GlassDrawerTitle")
         title.setFont(mono_font(10))
         title.setMinimumWidth(110)
-        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 内联 color 会整份盖掉契约
+        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
+        # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
         title.setStyleSheet("background: transparent; border: none; font-weight: 700; padding: 0px;")
         hlay.addWidget(title)
         hlay.addStretch()

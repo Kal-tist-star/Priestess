@@ -950,7 +950,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         title = QLabel("◆ 切换角色")
         title.setObjectName("GlassDrawerTitle")
         title.setFont(sans_font(12))
-        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 内联 color 会整份盖掉契约
+        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
+        # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
         title.setStyleSheet("background: transparent; font-weight: 700;")
         hlay.addWidget(title)
         hlay.addStretch()
@@ -969,8 +970,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         # 滚动区域 —— 认领 #GlassScroll: 底由契约给(transparent → 露出抽屉内容面的
         # overlay_bg), 滚动条也走契约的 8px 细条。原先内联的旧主题
-        # (background:bg_gradient_start + 霓虹滚动条)会整份盖掉契约, 于是"契约送到了
-        # 也看不见"(规格审查实测: 可见区 50% 还是旧主题的 #1a1035)。
+        # (background:bg_gradient_start + 霓虹滚动条)声明的是**同一批属性**, 滚动区
+        # 自己那份在就近级联里比契约近 ⇒ 它声明了的那几条直接压过契约, 于是"契约
+        # 送到了也看不见"(规格审查实测: 可见区 50% 还是旧主题的 #1a1035)。
+        # 口径见 tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_
+        # not_truncation —— 是"就近覆盖它声明了的属性", 不是"整棵子树被截断"。
         scroll = QScrollArea()
         scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
@@ -1295,7 +1299,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         title = QLabel("◆ 数据仪表盘")
         title.setObjectName("GlassDrawerTitle")
         title.setFont(sans_font(13))
-        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 内联 color 会整份盖掉契约
+        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
+        # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
         title.setStyleSheet("background: transparent; font-weight: 700;")
         hlay.addWidget(title)
         hlay.addStretch()

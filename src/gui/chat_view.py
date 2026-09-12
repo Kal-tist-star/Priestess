@@ -122,6 +122,9 @@ class ChatView(QWidget):
         wrap_layout.addStretch()
         wrap_layout.addWidget(self.msg_container, 1)
         wrap_layout.addStretch()
+        # ⚠️ 只有 max 没有 min(plan Task 5 的 M5 登记): 极窄时内容会把列顶出视口
+        # (列的最小宽由内容撑), 今天 setMinimumSize(900, 600) 使其不可达 —— 与
+        # Task 4 登记③ 的窄档不可达同一处境。要治得先定"极窄档怎么办"这条口径。
         self.msg_container.setMaximumWidth(CHAT_MAX_WIDTH)
 
         self.scroll.setWidget(self.msg_wrap)
@@ -443,6 +446,10 @@ class ChatView(QWidget):
         # 玻璃根(滚动区那一支): 一次下发覆盖 滚动区/视口/包装层 —— 别改成
         # apply_glass(self.scroll)(那等于给滚动区一份自己的样式表: 它声明的属性
         # 会以更近的 depth 压过本份契约里同名的那些)
+        #
+        # ⚠️ 本份契约在**这一支**实际只有 `#GlassScroll` 一条规则可达(其余规则服务
+        # 的是消息行与输入行那两支) —— 每次切主题都要重解析/重 polish 这一整份
+        # (~10KB)。将来若要抽"滚动区专用表", 入口就在这里(plan Task 5 的 M1 登记)。
         apply_glass(self)
         # 输入行: 契约 + 令牌, 一次下发整条行
         apply_glass(self.input_container)

@@ -289,9 +289,12 @@ def _container_tol(tk, lg):
     """「输入行底」期望值的容差: (1-α) × 代理底与真底的最大差 + 2(舍入)
 
     深色档 bg_container 是 6% 白纱, 而它**身后的底**(主窗口中央渐变)被容器自己
-    盖住了, 取不到 —— 代理只能取聊天区那片平底(bg_gradient_start, 它本身是纯色)。
-    代理与真底的差 ≤ 中央渐变两端之差(逐通道 |end-start|), 传到最终像素上还要乘
-    (1-α)。浅色档 bg_container 不透明(#f7f8fc) → (1-α)=0 → 容差就是舍入的 2。
+    盖住了, 取不到 —— 代理只能取**聊天区那片像素**, 即同一条中央渐变在聊天区采样
+    点 y 处的插值(P3C-5 之前它是"平底 bg_gradient_start"的**纯色**, 理由随滚动区
+    认领 #GlassScroll 而过期; 现在两个点都在同一条渐变上, 差只会更小)。
+    代理与真底的差 ≤ 中央渐变两端之差(逐通道 |end-start| —— 那是**上界**, 不是等号),
+    传到最终像素上还要乘 (1-α)。浅色档 bg_container 不透明(#f7f8fc) → (1-α)=0 →
+    容差就是舍入的 2。
 
     这条**只**给输入行底: 其余采样点要么底直接可取(子控件取容器的填充条), 要么
     契约色本身不透明(发送键 = 实心 primary)。
@@ -329,7 +332,7 @@ def _surfaces(win):
     tk = styles.resolved_tokens()      # 输入行那几面(已迁契约)的唯一期望来源
     lg = styles.theme()                # 尚未迁令牌的面: 聊天区底/标题栏/角色头部
     cv = win.chat_view
-    # 聊天区那片平底(容器身后真底的代理, 见 _container_tol) —— 同一帧里量
+    # 聊天区那片像素(容器身后真底的代理, 见 _container_tol) —— 同一帧里量
     chat_px = _px(win, *CHAT_PT)
     tool_pt = _center(win, cv.tool_menu_btn)
     img_pt = _center(win, cv.image_btn)
@@ -420,15 +423,17 @@ def _assert_surfaces_match_theme(win, ctx):
 
     # 聊天区底的**来源**(P3C-5): 那片像素现在是"透出来的中央渐变", 它的底由
     # #GlassScroll 契约给(从带样式表的祖先送到滚动区) —— 值对不对只是结果, 这里
-    # 补断"是不是那个来源": 滚动区自己一旦挂上样式表, 既是替换语义(截断整棵子树),
-    # 又会让聊天区底退回一块平底(浅色档差 6/通道)。
+    # 补断"是不是那个来源": 滚动区自己一旦挂上样式表, 它**声明了的**属性(如
+    # background)就会以更近的 depth 压过契约那份(就近级联覆盖, **不是**"整棵子树
+    # 被截断"——判别表见 test_smoke_glass.py::test_midlayer_stylesheet_is_near_
+    # cascade_not_truncation), 聊天区底于是退回一块平底(浅色档差 6/通道)。
     scroll = win.chat_view.scroll
     assert scroll.objectName() == "GlassScroll", (
         f"{ctx}: 聊天区滚动区没认领 #GlassScroll(当前 {scroll.objectName()!r})—— "
         f"底不再由玻璃契约给")
     assert not scroll.styleSheet(), (
         f"{ctx}: 聊天区滚动区又挂了自己的样式表({len(scroll.styleSheet())} 字符)—— "
-        f"聊天区底退回内联旧皮肤, 且整棵子树的契约来源被截断")
+        f"聊天区底退回内联旧皮肤(它声明了的 background 就近压过契约那份)")
 
     # 字数统计(P3C-3): 颜色由**输入行容器**上的 #GlassInputHint 契约给, 控件自己
     # 零样式表 —— 核对契约声明值 == 当前令牌的 text_hint(旧代码是它自己挂样式表,

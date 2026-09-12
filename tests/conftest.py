@@ -1,6 +1,8 @@
 import ast
 import os
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,79 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
 
 _SRC = os.path.join(_ROOT, "src")
+
+
+# ══════════════════════════════════════════════════════════
+#  测试期日志导到 tmp(登记项 12)
+# ══════════════════════════════════════════════════════════
+# 症状: 每跑一次全量, 用户的**真实** logs/puresis.log 就被追加几十行(实测 2026-09-12:
+#   一次全量 20224 → 20318 行, +94;其中多数是 INFO(chat_manager 建会话), 也夹着
+#   测试故意制造的 ERROR)。根因: src/utils/logger.py 的 _setup_root_logger() 把
+#   RotatingFileHandler 指到 project_root()/logs, 而 pytest 会话**从收集期**起就已经
+#   导入了 src 模块(模块级 get_logger → 建 handler)。测试沙箱管住了
+#   settings.json / chats.db / memories, 唯独没管日志。
+#
+# 为什么抢在 conftest **导入期**动手(而不是只在 fixture 里换 handler):
+#   conftest 早于任何 test_*.py 被导入, 此刻 handler 可能还没建 —— 抢先换掉
+#   `_setup_root_logger` 就与"什么时候建"无关; 等 fixture 起来再换, 收集期一旦有
+#   人 log 一行(今天没有, 明天可能), 那一行已经落进真实文件了。
+#   实现上**不复制**原函数形状: 原样调它一次, 只把函数内 `from ..utils.path_utils
+#   import project_root` 拿到的那个名字临时指向 tmp(所以"只有目录不同"), 调完立刻
+#   还原 —— 真实 project_root 还得给 assets/ 那些用。
+_TEST_LOG_DIR = Path(tempfile.mkdtemp(prefix="puresis_test_logs_"))
+
+
+def _pin_log_dir_to_tmp(log_dir: Path) -> None:
+    """把 app 日志文件 handler 的落点钉到 log_dir(只换目录, 不复制原函数的形状)"""
+    import src.utils.logger as app_logger
+    from src.utils import path_utils
+
+    real_setup = app_logger._setup_root_logger
+
+    def _setup_into(log_dir=log_dir, real_setup=real_setup):
+        orig = path_utils.project_root
+        path_utils.project_root = lambda: log_dir
+        try:
+            real_setup()
+        finally:
+            path_utils.project_root = orig      # 真实 project_root 还要给 assets/ 用
+
+    app_logger._setup_root_logger = _setup_into
+
+
+def _app_log_files() -> list:
+    """puresis 日志器上所有文件 handler 的落点"""
+    import logging
+    from logging import FileHandler
+    return [Path(h.baseFilename)
+            for h in logging.getLogger("puresis").handlers
+            if isinstance(h, FileHandler)]
+
+
+_pin_log_dir_to_tmp(_TEST_LOG_DIR)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _puresis_logs_land_in_tmp():
+    """门禁: 测试期的日志必须落在 tmp, 不许碰用户的 logs/puresis.log
+
+    上面导入期那一步已经把落点钉好了, 这里只**核**: 哪天有人绕开 get_logger 自己
+    建 handler、或把 _setup_root_logger 换回去, 这条就红 —— 而不是悄悄往用户文件里
+    写(记录在案的那次实测: 每跑一次全量 +94 行)。
+
+    `get_logger` 这一发是幂等的: 若整个会话到此刻还没人碰过 app 日志, 现在才建
+    handler —— 落点同样在 tmp, 于是"没建过"不构成假红。
+
+    日志留在 tmp 不删: 会话崩一次时那份 traceback 就在 `puresis_test_logs_*` 里,
+    与用户真实日志互不污染(也方便出问题时就地看)。
+    """
+    from src.utils.logger import get_logger
+    get_logger(__name__)
+    stale = [p for p in _app_log_files() if _TEST_LOG_DIR not in p.parents]
+    assert _app_log_files() and not stale, (
+        f"测试期日志没有落到 tmp({stale or '一个文件 handler 都没有'}) —— "
+        f"落点应当是 {_TEST_LOG_DIR}")
+    yield
 
 
 # ══════════════════════════════════════════════════════════
