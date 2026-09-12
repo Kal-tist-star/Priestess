@@ -409,34 +409,67 @@ def _delayed_callbacks():
     return names
 
 
+def _files_constructing_main_window(tests_dir):
+    """tests/ 下**构造 MainWindow()** 的文件集合(AST)
+
+    "沙箱"的定义就是这个: 谁在测试里把主窗口真建出来, 谁就得把那 4 个延迟回调
+    patch 掉(否则真实副作用会在**那个文件**里跑起来)。按构造发现, 而不是按"谁的
+    patch 循环长成某个形状"发现 —— 后者只能认出**写法相同**的沙箱: 将来有人用
+    patch.multiple / 逐个 setattr / 元组列表循环写第 4 份, 它就扫不到了。
+    已知盲区(自曝, 与漏斗门禁同源): 认的是**名字** —— `MainWindow()` /
+    `_mw.MainWindow()` 都算, 但 `from ... import MainWindow as MW` 这类**别名**构造
+    认不出来(本仓三份都是 `_mw.MainWindow()`, 没踩到)。
+    """
+    import ast
+    found = set()
+    for fn in sorted(os.listdir(tests_dir)):
+        if not fn.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(tests_dir, fn), encoding="utf-8").read())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if (getattr(node.func, "id", None) == "MainWindow"
+                    or getattr(node.func, "attr", None) == "MainWindow"):
+                found.add(f"tests/{fn}")
+                break
+    return found
+
+
 def test_sandbox_patches_every_delayed_callback():
-    """三份主窗口沙箱的 patch 清单必须与 MainWindow 真实的延迟回调集合一致
+    """**每个构造主窗口的测试文件**的 patch 清单, 都必须覆盖全部延迟回调
 
     红线(P4 登记项 7): 抽取 tests/_mw_sandbox.py **之前** MainWindow 不得新增第 5 个
-    延迟回调。本条把它落成机器可查的形式 —— **新增了不算错, 但三份必须同时补**
+    延迟回调。本条把它落成机器可查的形式 —— **新增了不算错, 但每份沙箱都要同时补**
     (按集合相等核); 要防的是"新加一处只补了自己那份": 那会让真实副作用在别人的
     测试里跑起来(起微信桥接线程、打网络、拉天气、写 tmp 之外的数据文件), 而那个
     文件全绿、毫无异常。findChildren(QTimer) 只停得掉挂在窗口下的子定时器,
     **管不到 QTimer.singleShot 的静态定时器** —— 所以这份清单是唯一的防线。
 
-    做法: 扫 tests/ 下所有含该 patch 形状的文件(自动发现, 将来多出第 4 份也覆盖),
-    与 main_window 源码里 QTimer.singleShot(ms, self.<方法>) 的实参集合比对。
-    正则失效时集合会变空/变少 → 直接红, 不会静默空转。
+    两条轴各管一段:
+      ① **发现轴 = 谁构造 MainWindow()**(AST, 见上) —— 覆盖"第 4 份写法不同"这种;
+      ② **比对轴 = patch 清单 vs main_window 里 QTimer.singleShot(ms, self.<方法>)**
+         的 AST 集合。清单的**提取**仍按已知写法(逐个 setattr 的 for 循环)—— 换写法
+         要同步改 _SANDBOX_PATCH_RE; 但"整个文件漏掉"会被 ① 当场抓住。
     """
     import re
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     tests_dir = os.path.join(root, "tests")
+
+    constructors = _files_constructing_main_window(tests_dir)
+    assert constructors, "tests/ 里没找到构造 MainWindow() 的文件 —— 发现轴失效了?"
+
     found = {}
-    for fn in sorted(os.listdir(tests_dir)):
-        if not fn.endswith(".py"):
-            continue
-        src = open(os.path.join(tests_dir, fn), encoding="utf-8").read()
+    for rel in sorted(constructors):
+        src = open(os.path.join(root, rel), encoding="utf-8").read()
         m = re.search(_SANDBOX_PATCH_RE, src)
         if m:
-            found[f"tests/{fn}"] = {n.strip().strip('"\'')
-                                    for n in m.group(1).split(",") if n.strip()}
-    assert len(found) >= 3, \
-        f"按已知的 patch 形状只认出 {sorted(found)} —— 沙箱提取正则失效了(三份应都在)"
+            found[rel] = {n.strip().strip('"\'')
+                          for n in m.group(1).split(",") if n.strip()}
+    assert set(found) == constructors, (
+        f"这些文件构造了 MainWindow 但扫不到延迟回调 patch 清单: "
+        f"{sorted(constructors - set(found))} —— 要么补齐沙箱, 要么把新写法加进 "
+        f"_SANDBOX_PATCH_RE(别让它裸奔: 那几个 singleShot 会在该文件里真跑起来)")
 
     real = _delayed_callbacks()
     assert real, "没从 main_window 里找到任何 QTimer.singleShot(ms, self.<方法>)"

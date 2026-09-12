@@ -1545,7 +1545,10 @@ def main_window(qapp, tmp_path, monkeypatch):
         → set_persona_accent), 令牌层是进程级单例, 不归位就漏给同文件后面的像素
         用例与别的测试文件;
       · 收尾清 Toast 的**类级**活跃表 —— 切角色会弹"已切换到 X";
-      · 不用 smoke 那份的 resolved_tokens 探针(那是给 Rail 头像环色断言用的)。
+      · 不用 smoke 那份的 resolved_tokens 探针(那是给 Rail 头像环色断言用的);
+      · 记忆目录的沙箱**内联**在这份里(另外两份走各自的 _sandbox_memory_dir 助手);
+      · 收尾没有 smoke 那份的 `try/except: pass` —— 故意的: 收尾真出问题时不该被
+        静默吞掉(这条是改进, 不是分叉, 但两边行为确实不同, 一并写清)。
     (P4 登记项 7 要把这几份沙箱抽成 tests/_mw_sandbox.py —— 落地时这份并过去。)
     """
     import json
@@ -1623,9 +1626,23 @@ def _pump(app, ms):
 
 
 def _press(win, key, modifier=None):
-    """按一次窗口级快捷键(窗口必须已激活, 见 main_window fixture)"""
+    """按一次窗口级快捷键
+
+    前置断言照**实测的门槛**写, 不照想当然 —— 按键到不了窗口级 QShortcut 的唯一可
+    复现条件是**窗口没显示**(QShortcutMap 的 correctWidgetContext 要求控件可见)。
+    实测(离屏)两发:
+      · hide() 之后按 Ctrl+2 → 角色没换(彻底无效), 所以这行断言不是装饰: 后人若拿
+        _press 写**纯否定**断言("抽屉不该开"), 少了它会恒绿;
+      · 而**激活态不是门槛**: 本组用例中间会弹 Toast, 离屏下
+        QApplication.activeWindow() 会变成那只 ToastWidget(真机不会 —— Toast 带
+        WA_ShowWithoutActivating), 但按键照样到得了(QTest 把事件直接投给控件);
+        实测把 activeWindow 显式设成 None 之后按键**仍然生效**。
+    所以断言**不能**写成 `win.isActiveWindow()` —— 它既不是真门槛, 又会在 Toast
+    弹出之后假红(第一版就是这么写的, 本组用例当场红给它看)。
+    """
     from PyQt5.QtCore import Qt
     from PyQt5.QtTest import QTest
+    assert win.isVisible(), "窗口没显示 —— 窗口级 QShortcut 收不到这次按键(实测)"
     QTest.keyClick(win, key, Qt.NoModifier if modifier is None else modifier)
 
 
@@ -1672,7 +1689,8 @@ def test_ctrl_1_to_4_switches_persona_in_list_order(main_window, qapp):
         assert styles.get_persona_accent() == _dt.resolve_accent(name).key
     assert switched, "前置: 这一轮没发生过真切换(每次都按到了当前角色上?)"
 
-    # 越界: 列表短于 4 个时按 Ctrl+4 必须是空操作(按可用数量截断), 不是 IndexError
+    # 越界: 列表短于 4 个时按 Ctrl+4 是**早退空操作**(不是"按可用数量截断"那种改表
+    # 行为 —— 这里什么都不做, 也不 IndexError)
     here = main_window.chat_manager.current_session.persona_id
     main_window._switch_persona_by_index(len(personas))       # 恰好在界外
     main_window._switch_persona_by_index(len(personas) + 2)   # 再远一点
@@ -1838,39 +1856,63 @@ def test_shortcut_reference_panel_lists_the_new_keys():
         f"快捷键面板没列 Ctrl+Enter(需求文档 FR-407 / Task 0 已实现): {keys}"
 
 
-# 面板键串 → 该键在**实现里**的样子。三张**独立字面表**(不从面板反查、也不从实现
-# 推导): 面板加了新键而没进这三张表之一, 下面 unknown 那步就红 —— 逼着加键的人先核
-# "它到底有没有实现", 而不是照抄一行文档了事。
-_PANEL_SHORTCUT_KEYS = {          # main_window 的 QShortcut 键位实参(Qt 键名)
-    "Ctrl+T": "Key_T", "Ctrl+H": "Key_H", "Ctrl+P": "Key_P", "Ctrl+K": "Key_K",
-    "Ctrl+N": "Key_N", "Ctrl+F": "Key_F", "Ctrl+G": "Key_G",
-    "Ctrl+Shift+Del": "Key_Delete", "Ctrl+1..4": "Key_1", "Esc": "Key_Escape",
+# 面板键串 → (文件, 令牌, 作用域)。作用域 = "在**哪棵 AST 子树**里找这个键名":
+#   "shortcuts"   —— QShortcut(...) 的**键位实参**子树(窗口级快捷键表; 键位形如
+#                    `Qt.CTRL + Qt.Key_G` 是 BinOp, 得整棵实参子树地找)
+#   "eventFilter" —— ChatView.eventFilter 的**方法子树**(Enter 家族走事件过滤器,
+#                    **不是** QShortcut)
+# 令牌可给元组: "Ctrl+1..4" 一条面板目对四条实现 ⇒ 四条都得在(少一条就红)。
+# 表里带**文件**, 所以某条键将来实现在别的文件时(比如拆到独立模块), 改这张表即可,
+# 不必动门禁逻辑、更不该把它错标成幽灵。
+# **独立字面表**(不从面板反查、也不从实现推导): 面板加了新键而没进这张表, 下面
+# unknown 那步就红 —— 逼着加键的人先核"它到底有没有实现", 而不是照抄一行文档了事。
+_PANEL_KEY_BACKING = {
+    "Ctrl+T": ("src/gui/main_window.py", "Key_T", "shortcuts"),
+    "Ctrl+H": ("src/gui/main_window.py", "Key_H", "shortcuts"),
+    "Ctrl+P": ("src/gui/main_window.py", "Key_P", "shortcuts"),
+    "Ctrl+K": ("src/gui/main_window.py", "Key_K", "shortcuts"),
+    "Ctrl+N": ("src/gui/main_window.py", "Key_N", "shortcuts"),
+    "Ctrl+F": ("src/gui/main_window.py", "Key_F", "shortcuts"),
+    "Ctrl+G": ("src/gui/main_window.py", "Key_G", "shortcuts"),
+    "Ctrl+Shift+Del": ("src/gui/main_window.py", "Key_Delete", "shortcuts"),
+    "Ctrl+1..4": ("src/gui/main_window.py",
+                  ("Key_1", "Key_2", "Key_3", "Key_4"), "shortcuts"),
+    "Esc": ("src/gui/main_window.py", "Key_Escape", "shortcuts"),
+    "Enter": ("src/gui/chat_view.py", "Key_Return", "eventFilter"),
+    "Shift+Enter": ("src/gui/chat_view.py", "Key_Return", "eventFilter"),
+    "Ctrl+Enter": ("src/gui/chat_view.py", "Key_Return", "eventFilter"),
 }
-_PANEL_FILTER_KEYS = {            # chat_view 的事件过滤器(不走 QShortcut)
-    "Enter": "Key_Return", "Shift+Enter": "Key_Return", "Ctrl+Enter": "Key_Return",
+
+# 已登记无实现(键 → 凭据)。面板里写着("按住说话（需开启）"), 而全仓 grep 只有面板
+# 那一行本身: 无 Caps Lock / GetAsyncKeyState / VK_CAPITAL / push-to-talk。
+# 旧条目, 本轮不修(P4 登记)。
+_PANEL_GHOSTS = {
+    "Caps Lock": "全仓无实现(只此一行文字), 旧条目 — P4 登记",
 }
-# 已登记无实现: 面板里写着("按住说话（需开启）"), 而全仓查无 Caps Lock /
-# GetAsyncKeyState / VK_CAPITAL / push-to-talk。旧条目, 本轮不修(P4 登记)。
-_PANEL_GHOSTS = {"Caps Lock"}
 
 
-def _qt_key_attrs(path, only_shortcuts):
-    """源码里**真实使用**的 Qt 键名集合(AST 取属性 —— 注释/字符串里提一句不算)
+def _qt_key_attrs(path, scope):
+    """某一作用域里**真实使用**的 Qt 键名集合(AST 取属性 —— 注释/字符串里提一句不算)
 
-    only_shortcuts=True 时只收 QShortcut(...) 键位实参子树里的键名(照
-    test_ctrl_g_points_at_a_live_inline_game_key 的取法: 键位是
-    `Qt.CTRL + Qt.Key_G` 这种 BinOp, 得整棵实参子树地找, 只看顶层实参类型会假红)。
+    scope="shortcuts": 只收 QShortcut(...) 键位实参子树里的键名(照
+    test_ctrl_g_points_at_a_live_inline_game_key 的取法)。
+    scope="eventFilter": 只收**类里名为 eventFilter 的那个方法**的子树 —— 不是整个
+    文件。上一版按整文件扫, 于是"chat_view.py 里出现过 Key_Return"就算过, 三条 Enter
+    条目又共用同一个键名 ⇒ 退化成存在性检查; 收进方法子树后, 至少不会把别处的
+    Key_Return(比如某个对话框的)当成 Enter 发送的实现。
     """
     import ast
     tree = ast.parse(open(path, encoding="utf-8").read())
-    if only_shortcuts:
-        roots = []
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "QShortcut"):
-                roots.extend(node.args)
+    if scope == "shortcuts":
+        roots = [arg for node in ast.walk(tree)
+                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                     and node.func.id == "QShortcut")
+                 for arg in node.args]
+    elif scope == "eventFilter":
+        roots = [node for node in ast.walk(tree)
+                 if isinstance(node, ast.FunctionDef) and node.name == "eventFilter"]
     else:
-        roots = [tree]                        # 全文件
+        raise AssertionError(f"未知作用域 {scope!r}(只认 shortcuts / eventFilter)")
     return {n.attr for root in roots for n in ast.walk(root)
             if isinstance(n, ast.Attribute) and n.attr.startswith("Key_")}
 
@@ -1882,31 +1924,56 @@ def test_shortcut_panel_entries_are_backed_by_an_implementation():
     ("Caps Lock", "按住说话（需开启）"), 而搜不到 Caps Lock / GetAsyncKeyState /
     VK_CAPITAL / push-to-talk 的任何实现 —— 用户照着按, 什么都不会发生。
     旧断言只钉"面板里有某几条键", 钉不住"面板里每条都真存在"。
-    这条反向核: 面板每条键 → 实现处的 Qt 键名(独立字面表见上); main_window 的键必须
-    出现在 QShortcut 的**键位实参**里(注释里提一句不算), Enter 家族在 chat_view 的
-    事件过滤器里。已登记无实现的进 _PANEL_GHOSTS, 且必须**逐条**登记(不许把新键默认
-    成"没实现"混过去)。
+    这条反向核: 面板每条键 → 实现处的 Qt 键名(独立字面表见上)。
+
+    **本门禁约束实现形状**: 键位必须**内联在 QShortcut 的实参子树里**(或 eventFilter
+    方法里), 否则扫不到 —— 这正是上一轮把 Ctrl+1..4 从 for 循环改写成四条显式
+    QShortcut 的原因(循环里键名藏在 enumerate 的元组里)。同理, Ctrl+1..4 与三条
+    Enter 都是"一条面板目 + 多条实现/共用键名"的形态, 本门禁只核**键名存在**。
+
+    已知边界(不夸大): ① 不核修饰键分支的语义 —— 把 Ctrl+Enter 改成"Ctrl 不发送"
+    本门禁**不会**红(那由 Task 0 的行为用例 test_enter_sends_message 三态参数化管);
+    ② 同一键名出现在另一个无关的 QShortcut 里也能过; ③ 面板键**必须逐条**进
+    _PANEL_KEY_BACKING 或 _PANEL_GHOSTS(没分类直接红)。
     """
     import os
     from src.gui.ui_enhancements import SHORTCUTS
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    win = os.path.join(root, "src", "gui", "main_window.py")
-    view = os.path.join(root, "src", "gui", "chat_view.py")
     panel = [k for entries in SHORTCUTS.values() for k, _ in entries]
 
-    classified = set(_PANEL_SHORTCUT_KEYS) | set(_PANEL_FILTER_KEYS) | _PANEL_GHOSTS
+    classified = set(_PANEL_KEY_BACKING) | set(_PANEL_GHOSTS)
     unknown = sorted(set(panel) - classified)
     assert not unknown, (
-        f"面板里出现了没分类的键 {unknown} —— 先核它有没有实现, 再决定进哪张表"
-        f"(快捷键 / 事件过滤器 / _PANEL_GHOSTS)")
+        f"面板里出现了没分类的键 {unknown} —— 先核它有没有实现, 再决定进"
+        f"_PANEL_KEY_BACKING(带文件/键名/作用域)还是 _PANEL_GHOSTS(带凭据)")
 
-    registered = _qt_key_attrs(win, only_shortcuts=True)
-    used_in_view = _qt_key_attrs(view, only_shortcuts=False)
-    missing = [f"{key} → {token}" for key, token in _PANEL_SHORTCUT_KEYS.items()
-               if key in panel and token not in registered]
-    missing += [f"{key} → {token}(chat_view)" for key, token in _PANEL_FILTER_KEYS.items()
-                if key in panel and token not in used_in_view]
+    # 幽灵是**逃生门**, 加护栏: 凭据必须逐条给, 且条数写死在这里 —— 想再登记一条
+    # 幽灵, 必须同时改这个数字(= 走一次显式、可被 review 看见的动作), 不能靠
+    # `_PANEL_GHOSTS["新键"] = ""` 一行让门禁闭嘴。
+    assert len(_PANEL_GHOSTS) == 1, (
+        f"幽灵条目变成 {len(_PANEL_GHOSTS)} 条: {sorted(_PANEL_GHOSTS)} —— "
+        f"先确认真没有实现, 并把这里的计数一并改掉(这是故意的摩擦)")
+    assert all(reason.strip() for reason in _PANEL_GHOSTS.values()), \
+        f"幽灵条目必须带凭据(为什么判定它没有实现): {_PANEL_GHOSTS}"
+
+    cache = {}
+
+    def _tokens(rel, scope):
+        key = (rel, scope)
+        if key not in cache:
+            cache[key] = _qt_key_attrs(os.path.join(root, rel), scope)
+        return cache[key]
+
+    missing = []
+    for panel_key, (rel, tokens, scope) in _PANEL_KEY_BACKING.items():
+        if panel_key not in panel:
+            continue
+        if isinstance(tokens, str):
+            tokens = (tokens,)
+        found = _tokens(rel, scope)
+        missing += [f"{panel_key} → {t}({rel} 的 {scope})"
+                    for t in tokens if t not in found]
     assert not missing, f"面板列了但实现里找不到的键: {missing}"
 
 

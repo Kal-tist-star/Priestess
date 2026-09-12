@@ -618,6 +618,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         两态是**二选一**: 朗读中的 Esc 不收抽屉(收抽屉留给下一次 Esc / 点遮罩),
         _on_nav_chat 里那串副作用(收面板 / setFocus)因此不会插进"中止朗读"里。
+
+        **为什么"中止朗读"优先于"收浮层"(而不是反过来先收浮层)** —— 这是本取舍的
+        决定性命中理由, 规格审查曾建议改成"先收浮层", 质量审查独立复核实测后推翻:
+        抽屉开着时它的遮罩是 (轨道右缘, 0, 剩余宽, 全高) 且 open() 里 raise_() 过
+        (glass_drawer._Backdrop.sync_to_host + GlassDrawer.open) —— Z 序上盖住输入行
+        与 call_status_label, 那个状态下"鼠标点状态标签中止朗读"本来就被物理挡住
+        (点下去只会被遮罩吃掉 → 变成收抽屉)。若 Esc 也改成先收浮层, 则
+        **朗读中 + 抽屉开着时没有任何一次按键/点击能停音频**(得先按两次 Esc);
+        而现行为下抽屉还有三条退路(Ctrl+P / 点遮罩 / 再按一次 Esc)。
+        拿不走的那件事(正在播的声音)占唯一入口, 拿得走的那件事(抽屉)留三条 ——
+        取舍按"谁的入口更少"定, 不按"遮罩在界面上更靠前"定。
         """
         if self.chat_view.call_state == CallState.SPEAKING:
             self.chat_view.speak_stop_requested.emit()
