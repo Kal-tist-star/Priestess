@@ -6,13 +6,25 @@
 - ParticleSystem:  漂浮粒子背景
 - NeonDivider:     霓虹渐变分隔线（青→品红）
 - StatusDot:       状态圆点（呼吸灯/六边形/脉冲）
-- PixelLabel:      等宽代码标签
-- PixelButton:     霓虹发光按钮
+- PixelLabel:      等宽代码标签        ← **需认领契约**(见下)
+- PixelButton:     霓虹发光按钮        ← **需认领契约**(见下)
 - GlowCard:        毛玻璃发光卡片
-- NeonBadge:       霓虹标签
+- NeonBadge:       霓虹标签            ← color 形参(见下)
 - ScanlineOverlay: 扫描线覆盖层
 - GlowBorderWidget: 呼吸发光边框容器
 - NeonRing:        霓虹进度环
+
+⚠️ **取色约定在本文件里有两套, 且互斥(下一个作者必读)**:
+  ① **需认领契约**(PixelLabel / PixelButton): 它们**不写内联样式表**, 色(墨/描边/
+     底)由祖先的玻璃契约下发 —— 认领 objectName 后见 glass_qss 的 #GlassCallStatus
+     / #GlassThinkingLabel / #GlassStopBtn。**没有契约祖先时它们没有样式**(标签回落
+     调色板默认墨色、按钮连边框与底都没有), 所以这两件只该用在玻璃契约子树里。
+     纪律的理由: 控件自己挂一份样式表会落在**更近的一层**, 就近压过契约(判别表见
+     tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_truncation)。
+     将来 logo/徽记/闪屏徽记之类**没有契约子树**的场景要用像素件, 请走 ②(或在那个
+     场景里自建契约), 别把"给这两件传色"的能力加回来 —— 那会同时复活"两个来源"。
+  ② **color 形参**(NeonBadge / PixelDivider / NeonCorner): 构造时给色, 内联样式表
+     自成一体的老约定, 适用于任何位置(NeonBadge 是 main_window 的角色徽记)。
 """
 
 import math
@@ -20,7 +32,7 @@ import random
 from PyQt5.QtWidgets import QWidget, QLabel, QPushButton, QFrame
 from PyQt5.QtCore import Qt, QTimer, QPointF, QRectF
 from PyQt5.QtGui import (
-    QPainter, QColor, QPen, QFont, QPolygonF,
+    QPainter, QColor, QPen, QFont, QPolygonF, QPalette,
     QRadialGradient, QLinearGradient, QBrush, QPainterPath,
 )
 
@@ -347,9 +359,15 @@ class PixelButton(QPushButton):
         self.setFixedHeight(30)
         self.setMinimumWidth(60)
 
-    def ink(self) -> str:
-        """描边/墨色 —— 令牌层的当前角色色(#RRGGBB), 与契约 #GlassStopBtn 同源"""
-        return resolved_tokens()["primary"]
+    def glow_color(self) -> QColor:
+        """hover 光晕的色 —— 直接读**契约送进来的**墨色(控件的 ButtonText)
+
+        契约把 #GlassStopBtn 的 color 写进控件调色板, 所以光晕与描边同源、不可能
+        漂移; 自己再推一遍令牌就是第二个来源(门禁里也正是读这个角色来断墨色的)。
+        没有契约祖先时这里是调色板默认值 —— 与模块 docstring 的约定一致: 本件
+        **需要认领契约**, 无契约时无样式。
+        """
+        return self.palette().color(QPalette.ButtonText)
 
     def enterEvent(self, event):
         self._hover = True
@@ -375,7 +393,7 @@ class PixelButton(QPushButton):
         p = QPainter(self)
         try:
             p.setRenderHint(QPainter.Antialiasing)
-            glow = QColor(self.ink())        # 每帧读令牌: 切角色/切主题即时跟随
+            glow = self.glow_color()         # 与描边同源(契约 → 调色板)
             glow.setAlpha(20)
             p.setPen(Qt.NoPen)
             p.setBrush(glow)

@@ -1789,11 +1789,14 @@ def _cascade_dispose(root, qapp):
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
-def _render_on_marker(widget, marker=_CASCADE_MARKER):
-    """把控件渲到**预填已知底色**的画布上, 取中心像素(flags=0: 不画窗口底)
+def _center_px_on_marker(widget, marker=_CASCADE_MARKER):
+    """把控件渲到**预填已知底色**的画布上, 取**中心像素色号**(flags=0: 不画窗口底)
 
     裸 grab() 的画布是未初始化的(裸控件没有底), 于是"契约背景到底画没画"只能靠
     与噪声比大小; 预填标记色之后, 透出标记 = 背景被压成透明, 是可以逐字节断的。
+
+    (与 tests/test_chat_glass.py 的 _render_on_marker 同名不同约: 那个返回整幅
+     QImage 且会改控件尺寸, 这个返回一个色号字符串、不动尺寸 —— 改名对齐事实。)
     """
     from PyQt5.QtGui import QColor, QImage
     from PyQt5.QtWidgets import QWidget
@@ -1803,7 +1806,7 @@ def _render_on_marker(widget, marker=_CASCADE_MARKER):
     return QColor(img.pixel(widget.width() // 2, widget.height() // 2)).name()
 
 
-# 七行判别表: (场景, 中间层样式表模板({{M}} = 中间层侧色), 墨色该由谁给)
+# 判别表: (场景, 中间层样式表模板({{M}} = 中间层侧色), 墨色该由谁给)
 _CASCADE_ROWS = (
     ("中间层无样式表", None, "契约"),
     ("中间层裸声明(无选择器 → 解析成 *)", "color: {M};", "中间层"),
@@ -1812,11 +1815,15 @@ _CASCADE_ROWS = (
     ("中间层 QWidget#cascadeMid{color}(只匹配自己)", "QWidget#cascadeMid {{ color: {M}; }}", "契约"),
     ("中间层 QWidget{color}(类型选择器匹配子孙)", "QWidget {{ color: {M}; }}", "中间层"),
     ("中间层 #CascadeTarget{color}(ID 选择器匹配子孙)", "#CascadeTarget {{ color: {M}; }}", "中间层"),
+    # 另一半判据: 只压它**声明了的**属性 —— 这里只声明 padding(契约没声明 padding),
+    # 于是没声明的 color 照常从契约来。plan 的原话"恰好 background 出事、padding
+    # 不出事"就是这一行。
+    ("中间层只声明 padding(不碰 color)", "padding: 2px;", "契约"),
 )
 
 
 def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
-    """判别表: 中间层的样式表不是"截断送达", 是**就近级联覆盖** —— 七行 + 背景一条
+    """判别表: 中间层的样式表不是"截断送达", 是**就近级联覆盖** —— 八行 + 背景一条
 
     Qt 5.15.2 的实际行为(审查读 qstylesheetstyle.cpp + 合成树实测, 本用例逐行复现):
       · `styleRules(obj)` 沿 `parentObject()` **合并所有祖先的样式表**, 与本层有没有
@@ -1850,7 +1857,7 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
         # 背景那条: 旧口径下真实出事的属性(裸声明 → `*` → depth 更近 → 压掉契约)
         root, tgt, _c = _cascade_tree(qapp, None)
         try:
-            base = _render_on_marker(tgt)
+            base = _center_px_on_marker(tgt)
             assert base == _CASCADE_CONTRACT_BG, (
                 f"基线: 契约背景没画出来({base} != {_CASCADE_CONTRACT_BG}) —— "
                 f"本用例前提不成立(flags=0 是否会漏画 QSS 背景)")
@@ -1858,7 +1865,7 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
             _cascade_dispose(root, qapp)
         root, tgt, _c = _cascade_tree(qapp, "background: transparent;")
         try:
-            covered = _render_on_marker(tgt)
+            covered = _center_px_on_marker(tgt)
             assert covered == _CASCADE_MARKER, (
                 f"裸声明没压过契约背景(像素 {covered}, 期望透出标记 "
                 f"{_CASCADE_MARKER}) —— 这条正是 thinking_row 那行样式表压掉 STOP 键 "

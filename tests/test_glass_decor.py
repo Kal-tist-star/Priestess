@@ -62,8 +62,12 @@ def test_all_contract_names_present():
     qss = glass_qss(dt.resolve("silver_wolf", "dark"))
     for name in OBJECT_NAMES + CONTAINER_NAMES:
         assert f"#{name}" in qss, name
-    # 先剥掉色值再收集 #id —— 否则 #ffffff 之类会被当成选择器
-    stripped = re.sub(r"#[0-9a-fA-F]{3,8}\b", "", qss)
+    # 先剥注释、再剥色值, 然后才收集 #id: 否则 #ffffff 之类会被当成选择器, 而注释里
+    # 提一句选择器名(判别表用例的写法)也会被当成"私增契约"假红 —— QSS 注释不是样式
+    # (Qt 的解析器先剥注释), 同文件 test_qss_uses_accent_from_tokens 早就是这个口径,
+    # 这里 P3C-7e 对齐(原先的绕法是"注释里别写带井号的假选择器", 比剥注释贵)。
+    body = re.sub(r"/\*.*?\*/", "", qss, flags=re.S)
+    stripped = re.sub(r"#[0-9a-fA-F]{3,8}\b", "", body)
     used = set(re.findall(r"#([A-Za-z_]\w*)", stripped))
     allowed = set(OBJECT_NAMES) | set(CONTAINER_NAMES)
     assert used <= allowed, f"契约外选择器: {used - allowed}"
@@ -111,6 +115,9 @@ def test_required_subrules_present():
         "#GlassIconBtn", "#GlassIconBtn:hover", "#GlassIconBtn:checked",
         "#GlassSendBtn", "#GlassSendBtn:hover",
         "#GlassInputHint", '#GlassInputHint[over="true"]',
+        # P3C-7 思考行/通话态: 两条文字契约(选择器是逗号连写, 仍逐名核) + STOP 键
+        "#GlassCallStatus", "#GlassThinkingLabel",
+        "#GlassStopBtn", "#GlassStopBtn:hover", "#GlassStopBtn:pressed",
     ]
     # 必须要求选择器后面紧跟 "{" 或 "," —— 纯子串检查会被前缀碰撞骗过:
     # "#GlassTab QTabBar::tab:selected" 里含有 "#GlassTab QTabBar::tab",

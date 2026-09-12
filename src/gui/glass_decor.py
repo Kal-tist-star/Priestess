@@ -404,10 +404,9 @@ QWidget#settingsPanel {{
    样式表被本层截断/替换"那个说法 —— 它**不准**。Qt 5.15.2 的实际行为是**合并祖先链
    上所有样式表 + 按远近赋 depth**: 越近的层优先级越高, 且**先于选择器特异度**;
    于是"视口自己的那份声明压过祖先的"正是 depth 的直接结果(而不是"截断")。
-   判别表(七个场景, 含"近处的**类型**选择器压过远处的 **ID** 选择器")见
-   tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_truncation。
-   (注: 本模块注释里别写带井号的假选择器 —— test_all_contract_names_present 的反向
-   检查扫的是**生成的 QSS 全文**, 它剥色值但**不剥注释**, 会把它当契约外选择器。)
+   判别表(八个场景, 含"近处的**类型**选择器压过远处的 **ID** 选择器"、以及"只压它
+   声明了的属性")见 tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_
+   cascade_not_truncation。
    用 transparent 而不是 overlay_bg: 露出的正是抽屉内容面的契约底, 滚动区放在别的
    面上时也不会糊成一块。 */
 #GlassScroll {{

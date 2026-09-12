@@ -830,9 +830,13 @@ def test_input_row_claims_the_contracts(chat):
 def test_input_row_contract_face_is_the_container(chat):
     """契约从**输入行容器**下发, 且它与各控件之间不得有带样式表的中间层
 
-    Qt 取样式表的规则是"**最近的、身上有样式表的祖先**", 不是合并 —— 链上任何
-    一层挂了样式表, 契约就永远送不到它的子树(P3B-4 在消息行链上实测过: 气泡底
-    全透)。这条同时钉两件事: 下发点(容器的样式表里有这几条规则) + 链上无中间层。
+    Qt **合并**祖先链上所有样式表(沿 parentObject 走, 与本层有没有样式表无关),
+    合并时按远近赋 depth、**越近越优先且先于选择器特异度** ⇒ 链上任何一层挂了
+    样式表, 它**声明了的**属性就会压过契约同名的那条(P3B-4 在消息行链上实测过
+    症状: 气泡底全透)。所以"中间层不许有样式表"这条纪律成立, 但**理由**是就近
+    级联覆盖 —— 判别表见 tests/test_smoke_glass.py::test_midlayer_stylesheet_is_
+    near_cascade_not_truncation(旧措辞"最近的祖先, 不是合并"是反的, P3C-7e 改准)。
+    这条同时钉两件事: 下发点(容器的样式表里有这几条规则) + 链上无中间层。
     """
     sheet = chat.input_container.styleSheet()
     for sel in ("#inputContainer", "#GlassIconBtn", "#GlassInput",
@@ -2579,6 +2583,9 @@ def test_stop_button_is_the_persona_accent(chat):
     P3C-3 对发送键立的口径(点缀色实心)在思考行上的同款: 换皮前是 neon_pink
     的 1px 描边 + 同色墨, 切角色纹丝不动。1px 直边没有抗锯齿, 上缘中点取到的
     就是纯角色色(实测), 所以这条能断**像素**而不是只断样式串。
+
+    (hover 光晕不进这条: 聊天区里它总叠在契约 :hover 的背景上, 两层混在一起断不了
+     —— 单独由 test_pixel_button_glow_uses_the_palette_ink 隔离断。)
     """
     from PyQt5.QtGui import QColor, QPalette
     from src.gui import styles
@@ -2605,6 +2612,44 @@ def test_stop_button_is_the_persona_accent(chat):
         styles.set_persona_accent("silver_wolf")
         chat.refresh_theme()
         chat._hide_thinking()
+
+
+def test_pixel_button_glow_uses_the_palette_ink(qapp):
+    """自绘 hover 光晕的色**取自控件调色板**(=契约送进来的墨色), 不是自己推令牌
+
+    P3C-7e 的改法: `glow_color()` 读 `palette().color(ButtonText)` —— 契约把
+    #GlassStopBtn 的 color 写进那里, 于是光晕与描边**同源**、不可能漂移。
+    隔离测法(裸件 + 手工设 ButtonText + 透明底): 光晕压在预填底色上的中心像素
+    恰好 = 该色 20/255 的合成值(实测逐通道相等)。这样"光晕色源"被单独钉住 ——
+    聊天区里它总叠在契约的 :hover 背景上, 混着断不出色源。
+    改回 `resolved_tokens()["primary"]` 立刻红: 手工设的 #123456 与令牌色不同。
+    """
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtGui import QColor, QPalette
+    from PyQt5.QtWidgets import QApplication
+    from src.gui.sw_decor import PixelButton
+    b = PixelButton("■ STOP")
+    b.setStyleSheet("background: transparent; border: none;")   # 消掉原生底, 只剩自绘层
+    pal = b.palette()
+    pal.setColor(QPalette.ButtonText, QColor("#123456"))
+    b.setPalette(pal)
+    b.resize(120, 30)
+    b.show()
+    qapp.processEvents()
+    assert b.glow_color().name() == "#123456", \
+        "光晕色源不是控件调色板(又回去推令牌了?)"
+    base = _render_on_marker(b, 120, 30)
+    assert QColor(base.pixel(60, 15)).name() == _MARKER, \
+        "未 hover 时按钮中心不是透明的 —— 本用例的前提(隔离自绘层)不成立"
+    QApplication.sendEvent(b, QEvent(QEvent.Enter))
+    QApplication.processEvents()
+    img = _render_on_marker(b, 120, 30)
+    got = QColor(img.pixel(60, 15)).name()
+    want = _composite("#123456", _MARKER, 20)
+    QApplication.sendEvent(b, QEvent(QEvent.Leave))
+    qapp.processEvents()
+    assert _max_channel_delta(got, want) <= 2, (
+        f"hover 光晕 {got} != 调色板墨色 20/255 压底色的合成值 {want}")
 
 
 def _composite(fg_hex, bg_hex, alpha):
@@ -2670,12 +2715,18 @@ def test_waveform_bars_follow_the_persona(chat):
                 img = w.grab().toImage()
                 cy = w.height() // 2
                 bg = QColor(img.pixel(200, 0)).name()        # 柱顶之上 = 背景
-                got = QColor(img.pixel(4, cy - 10)).name()   # 柱体内(非圆角区)
-                want = _composite(tok["bubble_me_stops"][0], bg, 200)
-                assert _max_channel_delta(got, want) <= 2, (
-                    f"{mode}/{persona}: 波形主色 {got} != 令牌渐变端点 {want}"
-                    f"(背景 {bg})")
-                seen[persona] = got
+                # 两端都采: 只采第 0 根柱的话, "逐柱过渡"那半句没有覆盖
+                # (把 stop1 写死成 stop0 也全绿) —— 首柱 ratio=0、末柱 ratio=1。
+                bar_w = max(4, (w.width() - (bars - 1) * 3) / bars)
+                x_last = int((bars - 1) * (bar_w + 3)) + 2
+                for tag, x, stop in (("首柱", 4, 0), ("末柱", x_last, 1)):
+                    got = QColor(img.pixel(x, cy - 10)).name()   # 柱体内(非圆角区)
+                    want = _composite(tok["bubble_me_stops"][stop], bg, 200)
+                    assert _max_channel_delta(got, want) <= 2, (
+                        f"{mode}/{persona}: {tag}主色 {got} != 令牌渐变端点 "
+                        f"{tok['bubble_me_stops'][stop]}(期望合成 {want}, 背景 {bg})")
+                    if stop == 0:
+                        seen[persona] = got
             assert len(set(seen.values())) == len(seen), \
                 f"{mode}: 四角色的波形主色不是四份 —— '四角色同一个色'即失败: {seen}"
     finally:
@@ -2697,8 +2748,11 @@ def test_bg_grid_tint_follows_the_tokens(chat):
     **两条断言缺一不可**(P3C-7d 补第二条): 只断取色出口时, "绘制层改回霓虹青、
     `tint_color()` 一字不改"能全绿绕过 —— 出口对 ≠ 真用它画。
     像素侧: α=5 在**裸 grab** 的画布上(裸控件没有底)与噪声同量级, 所以渲到
-    **预填已知底色**的画布上(flags=0 不画窗口底) —— MODE_DOT 的点阵圆心是全覆盖
-    像素 ⇒ 该像素恰好 = primary 以 α5 压到底色上的合成值(八格逐字节相等)。
+    **预填已知底色**的画布上(flags=0 不画窗口底) —— MODE_DOT 的点阵圆心接近全覆盖
+    ⇒ 该像素 ≈ primary 以 α5 压到底色上的合成值。**容差 ±1**: 圆心落在像素**角**上,
+    实测覆盖率 236/255(92.5%), 现在能逐字节相等靠的是 Qt 把 coverage×alpha 四舍五入
+    回 5(qt_div_255(5*236)=5); 覆盖率再掉一点就有效 α=4 ⇒ 两通道各差 1 —— 那种假红
+    不该由门禁承担(跟踪环那条没有这个问题: 实测全覆盖, 仍逐字节断)。
     """
     from PyQt5.QtGui import QColor
     from src.gui import styles
@@ -2724,9 +2778,9 @@ def test_bg_grid_tint_follows_the_tokens(chat):
                 img = _render_on_marker(g, 120, 80)
                 dot = QColor(img.pixel(24, 24)).name()
                 want = _composite(tok["primary"], _MARKER, TINT_ALPHA)
-                assert dot == want, (
-                    f"{mode}/{persona}: 点阵圆心像素 {dot} != 期望合成值 {want} —— "
-                    f"取色口对不代表真用它画")
+                assert _max_channel_delta(dot, want) <= 1, (
+                    f"{mode}/{persona}: 点阵圆心像素 {dot} 偏离期望合成值 {want} "
+                    f"超过 ±1 —— 取色口对不代表真用它画")
     finally:
         g.resize(4000, 4000)                  # 还原 chat_view 给的几何
         g.set_mode(old_mode)
@@ -2752,7 +2806,7 @@ def test_loading_ring_arc_follows_the_tokens(chat):
 
     **跟踪环另断像素**(P3C-7d): 只断出口时, "绘制层改用 QColor(tok['border'])、
     track_color() 一字不改"能全绿绕过 —— 而那颗 rgba 串喂给 QPen 正是上面那个坑。
-    取样点 6 点钟方向(裸露的环): 弧从 3 点钟起画 120°(视觉上向上的那半边), 所以
+    取样点 9 点钟方向(裸露的环): 弧从 3 点钟起画 120°(视觉上向上的那半边), 所以
     9 点钟那格是纯跟踪环 ⇒ 恰好 = text_hint 以 α50 压到**预填底色**上的合成值。
     """
     from PyQt5.QtGui import QColor
