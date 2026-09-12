@@ -794,7 +794,17 @@ class ChatView(QWidget):
     # ── 消息气泡 ──────────────────────────────────────
 
     def _add_time_separator(self, msg_time):
-        """插入时间分隔线（今天 14:30 / 昨天 / 3天前 / 2024-01-15）"""
+        """插入时间分隔线（今天 14:30 / 昨天 / 3天前 / 2024-01-15）
+
+        **本函数是"最后一条时间标记"的唯一写入者(回写 `_last_sep_time`)**:
+        分隔线有两个调用方 —— load_messages 的**日期线**(每条新日期的首条消息)与
+        _render_message 的**5 分钟线** —— 而两条可以指着**同一条消息**(跨零点时
+        日期变 + 与上一条标记相隔 >5 分钟, 两个条件同时成立)。回写之后
+        _render_message 那一侧量到的间距是 0, 第二条就不会再画: 一条消息最多出
+        一条分隔线。实测(离屏, 全新 ChatView): 昨晚 22:30 → 今天 01:30 两条消息
+        单次 load 会画出 **3 条**('昨天 22:30' / '今天 01:30' / '今天 01:30') ——
+        用户报的"两条一模一样的「今天 00:30」"就是这个形态。
+        """
         from datetime import datetime, timedelta
         tok = resolved_tokens()
         now = datetime.now()
@@ -833,6 +843,8 @@ class ChatView(QWidget):
         sep_layout.addWidget(line2)
 
         self.msg_layout.insertWidget(self.msg_layout.count() - 1, sep_widget)
+        # 画完就登记 —— 5 分钟线的基准(见 docstring)
+        self._last_sep_time = msg_time
 
     def _add_message(self, role, content, persona_name=None, timestamp=None):
         """追加一条消息到底部(发送/收到/同步都用它)"""
@@ -1171,10 +1183,26 @@ class ChatView(QWidget):
         print(f"[ChatView] 已创建分支会话，保留 {idx + 1} 条消息")
 
     def clear_messages(self):
-        """清空消息显示"""
+        """清空消息显示
+
+        **三个"上一条"游标必须一起清零**(重复分隔线那条缺陷的另一半成因):
+        `_last_sep_time` / `_last_msg_time` / `_last_msg_role` 描述的都是"**已经画在
+        屏上的**最后一条消息", 而本函数把屏清空了 —— 不清零, 下一次 load_messages()
+        就会拿着**上一个会话/上一屏**的游标去量新会话的第一条消息: 只要那条比旧游标
+        晚 5 分钟以上(换角色到更新的会话、历史抽屉换会话、跨零点重排都会), 它的
+        5 分钟线就与 load_messages 自己的日期线**指着同一条消息叠成两条**; 角色相同
+        时还会把新会话的第一条误判成"连续消息"(吞掉头像、压小间距)。
+
+        与 `_add_time_separator` 的回写是**两处独立成因, 都要修**(实测各自的变异读数
+        见 tests/test_chat_glass.py 的两条用例): 回写管"同一条消息被两个调用方各画
+        一次", 清零管"拿着上一个会话的游标去量新会话"。空的流没有"上一条"。
+        """
         # 切主题/切角色都走 clear_messages()+load_messages() —— 重建出来的气泡
         # 自然吃到新样式, 但**样式表字符串本身**也要按新令牌重新生成, 所以在
         # 重建前重下发一次。(下发点见 init_ui 末尾的说明: 必须是 msg_container)
+        self._last_sep_time = None
+        self._last_msg_time = None
+        self._last_msg_role = None
         apply_glass(self.msg_container)
         self._oldest_rendered_idx = 0
         while self.msg_layout.count() > 1:

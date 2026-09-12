@@ -9,15 +9,79 @@
 """
 
 import math
-from PyQt5.QtWidgets import QWidget, QPushButton, QGraphicsOpacityEffect
+from PyQt5.QtWidgets import QWidget, QPushButton, QGraphicsOpacityEffect, QApplication
 from PyQt5.QtCore import (
-    Qt, QPoint, QTimer, QPropertyAnimation, QEasingCurve,
+    Qt, QPoint, QSize, QRect, QTimer, QPropertyAnimation, QEasingCurve,
     QParallelAnimationGroup, pyqtProperty,
 )
 from PyQt5.QtGui import (
     QPainter, QColor, QPen, QBrush, QPainterPath, QRadialGradient,
 )
 from .styles import resolved_tokens, px_mono_font, color_alpha
+
+
+MENU_SIZE = 300       # 圆盘边长(px) —— setFixedSize / 展开中心 / 摆放三处同源
+_ANCHOR_GAP = 8       # 翻到锚点另一侧时, 盘边与锚点之间留的空隙(px)
+
+
+def available_geometry(anchor: QPoint) -> QRect:
+    """锚点所在屏幕的**可用区**(全局坐标) —— 取不到屏幕时退回主屏/虚拟桌面
+
+    为什么是 screenAt(anchor) 而不是 desktop().availableGeometry(): 后者只给主屏,
+    而"按钮落在副屏右端"正是越界最典型的现场之一。screenAt 在锚点**不在任何屏幕内**
+    时返回 None(窗口被拖出桌面边界、离屏平台上越界的点 —— 实测
+    screenAt(QPoint(5000,5000)) is None), 而这恰恰是"越界最严重"的时刻: 就地放弃
+    等于不修, 所以退回主屏, 由调用方夹进去。
+    """
+    app = QApplication.instance()
+    screen = None
+    if hasattr(app, "screenAt"):        # Qt >= 5.10
+        screen = app.screenAt(anchor)
+    if screen is None:
+        screen = app.primaryScreen()
+    if screen is not None:
+        return screen.availableGeometry()
+    return app.desktop().availableGeometry()      # 老 Qt(无 screenAt)兜底
+
+
+def _place_axis(center: int, size: int, lo: int, hi: int, gap: int) -> int:
+    """单轴摆放 → 该轴的起点坐标; lo/hi 是可用区在该轴上的**闭**端点
+
+    三个候选**都要过"完整落在 [lo,hi] 内"这一关**才采用 —— 尤其②: 锚点被拖到屏幕
+    之外时(窗口比屏幕宽、多屏拔掉一块), "翻到另一侧"算出来仍可能在区内落不下,
+    那时必须退到③, 否则这条不变量(menu_pos 的整个卖点)会从后门破掉。
+    """
+    if size >= hi - lo + 1:            # 屏比盘还小: 只能贴上界, 没有更好的选择
+        return lo
+    centered = center - size // 2
+    if lo <= centered and centered + size - 1 <= hi:
+        return centered                                   # ① 居中放得下
+    before = center - size - gap
+    if lo <= before and before + size - 1 <= hi:
+        return before                                     # ② 翻到锚点左/上侧
+    after = center + gap
+    if lo <= after and after + size - 1 <= hi:
+        return after                                      # ② 翻到锚点右/下侧
+    return max(lo, min(centered, hi - size + 1))          # ③ 内推贴边
+
+
+def menu_pos(center: QPoint, size: QSize, avail: QRect, gap: int = _ANCHOR_GAP) -> QPoint:
+    """圆盘左上角 —— 保证整块落在 avail 内; 越界时先"翻到锚点另一侧"再内推
+
+    **纯函数**(几何全在这里, 不碰任何控件): 门禁可以直接喂矩形, 不必造窗口;
+    popup() 只是把 available_geometry(锚点) 与 self.size() 传进来。
+
+    三档, 每个轴**独立**退让:
+      ① 居中放得下 → center ∓ size/2 —— **原设计**(圆盘扣在按钮上), 不动;
+      ② 越界 → 整块翻到锚点另一侧(留 gap): 按钮在右下角时圆盘落在它的左上;
+      ③ 另一侧也放不下(锚点贴边/屏比盘窄) → 把①夹进 avail(贴边)。
+    **"翻转先于内推"是刻意的**: 只夹不翻会让圆盘压住按钮自己(右下角的按钮被它的
+    菜单盖住, 用户看不到自己点了哪儿), 翻过去既解决越界又保住按钮可见。
+    """
+    return QPoint(
+        _place_axis(center.x(), size.width(), avail.left(), avail.right(), gap),
+        _place_axis(center.y(), size.height(), avail.top(), avail.bottom(), gap),
+    )
 
 
 def item_qss(tok: dict) -> str:
@@ -36,6 +100,19 @@ def item_qss(tok: dict) -> str:
 
     项数由调用方 add_item 决定, 本模块不假定个数(P3C-4 起 chat_view 的 ⋯ 溢出
     菜单只装 2 项: 搜索消息 / 微信连接 —— 语音/通话/游戏已搬成行内键)。
+
+    **描边 alpha = 120(P3C-4 回归的"一团黑"里那一半可读性)**: 项底的两个 stop
+    分别是 primary@20 与 overlay_bg@95, 而**盘底自己就是 overlay_bg@50..80**
+    (见 paintEvent) —— 深色档下 overlay_bg=#0d1117, 于是"项的边"与"盘底"是同一个
+    颜色, 项的填充与盘底合成后**对比度 ≈ 1.05:1**(实测抓帧: 项内 (12,15,23) /
+    项外 (11,14,20), 两色都是叠在 #0d1117 上的结果); 旧值 30 的描边也只有
+    ≈ 1.3:1 —— 项的轮廓整个看不出来, 只剩 emoji 字形在飘。120 把描边像素抬到
+    (51,57,113)(对盘底 (12,15,23) ≈ 2:1; 抓帧沿半径扫"填充→描边"的边界读到
+    3.34 —— 门禁用这个口径, 见 tests/test_chat_glass.py 的
+    test_radial_menu_item_outline_is_visible_in_dark), 高于本仓深色档"卡片压在浮层
+    上"自己的抬升档(bg_card 白纱 6% ≈ 1.16:1), 而**仍低于 hover 态**(hover 的
+    border-color 是 primary 全值)—— 静息/悬停的阶梯没变, 只是静息不再等于隐形。
+    **只动这一个数**: 填充/盘底/几何一律没动(那三样不是"看不清"的成因)。
     """
     return f"""
         QPushButton {{
@@ -44,7 +121,7 @@ def item_qss(tok: dict) -> str:
                 stop:0 {color_alpha(tok["primary"], 20)},
                 stop:1 {color_alpha(tok["overlay_bg"], 95)});
             color: {tok["primary"]};
-            border: 1.5px solid {color_alpha(tok["primary"], 30)};
+            border: 1.5px solid {color_alpha(tok["primary"], 120)};
             border-radius: 24px;   /* 48px 按钮之半 = 正圆 */
             font-weight: bold;
         }}
@@ -84,20 +161,35 @@ class RadialMenu(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
+        # **Qt.Popup(P3C-4 回归的"无法取消")**: 旧标志是 FramelessWindowHint|Tool|
+        # WindowStaysOnTopHint + WA_ShowWithoutActivating —— 于是它谁也不激活、
+        # 拿不到键盘, keyPressEvent/focusOutEvent 那两支**永远收不到事件**: Esc
+        # 是死代码, 点外面也没人管(Qt.Popup 才是让 Qt 自己处理"点外部关闭"的那个
+        # 标志: 弹出后它是 activePopupWidget, 外部按下会让 Qt 收起它并吞掉那次按下
+        # —— 官方 QMenu 同款)。本来就没有第三只手去装全局事件过滤器, 所以选标志
+        # 而不是自己过滤: 少一套"谁来摘掉过滤器"的生命周期。
+        # Tool 被去掉是**有意的**: 窗口类型是位域, Popup(0x9) 与 Tool(0xb) 混用
+        # 语义不明; 两者都不进任务栏, 观感没变。
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setFixedSize(300, 300)
+        self.setFixedSize(MENU_SIZE, MENU_SIZE)
 
         self._items = []
         self._anim_group = None
         self._expanded = False
 
     def add_item(self, icon: str, label: str, callback):
-        """添加菜单项"""
+        """添加菜单项
+
+        **先 hide 再跑回调**(顺序是刻意的, 不是随手): 开了 Qt.Popup 之后菜单在
+        显示期间握着鼠标/弹出态, 而回调里可能弹**模态**对话框(搜索消息那项就是
+        QInputDialog.getText) —— 先收起自己再进回调, 弹出态在对话框出现前就退干净
+        了, 不指望"Qt 看见模态框会替我收 popup"。
+        """
         item = RadialMenuItem(icon, label, self)
-        item.clicked.connect(callback)
         item.clicked.connect(self.hide)
+        item.clicked.connect(callback)
         item.hide()
         self._items.append(item)
 
@@ -116,10 +208,17 @@ class RadialMenu(QWidget):
         角色/切主题, 这些项不会即时跟随(盘底会跟, 因为它每帧重绘)。要做到即时
         跟随得订阅"令牌变了"的通知, 那是把第三类东西塞进 refresh_theme() 的准入线
         (那里只放没有别的重建路径的面), 本任务明确不做 —— 用户重新点一次 ⋯ 即可。
+
+        **位置(P3C-4 回归的正题)**: 旧实现是 `move(center - 150)` —— 把 300×300 的
+        圆盘**居中扣在按钮上**。P3C-4 把 ⋯ 从输入行左端搬到右端(紧邻发送键, 窗口
+        右下角)之后, 这个假设就崩了: 实测离屏 800×600 下锚点 (797,597) 时
+        geometry 是 (647,447,300,300), 落在屏内的只有左下角 153×153 —— 两个项全在
+        可见区外, 用户看到的是一团黑角。现在交给 menu_pos(): 居中放得下就还是原样,
+        越界则**翻到锚点另一侧**(右下角的按钮 ⇒ 圆盘落在它左上), 再不行才内推贴边。
         """
         for item in self._items:
             item.refresh_theme()
-        self.move(center.x() - 150, center.y() - 150)
+        self.move(menu_pos(center, self.size(), available_geometry(center)))
 
         # 展开动画
         self.show()
@@ -130,7 +229,7 @@ class RadialMenu(QWidget):
         if self._anim_group:
             self._anim_group.stop()
 
-        cx, cy = 150, 150  # 中心点
+        cx, cy = MENU_SIZE // 2, MENU_SIZE // 2  # 中心点(必须与 setFixedSize 同源)
         radius = 100
         count = len(self._items)
         self._anim_group = QParallelAnimationGroup()
@@ -207,6 +306,14 @@ class RadialMenu(QWidget):
             p.end()
 
     def keyPressEvent(self, event):
+        """Esc 收掉自己 —— **显式**写一遍, 不依赖 Qt 的默认实现
+
+        Qt 的 QWidget::keyPressEvent 对 Qt::Popup 窗口自带 "Esc → close()", 所以
+        加上标志之后这一支其实是冗余的(实测: 把这里换成 pass, Esc 照样能关 ——
+        真正关掉它的是 Qt)。之所以仍写出来: ①可读性 —— "怎么取消"应该在本文件里
+        看得见, 而不是靠读者知道 Qt 的那个隐含分支; ②标志万一被改回去(比如有人
+        为了别的原因换掉 Qt.Popup), 取消路径不会跟着一起消失。
+        """
         if event.key() == Qt.Key_Escape:
             self.hide()
         super().keyPressEvent(event)

@@ -642,6 +642,151 @@ def test_chat_stream_chrome_fonts_are_px(chat, qapp):
         styles.set_base_font_size(13)
 
 
+# ══════════════════════════════════════════════════════════
+#  时间分隔线: 一条消息最多一条线(P3C-4 用户报的"两条今天 00:30")
+# ══════════════════════════════════════════════════════════
+
+def _make_session(pid, plan):
+    """按 (role, content, timestamp) 造一个真 ChatSession(只喂渲染, 不落库)"""
+    from src.models.chat_message import ChatSession, ChatMessage
+    session = ChatSession(id=f"{pid}-sess", title="t", persona_id=pid)
+    for role, content, ts in plan:
+        session.add_message(ChatMessage(role=role, content=content, timestamp=ts))
+    return session
+
+
+def _separator_texts(view):
+    """消息流里所有时间分隔线的文字(按显示顺序)
+
+    只认分隔线那条 QLabel 的形态: "今天/昨天/N天前 HH:MM" 或 "YYYY-MM-DD HH:MM"
+    —— 气泡下方的时间戳是裸 "HH:MM"、加载更多按钮是 "↑ 加载更早的…", 都不会命中。
+    """
+    from PyQt5.QtWidgets import QLabel
+    out = []
+    for i in range(view.msg_layout.count()):
+        item = view.msg_layout.itemAt(i)
+        w = item.widget() if item else None
+        if w is None:
+            continue
+        for lab in w.findChildren(QLabel):
+            t = lab.text() or ""
+            if t.startswith(("今天", "昨天", "天前")):
+                out.append(t)
+                break
+            if len(t) >= 16 and t[:4].isdigit() and t[4] == "-":
+                out.append(t)
+                break
+    return out
+
+
+def _message_rows(view):
+    """消息行(带头像的那些 widget), 按显示顺序 —— 分隔线/里程碑/按钮都不带头像"""
+    from src.gui.chat_widgets import AvatarLabel
+    rows = []
+    for i in range(view.msg_layout.count()):
+        item = view.msg_layout.itemAt(i)
+        w = item.widget() if item else None
+        if w is not None and w.findChildren(AvatarLabel):
+            rows.append(w)
+    return rows
+
+
+def test_no_message_gets_two_time_separators(chat, qapp):
+    """同一条消息不得画出**两条**分隔线 —— 用户报的"两条一模一样的「今天 00:30」"
+
+    复现序列(**单次 load, 全新视图即可** —— 不用 clear、不用切角色、不用重启):
+
+        消息 1: 昨天 22:30  (user)
+        消息 2: 今天 01:30  (assistant)          ← 跨零点
+
+    实测(修前): 画出 **3 条** —— '昨天 22:30' / '今天 01:30' / '今天 01:30'。
+    第 2、3 条逐字相同且相邻, 正是用户截图里的形态。（另一条**修前**的复现路径是
+    换会话: A 的末条 20 分钟前、B 的首条 1 分钟前 → B 的首条也画出两条, 成因相同。）
+
+    成因: 分隔线有**两个调用方**, 而两个条件可以指着**同一条消息**同时成立 ——
+      · load_messages() 按"日期变了"插一条(last_date 从 None 起, 所以新日期的首条
+        必插);
+      · _render_message() 再按"距上一条时间标记 >5 分钟"插一条(基数是 `_last_sep_time`
+        —— 修前它只由 _render_message 写, clear_messages() 从不重置, 于是换会话后
+        量的是**上一个会话**的标记)。
+    修法: ① `_add_time_separator` 自己回写 `_last_sep_time`(分隔线是"最后一条时间
+    标记"的唯一写入者) → 同一条消息第二次调用时量到的间距是 0; ② clear_messages()
+    清零三个流游标。
+
+    变异(两条都实测过, 如实记): 删掉 ① 的回写 → 本用例红(读数 3 条, 其中
+    '今天 10:47' 出现两次); **只删 ② 时本用例仍绿** —— 换会话那条路径同样被 ①
+    覆盖了(实测: 场景"会话A→clear→会话B"下只删 ② 仍只出 1 条)。② 的变异由下面
+    test_clear_messages_drops_the_stream_cursors 吃(它红在"连续消息分组"那一半)。
+    **>5 分钟的语义必须保住**: 断言里的第 3 条消息(距上一条标记 29 分钟)仍要出新线。
+    """
+    from datetime import datetime as _dt, timedelta
+    chat.clear_messages()
+    now = _dt.now().replace(second=0, microsecond=0)
+    # 两个时刻**刻意错开分钟**: m1 与 m2 差 24h20m(必然跨日期), 三条线的文字两两
+    # 不同 —— 这样"逐字相同"那条断言才不会与"条数"那条一起押在同一个读数上。
+    m1 = now - timedelta(days=1, minutes=20)
+    m2 = now - timedelta(minutes=30)
+    chat.chat_manager.current_session = _make_session(
+        "银狼", [("user", "昨晚最后一句", m1), ("assistant", "凌晨第一句", m2)])
+    chat._messages_loaded = False
+    chat.load_messages()
+
+    seps = _separator_texts(chat)
+    assert len(seps) == 2, (
+        f"跨零点的两条消息画出了 {len(seps)} 条分隔线(应为 2): {seps}")
+    for a, b in zip(seps, seps[1:]):
+        assert a != b, f"出现了两条逐字相同的相邻分隔线: {seps}"
+
+    # ── >5 分钟的语义还在: 第三条消息距上一条时间标记 29 分钟 → 必须出新线 ──
+    chat._add_message("user", "半个多小时后", now - timedelta(minutes=1))
+    seps = _separator_texts(chat)
+    assert len(seps) == 3, f"间隔 >5 分钟的消息没有出新分隔线: {seps}"
+    for a, b in zip(seps, seps[1:]):
+        assert a != b, f"出现了两条逐字相同的相邻分隔线: {seps}"
+
+
+def test_clear_messages_drops_the_stream_cursors(chat, qapp):
+    """clear_messages() 必须清掉三个"上一条"游标 —— 空流没有"上一条"
+
+    它们是 `_last_sep_time` / `_last_msg_time` / `_last_msg_role`, 描述的都是"**已经
+    画在屏上的**最后一条消息"; clear_messages() 把屏清空了, 却一直留着它们 → 下一次
+    load_messages() 拿**上一个会话**的游标去量新会话的第一条。上面那条用例吃的是
+    分隔线那一半, 这里吃的是**连续消息分组**那一半(重复分隔线只是症状之一)。
+
+    序列: 会话 A 的末条是 assistant(30 秒前) → clear_messages()(切主题/切角色/建分支
+    都走它) → 会话 B 的**首条**也是 assistant(10 秒前, 与 A 的末条相距 20 秒 < 120 秒)。
+    修前: B 的首条被判成"连续消息"—— 头像被吞掉、行距从 5 压到 1(它接的是**上一个
+    会话**的末条, 因果完全是错的)。修后: 它是新流的第一条, 行距 5、头像在位。
+
+    变异: 删掉 clear_messages() 里的清零 → 本用例红(行距 1 / 头像 hidden)。
+    """
+    from datetime import datetime as _dt, timedelta
+    from src.gui.chat_widgets import AvatarLabel
+
+    now = _dt.now()
+    chat.chat_manager.current_session = _make_session(
+        "银狼", [("assistant", "上一个会话的末条", now - timedelta(seconds=30))])
+    chat._messages_loaded = False
+    chat.clear_messages()
+    chat.load_messages()
+
+    chat.chat_manager.current_session = _make_session(
+        "流萤", [("assistant", "新会话的首条", now - timedelta(seconds=10))])
+    chat._messages_loaded = False
+    chat.clear_messages()
+    chat.load_messages()
+
+    rows = _message_rows(chat)
+    assert rows, "没渲染出消息行(选择器随控件改名会让我失去意义)"
+    row = rows[0]
+    assert row.findChildren(AvatarLabel)[0].isHidden() is False, (
+        "新会话的首条被判成了连续消息 —— 头像被吞(它接的是上一个会话的末条)")
+    assert row.layout().contentsMargins().top() == 5, (
+        f"新会话的首条用了连续消息的行距: "
+        f"{row.layout().contentsMargins().top()}(应为 5)")
+    del chat.chat_manager.current_session
+
+
 def test_avatar_glyph_uses_px_exit(qapp):
     """头像字形(QPainter 自绘)也必须走 px 出口 —— 且设计值 = 头像尺寸的四分之一
 
@@ -2301,6 +2446,187 @@ def test_overflow_menu_keeps_only_what_moved_out(chat, qapp):
             _dispose_menu(menu, qapp)
         if hasattr(chat, "_radial_menu"):
             del chat._radial_menu       # 别把顶层窗口留给后面的用例
+
+
+# ══════════════════════════════════════════════════════════
+#  ⋯ 菜单: 永远完整可见 + 有条能走的取消路径(P3C-4 回归)
+# ══════════════════════════════════════════════════════════
+
+def test_menu_pos_flips_instead_of_leaving_the_screen():
+    """menu_pos(纯函数): 居中放得下就居中, 放不下先翻到锚点另一侧, 再不行内推
+
+    P3C-4 回归的几何核心 —— 表格化, 不需要窗口也不需要屏幕: 真实弹出只是把
+    available_geometry(锚点) 与 self.size() 传进来, 几何全在这个纯函数里。
+
+    离屏平台的可用区实测 800×600(下面 avail 就是它)。三档退让的**判据**:
+      · 居中放得下 → 原设计(圆盘扣在锚点上);
+      · 越界 → 整块翻到锚点另一侧: **不是**简单夹回去 —— 夹回去会让圆盘压住按钮
+        自己(右下角的 ⋯ 被自己的菜单盖住, 用户看不见自己点的是哪儿);
+      · 另一侧也放不下 → 内推贴边。
+    末尾两条是**不变量**断言: 锚点扫过屏内屏外一大片, 圆盘必须始终完整落在可用区
+    (含贴边) —— 变异(把 ② 的两处"整块放得下"判据删掉)会在这里红。
+    """
+    from PyQt5.QtCore import QPoint, QRect, QSize
+    from src.gui.radial_menu import menu_pos
+
+    size = QSize(300, 300)
+    avail = QRect(0, 0, 800, 600)
+    cases = [
+        (QPoint(400, 300), QPoint(250, 150), "屏幕中央: 居中扣在锚点上(原设计)"),
+        (QPoint(797, 597), QPoint(489, 289), "右下角: 翻到锚点左上 —— 用户现场"),
+        (QPoint(3, 3), QPoint(11, 11), "左上角: 翻到锚点右下"),
+        (QPoint(797, 300), QPoint(489, 150), "只贴右缘: 只翻水平轴"),
+        (QPoint(400, 597), QPoint(250, 289), "只贴下缘: 只翻垂直轴"),
+    ]
+    for anchor, want, why in cases:
+        got = menu_pos(anchor, size, avail)
+        assert (got.x(), got.y()) == (want.x(), want.y()), f"{why}: {got} != {want}"
+
+    for x in range(-300, 1100, 17):
+        for y in range(-300, 900, 19):
+            rect = QRect(menu_pos(QPoint(x, y), size, avail), size)
+            assert avail.contains(rect), f"锚点 ({x},{y}) 下圆盘出界: {rect}"
+
+    # 屏比盘还小: 只能贴上界(不变量在此退化, 如实写出来免得被当成漏修)
+    tiny = QRect(0, 0, 200, 200)
+    assert menu_pos(QPoint(100, 100), size, tiny) == QPoint(0, 0)
+
+
+def test_overflow_menu_stays_on_screen_and_esc_closes_it(main_window, qapp):
+    """⋯ 在窗口右下角弹出后: 圆盘必须**完整**落在屏幕可用区内, 且 Esc 能收掉
+
+    用户现场(P3C-4 引入的回归): ⋯ 从输入行左端搬到右端(紧邻发送键 = 窗口右下角)
+    之后, 旧的 `move(center - 150)` 把 300×300 的圆盘**居中扣在按钮上** —— 实测离屏
+    800×600 下锚点 (797,597) 时 geometry 是 (647,447,300,300): 落在屏内的只有左下角
+    153×153, 两个项全在可见区外(用户看到的"一团黑"); 而当时**没有任何取消路径**
+    (Esc 是死代码: 旧窗口标志下菜单拿不到键盘, 点外面也没人管)→ 点不到项也走不掉。
+
+    这条门禁就是"没人断位置"的补票。做法: 挪**真主窗口**(按钮是窗口内的子控件,
+    挪窗口才能把它送到角上) → 前置断言"锚点真在角上" → **programmatic click 那只键**
+    (覆盖 按钮 → _show_tool_menu → popup 整条接线, 而不是直接调 popup) → 断三条:
+      ① geometry ⊆ 可用区(贴边也算);
+      ② 菜单处在 Qt 的**弹出态**(activePopupWidget)—— "点外部关闭"就是 Qt 靠这个状态
+         自己实现的(官方 QMenu 同款); 离屏平台收不到窗口系统级的外部点击, 所以这条
+         只能断状态, 行为那半由 Qt 负责(理由见 RadialMenu.__init__ 的标志说明);
+      ③ 按 Esc → isVisible() 为假。
+
+    ⚠️ 前置断言不是装饰: 平台若不肯把窗口挪到那儿, 按钮就落不到角上, 后面三条会
+    **因为窗口本来就在屏幕中间而全部成立**(假绿) —— 先钉住"锚点真在角上"。
+
+    变异读数(实测):
+      · `self.move(menu_pos(...))` 改回 `center.x() - 150, center.y() - 150` → ① 红
+        (实测几何 (647,447,300,300) 对可用区 (0,0,800,600));
+      · 标志改回 `Qt.Tool`(即"点外部关闭"那条机制没了)→ ② 红(activePopupWidget 为
+        None);
+      · 只把 keyPressEvent 的 Esc 分支换成 pass → ③ **仍绿**: Qt 的
+        QWidget::keyPressEvent 对 Qt::Popup 窗口自带 "Esc → close()"(实测过),
+        所以取消路径有 Qt 与本地各一份, 单删一份不断 —— 这条如实记下, 别把 ③ 当
+        成"本地那一支"的门禁。
+    """
+    from PyQt5.QtCore import QPoint, Qt
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import QApplication
+
+    win = main_window
+    avail = QApplication.primaryScreen().availableGeometry()
+    btn = win.chat_view.tool_menu_btn
+    off = btn.mapTo(win, btn.rect().center())
+    win.move(QPoint(avail.right() - 2, avail.bottom() - 2) - off)
+    qapp.processEvents()
+    anchor = btn.mapToGlobal(btn.rect().center())
+    assert avail.contains(anchor), (
+        f"前置条件不成立: ⋯ 没被挪到可用区右下角(锚点 {anchor} 不在 {avail}) —— "
+        f"那样后面三条会因为窗口居中而假绿")
+
+    menu = None
+    try:
+        btn.click()
+        qapp.processEvents()
+        menu = win.chat_view._radial_menu
+        assert menu.isVisible(), "点了 ⋯ 菜单没弹出来(接线断了)"
+        assert avail.contains(menu.geometry()), (
+            f"圆盘出界: geometry={menu.geometry()} 可用区={avail}(锚点 {anchor})")
+        assert QApplication.activePopupWidget() is menu, (
+            "菜单没进入 Qt 的弹出态 —— 那样点外部不会关(见 RadialMenu.__init__)")
+        QTest.keyClick(menu, Qt.Key_Escape)
+        qapp.processEvents()
+        assert not menu.isVisible(), "Esc 没能关掉菜单(用户点不到项就走不掉)"
+    finally:
+        if menu is not None:
+            _dispose_menu(menu, qapp)
+        if hasattr(win.chat_view, "_radial_menu"):
+            del win.chat_view._radial_menu
+
+
+def test_radial_menu_item_outline_is_visible_in_dark(qapp):
+    """深色档下菜单项的**轮廓**必须看得见 —— 用户"一团黑"的可读性那一半
+
+    量法(先合成成真实观感再断): 把菜单 render() 到一张**先填成页面底色**的位图上
+    —— WA_TranslucentBackground 的控件 render 时只画自己那几层, 于是位图就是"圆盘
+    叠在聊天区上"的结果。然后从项的圆心沿半径向外扫一条射线, 取**相邻采样对比度的
+    最大值** = 项边界相对盘底的可见度。射线起点刻意离圆心 12px(不是圆心): 离屏没有
+    字体所以字形画不出来, 但换台机器有了字形, 字形墨迹会**抬高**读数 → 变成假绿。
+
+    病因(item_qss 的 docstring 里有全量取色): 项的填充 stop:1 是 overlay_bg@95, 而
+    盘底自己就是 overlay_bg@50..80 —— **同一个令牌**, 合成后 ≈1.05:1, 填充无论怎么调
+    都贴不出轮廓; 描边是项与盘底之间**唯一**的边界, 而它修前只有 primary@30。
+
+    读数(离屏实测, 页面取 overlay_bg = 最深/最亮的那档, 均为最坏情况):
+        修前 border alpha=30  → 深 1.30 / 浅 1.28   ("看不清")
+        修后           =120  → 深 3.34 / 浅 2.33
+    阈值: 深色档取 **3.0**(WCAG 非文本对比度下限 —— 用户只报了深色档, 也是本用例的
+    靶子); 浅色档取 2.0(同一份 QSS 共用一个 alpha, 要浅色档也到 3.0 得再抬到 ~180,
+    那是改观感, 不做 —— 如实登记, 见报告)。
+
+    变异: item_qss 的描边 alpha 改回 30 → 本用例红(1.30 < 3.0)。
+    """
+    from PyQt5.QtCore import QEvent, QPoint
+    from PyQt5.QtGui import QColor, QPixmap
+    from src.gui import styles
+    from src.gui.radial_menu import RadialMenu
+
+    def _lum(c):
+        f = lambda v: (v / 255) / 12.92 if v / 255 <= 0.03928 \
+            else (((v / 255) + 0.055) / 1.055) ** 2.4
+        return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+
+    def _contrast(a, b):
+        la, lb = _lum(a), _lum(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+    floor = {"dark": 3.0, "light": 2.0}
+    menu = None
+    try:
+        for mode, need in floor.items():
+            styles.set_theme_mode(mode)
+            styles.set_persona_accent("silver_wolf")
+            page = QColor(styles.resolved_tokens()["overlay_bg"])
+            menu = RadialMenu()
+            menu.add_item("🔍", "搜索消息", lambda: None)
+            menu.add_item("💬", "微信连接", lambda: None)
+            menu.popup(QPoint(400, 300))
+            _pump(qapp, 700)                  # 展开动画走完, 项才在终点上
+            pm = QPixmap(menu.size())
+            pm.fill(page)
+            menu.render(pm)                   # 合成到不透明页面上 = 真实观感
+            img = pm.toImage()
+            c = menu._items[0].geometry().center()
+            seq = [(lambda p: (p.red(), p.green(), p.blue()))(img.pixelColor(c.x(), c.y() - dy))
+                   for dy in range(12, 35)]   # 从项内到盘底, 覆盖描边那 1.5px
+            best = max(_contrast(seq[i], seq[i - 1]) for i in range(1, len(seq)))
+            assert best >= need, (
+                f"{mode} 档下菜单项的轮廓看不清: 边界最大对比度 {best:.2f} < {need} —— "
+                f"项的填充与盘底是同一个令牌(合成后几乎同色), 轮廓全靠描边")
+            menu._anim_group.stop()
+            menu.hide()
+            menu.deleteLater()
+            qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+            menu = None
+    finally:
+        if menu is not None:
+            _dispose_menu(menu, qapp)
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
 
 
 def test_pet_key_is_the_toggle_the_pet_never_had(chat):
