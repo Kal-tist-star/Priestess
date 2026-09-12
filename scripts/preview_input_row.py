@@ -72,7 +72,9 @@ MODES = ("dark", "light")
 # main_window.init_ui 的 setGeometry(80, 80, 1200, 750)); 窄的取 720(< 800 ⇒ narrow)。
 BANDS = (("wide", 1200), ("narrow", 720))
 
-RAIL_WIDTH = 46          # layout_breakpoints.RAIL_WIDTH(唯一真相源在那边, 这里只做冗余核对)
+# 内容宽 = 窗口宽 − 图标栏 − 主布局左右各 2px。图标栏宽**不在这里写常量**:
+# render_combo 直接 import layout_breakpoints.RAIL_WIDTH(唯一真相源), 免得出现
+# "注释说这是冗余核对、代码却没核对"的死常量
 WINDOW_H = 750           # 主窗口默认高(main_window.init_ui 的 setGeometry)
 CHROME_Y = 123           # 聊天区那一支的顶 = 标题栏 42 + 分隔线 3 + 角色头部 78
                          # (≡ MainWindow._drawer_anchor() 实测的 y, 见 spec §4.1)
