@@ -50,6 +50,17 @@ from .history_panel import HistoryPanelMixin
 RAIL_ICON_PX = 20
 
 
+def _resolve_persona_accent(persona_name: str, mode: str) -> str:
+    """**指定角色**的主色(按模式折叠) —— 卡片这类"每个角色各一张"的地方用它
+
+    与 `styles.resolved_tokens()["primary"]` 的区别: 后者是**当前**角色的色, 拿它
+    画所有卡片会让四张卡同色。浅色档必须走同一条折叠(resolve 内部取
+    light_primary), 否则浅底上会用了深色档的主色。
+    """
+    from .design_tokens import resolve
+    return resolve(persona_name, mode)["primary"]
+
+
 class MainWindow(HistoryPanelMixin, QMainWindow):
     """主窗口 — 侧边栏 + 聊天区 + 浮动面板 + 粒子背景 + 霓虹呼吸边框"""
 
@@ -991,10 +1002,21 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 这里不再内联样式表, 否则会整份盖掉契约)
 
     def _make_persona_card(self, persona_name: str, is_active: bool) -> QWidget:
-        """角色卡片 — 无圆角避免Qt裁剪bug，用左侧色条区分选中"""
-        t = theme()
+        """角色卡片 — 无圆角避免Qt裁剪bug，用左侧色条区分选中
+
+        P4-1: 取色全部改走**令牌层**。换皮前这里是两套色板并存的现场之一 ——
+        角色色取 `_PERSONA_INFO[...]["color"]` 的旧霓虹串(银狼 #00e5ff / 凯尔希
+        #00ff88 / 流萤 #ff6b9d / 普瑞赛斯 #ffaa00), 底与文字取旧 `theme()` 的
+        bg_card/border/text_*(深色 #221840 那套)。于是同一个角色在卡片上与在
+        气泡/抽屉/发送键上**不是同一个颜色**(普瑞赛斯的琥珀 #ffaa00 vs 令牌层的
+        幽紫 #a98cf0), 切浅色档时卡片底也跟令牌层对不上。
+        现在: 角色色 = `design_tokens.resolve(角色, 当前模式)["primary"]`(浅色档自动
+        折叠到 light_primary), 底/描边/文字 = `resolved_tokens()` 的同名键。
+        """
+        tok = resolved_tokens()
         info = self._PERSONA_INFO.get(persona_name, {})
-        accent = info.get("color", t.neon_cyan)
+        # 按**当前模式**折叠: resolve_accent() 只有深色主色, 浅色档要用 light_primary
+        accent = _resolve_persona_accent(persona_name, tok["mode"])
         avatar_file = info.get("avatar_file", "")
 
         # 外层：透明容器 + 鼠标点击
@@ -1013,11 +1035,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         outer_layout.addWidget(bar)
 
         # 卡片主体
+        # ⚠️ 选择器必须**按 objectName 限定**: 裸 `QFrame {{…}}` 是类型选择器, 会匹配
+        # 整棵子树里的每一个 QFrame(今天卡里没有 QFrame 子件纯属侥幸; 与 P3C 里
+        # "里程碑卡片 QWidget{…}" 踩的是同一个坑)。
         card = QFrame()
+        card.setObjectName("PersonaCard")
         card.setStyleSheet(f"""
-            QFrame {{
-                background: {color_alpha(accent, 12) if is_active else t.bg_card};
-                border: 1px solid {color_alpha(accent, 45) if is_active else t.border};
+            #PersonaCard {{
+                background: {color_alpha(accent, 12) if is_active else tok['bg_card']};
+                border: 1px solid {color_alpha(accent, 45) if is_active else tok['border']};
                 border-left: none;
                 border-radius: 0px;
             }}
@@ -1058,12 +1084,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         name_lbl = QLabel(persona_name)
         name_lbl.setFont(sans_font(9))
-        name_lbl.setStyleSheet(f"color:{accent if is_active else t.text_primary};background:transparent;font-weight:700;")
+        name_lbl.setStyleSheet(f"color:{accent if is_active else tok['text_primary']};background:transparent;font-weight:700;")
         text.addWidget(name_lbl)
 
         role_lbl = QLabel(info.get('role', ''))
         role_lbl.setFont(sans_font(7))
-        role_lbl.setStyleSheet(f"color:{t.text_secondary};background:transparent;")
+        role_lbl.setStyleSheet(f"color:{tok['text_secondary']};background:transparent;")
         role_lbl.setWordWrap(True)
         text.addWidget(role_lbl)
 

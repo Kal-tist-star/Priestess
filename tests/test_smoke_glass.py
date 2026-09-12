@@ -2286,3 +2286,69 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
     finally:
         from PyQt5.QtCore import QEvent
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+# ── P4-1: 角色卡取色改走令牌层(两套色板并存的最后一处主要现场) ──────────────
+
+@pytest.mark.parametrize("persona_name", ["银狼", "普瑞塞斯"])
+def test_persona_card_accent_is_the_token_accent(main_window, qapp, persona_name):
+    """选中卡左色条 = **令牌层**里该角色的主色(按模式折叠), 不是旧霓虹串
+
+    P4-1 之前这里读 `_PERSONA_INFO[...]["color"]` —— 银狼 #00e5ff(霓虹青) /
+    普瑞塞斯 #ffaa00(琥珀), 而令牌层是电光蓝紫 #6f7bff / 幽紫 #a98cf0。两套色板
+    并存, 于是同一个角色在卡片上与在气泡/发送键上**不是一个颜色**。
+    变异: 把 accent 改回 info["color"] → 本条红(深色档 #00e5ff != #6f7bff)。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            card = main_window._make_persona_card(persona_name, True)
+            card.resize(240, 72)
+            card.show()
+            qapp.processEvents()
+            img = card.grab().toImage()
+            got = QColor(img.pixel(1, img.height() // 2))       # 左色条(4px 宽实心)
+            want = resolve(persona_name, mode)["primary"]
+            card.deleteLater()
+            assert got.name() == want, (
+                f"{mode} 档 {persona_name} 卡左色条 {got.name()} != 令牌层主色 {want} "
+                f"—— 卡片还在用旧霓虹串?")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        qapp.processEvents()
+
+
+def test_persona_card_bases_come_from_the_token_layer(main_window, qapp):
+    """卡片的底/描边也必须走令牌层 —— 不能还是旧 palette 的 #221840/#2e2050
+
+    "两套色板并存"的另一半: 换皮前这里取旧 `theme()` 的 bg_card/border, 而它与
+    令牌层在**两档都不是同一组值**(实测旧 bg_card 恒为 #221840; 令牌层深色是
+    rgba(255,255,255,0.06)、浅色是 #ffffff)。
+    判据落在卡片样式表的**取色来源**上; 像素那一半(切主题后卡片底 == 该档
+    bg_card)由 test_settings_persona_cards_follow_the_theme 守着。
+    """
+    from src.gui import styles
+    from src.gui.styles import resolved_tokens, theme
+
+    try:
+        styles.set_theme_mode("dark")
+        card = main_window._make_persona_card("银狼", False)
+        body = card.layout().itemAt(1).widget()             # 卡片主体 QFrame
+        qss = body.styleSheet()
+        tok = resolved_tokens()
+        old = theme().bg_card
+        assert old != tok["bg_card"], "前置: 旧 palette 与令牌层这次恰好同值, 判据无区分度"
+        assert tok["bg_card"] in qss and tok["border"] in qss, \
+            f"卡片底/描边没走令牌层: {qss!r}"
+        assert old not in qss, f"卡片仍带着旧 palette 的 {old}: {qss!r}"
+    finally:
+        styles.set_theme_mode("dark")
