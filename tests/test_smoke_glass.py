@@ -2290,12 +2290,12 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
 
 # ── P4-1: 角色卡取色改走令牌层(两套色板并存的最后一处主要现场) ──────────────
 
-@pytest.mark.parametrize("persona_name", ["银狼", "普瑞塞斯"])
+@pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
 def test_persona_card_accent_is_the_token_accent(main_window, qapp, persona_name):
     """选中卡左色条 = **令牌层**里该角色的主色(按模式折叠), 不是旧霓虹串
 
     P4-1 之前这里读 `_PERSONA_INFO[...]["color"]` —— 银狼 #00e5ff(霓虹青) /
-    普瑞塞斯 #ffaa00(琥珀), 而令牌层是电光蓝紫 #6f7bff / 幽紫 #a98cf0。两套色板
+    普瑞赛斯 #ffaa00(琥珀), 而令牌层是电光蓝紫 #6f7bff / 幽紫 #a98cf0。两套色板
     并存, 于是同一个角色在卡片上与在气泡/发送键上**不是一个颜色**。
     变异: 把 accent 改回 info["color"] → 本条红(深色档 #00e5ff != #6f7bff)。
     """
@@ -2352,3 +2352,255 @@ def test_persona_card_bases_come_from_the_token_layer(main_window, qapp):
         assert old not in qss, f"卡片仍带着旧 palette 的 {old}: {qss!r}"
     finally:
         styles.set_theme_mode("dark")
+
+
+# ── P4-2: 角色色残留收口(头部风格标签 / 抽屉数据卡 / _PERSONA_INFO 去色) ──────
+
+def test_persona_names_round_trip_through_the_token_layer():
+    """人设名必须在令牌层**命中原色** —— 拼错一个字会静默回落默认角色
+
+    现场(2026-09-12, P4-2 返工被变异测试逼出来): 测试里把「普瑞赛斯」写成
+    「普瑞塞斯」, `resolve_accent` 未命中 → 回落到 silver_wolf, 而门禁的期望值用的是
+    **同一个**错误输入 → 两边同错, **自洽地假通过**(那条参数化等于一直在测"回落路径",
+    一次都没测到普瑞赛斯)。中文名拼错不会报错, 只会换色 —— 所以必须有一条门禁钉住。
+    判据两条: ① 每个 accent 的 label 都能解析回它自己; ② 人设表里的名字都在令牌层里。
+    变异: 把人设表的「普瑞赛斯」改成「普瑞塞斯」→ 本条红。
+    """
+    from src.gui.design_tokens import ACCENTS, resolve_accent
+    from src.gui.history_panel import HistoryPanelMixin
+
+    for key, accent in ACCENTS.items():
+        assert resolve_accent(accent.label).key == key, \
+            f"label {accent.label!r} 解析不回 {key}"
+    labels = {a.label for a in ACCENTS.values()}
+    unknown = sorted(n for n in HistoryPanelMixin._PERSONA_INFO if n not in labels)
+    assert not unknown, (
+        f"这些人设名不在令牌层: {unknown} —— resolve_accent 会**静默回落**默认角色, "
+        f"界面不报错只是换个颜色(令牌层现有: {sorted(labels)})")
+
+
+def test_persona_info_has_no_color_key():
+    """`_PERSONA_INFO` 里不得再有 `"color"` —— 角色色唯一真源是令牌层
+
+    P4-2 之前四个角色各带一条旧霓虹串(银狼 #00e5ff / 凯尔希 #00ff88 /
+    流萤 #ff6b9d / 普瑞赛斯 #ffaa00), 与令牌层**不是同一组值** —— 于是头部标签
+    与数据卡是霓虹色、而气泡/发送键是令牌色。删键而不是留而不用: 留着就会被下一个
+    `info.get("color")` 悄悄捡回去。
+    变异: 往任一角色里塞回 "color" → 本条红。
+    """
+    from src.gui.history_panel import HistoryPanelMixin
+
+    info = HistoryPanelMixin._PERSONA_INFO
+    assert info, "前置: 人设表空了"
+    offenders = [n for n, d in info.items() if "color" in d]
+    assert not offenders, (
+        f"{offenders} 还带着 \"color\" 键 —— 角色色必须走 "
+        "design_tokens.resolve(角色, 模式)[\"primary\"](见 main_window._resolve_persona_accent)")
+
+
+@pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
+def test_persona_header_badge_follows_the_token_accent(main_window, qapp, persona_name):
+    """头部**风格标签**的色 = 令牌层该角色的主色(按模式折叠), 不是旧霓虹串
+
+    P4-2 之前这里是 `info.get("color", theme().neon_cyan)`: 银狼标签恒为霓虹青
+    #00e5ff, 而紧挨着它的气泡/发送键是电光蓝紫 #6f7bff —— 同一个角色在同一个界面
+    里两个颜色, 且浅色档也不变(旧串与模式无关)。
+    判据取控件的**最终下发值**(QSS 的 `color` 会被 QStyleSheetStyle 写进调色板,
+    见 _label_ink), 而不是字形像素 —— 本机 ff 平台字形受抗锯齿影响, 纯墨像素太少。
+    变异: 把 accent 改回 info["color"] → 本条红。
+    """
+    from PyQt5.QtGui import QPalette
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    _realize(main_window, qapp)
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            main_window._update_persona_ui(persona_name)
+            qapp.processEvents()
+            got = _label_ink(main_window._header_style_badge, QPalette.WindowText)
+            want = resolve(persona_name, mode)["primary"]
+            assert got == want, (
+                f"{mode} 档 {persona_name} 头部标签 {got} != 令牌层主色 {want} "
+                f"—— 标签还在用旧霓虹串?")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)
+
+
+def _restore_persona(win, app):
+    """把角色色归位到**当前会话**的角色 —— 本文件里改过令牌层角色的用例收尾用
+
+    (既有约定是 hardcode `set_persona_accent("silver_wolf")`; 这里改成按会话归位,
+    因为 P4-2 这几条会切到别的角色, 硬编码谁都会漏。)走 `_update_persona_ui` = 走
+    唯一漏斗, 头部标签/规则/输入行/卡片一次性都回位。
+    """
+    sess = win.chat_manager.current_session
+    if sess:
+        win._update_persona_ui(sess.persona_id)
+    app.processEvents()
+
+
+@pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
+def test_persona_header_badge_follows_a_theme_switch(main_window, qapp, persona_name):
+    """只切主题(**不**重调 _update_persona_ui)标签色也要跟 —— 它随模式折叠
+
+    标签色是 set_color() 烘进控件**自己**样式表的, 不落在 _refresh_theme_surfaces
+    那几条 QSS 的覆盖范围里; 而 P4-2 之前它又是模式无关的旧霓虹串, 所以"切主题不刷"
+    一直看不出来。改成令牌层后不补这个钩子, 浅色档会留着深色档的色。
+    参数化的第二个角色是必须的: 只测一个角色时, 钩子里把角色名写死成那一个也全绿
+    (质量审查实测的盲区)。
+    变异: 删掉 _refresh_theme_surfaces 里那段 set_color → 本条红。
+    """
+    from PyQt5.QtGui import QPalette
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    _realize(main_window, qapp)
+    try:
+        main_window._on_theme_switch("night")
+        main_window._update_persona_ui(persona_name)
+        qapp.processEvents()
+        badge = main_window._header_style_badge
+        dark = _label_ink(badge, QPalette.WindowText)
+
+        main_window._on_theme_switch("day")            # 只动主题, 不重下发角色
+        qapp.processEvents()
+        light = _label_ink(badge, QPalette.WindowText)
+
+        want_dark = resolve(persona_name, "dark")["primary"]
+        want_light = resolve(persona_name, "light")["primary"]
+        assert want_dark != want_light, "前置: 该角色两档同色, 本条无区分度"
+        assert dark == want_dark, f"深色档标签 {dark} != {want_dark}"
+        assert light == want_light, (
+            f"切浅色后标签 {light} 没跟到 {want_light} —— 切主题没重下发角色色")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)
+
+
+@pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
+def test_persona_header_avatar_fallback_uses_the_token_accent(main_window, qapp, persona_name):
+    """**无立绘**时头部头像圆盘 = 令牌层该角色的主色(按模式折叠)
+
+    P4-2 之前这里是 `AvatarLabel("", t.neon_cyan, 36)`: 有立绘时看不见(走 _pixmap),
+    一旦人设不在 AvatarLabel.PERSONA_AVATARS(自定义人设)或 assets/avatars 缺图,
+    `_update_persona_header` 把 _pixmap 置 None → paintEvent 用 `_bg_color` 画圆盘
+    填充与光晕 → 一个纯霓虹青 #00e5ff 的圆盘, 但同屏的圆环已是令牌角色色。
+    判据是**像素**: 圆盘是不透明 fillRect, 中心像素就该是那个色(文字为空, 不会盖住)。
+    变异: 去掉 _update_persona_header 里 `_bg_color = accent` 那行 → 浅色档红
+    (构造期那发停在深色档的值)。
+    """
+    from PyQt5.QtGui import QColor
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    _realize(main_window, qapp)
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            main_window._update_persona_ui(persona_name)
+            qapp.processEvents()
+            avatar = main_window._header_avatar
+            saved = avatar._pixmap
+            avatar._pixmap = None                     # 强制走"无立绘"那一支
+            try:
+                img = avatar.grab().toImage()
+                got = QColor(img.pixel(img.width() // 2, img.height() // 2)).name()
+            finally:
+                avatar._pixmap = saved
+            want = resolve(persona_name, mode)["primary"]
+            assert got == want, (
+                f"{mode} 档 {persona_name} 无立绘头像圆盘 {got} != 令牌层主色 {want} "
+                f"—— 还是构造期的旧霓虹青?")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)
+
+
+def test_data_card_bases_come_from_the_token_layer(main_window, qapp):
+    """抽屉数据卡的底/描边/文字走令牌层, 且选择器按 objectName 限定
+
+    P4-2 之前取旧 `theme()` 的 bg_card/border/text_primary(与角色卡同一个病: 两档
+    都不是同一组值), 选择器还是裸 `QFrame {{…}}` —— 类型选择器会匹配整棵子树
+    (P4-1 在角色卡上修过同一个坑 —— **QLabel 继承自 QFrame**, 所以旧写法真的把左色条
+    与描边漏在每个条目文字的左缘上, 不是"侥幸没穿帮")。
+    """
+    from PyQt5.QtWidgets import QLabel
+
+    from src.gui import styles
+    from src.gui.styles import resolved_tokens, theme
+
+    try:
+        styles.set_theme_mode("dark")
+        tok = resolved_tokens()
+        card = main_window._make_data_card("关系状态", ["阶段  朋友"], tok["primary"])
+        qss = card.styleSheet()
+        old = theme().bg_card
+        assert old != tok["bg_card"], "前置: 旧 palette 与令牌层这次恰好同值, 判据无区分度"
+        assert tok["bg_card"] in qss and tok["border"] in qss, \
+            f"卡片底/描边没走令牌层: {qss!r}"
+        assert old not in qss, f"卡片仍带着旧 palette 的 {old}: {qss!r}"
+        assert "#DataCard" in qss and "QFrame {" not in qss, \
+            f"选择器没按 objectName 限定(裸类型选择器会匹配整棵子树): {qss!r}"
+        inks = [l.styleSheet() for l in card.findChildren(QLabel)]
+        assert any(tok["text_primary"] in s for s in inks), \
+            f"条目文字没走令牌层: {inks!r}"
+        # 标题墨色也必须跟传入的 accent —— 质量审查实测: 把它换成 theme().neon_cyan
+        # 时全量 251 条全绿(左色条有像素门禁, 标题没有), 这条补上那个盲区。
+        titles = [l for l in card.findChildren(QLabel) if l.text() == "关系状态"]
+        assert titles, "前置: 没找到标题标签"
+        assert tok["primary"] in titles[0].styleSheet(), \
+            f"标题墨色没跟 accent: {titles[0].styleSheet()!r}"
+    finally:
+        styles.set_theme_mode("dark")
+
+
+def test_data_drawer_cards_use_the_token_accent(main_window, qapp):
+    """抽屉数据卡的左色条 = 令牌层**当前角色**的主色(按模式折叠)
+
+    P4-2 之前 accent 取 `info.get("color")` 的旧霓虹串, 且与模式无关 —— 切浅色也
+    不变。判据落在**像素**上: 卡的 `border-left: 3px solid accent`, x=1 必落在边框里。
+    变异: accent 改回 info["color"] → 深色档红(#00e5ff != #6f7bff)。
+    """
+    from PyQt5.QtGui import QColor
+    from PyQt5.QtWidgets import QFrame
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    _realize(main_window, qapp)
+    session = main_window.chat_manager.current_session
+    persona_name = session.persona_id if session else ""
+    assert persona_name, "前置: 夹具没有当前会话"
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)      # 抽屉会被拆掉 → 每轮重开
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            main_window._on_nav_data(None)
+            _pump(qapp, 400)
+            drawer = main_window._data_drawer
+            assert drawer.is_open, "前置: 数据抽屉没开"
+            cards = drawer.content.findChildren(QFrame, "DataCard")
+            assert cards, "数据抽屉里没有 #DataCard(构造器没跑, 或选择器没限定)"
+            img = cards[0].grab().toImage()
+            got = QColor(img.pixel(1, img.height() // 2)).name()
+            want = resolve(persona_name, mode)["primary"]
+            assert got == want, (
+                f"{mode} 档数据卡左色条 {got} != 令牌层主色 {want} —— 还在用旧霓虹串?")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)

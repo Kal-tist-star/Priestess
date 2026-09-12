@@ -584,7 +584,7 @@ def test_input_row_follows_the_persona(main_window):
     #GlassSendBtn 之后它必须等于当前令牌的 primary —— 而那份契约是 refresh_theme()
     按**当时的令牌**烘出来的: 谁在切角色时忘了重发, 这里就红。
 
-    实测(离屏, 修复前): 启动时角色已经是普瑞塞斯(会话/配置决定), 发送键却停在
+    实测(离屏, 修复前): 启动时角色已经是普瑞赛斯(会话/配置决定), 发送键却停在
     构造期那份银狼紫 #6f7bff —— 与 Rail/抽屉"构造期烘死"是同一个病(P2-3c 修过
     Rail, P3C-3 修这里)。
     """
@@ -625,7 +625,7 @@ def test_startup_honors_saved_light_theme(light_config_window):
 
     根因(规格审查探针实测, 与"切换路径"同因同症): 进程启动时令牌层是 night
     (styles.py:212 的 `_current = THEME_NIGHT`, main.py 全程不调 set_theme), 而
-    MainWindow.__init__ 的次序是 init_ui()(:93, 各面按 **night** 烘死) → 之后
+    MainWindow.__init__ 的次序是 init_ui()(各面按 **night** 烘死) → 之后
     :105 才 apply_theme() → set_theme("day")。apply_theme() 若不重发样式表,
     ui.theme=light 的用户启动后就是半截深色皮, 要手动切一次主题才正常。
 

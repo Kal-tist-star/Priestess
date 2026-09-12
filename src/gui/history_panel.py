@@ -443,11 +443,17 @@ class HistoryPanelMixin:
     # ── 角色切换面板 ────────────────────────────────────
 
     # 角色完整信息（用于面板卡片）
+    # ⚠️ P4-2 起这里**没有 `color` 键** —— 角色色的唯一真源是令牌层
+    #   `design_tokens.resolve(角色, 模式)["primary"]`
+    #   (取用口: main_window._resolve_persona_accent)。
+    #   原先这四个值是旧霓虹串(#00e5ff / #00ff88 / #ff6b9d / #ffaa00), 与令牌层
+    #   **不是同一组值**(银狼: 霓虹青 vs 电光蓝紫), 于是同一个角色在头部标签/数据卡
+    #   上是霓虹色、在气泡/发送键上是令牌色。删键而不是留而不用: 留着就会被下一个
+    #   `info.get("color")` 悄悄捡回去(门禁 test_persona_info_has_no_color_key 守着)。
     _PERSONA_INFO = {
         "银狼": {
             "role": "黑客少女",
             "style": "慵懒淡漠 · 毒舌调侃",
-            "color": "#00e5ff",
             "voice": "慵懒轻佻 · 175Hz",
             "mood_range": "30-60%",
             "avatar_file": "silver_wolf.png",
@@ -456,7 +462,6 @@ class HistoryPanelMixin:
         "凯尔希": {
             "role": "医疗专家",
             "style": "沉稳锐利 · 逻辑推理",
-            "color": "#00ff88",
             "voice": "沉稳专业 · 165Hz",
             "mood_range": "0-15%",
             "avatar_file": "kelsier.png",
@@ -465,7 +470,6 @@ class HistoryPanelMixin:
         "流萤": {
             "role": "治愈艺术家",
             "style": "温柔恬静 · 细腻治愈",
-            "color": "#ff6b9d",
             "voice": "轻柔治愈 · 185Hz",
             "mood_range": "50-80%",
             "avatar_file": "flare.png",
@@ -474,7 +478,6 @@ class HistoryPanelMixin:
         "普瑞赛斯": {
             "role": "文明终末守护者",
             "style": "沉静悲悯 · 宿命守护",
-            "color": "#ffaa00",
             "voice": "低缓轻柔 · 160Hz",
             "mood_range": "0-20%",
             "avatar_file": "puresis.png",

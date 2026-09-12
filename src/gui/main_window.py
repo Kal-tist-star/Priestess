@@ -510,7 +510,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         # 左：头像 + 文字（单行紧凑布局）
         from .chat_widgets import AvatarLabel
-        self._header_avatar = AvatarLabel("", t.neon_cyan, 36)
+        # P4-2: 兜底色也取令牌层(旧串 t.neon_cyan 是两套色板并存的残留)。它只在
+        # **无立绘**时可见 —— AvatarLabel.paintEvent 里 `_bg_color` 就是那支圆盘填充
+        # 与光晕(有 _pixmap 时光晕走令牌 primary)。真实值由 _update_persona_header
+        # 按当前角色下发。
+        self._header_avatar = AvatarLabel("", resolved_tokens()["primary"], 36)
         layout.addWidget(self._header_avatar)
 
         # 文字区
@@ -522,7 +526,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._header_name.setFont(mono_font(13))
         self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
         name_row.addWidget(self._header_name)
-        self._header_style_badge = NeonBadge("", t.neon_cyan)
+        # P4-2: 构造期缺省色也取令牌层(旧串 t.neon_cyan 是两套色板并存的残留)。
+        # 真实颜色由 _update_persona_header 按当前角色下发; 主题切换时由
+        # _refresh_theme_surfaces 重下发(模式折叠后深浅两档的色不同)。
+        self._header_style_badge = NeonBadge("", resolved_tokens()["primary"])
         name_row.addWidget(self._header_style_badge)
         name_row.addStretch()
         text_layout.addLayout(name_row)
@@ -557,6 +564,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _update_persona_header(self, persona_name: str):
         """更新角色装饰头部（含全身边缘图）"""
         from .chat_widgets import AvatarLabel
+        # 记住当前角色: 切主题要按新档重下发标签色(模式折叠后深浅两档不同色),
+        # 而那条路径(_refresh_theme_surfaces)拿不到角色名。
+        self._header_persona = persona_name
         info = self._PERSONA_INFO.get(persona_name, {})
 
         # 头像
@@ -576,8 +586,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._header_name.setText(persona_name)
         self._header_desc.setText(f"{role} · {style}" if role else style)
 
-        # 风格标签
-        accent = info.get("color", theme().neon_cyan)
+        # 风格标签 —— P4-2: 角色色统一走令牌层(与角色卡/抽屉数据卡同一条口径)。
+        # 换皮前这里是 `_PERSONA_INFO[...]["color"]` 的旧霓虹串: 银狼的头部标签是
+        # 霓虹青 #00e5ff, 而紧挨着的气泡/发送键用的是令牌层电光蓝紫 #6f7bff ——
+        # 同一个角色在同一个界面里两个颜色。
+        accent = _resolve_persona_accent(persona_name, resolved_tokens()["mode"])
+        # 头像的**无立绘兜底色**同源: 它只在没有立绘时可见(圆盘填充 + 光晕), 但那时
+        # 若还是构造期留下的旧值, 就与同屏的令牌圆环不是一个色 —— 自定义人设或
+        # assets/avatars 缺图时就是一个霓虹青圆盘配令牌色圆环。
+        self._header_avatar._bg_color = accent
         tagline = info.get("tagline", "")
         self._header_style_badge.setText(role if role else "")
         self._header_style_badge.set_color(accent)
@@ -1036,8 +1053,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         # 卡片主体
         # ⚠️ 选择器必须**按 objectName 限定**: 裸 `QFrame {{…}}` 是类型选择器, 会匹配
-        # 整棵子树里的每一个 QFrame(今天卡里没有 QFrame 子件纯属侥幸; 与 P3C 里
-        # "里程碑卡片 QWidget{…}" 踩的是同一个坑)。
+        # 整棵子树里的每一个 QFrame —— **QLabel 继承自 QFrame**, 所以"卡里没有
+        # QFrame 子件"这个前提根本不成立: 旧写法把描边与左色条一并漏到了每个条目
+        # 文字上(离屏实测: 每个条目 QLabel 左缘 3px 全是 accent 色)。与 P3C 里
+        # "里程碑卡片 QWidget{…}" 踩的是同一个坑。
         card = QFrame()
         card.setObjectName("PersonaCard")
         card.setStyleSheet(f"""
@@ -1386,19 +1405,20 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             if item.widget():
                 item.widget().deleteLater()
 
-        t = theme()
+        tok = resolved_tokens()
         persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
         if not persona:
             lbl = QLabel("请先选择一个人设")
             lbl.setFont(sans_font(12))
-            lbl.setStyleSheet(f"color:{t.text_hint};background:transparent;")
+            lbl.setStyleSheet(f"color:{tok['text_hint']};background:transparent;")
             self._data_content_layout.addWidget(lbl)
             self._data_content_layout.addStretch()
             return
 
-        # 获取角色主题色
-        info = self._PERSONA_INFO.get(persona, {})
-        accent = info.get("color", t.neon_cyan)
+        # 角色主题色 —— P4-2: 与角色卡/头部标签同一条口径(令牌层, 按模式折叠)。
+        # 换皮前是 `info.get("color", t.neon_cyan)`, 于是数据卡的四条主色恒为旧霓虹串,
+        # 且**切主题不变**(旧串与模式无关)。
+        accent = _resolve_persona_accent(persona, tok["mode"])
 
         # 数据卡片列表（每张卡片的 data 方法如果失败就跳过）
         cards_data = []
@@ -1500,13 +1520,23 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._data_content_layout.addStretch()
 
     def _make_data_card(self, title: str, items: list, accent: str) -> QWidget:
-        """创建数据卡片 — 现代条形风格"""
-        t = theme()
+        """创建数据卡片 — 现代条形风格
+
+        P4-2: 底/描边/文字改走**令牌层**(换皮前是旧 `theme()` 的 bg_card/border/
+        text_primary —— 与角色卡同一个病: 两套色板在**两档都不是同一组值**, 切主题
+        也就跟不动)。`accent` 由调用方按令牌层该角色的主色传入。
+        ⚠️ 选择器按 objectName 限定: 裸 `QFrame {{…}}` 是类型选择器, 会匹配整棵子树
+        —— **QLabel 继承自 QFrame**, 所以旧写法一直把 `border-left: 3px solid accent`
+        漏在每个条目文字的左缘上(不是"侥幸没穿帮", 是**真的在漏**; 与角色卡 P4-1
+        修的是同一个坑)。
+        """
+        tok = resolved_tokens()
         card = QFrame()
+        card.setObjectName("DataCard")
         card.setStyleSheet(f"""
-            QFrame {{
-                background: {t.bg_card};
-                border: 1px solid {t.border};
+            #DataCard {{
+                background: {tok['bg_card']};
+                border: 1px solid {tok['border']};
                 border-left: 3px solid {accent};
                 border-radius: 0px;
             }}
@@ -1524,7 +1554,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         for line in items:
             item_lbl = QLabel(line)
             item_lbl.setFont(sans_font(7))
-            item_lbl.setStyleSheet(f"color:{t.text_primary};background:transparent;")
+            item_lbl.setStyleSheet(f"color:{tok['text_primary']};background:transparent;")
             item_lbl.setWordWrap(True)
             layout.addWidget(item_lbl)
 
@@ -1600,7 +1630,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         角色头部那段原来挂着 `isVisible()` 守卫, 这里**去掉** —— 头部在
         _create_persona_header 末尾是 hide() 的, 而 __init__ 里 _update_persona_ui()
-        (:121) 排在 apply_theme()(:105) **之后**, 所以启动那一刻它必然还不可见,
+        排在 apply_theme() **之后**, 所以启动那一刻它必然还不可见,
         守卫会让整段被跳过(那正是本缺陷的一半)。给隐藏控件下发样式表本就无害。
         """
         t = theme()
@@ -1611,6 +1641,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self._header_desc.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none;")
             if hasattr(self, '_header_tagline'):
                 self._header_tagline.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none; font-style: italic;")
+            # P4-2: 风格标签的色**随模式折叠**(深色 primary / 浅色 light_primary),
+            # 所以切主题必须重下发 —— 它是 set_color() 烘进控件**自己**样式表的,
+            # 不在这几条 QSS 的覆盖范围内。角色名取自 _update_persona_header 记下的
+            # 那个; 启动路径上 apply_theme() 跑在 _update_persona_ui() **之前**,
+            # 那时还没有角色名, 于是这里用 getattr 缺省空串跳过(与上面去掉
+            # isVisible() 守卫是同一类"构造顺序"问题, 别改成无条件调用)。
+            pn = getattr(self, "_header_persona", "")
+            if pn:
+                self._header_style_badge.set_color(
+                    _resolve_persona_accent(pn, resolved_tokens()["mode"]))
 
     def _propagate_theme(self, theme_name):
         """广播主题变化到所有子组件"""
@@ -2015,7 +2055,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._refresh_rail()
         # P3C-3: 聊天区输入行同理 —— 它整段是 refresh_theme() 按**当时的令牌**烘出来
         # 的(发送键的实心角色色、工具键 hover、输入框 focus 边框), 不重发就会停在
-        # 切角色前那个色。实测(离屏): 启动时角色已是普瑞塞斯, 发送键却还是银狼紫
+        # 切角色前那个色。实测(离屏): 启动时角色已是普瑞赛斯, 发送键却还是银狼紫
         # #6f7bff —— 那次是构造期烘死的那一份, 与 Rail 同一个病(P2-3c 修过)。
         self.chat_view.refresh_theme()
         if hasattr(self, 'settings_panel') and self.settings_panel.is_expanded:
@@ -2024,7 +2064,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 的(选中态 = 左色条 + 角色色底), 不重灌就会停在上一个角色上。挂在这里 =
         # 挂在**唯一漏斗**上 —— 不论从哪儿换的角色(抽屉卡片 / 设置页卡片 / Ctrl+1..4 /
         # Ctrl+P 开出抽屉再点 / 历史里点一条旧会话)都过这一行。构造期那一发
-        # (:129)也已经能刷 —— 面板在 init_ui 里(:227)先于它建好。
+        # 也已经能刷 —— 面板在 init_ui 里先于它建好。
         if hasattr(self, 'settings_panel'):
             self._refresh_settings_persona_cards()
         # 桌面宠物同步人设
