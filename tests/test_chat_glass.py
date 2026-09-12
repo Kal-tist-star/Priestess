@@ -1350,7 +1350,7 @@ _LEGACY_COLOR_MARK = "neon-ok:"
 # 当前唯一获准保留的一处 —— 按「文件 + 行内目标」钉住, 免得白名单被顺手扩大成
 # "哪里都能写 neon-ok"。P3C-7 之前的四条里有三条是"声波/思考/通话换色"的范围
 # (call_status_label / thinking_label / stop_btn 三处霓虹串), 它们已随那轮改成
-# 认领契约 ⇒ 这三条必须删掉, 否则"白名单条目被 0 个
+# 认领契约(见 _THINKING_ROW_CONTRACTS) ⇒ 这三条必须删掉, 否则"白名单条目被 0 个
 # 命中点匹配"会把本条门禁打红(逐项匹配的另一向)。
 # 余下这一条 = **缺陷登记**(不是换皮的范围, 也不是单纯的死代码): 搜索高亮那行。
 #  P3B-4 之后气泡身上已无内联样式表, 于是 `child.styleSheet()` 实测为 '',
@@ -2449,3 +2449,336 @@ def test_scroll_and_wrapper_never_carry_a_stylesheet():
     assert not hits, f"滚动区/包装层仍有样式下发(契约会被截断/底会被盖住): {hits}"
     missing = [a for a in guarded if f"self.{a}" not in src]
     assert not missing, f"扫描面失效: 这些控件名已不在 {rel} 里: {missing}"
+
+
+# ══════════════════════════════════════════════════════════
+#  P3C-7: 声波 / 思考 / 通话态去霓虹色
+# ══════════════════════════════════════════════════════════
+# 换皮前三处的色都是**构造参数**(`PixelLabel("", "#00e5ff", 10)` /
+# `PixelButton("■ STOP", "#ff2d78")`)—— 它写进控件自己的内联样式表, 切角色
+# 纹丝不动, 正是"构造期烘死"那一类。现在三件套认领玻璃契约(色从 ChatView 这份
+# 玻璃根下发), 声波/底纹/加载环是 QPainter 自绘(每帧读令牌)。
+_THINKING_ROW_CONTRACTS = {
+    "call_status_label": "GlassCallStatus",
+    "thinking_label": "GlassThinkingLabel",
+    "stop_btn": "GlassStopBtn",
+}
+
+
+def _show_thinking_row(chat):
+    """显示思考行 —— 刻意**不走** `_show_thinking()`
+
+    它会挂一个 60 秒的 `QTimer.singleShot(_hide_thinking)`, 而那个回调没有任何
+    句柄可以撤: 用例早已结束、控件都销毁了, 60 秒后它对着已删除的 C++ 对象调
+    方法(RuntimeError 落在 Qt 回调里 = 静默 abort 的温床)。本用例要的是**渲染**,
+    show 三件就够了。
+    """
+    chat.thinking_row.show()
+    chat.stop_btn.show()
+    chat._loading_ring.show()
+
+
+def test_thinking_row_claims_the_contracts(chat):
+    """思考行三件套必须认领契约; 子控件零内联 —— 与输入行同款口径
+
+    认领与内联互斥(Qt 的样式来源是"最近的、身上有样式表的祖先", 控件自己挂
+    一份就是替换语义), 所以三件套身上必须零样式表, 色由**玻璃根**下发。
+    链上同样不得有中间层: thinking_row 那行 `background: transparent` 正好
+    夹在 ChatView 与 thinking_label/stop_btn 之间 —— 它是 Task 7 的前置
+    (plan 登记 9), 不删则契约到不了那一支。
+    """
+    for attr, name in _THINKING_ROW_CONTRACTS.items():
+        w = getattr(chat, attr)
+        assert w.objectName() == name, \
+            f"{attr} 认领的是 {w.objectName()!r}, 期望 {name!r}"
+        assert not w.styleSheet(), f"{attr} 仍有内联样式表(替换语义会盖死契约)"
+    sheet = chat.styleSheet()
+    for name in _THINKING_ROW_CONTRACTS.values():
+        assert f"#{name}" in sheet, f"{name} 没从玻璃根(ChatView)下发"
+    # 中间层: 从玻璃根到每个控件的那条链上不许有自带样式表的一层
+    for attr in _THINKING_ROW_CONTRACTS:
+        cur = getattr(chat, attr)
+        while cur is not chat:
+            assert not cur.styleSheet(), (
+                f"{attr} 与玻璃根之间隔着带样式表的 {type(cur).__name__} —— "
+                f"契约到不了它")
+            cur = cur.parentWidget()
+
+
+def test_thinking_row_fonts_use_the_px_exit(chat):
+    """三件套的字号必须是 **px 口径**(Task 2 的出口) —— P3C-2 那三处 pt 盲区
+
+    sw_decor.PixelLabel/PixelButton 原先用 `_try_mono_font(size)`: 那是
+    `QFont(name, size)`, 第二个参数是 **pt** —— 本机 logicalDotsPerInch=120 时
+    11pt 按 120/72 换算 ≈18.3px, 而设计意图是 11px。现在走 px_mono_font。
+    断 pixelSize 而不是 pointSize: px 出口是 setPixelSize(pixelSize>0 且
+    pointSize==-1), pt 口径反过来 —— 改回 _try_mono_font 立刻变红。
+    设计值保持原来的 10/11(不在令牌三档里, 硬套会顺手改观感 —— 同径向菜单 16 档
+    的裁定), 所以这里逐个点设计值, 不是从令牌表推。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import scaled_px
+    base = styles.get_base_font_size()
+    for attr, design in (("call_status_label", 10), ("thinking_label", 11),
+                         ("stop_btn", 10)):
+        f = getattr(chat, attr).font()
+        assert f.pixelSize() == scaled_px(design, base), (
+            f"{attr} 的字号不是 px 出口口径(设计值 {design} → 期望 "
+            f"{scaled_px(design, base)}px, 实到 pixelSize={f.pixelSize()} / "
+            f"pointSize={f.pointSize()})")
+    assert chat.stop_btn.font().pixelSize() > 0, "STOP 键回到 pt 口径了"
+
+
+def test_call_and_thinking_ink_follow_the_tokens(chat):
+    """通话状态/思考中的**墨色** = 令牌 primary —— 四角色 × 深浅两档全跑
+
+    换皮前是 neon_cyan(#00e5ff) 与 neon_pink(#ff2d78), 与角色无关。
+    离屏平台没有字体 → 墨迹画不出来, 所以断的是"QSS 的 color 落到该控件调色板
+    上的解析值"(实测: 契约里的 color 会写进控件的 WindowText, 祖先重下发后跟着
+    变) —— 它比"样式表字符串里含某个色号"强: 证明的是**送达**。
+    """
+    from PyQt5.QtGui import QPalette
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            inks = {}
+            for persona in ACCENTS:      # 遍历令牌表: 将来加角色不会静默漏测
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                chat.grab()
+                want = styles.resolved_tokens()["primary"]
+                for attr in ("call_status_label", "thinking_label"):
+                    w = getattr(chat, attr)
+                    got = w.palette().color(QPalette.WindowText).name()
+                    assert got == want, (
+                        f"{mode}/{persona}: {attr} 的墨色 {got} != 令牌 primary {want}")
+                inks[persona] = want
+            assert len(set(inks.values())) == len(inks), (
+                f"{mode}: 四角色的墨色读数不是四份(令牌表重复了?): {inks}")
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_stop_button_is_the_persona_accent(chat):
+    """■ STOP 的描边 = 角色色(像素级) + 墨色 = 角色色(调色板解析值)
+
+    P3C-3 对发送键立的口径(点缀色实心)在思考行上的同款: 换皮前是 neon_pink
+    的 1px 描边 + 同色墨, 切角色纹丝不动。1px 直边没有抗锯齿, 上缘中点取到的
+    就是纯角色色(实测), 所以这条能断**像素**而不是只断样式串。
+    """
+    from PyQt5.QtGui import QColor, QPalette
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                _show_thinking_row(chat)
+                chat.grab()                     # 先渲染一帧: polish 与布局归位
+                want = styles.resolved_tokens()["primary"]
+                b = chat.stop_btn
+                img = b.grab().toImage()
+                top = QColor(img.pixel(b.width() // 2, 0)).name()
+                assert _max_channel_delta(top, want) <= 2, \
+                    f"{mode}/{persona}: STOP 描边 {top} != 角色色 {want}"
+                ink = b.palette().color(QPalette.ButtonText).name()
+                assert ink == want, \
+                    f"{mode}/{persona}: STOP 墨色 {ink} != 角色色 {want}"
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+        chat._hide_thinking()
+
+
+def _composite(fg_hex, bg_hex, alpha):
+    """fg 以 alpha/255 压到 bg 上的合成值(照 QPainter 的 source-over 口径)"""
+    from PyQt5.QtGui import QColor
+    fg, bgc = QColor(fg_hex), QColor(bg_hex)
+    return "#%02x%02x%02x" % tuple(
+        round(getattr(fg, chan)() * alpha / 255
+              + getattr(bgc, chan)() * (255 - alpha) / 255)
+        for chan in ("red", "green", "blue"))
+
+
+def test_waveform_bars_follow_the_persona(chat):
+    """声波条的**非背景像素主色**必须随角色变 —— 四角色 × 深浅两档
+
+    换皮前渐变端点是算式硬编码(r=0→255, g=229→0, b=255, 即青→品红), 与角色
+    无关; 现在是令牌 bubble_me_stops 的两端(已按模式折叠), 每帧读令牌。
+    取样点: 第 0 根柱的**柱体正中**(柱底 ratio=0 ⇒ 恰好是第一端点), y 取中心
+    上方 10px —— 避开"余辉"(prev 高度从中心向两侧铺)与圆角。
+    离屏没有字体不影响本用例(波形是纯几何自绘)。
+
+    30fps 重绘是既有行为, 本用例只把 _bars/_level 钉成确定值(否则取样点会随
+    random 抖动) —— 断的是颜色, 不是动画。
+    """
+    from PyQt5.QtGui import QColor
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
+    w = chat.waveform_widget
+    w.resize(400, 100)
+    bars = len(w._bars)
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            seen = {}
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                tok = styles.resolved_tokens()
+                w._level = 1.0
+                w._bars = [1.0] * bars
+                w._bars_prev = [0.0] * bars      # 余辉不盖中心(见上)
+                img = w.grab().toImage()
+                cy = w.height() // 2
+                bg = QColor(img.pixel(200, 0)).name()        # 柱顶之上 = 背景
+                got = QColor(img.pixel(4, cy - 10)).name()   # 柱体内(非圆角区)
+                want = _composite(tok["bubble_me_stops"][0], bg, 200)
+                assert _max_channel_delta(got, want) <= 2, (
+                    f"{mode}/{persona}: 波形主色 {got} != 令牌渐变端点 {want}"
+                    f"(背景 {bg})")
+                seen[persona] = got
+            assert len(set(seen.values())) == len(seen), \
+                f"{mode}: 四角色的波形主色不是四份 —— '四角色同一个色'即失败: {seen}"
+    finally:
+        w._level = 0.0
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_bg_grid_tint_follows_the_tokens(chat):
+    """底纹色调 = 令牌 primary(alpha 不变) —— 不再是硬编码的霓虹青
+
+    P3C-5 之后聊天区视口是透明的, 这层底纹**真的看得见了**(旧皮肤的不透明视口
+    把它盖住) —— 于是它那条 `QColor(0, 229, 255, 5)` 也成了露在外面的霓虹遗产。
+    处置: 走令牌(取角色色、alpha 保持 5 ⇒ 观感权重不变), 理由是它与 UI 其余
+    部分同一口径("激活=角色色"), 而换成中性灰会把"角色专属色"这条唯一真相源
+    掰成第二套配色。
+
+    α=5 的线压出来只有 ~2/255 的差, 抓帧里与未初始化底噪声同量级 ⇒ 断的是
+    该控件自己的取色出口(渲染像素不可靠, 理由同"离屏没有字体")。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
+    g = chat.bg_grid
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                tok = styles.resolved_tokens()
+                c = g.tint_color()
+                assert c.name() == tok["primary"], (
+                    f"{mode}/{persona}: 底纹色 {c.name()} != 令牌 primary "
+                    f"{tok['primary']}")
+                assert c.alpha() == 5, (
+                    f"{mode}/{persona}: 底纹 alpha 从 5 变成 {c.alpha()}(权重变了)")
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_loading_ring_arc_follows_the_tokens(chat):
+    """加载环的弧 = 令牌 emphasis_stops(像素级), 且跟踪环不得是纯黑
+
+    换皮前弧取旧 Theme 的 neon_cyan→neon_pink(与角色无关)。取样点用几何定的:
+    渐变是水平线性(cx-r → cx+r), 弧从 3 点钟方向起画 120°, 所以 (cx+r, cy)
+    那一点恰好落在渐变的**右端点**上(实测八格逐通道相等)。角度钉在 0: 环有
+    30ms 的旋转定时器, 但定时器只在事件循环里推进 —— 设完 _angle 立刻 grab 即可。
+
+    第二条断言防的是令牌**格式契约**那个坑: 深色档的 border/border_soft/
+    scrollbar_* 是 `rgba(...)` 串, 只给 QSS 用 —— QColor("rgba(...)") 解析失败且
+    **不报错**, 喂给 QPen 会静默画成纯黑(跟踪环原先跟的是旧主题的 border; 改成
+    令牌 border 时实测整圈变成 #000000)。断的是 track_color() 这个单出口而不是
+    抓帧里的黑像素: "环里没有纯黑"会被**合法的**透明底抓帧误伤(控件没有底时
+    grab 出来的画布本身就是黑的), 而这条只认"取色对不对"。
+    """
+    from PyQt5.QtGui import QColor
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS
+    ring = chat._loading_ring
+    _show_thinking_row(chat)
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                ring._angle = 0                 # 定时器不在事件循环里 → 角度就钉住了
+                img = ring.grab().toImage()
+                tok = styles.resolved_tokens()
+                cx, cy = img.width() // 2, img.height() // 2
+                r = min(cx, cy) - 4
+                got = QColor(img.pixel(cx + r, cy)).name()
+                want = tok["emphasis_stops"][1]
+                assert _max_channel_delta(got, want) <= 2, (
+                    f"{mode}/{persona}: 弧的渐变端点 {got} != 令牌 {want}")
+                track = ring.track_color()
+                assert track.name() == tok["text_hint"] and track.alpha() == 50, (
+                    f"{mode}/{persona}: 跟踪环取色 {track.name()}/α{track.alpha()} "
+                    f"!= 令牌 text_hint/α50(纯黑 = QColor 解析 rgba 串失败)")
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+        chat._hide_thinking()
+
+
+def test_thinking_and_call_state_paint_without_raising(chat, qapp, caplog):
+    """思考行 + 通话态**渲染**不得抛异常 —— 形状照 test_radial_menu_paints_without_raising
+
+    P3C-3 登记 13: 这批自绘件(PixelLabel/PixelButton/NeonRing/WaveformWidget/
+    BackgroundGrid)此前没有渲染级覆盖。它们全在"点一下才出现"的面里: 思考行与
+    通话态平时是隐藏的, 换色改动若在 paintEvent 里抛(如色值取值写错), 用户要等到
+    真发一条消息才看得见 —— 而虚函数里的未捕获异常在本项目实测会静默带走进程。
+
+    ⚠️ **必须用不保留 record 的 _ErrorSpy**(见其 docstring: caplog 保留的
+    exc_info → traceback → 帧 会把未收尾的 QPainter 吊过控件销毁 → GC 访问违例)。
+    四角色 × 两档全跑: 令牌合成的色若某个角色解析失败, 只测一格会漏。
+    """
+    import logging
+    import sys
+    from src.gui import styles
+    from src.gui.chat_view import CallState
+    from src.gui.design_tokens import ACCENTS
+
+    spy = _ErrorSpy()
+    logging.getLogger("puresis").addHandler(spy)
+    real_hook = None
+    try:
+        real_hook = _nonfatal_excepthook()
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                _show_thinking_row(chat)                 # 加载环 + 思考中 + STOP
+                chat.set_call_state(CallState.SPEAKING)  # 声波 + 通话状态
+                chat.grab()                              # 整帧(含底纹那一层)
+                qapp.processEvents()
+                chat.stop_btn.grab()
+                qapp.processEvents()
+        assert not spy.messages, (
+            f"思考/通话态渲染抛了 {len(spy.messages)} 条异常: "
+            + " | ".join(spy.messages))
+    finally:
+        logging.getLogger("puresis").removeHandler(spy)
+        spy.messages.clear()          # 只留字符串也不留残余引用
+        caplog.clear()                # pytest 自己保留的 record 同样会拴住 traceback
+        if real_hook is not None:
+            sys.excepthook = real_hook
+        chat.set_call_state(CallState.IDLE)
+        chat._hide_thinking()
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
