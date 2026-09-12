@@ -29,6 +29,7 @@ python -m pytest tests/ -q     # 全量测试 —— **唯一入口**
 python -m pytest tests/test_chat_glass.py -q -k "关键词"    # 单文件/单用例
 python scripts/preview_main.py      # 整窗预览（四角色 × 深浅）
 python scripts/probe_bubble_clip.py # 现场探针：**退出码 != 0 就是有缺陷**
+python scripts/token_ledger.py      # 会话 token 账单（只读；口径与实测基线写在 docstring 里）
 ```
 打包：`build.bat` 或 `pyinstaller Puresis.spec`。
 
