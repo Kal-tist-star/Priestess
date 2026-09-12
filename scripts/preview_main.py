@@ -21,13 +21,20 @@
    "深色外壳 + 浅色抽屉"的假浅色图(P3A-5 的 16 张全是这样)。所以这里在
    **构造 MainWindow 之前**就 set_theme()/set_persona_accent(), 构造完再走一次
    完整的 `_on_theme_switch()`(apply_theme + _propagate_theme)刷新路径。
-   ⚠️ 已知遗留(属 P4/P5「周边换皮」, 本脚本不改生产代码): 标题栏里仍有 QLabel
-   的颜色是 `_create_titlebar` 里用旧 theme() 烘死的, 切主题不会重刷 —— **P4-3
-   之后只剩三件纯文字**: `PURESIS`(旧 text_primary)、`// 角色名` 与微信状态
-   (旧 text_hint)。◆ logo 与 v4 徽记已迁走(走 `get_titlebar_style()` +
-   `_refresh_titlebar()`)。**注意那只在"运行期切主题"时显形** —— 本脚本是在构造窗口
-   **之前**就 set_theme(), 所以浅色图里那几处文字是**真浅色档**(实测 PURESIS
-   13.92:1), 不是深色档残留(P3A-6 终审订正)。
+   ✅ 标题栏那一带**已在 P4-3 收口**(本脚本不改生产代码, 但这条遗留已由生产侧修掉):
+   条内 7 件认领 objectName、零内联表, 色由 `get_titlebar_style()` 从条下发,
+   `_refresh_titlebar()` 挂在切主题与切角色两个漏斗上。**改前实测**: 浅色档启动
+   (配置 ui.theme=light, 受支持路径)时 `PURESIS` 的墨色是**深色档烘死**的 `#f0e8ff`、
+   对条底 `#ede4ff` 只有 **1.03:1**(字形照画, 等于看不见), `// 角色名` 在**默认
+   深色档**是 **1.77:1**。收口后分别为 12.22 / 5.79(浅色 3.01)。
+   ⚠️ **旧措辞"这只在运行期切主题时显形"是错的**(P4-3 复核订正): 浅色持久配置的
+   **启动路径**同样显形、而且更糟(标题直接看不见); 它只对本脚本"构造前先 set_theme()"
+   这条路径成立。所以本脚本的浅色图里那几件是**真浅色档**(实测 PURESIS 13.92:1),
+   不是深色档残留(P3A-6 终审订正)。本脚本因此**看不到**上面那个 1.03:1。
+
+   ⚠️ 仍未收口的是条**正下方**那道 3px `NeonDivider`: `sw_decor.NeonDivider.paintEvent`
+   读 `theme().neon_cyan / neon_pink` —— 跟主题、**不跟角色**(四角色下众数逐字节相同),
+   是这条 chrome 上第三处取色出口, 属 P5。
 3. **窗口是 FramelessWindowHint + WA_TranslucentBackground**, 整窗 grab() 带
    alpha、四角透明 —— 存图前先合成到不透明底, 否则角上发透明/发黑。
 
@@ -36,13 +43,12 @@ P3A-6 逐张目检的发现(下面这些**都**不由 P3A 引入; 其中 c 与 e
 P3A-6 收口轮修掉, 其余属 P4/P3B, 本脚本不改生产代码):
   a. ~~**标题栏**整条仍在旧 `Theme` 上: 内部 QLabel(◆ logo / PURESIS / v4 徽记 /
      `// 角色名`)的颜色是 `_create_titlebar` 构造期烘死的, 切主题只重下发背景
-     (`get_titlebar_style()`), 文字色不跟着走。~~ —— **P4-3 已修一半**: 整条标题栏的
-     **强调色**(◆ logo / ⚙ ─ ✕ 的基色与 hover / v4 徽记)现在只从
-     `get_titlebar_style()` 一个出口下发, `_refresh_titlebar()` 挂在切主题与切角色两个
-     漏斗上, 那几件控件已不带内联表。**剩下三件纯文字没动**(`PURESIS` / `// 角色名` /
-     微信状态) —— 归 P5, 与 `_TEXT_SURFACES` 同批。顺带订正本条旧措辞: 当时烘死它们的是
-     **旧 Theme 的霓虹常量**(neon_cyan/neon_pink), 与角色无关, 连切角色都永远不变 ——
-     不只是"切主题不重刷"。实测旧 `text_hint` 两档都不达标: 深 **1.77:1** / 浅 2.27:1。
+     (`get_titlebar_style()`), 文字色不跟着走。~~ —— **P4-3 已全部修掉**: 条内 7 件
+     (◆ logo / ⚙ ─ ✕ / PURESIS / `// 角色名` / 微信状态)认领 objectName、零内联表,
+     色只从 `get_titlebar_style()` 一个出口下发, `_refresh_titlebar()` 挂在切主题与
+     切角色两个漏斗上; v4 徽记单独重发(`NeonBadge.set_color` 烘进自己的表)。
+     顺带订正本条旧措辞: 当时烘死它们的是**旧 Theme 的霓虹常量**(neon_cyan/neon_pink)
+     与旧 `text_*`, 与角色无关, 连切角色都永远不变 —— 不只是"切主题不重刷"。
   b. **角色头部**同理走旧 `Theme`(`_propagate_theme` 确实会重刷, 但取的是旧
      Theme 的 `text_secondary`/`text_hint`, 不是令牌层 + `_PERSONA_INFO` 里硬编码的
      徽记色), 实测渲染对比度: 深色 tagline **1.77:1**、浅色 tagline 2.27:1、

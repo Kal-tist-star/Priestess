@@ -8,6 +8,7 @@ P2-3c 的抽屉透明缺陷正是字符串层面全绿、渲染层面全错的�
 但本文件只断言像素色, 不依赖文字)。
 """
 import os
+import re
 import sys
 import tempfile
 
@@ -2616,7 +2617,10 @@ def test_data_drawer_cards_use_the_token_accent(main_window, qapp):
 # 控件身上零内联表。
 #
 # ⚠️ NeonBadge 是 QLabel 的**子类**, 且它自带的样式表用的是裸 `QLabel{...}` ——
-# 所以这里的标尺一律 `#titleBarXxx`: 用裸类型选择器会连着徽记一起匹配(整棵子树)。
+# 所以这里的标尺一律 `#titleBarXxx`: 用裸类型选择器会连着徽记一起**匹配**(整棵子树)。
+# 但别把后果也写满: 复核实测"**匹配**得到"≠"会被染色" —— 徽记自带样式表落在更近的
+# 一层, 条上挂裸 `QLabel{color:#ff0000}` 后它的调色板仍是自己的色(没被染)。真正会
+# 被染的只有**没有自带表**的子件。要点是"裸类型不可控", 不是"徽记一定会变色"。
 # ⚠️ hover 的**填充**另有一条像素门禁, 在 test_chat_theme_switch.py 里(那个文件有
 # 合成/取样工具)。这里只断 hover 的**声明**, 因为 :hover 的**字形墨色**在离屏平台
 # 既画不出来也不写进调色板(实测 Enter 前后 ButtonText 相同) —— 别以为这两个文件
@@ -2681,16 +2685,40 @@ def test_titlebar_accented_widgets_have_no_inline_sheet(main_window, qapp):
         f"◆ logo 自带内联表, 会压过条上那份: {logo.styleSheet()!r}"
     assert "#titleBarLogo" in bar_qss, "条上没有 #titleBarLogo 这条规则"
 
-    for name in ("titleBarSettings", "titleBarMin", "titleBarClose"):
+    # 名字 ↔ 字形 的对应(复核补)。上面所有判据都是"按名字找控件 → 比这个名字应得的
+    # 色", 两边用同一个名字, 所以**自洽**; 名字↔角色这一段全仓原本无人守 —— 实测把
+    # titleBarSettings 与 titleBarClose 两个名字**互换**、槽与字形都不动, 7 条标题栏
+    # 门禁**全绿**(换完 ✕ 悬停亮角色色、⚙ 悬停亮 error 红, 是用户一眼可见的错)。
+    for name, glyph in (("titleBarSettings", "⚙"), ("titleBarMin", "─"),
+                        ("titleBarClose", "✕")):
         btn = _titlebar_button(main_window, name)
+        assert btn.text() == glyph, \
+            f"#{name} 的字形是 {btn.text()!r}, 该是 {glyph!r} —— 名字与控件对不上了"
         assert btn.styleSheet() == "", f"{name} 自带内联表: {btn.styleSheet()!r}"
-        assert f"#{name}" in bar_qss, f"条上没有 #{name} 这条规则"
+        # 锚成 `,` 或 `{`: 基色那条是**逗号组**, 组内前几项后面跟逗号 —— 子串断言
+        # (`f"#{name}" in bar_qss`)连 `#titleBarClose2` 都判真, 毫无区分度(实测)。
+        assert re.search(rf"#{name}\s*[,{{]", bar_qss), f"条上没有 #{name} 这条规则"
+
+    # 三件纯文字同理认领(复核补: 收口前它们各挂内联旧 `text_*`, 见上面那条用例)
+    for name in ("titleBarTitle", "titleBarPersona", "titleBarWechat"):
+        lbl = main_window._titlebar.findChild(QLabel, name)
+        assert lbl is not None, f"条上没有认领 #{name}"
+        assert lbl.styleSheet() == "", f"{name} 自带内联表: {lbl.styleSheet()!r}"
+        assert re.search(rf"#{name}\s*[,{{]", bar_qss), f"条上没有 #{name} 这条规则"
 
     # hover 色: 齿轮 = 角色色, 关闭 = 令牌 error(语义是"关闭/破坏性", 且按模式折叠)
     hover_gear = _qss_rule(bar_qss, "QPushButton#titleBarSettings:hover")
     hover_close = _qss_rule(bar_qss, "QPushButton#titleBarClose:hover")
     assert tok["primary"] in hover_gear, f"⚙ 的 hover 没取角色色: {hover_gear!r}"
     assert tok["error"] in hover_close, f"✕ 的 hover 没取令牌 error: {hover_close!r}"
+
+    # ─ 的 hover **墨色**(复核补): 它此前是条上唯一一条取色路径**连字符串门禁都没断**
+    # 的 —— 像素门禁只看**填充**, 把墨色单独换成 error 时 7 条门禁全绿(实测)。
+    # 而离屏三只键矩形内 Enter 前后**一个字形像素都没有**(调色板 ButtonText 也逐字节
+    # 相同) ⇒ hover 墨色**只能**断字符串。既然只能断字符串, 就必须断全: ⚙/✕ 断了, ─ 漏了。
+    hover_min = _qss_rule(bar_qss, "QPushButton#titleBarMin:hover")
+    assert tok["text_secondary"] in hover_min, \
+        f"─ 的 hover 没取令牌 text_secondary: {hover_min!r}"
 
 
 def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
@@ -2708,8 +2736,11 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
 
     from src.gui import styles
 
+    from PyQt5.QtWidgets import QLabel
+
     _realize(main_window, qapp)
     bad = []
+    seen_bg = {}
     try:
         for mode, switch in (("dark", "night"), ("light", "day")):
             main_window._on_theme_switch(switch)
@@ -2717,19 +2748,35 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
             assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
             tok = styles.resolved_tokens()
             bar_bg = styles.theme().header_bg
-            floor = _contrast_ratio(tok["text_hint"], bar_bg)
-            if floor < 3.0:
-                bad.append(f"{mode}: 令牌 text_hint 对条底 {bar_bg} 只有 {floor:.2f}:1")
-            for name in ("titleBarSettings", "titleBarMin", "titleBarClose"):
-                btn = _titlebar_button(main_window, name)
-                ink = _label_ink(btn, QPalette.ButtonText)
-                if ink != tok["text_hint"]:
-                    bad.append(f"{mode}: {name} 基色 {ink} != 令牌 text_hint "
-                               f"{tok['text_hint']}")
+            seen_bg[mode] = bar_bg
+            # 条上所有**文字面**的期望墨色: 按钮基色与两件 hint 文字同取 text_hint,
+            # 标题取 text_primary。逐件比对 + 逐件算对比度。
+            # PURESIS 这一件是复核补的: 收口前它取的是**构造期烘死**的旧
+            # Theme.text_primary ⇒ 浅色档启动时墨色停在深色档的 #f0e8ff、对条底
+            # #ede4ff 只有 **1.03:1**(字形照画, 等于看不见)。旧门禁只断三只键,
+            # 量不到它。
+            for name, key in (("titleBarSettings", "text_hint"),
+                              ("titleBarMin", "text_hint"),
+                              ("titleBarClose", "text_hint"),
+                              ("titleBarTitle", "text_primary"),
+                              ("titleBarPersona", "text_hint"),
+                              ("titleBarWechat", "text_hint")):
+                w = main_window._titlebar.findChild(QLabel, name) or \
+                    _titlebar_button(main_window, name)
+                role = (QPalette.ButtonText if w.inherits("QPushButton")
+                        else QPalette.WindowText)
+                ink = _label_ink(w, role)
+                if ink != tok[key]:
+                    bad.append(f"{mode}: {name} 墨色 {ink} != 令牌 {key} "
+                               f"{tok[key]}")
                 got = _contrast_ratio(ink, bar_bg)
                 if got < 3.0:
-                    bad.append(f"{mode}: {name} 基色 {ink} 对条底 {bar_bg} 只有 "
+                    bad.append(f"{mode}: {name} 墨色 {ink} 对条底 {bar_bg} 只有 "
                                f"{got:.2f}:1")
+        # 前置: 两档**必须**是两档 —— 否则就是"同一档测了两遍", 浅色那条的
+        # 3.012:1 根本没被守住(本仓"判据无区分度"的老毛病)。
+        assert seen_bg.get("dark") != seen_bg.get("light"), \
+            f"前置: 两档条底相同({seen_bg}), 浅色那一档等于没测"
         assert not bad, "; ".join(bad)
     finally:
         main_window._on_theme_switch("night")

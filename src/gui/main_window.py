@@ -309,7 +309,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._esc_shortcut = QShortcut(Qt.Key_Escape, self, self._on_esc)
 
     def _create_titlebar(self):
-        t = theme()
+        # 本函数**不再读旧 `Theme`**(P4-3 收口后条内色值的唯一出口是
+        # get_titlebar_style()); 条底那处旧取色在 styles.py 里, 属 P5。
         bar = QWidget()
         bar.setFixedHeight(42)
         bar.setObjectName("titleBar")
@@ -328,15 +329,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.addWidget(logo)
 
         # 标题
+        # P4-3: 色与字重/字距都由 get_titlebar_style() 的 #titleBarTitle 下发
         title = QLabel("PURESIS")
+        title.setObjectName("titleBarTitle")
         title.setFont(mono_font(12))
-        title.setStyleSheet(f"""
-            color: {t.text_primary};
-            background: transparent;
-            border: none;
-            font-weight: 700;
-            letter-spacing: 4px;
-        """)
         layout.addWidget(title)
 
         # 版本标签 —— 角色色徽记(P4-3 同 P4-2 的头部标签: 色走令牌层,
@@ -346,14 +342,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.addWidget(self._titlebar_version_badge)
 
         # 角色指示
+        # P4-3: 色与 margin-left 由 get_titlebar_style() 的 #titleBarPersona 下发
         self._persona_label = QLabel("")
+        self._persona_label.setObjectName("titleBarPersona")
         self._persona_label.setFont(mono_font(9))
-        self._persona_label.setStyleSheet(f"""
-            color: {t.text_hint};
-            background: transparent;
-            border: none;
-            margin-left: 8px;
-        """)
         layout.addWidget(self._persona_label)
 
         # 模型状态指示灯（标题栏内）
@@ -362,13 +354,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.addWidget(self.status_dot)
 
         # 微信连接状态
+        # ⚠️ 这里给的只是**初始态**色。它此后由 WeChatController 反复接管:
+        # `_update_ui` 每报一次状态就用**硬编码色**覆写本控件的样式表(9 处,
+        # 见 wechat_controller.py)。所以它**不是**"构造期烘死"那类 —— 那份
+        # 收口点在 wechat_controller.py, 属 P4 的微信批次, 别在标题栏这边找。
         self._wechat_status = QLabel("")
+        self._wechat_status.setObjectName("titleBarWechat")
         self._wechat_status.setFont(mono_font(9))
-        self._wechat_status.setStyleSheet(f"""
-            color: {t.text_hint};
-            background: transparent;
-            border: none;
-        """)
         layout.addWidget(self._wechat_status)
 
         layout.addStretch()
@@ -1620,11 +1612,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
           · _update_persona_ui() —— 切角色(唯一漏斗)。不重发则条上还亮着上一个
             角色的色, 而同屏的 Rail / 输入行 / 角色头部都已换好(P3C-3 同款病)。
 
-        条内那几件的色由 get_titlebar_style() 从**条**统一下发(控件身上零内联表),
-        所以这里给条设一次就够。条内**不跟条走**的有两件, 只列举不等于穷尽:
+        前四件(◆ logo / ⚙ ─ ✕ / PURESIS / // 角色名)的色由 get_titlebar_style()
+        从**条**统一下发(这几件身上零内联表), 所以这里给条设一次就够。
+
+        ⚠️ "零内联表"**只对上面点名的这几件成立**, 不是条内的通则 —— 条内还有
+        **三件不跟条走**(别照"零内联表"这个说法外推):
           · v4 徽记 —— NeonBadge.set_color() 把色烘进它**自己**的样式表, 必须单独
             再喊一声(与 _refresh_theme_surfaces 里头部风格标签那段同理);
-          · StatusDot —— 自绘, 色是 sw_decor 里的类常量(状态语义色), 本轮不动。
+          · StatusDot —— 自绘, 色是 sw_decor 里的类常量(状态语义色), 本轮不动;
+          · 微信状态 —— 构造期认条(所以在"跟条走"那半边), 但**运行期**
+            WeChatController 每报一次状态就用硬编码色覆写它(9 处), 这份归 P4 的
+            微信批次, 收口点在 wechat_controller.py。
         """
         self._titlebar.setStyleSheet(get_titlebar_style())
         self._titlebar_version_badge.set_color(resolved_tokens()["primary"])

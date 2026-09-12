@@ -784,8 +784,25 @@ def get_titlebar_style() -> str:
 
     **本函数如今只剩一处旧 `Theme` 取色**: 底色的 `_current.header_bg` —— 它与
     令牌层的对应面(bg_container 那层半透明白纱)**不是同色**, 换掉是一次可见的
-    换肤, 归 P5 的"旧 Theme 退场"(spec §9)。条内纯文字色三件(PURESIS / 角色名 /
-    微信状态)仍是各自的内联旧 `text_*`, 与角色头部的 _TEXT_SURFACES 一起归 P5。
+    换肤。⚠️ 它**不是** spec §9 的条目: §9 是"风险与对策", 唯一与 P5 相干的是
+    浅色时间戳那格; P5 的范围在 **spec §7** 第 5 行(移除扫描线/网格、旧霓虹
+    组件减少引用、文档更新), 验收是"无死代码引用、模块清单同步" —— 里头**没有**
+    可读性这类工作项。所以别把"对比度不达标"往 P5 的清理清单里塞。
+
+    条内纯文字三件(PURESIS / `// 角色名` / 微信状态)**已在 P4-3 一并收进来**,
+    这条原本登记成"归 P5"是错的 —— 收口前实测: 浅色档启动(配置 ui.theme=light,
+    受支持路径)时 PURESIS 的墨色是深色档烘死的 `#f0e8ff`、对条底 `#ede4ff`
+    **1.03:1**(字形照画, 等于看不见), 而 `// 角色名` 在**默认深色档**就是
+    1.77:1 —— 与本函数上面刚修掉的三只键基色**同一个值、同一根条**。
+    那两件 hint 文字现在取令牌 `text_hint`: 深 5.79 / 浅 **3.012**。⚠️ 浅色档
+    只剩 0.012 余量(高于线 0.4%), 这是"条底仍是旧 `Theme` 的 `#ede4ff`"造成的
+    —— 按 spec §9 给时间戳立残余决策的先例(那格只高于线 4% 都要备查), 这里也
+    登记在 `模块清单.md`; P5 把条底迁到令牌 `bg_container #f7f8fc` 后应复算
+    (预期 3.48, 松一档)。
+
+    ⚠️ 还差一件**不归本函数管**的邻居: 条**正下方**那道 3px `NeonDivider`
+    (`sw_decor.NeonDivider.paintEvent` 读 `theme().neon_cyan/neon_pink`)——
+    它跟主题、**不跟角色**, 是这条 chrome 上第三处取色出口, 已登记待 P5。
 
     ⚠️ 条内还有两件**不跟条走**的子件, 别以为"零内联表"就等于"跟着条走":
     v4 徽记(自带样式表, 由 _refresh_titlebar 单独重发)与 StatusDot(自绘, 色是
@@ -804,6 +821,22 @@ def get_titlebar_style() -> str:
             background: transparent;
             border: none;
             font-weight: bold;
+        }}
+        QLabel#titleBarTitle {{
+            color: {tok['text_primary']};
+            background: transparent;
+            border: none;
+            font-weight: 700;
+            letter-spacing: 4px;
+        }}
+        QLabel#titleBarPersona,
+        QLabel#titleBarWechat {{
+            color: {tok['text_hint']};
+            background: transparent;
+            border: none;
+        }}
+        QLabel#titleBarPersona {{
+            margin-left: 8px;
         }}
         QPushButton#titleBarSettings,
         QPushButton#titleBarMin,
