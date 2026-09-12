@@ -148,7 +148,7 @@ class WeChatController:
         dialog.setFixedSize(420, 200)
         dialog.setStyleSheet(f"""
             QDialog {{
-                background: {tok["bg_card"]};
+                background: {tok["overlay_bg"]};
                 color: {tok["text_primary"]};
             }}
             QLabel {{

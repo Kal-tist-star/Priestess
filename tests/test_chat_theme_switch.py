@@ -272,22 +272,40 @@ def _central_gradient_at(win, y):
     见 main_window.apply_theme) —— 期望值必须按**渐变**推导: 两端色 + 采样点在
     中央控件里的相对高度(取像素中心 +0.5)。
 
-    两端色仍取自旧 `Theme`(lg.bg_gradient_start / end): 那条 QSS 还没迁令牌,
-    它是渐变的**定义**, 不是复述某个像素值。本机实测(深/浅两档, y=400):
-    实际像素与下面这个式子**逐通道相等**; 而"平底"那个旧期望在浅色档差 6/通道、
-    深色档差 3/通道 —— 两条都超出容差 2, 所以"退回内联旧皮肤"这个变异是红的。
+    两端色取自**令牌层**(P5-A): centralWidget 那条 qlineargradient 现在就是
+    `resolved_tokens()["bg_start"]/["bg_end"]` —— 普瑞赛斯的紫底例外已经在 resolve()
+    里换过值, 这里**不需要**按角色分支。那条 QSS 是渐变的**定义**, 不是复述某个像素值。
+    本机实测(深/浅两档, y=400): 实际像素与下面这个式子**逐通道相等**; 而"平底"
+    那个旧期望在浅色档差 6/通道、深色档差 3/通道 —— 两条都超出容差 2, 所以
+    "退回内联旧皮肤"这个变异是红的。
     """
     from PyQt5.QtCore import QPoint
     from PyQt5.QtGui import QColor
     from src.gui import styles
-    lg = styles.theme()
+    tok = styles.resolved_tokens()
     cw = win.centralWidget()
     top = cw.mapTo(win, QPoint(0, 0)).y()
     frac = min(max((y - top + 0.5) / max(cw.height(), 1), 0.0), 1.0)
-    a, b = QColor(lg.bg_gradient_start), QColor(lg.bg_gradient_end)
+    a, b = QColor(tok["bg_start"]), QColor(tok["bg_end"])
     return QColor(*[round(a.red() + (b.red() - a.red()) * frac),
                     round(a.green() + (b.green() - a.green()) * frac),
                     round(a.blue() + (b.blue() - a.blue()) * frac)]).name()
+
+
+def _bar_fill(win, y):
+    """条底在窗口坐标 y 处的**实际填充** = bg_container 压在中央渐变上(P5-A)
+
+    深色档 `bg_container` 是 6% 白纱 —— 条底下没有别的东西了(条的父级就是
+    centralWidget, 那层渐变), 所以压的就是同一条竖直渐变在同 y 处的插值;
+    浅色档它不透明(#f7f8fc), 合成结果就是它自己。角色头部**同一个底**(用户裁决的
+    B 案: 条与头部一起迁, 只迁一条会在那道 3px 分隔线两侧露出接缝)。
+
+    ⚠️ 期望值不能写成"等于 bg_container": 深色档那样写是拿**纱**去比**纱压出来的
+    像素**, 逐通道差 15 上下 —— 那是**来源**错了, 不是容差不够。
+    """
+    from src.gui import styles
+    return _composite_over(styles.resolved_tokens()["bg_container"],
+                           _central_gradient_at(win, y))
 
 
 def _container_fill(win, y):
@@ -302,7 +320,7 @@ def _container_fill(win, y):
     return _px(win, p.x(), y)
 
 
-def _container_tol(tk, lg):
+def _container_tol(tk):
     """「输入行底」期望值的容差: (1-α) × 代理底与真底的最大差 + 2(舍入)
 
     深色档 bg_container 是 6% 白纱, 而它**身后的底**(主窗口中央渐变)被容器自己
@@ -316,7 +334,7 @@ def _container_tol(tk, lg):
     这条**只**给输入行底: 其余采样点要么底直接可取(子控件取容器的填充条), 要么
     契约色本身不透明(发送键 = 实心 primary)。
     """
-    span = _max_channel_delta(lg.bg_gradient_start, lg.bg_gradient_end)
+    span = _max_channel_delta(tk["bg_start"], tk["bg_end"])
     alpha = _parse_color(tk["bg_container"])[3] / 255.0
     return round(span * (1 - alpha)) + 2
 
@@ -333,8 +351,8 @@ def _surfaces(win):
     | 输入框 | `#GlassInput` 契约 | bg_input 压在输入行容器上 |
     | ⋯菜单键 / 图片键 | `#GlassIconBtn` 契约 | bg_card 压在输入行容器上 |
     | 发送键 | `#GlassSendBtn` 契约 | primary(实心, 不用合成) |
-    | 标题栏 | get_titlebar_style() 的 #titleBar | header_bg |
-    | 角色头部 | get_persona_header_style() 的 #personaHeader | header_bg |
+    | 标题栏 | get_titlebar_style() 的 #titleBar | bg_container 压在中央渐变上(P5-A) |
+    | 角色头部 | get_persona_header_style() 的 #personaHeader | 同上(B 案: 两处同底) |
 
     P3C-3 之前输入行那几面是**内联样式表**, 期望色取自旧 `Theme` 对象(header_bg /
     bg_card); 迁到玻璃契约后色来自令牌(深色档还是半透明白纱)→ 期望值必须按 alpha
@@ -346,8 +364,7 @@ def _surfaces(win):
     6/通道、深色档差 3/通道, 都会红(值在深色档只差一点, 但差的正是"来源")。
     """
     from src.gui import styles
-    tk = styles.resolved_tokens()      # 输入行那几面(已迁契约)的唯一期望来源
-    lg = styles.theme()                # 尚未迁令牌的面: 聊天区底/标题栏/角色头部
+    tk = styles.resolved_tokens()      # 全部采样面的唯一期望来源(P5-A 起含条/头部)
     cv = win.chat_view
     # 聊天区那片像素(容器身后真底的代理, 见 _container_tol) —— 同一帧里量
     chat_px = _px(win, *CHAT_PT)
@@ -359,7 +376,7 @@ def _surfaces(win):
          cv.scroll, 2),
         ("输入行底", CONTAINER_PT,
          lambda w: _composite_over(tk["bg_container"], chat_px),
-         cv.input_container, _container_tol(tk, lg)),
+         cv.input_container, _container_tol(tk)),
         ("输入框", INPUT_PT,
          lambda w: _composite_over(tk["bg_input"], _container_fill(w, INPUT_PT[1])),
          cv.input_field, 2),
@@ -369,8 +386,9 @@ def _surfaces(win):
         ("图片键", img_pt,
          lambda w: _composite_over(tk["bg_card"], _container_fill(w, img_pt[1])),
          cv.image_btn, 2),
-        ("标题栏", TITLE_PT, lambda w: lg.header_bg, win._titlebar, 2),
-        ("角色头部", HEADER_PT, lambda w: lg.header_bg, win._persona_header, 2),
+        ("标题栏", TITLE_PT, lambda w: _bar_fill(w, TITLE_PT[1]), win._titlebar, 2),
+        ("角色头部", HEADER_PT, lambda w: _bar_fill(w, HEADER_PT[1]),
+         win._persona_header, 2),
         ("发送键", send_pt, lambda w: tk["primary"], cv.send_btn, 2),
     ]
 
@@ -620,7 +638,6 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
         main_window.settings_panel._theme_combo.setCurrentIndex(idx)   # 走真实信号链
         _pump(main_window)
         tk = styles.resolved_tokens()
-        bar_bg = styles.theme().header_bg
         for obj_name, key in (("titleBarSettings", "primary"),
                               ("titleBarMin", "text_secondary"),
                               ("titleBarClose", "error")):
@@ -630,6 +647,7 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
                 continue
             tl = btn.mapTo(main_window, QPoint(0, 0))
             x, y = tl.x() + btn.width() // 2, tl.y() + 3   # 偏上 3px: 避开字形
+            bar_bg = _bar_fill(main_window, y)             # 纱压出来的**像素**, 不是纱本身
             base = _px(main_window, x, y)
             QApplication.sendEvent(btn, QEvent(QEvent.Enter))
             _pump(main_window)
@@ -880,10 +898,11 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
         main_window.settings_panel._theme_combo.setCurrentIndex(idx)
         _pump(main_window)
         tk = styles.resolved_tokens()
-        bar_bg = styles.theme().header_bg
+        # P5-A: 条底**就是**令牌容器色压在窗口渐变上, 不再是旧 Theme 的 header_bg ——
+        # 于是原来那两条口径("对令牌底" / "对当下条底")合而为一: 直接算这一格。
+        # 用推导值而不是采样像素, 是因为本用例要跑 7 档 × 2 档, 每档都得是同一块底。
+        bar_bg = _bar_fill(main_window, TITLE_PT[1])
         seen_bg[mode] = bar_bg
-        # 条底若迁到令牌容器色, 看上去是这层(浅色档实色 #f7f8fc, 深色档是要合成的白纱)
-        tok_bar_bg = _wc_over(tk["bg_container"], bar_bg)
         for state, key in drives:
             fire(state)
             lbl = _wx_label(main_window)
@@ -900,10 +919,6 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
                 bad.append(f"{mode}/{state}: 墨色 {ink} != 令牌 {key}={want} "
                            f"(属性选择器没生效? unpolish/polish 漏了?)")
             seen_ink[(mode, state)] = ink
-            r_tok = _wc_ratio(ink, tok_bar_bg)
-            if r_tok < 3.0:
-                bad.append(f"{mode}/{state}: {ink} 压令牌条底 {tok_bar_bg} 只有 "
-                           f"{r_tok:.2f}:1 —— 这是真缺陷(令牌本身不够深)")
             r_now = _wc_ratio(ink, bar_bg)
             if r_now < 3.0:
                 low.add((mode, state, round(r_now, 2)))
@@ -917,19 +932,16 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
     _pump(main_window)
     assert not bad, "; ".join(bad)
 
-    # 登记残值: 在**当前(旧)**条底上够不到 3:1 的那几对。根因不是令牌深浅 —— 同一批
-    # 色压到令牌底 bg_container 上是 3.23~3.24:1(上面 r_tok 那半边逐档断着)。根因是
-    # 条底还在旧 Theme 的 header_bg=#ede4ff, 和 `// 银狼` text_hint 那条 3.012 登记
-    # **同一个根因、同一个 P5 出口**。改前三格是硬编码 #00ff88(1.09:1)/
-    # #ffaa00(1.56:1) —— 现在的 2.80 是**改善**, 不是回归。
-    # P5 把条底迁到令牌后这个集合会变空 → 这条转红, 提示删掉登记, **不是放行**。
-    # `connecting` 与 `scanned` 共用 warning 令牌, 所以同值 —— 它改前是 #ffaa00(1.56)。
-    REGISTERED_LOW = {("day", "connecting", 2.8), ("day", "scanned", 2.8),
-                      ("day", "connected", 2.8)}
+    # 登记残值表 **P5-A 起是空集** —— 这就是它当初写下的那个"会变空"的承诺:
+    # 条底迁到令牌 bg_container(#f7f8fc)之后, 浅色档那三格 (#3fd08a / #e8b34b
+    # 压 #f7f8fc) 从 2.80:1 变成 3.23:1, 根因(条底还是旧 Theme 的 #ede4ff)消失。
+    # 空集 ≠ 放行: 谁的改色让某一格掉回 3:1 以下, 下面这条立刻红。
+    REGISTERED_LOW = set()
     assert low == REGISTERED_LOW, (
-        f"旧条底上低于 3:1 的档位变了: {sorted(low)} != 登记 {sorted(REGISTERED_LOW)}\n"
+        f"条底上低于 3:1 的档位变了: {sorted(low)} != 登记 {sorted(REGISTERED_LOW)}\n"
         f"  多了   → 新引入的不可读档位, 不能就这么放行\n"
-        f"  少了/变了 → 条底或色已变(P5 迁移生效?), 请核后更新这份登记")
+        f"  少了/变了 → 条底或色已变, 请核后更新这份登记(登记表为空时, 只有'全是空的'"
+        f"才算通过)")
 
 
 def test_wxstate_vocabulary_matches_the_bar_rules(main_window):
@@ -1215,3 +1227,211 @@ def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
         elif set(vals) != {f"{r}px"}:
             bad.append(f"{name} 的圆角不是 radius 目录的 button={r}px: {vals}")
     assert not bad, "; ".join(bad)
+
+
+def test_window_base_follows_the_persona_override(main_window):
+    """窗口底/渐变既跟主题、也跟**角色**(普瑞赛斯的紫底例外)—— 逐角色像素
+
+    为什么单来一条(P5-A 落地时当场撞出来的真缺陷): 令牌层把"角色例外"揉进了
+    `bg_start`/`bg_end` —— 普瑞赛斯的 `PersonaAccent.bg_override`(**仅深色档**)会在
+    `resolve()` 里换掉这两个值, 于是窗口底**不只是主题面**。而窗口底原先只烘在
+    `apply_theme()` 一个出口上, 切角色没人重发: 实测启动后(角色=普瑞赛斯)窗口底仍是
+    **银狼的蓝灰** `#101622`(y=400, 正好是 base 渐变在 0.533 处的插值), 而同一刻
+    令牌层已是普瑞赛斯的紫 `#120c2b` —— 要手动切一次主题才变。P5-A 之前不露馅,
+    是因为旧 `Theme` 的底色与角色无关。
+
+    两半都断: ①深色档逐角色的像素 == 该角色令牌渐变的插值, 且三个角色**不全同**
+    (前置: 判据有区分度) ②浅色档**不**吃这个例外(三个角色全同 == base 渐变)。
+    切主题那一半由 `_surfaces` 的"聊天区底"逐主题守着, 本用例不重复。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import resolve, resolve_accent
+
+    def base_px():
+        return _px(main_window, *CHAT_PT)
+
+    def assert_is_current(ctx):
+        got, want = base_px(), _central_gradient_at(main_window, CHAT_PT[1])
+        assert _max_channel_delta(got, want) <= 2, (
+            f"{ctx}: 聊天区底 {got} != 当前令牌渐变 {want}"
+            f"(当前角色 {styles.get_persona_accent()})")
+
+    # 前置(纯令牌层, 不含 Qt): 深色档普瑞赛斯的底与别人不同; 浅色档相同 ——
+    # 这正是 spec "bg_override 仅深色生效" 的口径, 也是下面两段像素断言的依据。
+    p_key = resolve_accent("普瑞赛斯").key
+    dark_p = resolve(p_key, "dark")
+    dark_w = resolve("silver_wolf", "dark")
+    light_p = resolve(p_key, "light")
+    light_w = resolve("silver_wolf", "light")
+    assert dark_p["bg_start"] != dark_w["bg_start"], \
+        "令牌层里普瑞赛斯没有深色底例外了 —— 本用例失去意义"
+    assert light_p["bg_start"] == light_w["bg_start"], \
+        "令牌层把普瑞赛斯的底例外漏进浅色档了"
+
+    personas = ("银狼", "普瑞赛斯", "流萤")
+    for idx, mode in ((0, "dark"), (1, "light")):
+        main_window.settings_panel._theme_combo.setCurrentIndex(idx)
+        _pump(main_window)
+        assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+        seen = {}
+        for persona in personas:
+            main_window._update_persona_ui(persona)      # 切角色的权威刷新函数
+            _pump(main_window)
+            assert styles.get_persona_accent() == resolve_accent(persona).key, \
+                f"切角色没进令牌层, 本用例失去意义({persona})"
+            assert_is_current(f"{mode}/切到{persona}后")
+            seen[persona] = base_px()
+        if mode == "dark":
+            assert len(set(seen.values())) >= 2, (
+                f"前置: 深色档三个角色的窗口底像素全一样({seen})"
+                f" —— 判据没有区分度, 这条门禁等于没测")
+        else:
+            assert len(set(seen.values())) == 1, (
+                f"浅色档三个角色的窗口底应当同色(例外仅深色生效), 实测 {seen}")
+    main_window.settings_panel._theme_combo.setCurrentIndex(0)       # 归位
+    _pump(main_window)
+
+
+def test_qr_dialog_sits_on_an_opaque_overlay_base(main_window, monkeypatch):
+    """扫码弹窗的底 = 令牌 `overlay_bg`, 且**不透明** —— 顶层窗口底下没有可透的层
+
+    为什么是 overlay 而不是 bg_card(P5-A): 深色档 `bg_card`/`bg_container` 都是
+    `rgba(255,255,255,0.06)` 的**纱**, 语义是"压在别的东西上"; 而弹窗是**顶层窗口**,
+    底下什么都没有。实测(改前, 现场探针): 弹窗底渲染成 `#1d1d1d`, 而同一次采样里
+    调色板 Window 还是 `#ffffff` —— 说明那不是"纱压在某层上"的结果, 就是纱退化的样子
+    (浅色档恰好没事, 因为浅色 bg_card 是不透明的 #ffffff —— 所以这个洞只在深色档露)。
+    spec §5 抽屉那行的理由("必须不透明, 否则下层内容透上来")对顶层弹窗**逐字适用**;
+    §3.1 的 `overlay_bg`(#0d1117)本来就是为它准备的格子。
+
+    断三层: ①令牌本身不透明(解析出的第 4 位满) ②弹窗**真身**的像素 == 它
+    ③它是顶层窗口("底下没有层"才是本用例成立的前提, 别哪天把它塞进某个容器里)。
+    """
+    from PyQt5.QtWidgets import QDialog
+
+    from src.gui import styles
+
+    tok = styles.resolved_tokens()
+    assert _parse_color(tok["overlay_bg"])[3] == 255, \
+        f"overlay_bg 不是不透明色: {tok['overlay_bg']!r} —— 顶层弹窗要的就是不透明底"
+
+    ctrl = main_window._wechat_ctrl
+    real = ctrl._show_qr_dialog
+    # 模态框在无人值守时会挂死 —— monkeypatch 会自动还原, 别手写 try/finally 改 Qt 类
+    monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+    try:
+        real("https://example.invalid/qr")
+    finally:
+        ctrl._show_qr_dialog = real
+    dlg = [d for d in main_window.findChildren(QDialog)
+           if d.windowTitle() == "微信扫码登录"]
+    assert dlg, "没找到扫码弹窗"
+    dlg = dlg[-1]
+    assert dlg.isWindow(), f"扫码弹窗不是顶层窗口({dlg.parentWidget()}) —— 本用例的前提没了"
+    dlg.show()
+    _pump(main_window)
+    from PyQt5.QtGui import QColor
+    img = dlg.grab().toImage()
+    # 弹窗底**不透明**, 所以 grab() 单独渲染它就是最终像素(半透明底才会退化, 见下)
+    got = QColor(img.pixel(img.width() // 2, 8)).name()   # 上边距里, 避开任何子控件
+    assert _max_channel_delta(got, tok["overlay_bg"]) <= 2, (
+        f"扫码弹窗底 {got} != 令牌 overlay_bg {tok['overlay_bg']}"
+        f"(模式 {tok['mode']})—— 半透明白纱当顶层底会退化(实测 #1d1d1d)")
+    dlg.close()
+    _pump(main_window)
+
+
+def test_neon_divider_takes_the_persona_accent_at_low_alpha(main_window):
+    """条下沿那道 3px = **角色色低透明度**, 且切角色会重画 —— 像素级
+
+    P5-A 之前它读旧 `Theme` 的 `neon_cyan`/`neon_pink`: 与角色无关(切角色纹丝不动),
+    而且那两件是**霓虹常量**, 不是任何令牌 —— 这条 chrome 上第三个取色出口。
+    现在两行都取 `resolved_tokens()["primary"]`(已按模式折叠), 只差 alpha。
+
+    ⚠️ 它是自绘件 + **没有定时器**(与 NeonRing 不同): 只在 resize/曝光时重画, 所以
+    切主题/切角色必须有人显式 `update()`。本用例断的就是这个 —— 只断"色对"会漏掉
+    "切了角色但没人重画"那一半(那正是改前"不跟角色"的机制)。
+
+    判据(不用猜抗锯齿的覆盖率): 把实测像素对"角色色 ↔ 它身后的中央渐变"做**最小二乘
+    拟合**, 解出 alpha 与逐通道残差 —— 残差小 ⇒ 这个像素**就是**那个角色色按某个
+    alpha 压出来的(换回青色/品红/任何别的色相残差立刻变大); alpha 落在低透明度区间
+    ⇒ 它是一条"看得见但不刺眼"的线。实测拟合值记在下面两条断言里。
+    """
+    from PyQt5.QtCore import QPoint
+
+    from src.gui import styles
+
+    d = main_window._neon_divider
+    assert d is not None and d.height() == 3, \
+        "分隔线高度必须是 3px —— glass_drawer 的实测锚点 (48,123) 钉在它上面"
+
+    def band(x_off, y_off):
+        p = d.mapTo(main_window, QPoint(x_off, y_off))
+        return _px(main_window, p.x(), p.y()), _central_gradient_at(main_window, p.y())
+
+    def fit(measured, primary, backdrop):
+        t, b, m = _parse_color(primary), _parse_color(backdrop), _parse_color(measured)
+        den = sum((t[i] - b[i]) ** 2 for i in range(3))
+        num = sum((m[i] - b[i]) * (t[i] - b[i]) for i in range(3))
+        a = num / den if den else 0.0
+        resid = max(abs(b[i] + a * (t[i] - b[i]) - m[i]) for i in range(3))
+        return a, resid
+
+    mid = d.width() // 2                      # 渐变中段 = 该行 alpha 的峰值
+    row = {}
+    # 绝对区间只管"看得见 / 不刺眼"; 精确到小数的那条留给下面的**两线之比** ——
+    # 1px 线画在整数 y 上时, 抗锯齿把它按**半格覆盖**摊到相邻两行(实测: 上线的
+    # 拟合 alpha = 0.295, 正好是 150/255 的一半), 所以绝对值随渲染细节走, 而两行
+    # 被摊掉的比例相同 ⇒ 比值稳定(150/80 = 1.875)。
+    for y_off, lo, hi, label in ((0, 0.15, 0.75, "上线"), (2, 0.05, 0.45, "下线")):
+        tk = styles.resolved_tokens()
+        got, backdrop = band(mid, y_off)
+        a, resid = fit(got, tk["primary"], backdrop)
+        row[label] = (got, a, resid)
+        assert resid <= 3, (
+            f"{label} 不是角色色 {tk['primary']} 压出来的(残差 {resid}, alpha {a:.3f}, "
+            f"像素 {got}, 底 {backdrop}, 角色 {styles.get_persona_accent()}) —— "
+            f"换回旧霓虹青/品红就会这样")
+        assert lo <= a <= hi, (
+            f"{label} 的 alpha {a:.3f} 不在低透明度区间 [{lo}, {hi}](像素 {got}, "
+            f"底 {backdrop}) —— 太低=看不见, 太高=一根荧光棒")
+
+    ratio = row["上线"][1] / row["下线"][1]
+    assert 1.875 * 0.8 <= ratio <= 1.875 * 1.2, (
+        f"上下两线的 alpha 之比 {ratio:.2f} 偏离设计的 150/80=1.875(实测 "
+        f"上线 {row['上线'][1]:.3f} / 下线 {row['下线'][1]:.3f})"
+        f" —— 两行被画成同一个浓度了?")
+
+    # ⚠️ 下面这半**像素断不了**(变异实测 M33): `_pump()/_px()` 走 `grab()`, 它会
+    # **强制整树重画** —— 把 `_refresh_titlebar()` 里那行 `update()` 删掉, 17 条门禁
+    # 全绿(连下面"切角色像素必须变"都照样过)。而真实路径上没有 grab(): 自绘件 +
+    # 无定时器 ⇒ 没人踢它就可能停在旧色上。所以这一格换口径断**接线本身** ——
+    # 拿替身记一笔, 看两条刷新漏斗到底有没有踢它(主题那条与角色那条都要)。
+    kicked = []
+    real_update = d.update                       # 先留真身: 替身照样要把脏标记打上
+    d.update = lambda *a, **k: (kicked.append(a), real_update(*a, **k))
+    try:
+        main_window._refresh_titlebar()          # 角色漏斗
+        assert kicked, (
+            "切角色的刷新漏斗(_refresh_titlebar)没有踢分隔线 update() —— "
+            "它自绘且无定时器, 会停在旧角色的色上")
+        kicked.clear()
+        main_window._refresh_theme_surfaces()    # 主题漏斗
+        assert kicked, (
+            "切主题的刷新漏斗(_refresh_theme_surfaces → _refresh_titlebar)"
+            "没有踢分隔线 update()")
+    finally:
+        d.update = real_update
+
+    # 切角色必须**重画**(自绘件 + 无定时器 ⇒ 靠 _refresh_titlebar 里那一脚 update)
+    before = row["上线"][0]
+    main_window._update_persona_ui("流萤")
+    _pump(main_window)
+    assert styles.get_persona_accent() == "flare", "切角色没进令牌层, 本用例失去意义"
+    after, backdrop = band(mid, 0)
+    assert after != before, (
+        f"切角色后分隔线像素没变(仍 {before}) —— 没人 update(), 它停在旧角色的色上")
+    a2, resid2 = fit(after, styles.resolved_tokens()["primary"], backdrop)
+    assert resid2 <= 3 and a2 > 0.05, (
+        f"切角色后分隔线不是新角色色压出来的(残差 {resid2}, alpha {a2:.3f}, 像素 {after})")
+    main_window._update_persona_ui("银狼")      # 归位(与本文件其它用例同一习惯)
+    _pump(main_window)

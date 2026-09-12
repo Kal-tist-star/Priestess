@@ -2728,7 +2728,9 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
     #4a3870 对 #1c1230 只有 1.77:1、浅色档 #9999b0 对 #ede4ff 2.27:1。浅色那条改前
     看不见 —— 基色烘死在**深色档**、切浅色不重发, 深墨压浅底反而是"错色高对比"的
     8.20:1; 一旦让它跟着主题走(P4-3 做的), 旧值的 2.27:1 才露出来。所以本轮把基色
-    一并换到令牌层: 深 5.79 / 浅 3.01, 两档都过线。
+    一并换到令牌层, 两档都过线: P4-3 当时条底还是旧 #ede4ff → 深 5.79 / 浅 3.01;
+    **P5-A 条底迁到令牌后复算 → 深 ≈6.0 / 浅 3.23**(浅色那格从"只高于线 0.4%"松到
+    7.7%, 与 `模块清单` 里那条贴线值登记同一个出口)。
     这条同时钉"取色来源"与"可读性底线" —— 换回旧 Theme、或换成任何更暗的一支都会红。
     变异: `tok['text_hint']` → `t.text_hint` → 本条红(两档都不达标)。
     """
@@ -2747,7 +2749,16 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
             qapp.processEvents()
             assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
             tok = styles.resolved_tokens()
-            bar_bg = styles.theme().header_bg
+            # 条底(P5-A): 量**真实那一格像素**, 不按模型合成 —— 条底现在是令牌
+            # bg_container 压在窗口渐变上(深色档是 6% 白纱, 浅色档实色 #f7f8fc),
+            # 而 grab 出来的整窗合成结果就是用户看到的那一格。旧写法取
+            # styles.theme().header_bg 是过渡态遗留: 它算出来的浅色值 #ede4ff 已经
+            # 不是条底了(#f7f8fc 才是), 于是这条门禁量的是一块**不存在的底**。
+            under = main_window.childAt(600, 20)
+            bar = main_window._titlebar
+            assert under is not None and (under is bar or bar.isAncestorOf(under)), \
+                f"前置: 采样点 (600,20) 不在标题条上(其上是 {under}) —— 量到的不是条底"
+            bar_bg = _pixel(main_window, 600, 20)
             seen_bg[mode] = bar_bg
             # 条上所有**文字面**的期望墨色: 按钮基色与两件 hint 文字同取 text_hint,
             # 标题取 text_primary。逐件比对 + 逐件算对比度。

@@ -150,53 +150,62 @@ class PixelDivider(QWidget):
 
 
 # ============================================================
-#  霓虹渐变分隔线
+#  角色色分隔线(条的下沿)
 # ============================================================
 
+# 两行线的 (y, 端点 alpha, 中段 alpha, 渐变起点, 渐变终点) —— alpha 沿用换皮前的量级
+# (旧皮: 青 80/150 在上、品红 40/80 在下), 只把**两个色相收成一个角色色**, 于是
+# 原来的"青→品红"变成"同一角色色的两档浓度"。3px 的线要看得见, 又不能变成荧光棒。
+DIVIDER_LINES = ((0, 80, 150, 0.2, 0.8), (2, 40, 80, 0.3, 0.7))
+
+
+def _tint(c: QColor, alpha: int) -> QColor:
+    """QColor 副本改 alpha —— 自绘件要的是色对象, 不是 styles.color_alpha 的 rgba 串"""
+    out = QColor(c)
+    out.setAlpha(alpha)
+    return out
+
+
 class NeonDivider(QWidget):
-    """霓虹渐变分隔线 — 青→品红双线"""
+    """条的下沿那道 3px 分隔线(P5-A 起取**角色色**)
+
+    ⚠️ **高度 3px 不能动**: `glass_drawer` 里"常量算不出标题栏与角色头部之间那道
+    NeonDivider(3px)"那段注释与 `_drawer_anchor()` 的实测锚点 (48, 123) 都钉在它上面。
+
+    取色: 换皮前读旧 Theme 的 `neon_cyan`/`neon_pink`(与角色无关, 切角色纹丝不动),
+    现在读 `resolved_tokens()["primary"]` —— 它**已按模式折叠**(浅色档自动换成加深版
+    `light_primary`), 所以浅色底上也够看; 两行只差 alpha。
+
+    ⚠️ 与 NeonRing 的差别(别照它抄"不需要刷新钩子"): 环形有 30ms 定时器每帧重画;
+    这条线**没有定时器**, 只在 resize/曝光时重画 ⇒ 切主题/切角色必须有人显式
+    `update()`, 否则留着上一个角色/上一档主题的色。刷新点选在
+    `MainWindow._refresh_titlebar()`: 主题(apply_theme → _refresh_theme_surfaces)与
+    角色(_update_persona_ui)两条漏斗都过它, 不用在两处各写一行 —— 那正是本仓
+    "只刷一半"的老病。且 main_window 必须**留住引用**, 匿名件想刷都刷不到。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(3)
 
+    def accent_color(self) -> QColor:
+        """本线基色 = 当前角色的令牌 primary —— 单出口: paintEvent 与门禁同一份口径"""
+        return QColor(resolved_tokens()["primary"])
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w = self.width()
-        t = theme()
-
-        # 上线：青色渐变
-        c1 = QColor(t.neon_cyan)
-        c1.setAlpha(80)
-        c1m = QColor(t.neon_cyan)
-        c1m.setAlpha(150)
-
-        g1 = QLinearGradient(0, 0, w, 0)
-        g1.setColorAt(0.0, QColor(0, 0, 0, 0))
-        g1.setColorAt(0.2, c1)
-        g1.setColorAt(0.5, c1m)
-        g1.setColorAt(0.8, c1)
-        g1.setColorAt(1.0, QColor(0, 0, 0, 0))
-
-        p.setPen(QPen(QBrush(g1), 1.0))
-        p.drawLine(0, 0, w, 0)
-
-        # 下线：品红渐变（偏移2px）
-        c2 = QColor(t.neon_pink)
-        c2.setAlpha(40)
-        c2m = QColor(t.neon_pink)
-        c2m.setAlpha(80)
-
-        g2 = QLinearGradient(0, 0, w, 0)
-        g2.setColorAt(0.0, QColor(0, 0, 0, 0))
-        g2.setColorAt(0.3, c2)
-        g2.setColorAt(0.5, c2m)
-        g2.setColorAt(0.7, c2)
-        g2.setColorAt(1.0, QColor(0, 0, 0, 0))
-
-        p.setPen(QPen(QBrush(g2), 1.0))
-        p.drawLine(0, 2, w, 2)
+        base = self.accent_color()
+        for y, a_end, a_mid, s0, s1 in DIVIDER_LINES:
+            g = QLinearGradient(0, 0, w, 0)
+            g.setColorAt(0.0, QColor(0, 0, 0, 0))
+            g.setColorAt(s0, _tint(base, a_end))
+            g.setColorAt(0.5, _tint(base, a_mid))
+            g.setColorAt(s1, _tint(base, a_end))
+            g.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(QPen(QBrush(g), 1.0))
+            p.drawLine(0, y, w, y)
 
         p.end()
 

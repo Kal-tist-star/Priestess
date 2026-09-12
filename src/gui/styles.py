@@ -782,37 +782,40 @@ def get_titlebar_style() -> str:
     字符串, 由条统一下发。控件认领 objectName 之后**必须删掉自己的内联表** ——
     就近级联覆盖, 留着内联表就会压过这里(P4-2 在抽屉数据卡上刚踩过)。
 
-    **本函数如今只剩一处旧 `Theme` 取色**: 底色的 `_current.header_bg` —— 它与
-    令牌层的对应面(bg_container 那层半透明白纱)**不是同色**, 换掉是一次可见的
-    换肤。⚠️ 它**不是** spec §9 的条目: §9 是"风险与对策", 唯一与 P5 相干的是
-    浅色时间戳那格; P5 的范围在 **spec §7** 第 5 行(移除扫描线/网格、旧霓虹
-    组件减少引用、文档更新), 验收是"无死代码引用、模块清单同步" —— 里头**没有**
-    可读性这类工作项。所以别把"对比度不达标"往 P5 的清理清单里塞。
+    **本函数已零旧 `Theme` 取色**(P5-A 收口): 末了一处是底色的 `_current.header_bg`
+    —— 它与令牌层的对应面(`bg_container`, 深色档是半透明白纱)**不是同色**, 换掉是
+    一次可见的换肤, 用户已裁决走 **B 案**(条与角色头部**一起**迁: 只迁一条, 那道
+    3px 分隔线两侧会露出接缝 —— 探针变体 C 实拍过)。⚠️ 这一改**不是** spec §9 的
+    条目: §9 是"风险与对策", 唯一与 P5 相干的是浅色时间戳那格; P5 的范围在
+    **spec §7** 第 5 行(移除扫描线/网格、旧霓虹组件减少引用、文档更新), 验收是
+    "无死代码引用、模块清单同步" —— 里头**没有**可读性这类工作项。所以别把
+    "对比度不达标"往 P5 的清理清单里塞。
 
     条内纯文字三件(PURESIS / `// 角色名` / 微信状态)**已在 P4-3 一并收进来**,
     这条原本登记成"归 P5"是错的 —— 收口前实测: 浅色档启动(配置 ui.theme=light,
     受支持路径)时 PURESIS 的墨色是深色档烘死的 `#f0e8ff`、对条底 `#ede4ff`
     **1.03:1**(字形照画, 等于看不见), 而 `// 角色名` 在**默认深色档**就是
     1.77:1 —— 与本函数上面刚修掉的三只键基色**同一个值、同一根条**。
-    那两件 hint 文字现在取令牌 `text_hint`: 深 5.79 / 浅 **3.012**。⚠️ 浅色档
-    只剩 0.012 余量(高于线 0.4%), 这是"条底仍是旧 `Theme` 的 `#ede4ff`"造成的
-    —— 按 spec §9 给时间戳立残余决策的先例(那格只高于线 4% 都要备查), 这里也
-    登记在 `模块清单.md`; P5 把条底迁到令牌 `bg_container #f7f8fc` 后应复算
-    (预期 3.48, 松一档)。
+    那两件 hint 文字取令牌 `text_hint`, 对条底: 深 5.79 / 浅 **3.012**(旧条底,
+    只高于线 0.4%, 当年登记在 `模块清单.md` 备查)。**P5-A 条底迁到
+    `bg_container #f7f8fc` 后复算 → 深 ≈6.0 / 浅 3.23**, 余量从 0.4% 松到 7.7%,
+    那条贴线登记随之作废(登记原文写的就是"P5 后必须复算, 预期 3.48" —— 实测 3.23,
+    与预期不同但结论相同: 松了一档)。
 
-    ⚠️ 还差一件**不归本函数管**的邻居: 条**正下方**那道 3px `NeonDivider`
-    (`sw_decor.NeonDivider.paintEvent` 读 `theme().neon_cyan/neon_pink`)——
-    它跟主题、**不跟角色**, 是这条 chrome 上第三处取色出口, 已登记待 P5。
+    ⚠️ 条**正下方**那道 3px `NeonDivider` **不归本函数管**(它是 main_layout 里另占
+    一行的独立控件), 但取的是同一份角色色 —— **P5-A 已收口**: 原先读
+    `theme().neon_cyan/neon_pink`(与角色无关, 且不是任何令牌), 现在读
+    `resolved_tokens()["primary"]`; 它自绘且无定时器, 所以由 `_refresh_titlebar()`
+    统一踢一脚(切主题/切角色两条漏斗都过那里)。
 
     ⚠️ 条内还有两件**不跟条走**的子件, 别以为"零内联表"就等于"跟着条走":
     v4 徽记(自带样式表, 由 _refresh_titlebar 单独重发)与 StatusDot(自绘, 色是
     sw_decor 里的类常量, 状态语义色, 本轮不动)。
     """
-    t = _current
     tok = resolved_tokens()
     return f"""
         QWidget#titleBar {{
-            background: {t.header_bg};
+            background: {tok['bg_container']};
             border-top-left-radius: 8px;
             border-top-right-radius: 8px;
         }}
@@ -886,12 +889,17 @@ def get_persona_header_style() -> str:
     单出口的理由与 get_titlebar_style 相同: 这段 QSS 原先是**两份字面量**
     (main_window 的 _create_persona_header 构造期一份、_refresh_theme_surfaces
     刷新型一份), 改色时漏改一份就是"切主题只换一半"的经典漂移。
+
+    **底色 P5-A 已迁令牌**(B 案, 与标题条同格 `bg_container`): 原来取旧 Theme 的
+    `header_bg`, 与条同一个值 —— 只迁条不迁这里, 3px 分隔线两侧会露出接缝
+    (实拍过, 变体 C)。`border-bottom` 还是旧 Theme 的 `divider`, 与条**下沿**那道
+    3px(`sw_decor.NeonDivider`)是两件事: 那道在条与头部**之间**, 这道在头部**底下**。
     """
-    t = _current
+    tok = resolved_tokens()
     return f"""
         QWidget#personaHeader {{
-            background: {t.header_bg};
-            border-bottom: 1px solid {t.divider};
+            background: {tok['bg_container']};
+            border-bottom: 1px solid {_current.divider};
         }}
     """
 

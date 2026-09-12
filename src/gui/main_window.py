@@ -204,8 +204,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._titlebar = self._create_titlebar()
         main_layout.addWidget(self._titlebar)
 
-        # 霓虹渐变分隔线
-        main_layout.addWidget(NeonDivider())
+        # 角色色分隔线(条的下沿)。**必须留住引用**(P5-A): 它是自绘件且**没有定时器**,
+        # 只在 resize/曝光时重画 —— 匿名件(原先的 addWidget(NeonDivider()))在切主题/
+        # 切角色时想刷都刷不到, 那正是它"跟主题、不跟角色"的另一半原因。
+        self._neon_divider = NeonDivider()
+        main_layout.addWidget(self._neon_divider)
 
         # 角色装饰头部（切换人设时更新）
         self._persona_header = self._create_persona_header()
@@ -1623,9 +1626,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         (微信状态原先是第三件"运行期不跟条走"的 —— P4 微信批次已收口: 它现在
         只认条的 [wxState="..."] 规则, 归到"跟条走"那半边, 这里不再单列。)
+
+        条**下沿**那道 3px 分隔线是**第四件**(P5-A 收口): 它取的是同一份角色色, 但
+        压根不是条的子控件(main_layout 里另占一行)。同样归这里 —— 它自绘且**没有
+        定时器**, 不会自己重画, 不踢这一脚就留着上一个角色/上一档主题的色。
         """
         self._titlebar.setStyleSheet(get_titlebar_style())
         self._titlebar_version_badge.set_color(resolved_tokens()["primary"])
+        self._neon_divider.update()
 
     def _refresh_theme_surfaces(self):
         """重下发**构造期烘死**的那几面: 标题栏 + 角色头部(P3C-1c)
@@ -1669,16 +1677,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 旧 Theme 的 bg_card/border), 而面板是常驻的、不像抽屉那样切主题就被拆掉
         # 重建 —— 不在这里重灌, 浅色档下那几行卡片会留着深色档的底。
         self._refresh_settings_persona_cards()
-        t = theme()
-        self.setStyleSheet(f"""
-            QMainWindow {{ background: transparent; }}
-            QWidget#centralWidget {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 {t.bg_gradient_start}, stop:1 {t.bg_gradient_end});
-                border: 1px solid {t.border};
-                border-radius: 8px;
-            }}
-        """)
+        # 窗口底(QWidget#centralWidget 的渐变/描边)原先在这里也抄了一份 —— **已删**
+        # (P5-A): 那条 QSS 现在只有两个调用点, 都写在 _apply_window_base() 的说明里;
+        # _on_theme_switch 必先走 apply_theme(), 这里再发一遍是冗余且零覆盖的重复
+        # (与 P3C-1d 删掉本方法里那两行 chat_view.refresh_theme() 同一个裁定)。
         # 主题变化时把抽屉都拆掉(颜色按主题烘在内容里), 下次打开时重建。
         # 集合同样只认 _DRAWER_WIDTHS: 加第四只抽屉时这里不用再补一行。
         if any(getattr(self, a, None) is not None for a in self._DRAWER_WIDTHS):
@@ -2060,6 +2062,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._update_persona_header(persona_name)
         # P2-3c: 令牌层角色专属色跟随; 未命中会回落默认角色并在 styles 里记 debug
         set_persona_accent(persona_name)
+        # P5-A: 窗口底也得跟着重发 —— 令牌的 bg_start/bg_end 里揉进了普瑞赛斯的紫底
+        # (PersonaAccent.bg_override, 仅深色档), 所以它不只是"主题面"。⚠️ 必须在
+        # set_persona_accent **之后**(上面那行), 否则算出来的还是上一个角色的色。
+        self._apply_window_base()
         # 令牌层变了 → 图标栏的样式(角色色)与图标墨色都得跟着重画
         self._refresh_rail_avatar(persona_name)
         self._refresh_rail()
@@ -2235,19 +2241,40 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     # ── 主题应用 ──────────────────────────────────────
 
-    def apply_theme(self):
-        t = theme()
-        set_theme("day" if self.config_manager.config.theme == "light" else "night")
-        t = theme()
+    def _apply_window_base(self):
+        """主窗口最底下那层: 底/渐变/描边(P5-A)
+
+        取值全走令牌 `bg_start`/`bg_end`/`border` —— 换皮前取旧 `Theme` 的
+        `bg_gradient_start/end`(深色是紫底 `#1a1035`, 浅色是淡紫 `#ede4ff`),
+        那是过渡态遗留; 令牌层给的才是 spec §3.1/§3.2 的蓝灰底与近白底。
+
+        ⚠️ **为什么有两个调用点**(别把其中任何一个当冗余删掉): `bg_start`/`bg_end`
+        **同时受角色影响** —— 普瑞赛斯的紫底来自 `PersonaAccent.bg_override`(仅深色档,
+        在 `resolve()` 里换值)。所以它既要跟**主题**走, 也要跟**角色**走:
+          · `apply_theme()` —— 主题的唯一出口(启动 + 切换都必经)
+          · `_update_persona_ui()` —— 切角色的唯一漏斗
+        实测(构造期烘死、切角色不重发的写法): 启动后窗口底仍是**银狼的蓝灰**
+        `#101622`(y=400, 正好是 base 渐变在 0.533 处的插值), 而同一刻令牌层已是
+        普瑞赛斯的紫 `#120c2b` —— 要手动切一次主题才变。P5-A 之前不露馅, 是因为
+        旧 Theme 的底色与角色无关。
+
+        ⚠️ spec §3.1 那支渐变的角度是 140deg, 这里仍是竖直(x1:0,y1:0,x2:0,y2:1)
+        —— 旧账, 与本次"取值来源"迁移分开记(见 模块清单)。
+        """
+        tok = resolved_tokens()
         self.setStyleSheet(f"""
             QMainWindow {{ background: transparent; }}
             QWidget#centralWidget {{
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 {t.bg_gradient_start}, stop:1 {t.bg_gradient_end});
-                border: 1px solid {t.border};
+                    stop:0 {tok['bg_start']}, stop:1 {tok['bg_end']});
+                border: 1px solid {tok['border']};
                 border-radius: 8px;
             }}
         """)
+
+    def apply_theme(self):
+        set_theme("day" if self.config_manager.config.theme == "light" else "night")
+        self._apply_window_base()
         # 应用字体大小
         from .styles import apply_font_size
         apply_font_size(self.config_manager.config.font_size)
