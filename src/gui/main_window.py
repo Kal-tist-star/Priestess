@@ -354,10 +354,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.addWidget(self.status_dot)
 
         # 微信连接状态
-        # ⚠️ 这里给的只是**初始态**色。它此后由 WeChatController 反复接管:
-        # `_update_ui` 每报一次状态就用**硬编码色**覆写本控件的样式表(9 处,
-        # 见 wechat_controller.py)。所以它**不是**"构造期烘死"那类 —— 那份
-        # 收口点在 wechat_controller.py, 属 P4 的微信批次, 别在标题栏这边找。
+        # 色由条下发(get_titlebar_style() 的 [wxState="..."] 那组规则), 运行期
+        # WeChatController 只改 **wxState 属性**、不再写样式表 —— 所以它**全程**
+        # 跟条走, 切主题/切角色都自动跟上。(改前是 9 处硬编码色覆写本控件,
+        # 那份已在 P4 微信批次收口, 见 wechat_controller.py 模块 docstring。)
         self._wechat_status = QLabel("")
         self._wechat_status.setObjectName("titleBarWechat")
         self._wechat_status.setFont(mono_font(9))
@@ -1616,13 +1616,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         从**条**统一下发(这几件身上零内联表), 所以这里给条设一次就够。
 
         ⚠️ "零内联表"**只对上面点名的这几件成立**, 不是条内的通则 —— 条内还有
-        **三件不跟条走**(别照"零内联表"这个说法外推):
+        **两件不跟条走**(别照"零内联表"这个说法外推):
           · v4 徽记 —— NeonBadge.set_color() 把色烘进它**自己**的样式表, 必须单独
             再喊一声(与 _refresh_theme_surfaces 里头部风格标签那段同理);
-          · StatusDot —— 自绘, 色是 sw_decor 里的类常量(状态语义色), 本轮不动;
-          · 微信状态 —— 构造期认条(所以在"跟条走"那半边), 但**运行期**
-            WeChatController 每报一次状态就用硬编码色覆写它(9 处), 这份归 P4 的
-            微信批次, 收口点在 wechat_controller.py。
+          · StatusDot —— 自绘, 色是 sw_decor 里的类常量(状态语义色), 本轮不动。
+
+        (微信状态原先是第三件"运行期不跟条走"的 —— P4 微信批次已收口: 它现在
+        只认条的 [wxState="..."] 规则, 归到"跟条走"那半边, 这里不再单列。)
         """
         self._titlebar.setStyleSheet(get_titlebar_style())
         self._titlebar_version_badge.set_color(resolved_tokens()["primary"])

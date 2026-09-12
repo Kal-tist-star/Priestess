@@ -730,3 +730,285 @@ def test_startup_honors_saved_light_theme(light_config_window):
     assert startup == light_ref, (
         f"启动值与手动切到浅色后的参照不一致:\n  启动={startup}\n  参照={light_ref}"
         f"\n—— 重启后要手动切一次主题才正常, 正是用户报的那个半截皮")
+
+
+# ══════════════════════════════════════════════════════════
+#  微信状态色：由条下发（P4 微信批次）
+# ══════════════════════════════════════════════════════════
+# 改前: WeChatController._update_ui 每报一次状态就
+#   self._status_label.setStyleSheet("color: #00ff88; ...") —— **9 处硬编码色**
+#   直接覆写标题栏里那个 #titleBarWechat。三个后果:
+#     ① 切主题/切角色时状态色**不跟**(条重下发了, 但标签自己那层更近, 压过条);
+#     ② 那个标签身上**永远挂着一张内联表** —— P4-3 明说"收口点在
+#        wechat_controller.py", 当时门禁只能断"构造期"那半边;
+#     ③ 色与令牌层无关(#00ff88 / #00e5ff / #ffaa00 都是旧霓虹, 浅色档全不可读)。
+# 改后: 控制器只写 **wxState 属性**(改完 unpolish/polish), 色由
+#   get_titlebar_style() 的 QLabel#titleBarWechat[wxState="..."] 那组规则下发。
+#
+# 为什么断言落在"标签解析后的墨色"而不是 QSS 字符串:
+#   "字符串里写了 tok['success']" 与 "标签真的解析成了 success"是两回事 ——
+#   属性选择器靠 polish 生效, 少了那一步字符串照样绿。
+
+# 期望表: 状态 → (wxState, 令牌键)。**故意在测试里重写一遍**(不从代码读),
+# 于是"改代码不改测试"会红。idle 无专属规则, 取基础规则的 text_hint。
+_WX_EXPECT = {
+    "qr_ready":      ("qr",        "primary"),
+    "scanned":       ("scanned",   "warning"),
+    "connected":     ("connected", "success"),
+    "disconnected":  ("idle",      "text_hint"),
+    "token_expired": ("expired",   "error"),
+    "error":         ("error",     "error"),
+}
+
+
+def _wc_rgb(spec):
+    """'#rrggbb' 或 'rgba(r,g,b,a)' → (r, g, b, a)"""
+    s = spec.strip()
+    if s.startswith("#"):
+        return tuple(int(s.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) + (1.0,)
+    r, g, b, a = (float(x) for x in s[s.index("(") + 1:s.rindex(")")].split(","))
+    return r, g, b, a
+
+
+def _wc_over(fg, bg):
+    """把(可能半透的)fg 叠到实底 bg 上 → '#rrggbb'
+
+    令牌层的容器色在**深色档是 rgba(255,255,255,0.06) 那层白纱, 不是实色**
+    (浅色档才是实色 #f7f8fc)。所以"令牌条底"必须先合成出来再量 —— 直接拿
+    rgba 去算对比度会解析失败。这里 fg 半透时的底取当前条底, 即"条迁到令牌
+    容器色之后看上去是什么"。
+    """
+    fr, fg_, fb, a = _wc_rgb(fg)
+    br, bg_, bb, _ = _wc_rgb(bg)
+    mix = lambda f, b: int(round(f * a + b * (1 - a)))
+    return "#%02x%02x%02x" % (mix(fr, br), mix(fg_, bg_), mix(fb, bb))
+
+
+def _wc_lum(hex_str):
+    c = [int(hex_str.lstrip("#")[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def _wc_ratio(fg, bg):
+    a, b = _wc_lum(fg), _wc_lum(bg)
+    hi, lo = max(a, b), min(a, b)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _wx_label(win):
+    from PyQt5.QtWidgets import QLabel
+    lbl = win._titlebar.findChild(QLabel, "titleBarWechat")
+    assert lbl is not None, "标题栏里没有认领 #titleBarWechat"
+    return lbl
+
+
+def _wx_ink(win):
+    """#titleBarWechat **解析后**的墨色(QSS 的 color 落在 WindowText 上)"""
+    from PyQt5.QtGui import QColor, QPalette
+    return QColor(_wx_label(win).palette().color(QPalette.WindowText)).name()
+
+
+def test_wechat_status_ink_follows_the_token_layer(main_window):
+    """六个状态的墨色必须逐档等于令牌, 且**状态标签身上零内联表** —— 两档主题都断
+
+    这是 P4-3 留的那半边的门禁: 当时只能断"构造期条上那几件零内联表", 运行期
+    WeChatController 一接管就挂上内联表(9 处硬编码), 那条门禁看不见。
+    """
+    from src.gui import styles
+
+    ctrl = main_window._wechat_ctrl
+    # qr_ready 会弹模态框(exec_ 挂死离屏会话), 本用例只关心标签 → 换掉
+    ctrl._show_qr_dialog = lambda url: None
+
+    bad, seen_bg, seen_ink, low = [], {}, {}, set()
+    for idx, mode in ((0, "night"), (1, "day")):
+        main_window.settings_panel._theme_combo.setCurrentIndex(idx)
+        _pump(main_window)
+        tk = styles.resolved_tokens()
+        bar_bg = styles.theme().header_bg
+        seen_bg[mode] = bar_bg
+        # 条底若迁到令牌容器色, 看上去是这层(浅色档实色 #f7f8fc, 深色档是要合成的白纱)
+        tok_bar_bg = _wc_over(tk["bg_container"], bar_bg)
+        for status, (state, key) in _WX_EXPECT.items():
+            ctrl._update_ui(status, "boomed-detail")
+            lbl = _wx_label(main_window)
+            sheet = lbl.styleSheet()
+            if sheet:
+                bad.append(f"{mode}/{status}: 状态标签自带内联表 {sheet!r} —— "
+                           f"它会压过条下发的规则(就近级联覆盖)")
+            got_state = lbl.property("wxState")
+            if got_state != state:
+                bad.append(f"{mode}/{status}: wxState={got_state!r}, 该是 {state!r}")
+            ink = _wx_ink(main_window)
+            want = tk[key]
+            if ink != want:
+                bad.append(f"{mode}/{status}: 墨色 {ink} != 令牌 {key}={want} "
+                           f"(属性选择器没生效? unpolish/polish 漏了?)")
+            seen_ink[(mode, status)] = ink
+            r_tok = _wc_ratio(ink, tok_bar_bg)
+            if r_tok < 3.0:
+                bad.append(f"{mode}/{status}: {ink} 压令牌条底 {tok_bar_bg} 只有 "
+                           f"{r_tok:.2f}:1 —— 这是真缺陷(令牌本身不够深)")
+            r_now = _wc_ratio(ink, bar_bg)
+            if r_now < 3.0:
+                low.add((mode, status, round(r_now, 2)))
+        ctrl._update_ui("disconnected", "")      # 每档收尾回 idle
+
+    assert seen_bg["night"] != seen_bg["day"], \
+        f"前置: 两档条底相同({seen_bg}), 浅色那一档等于没测"
+    assert len(set(seen_ink.values())) >= 2, \
+        f"前置: 六个状态的墨色全一样({set(seen_ink.values())}), 判据没有区分度"
+    main_window.settings_panel._theme_combo.setCurrentIndex(0)     # 归位
+    _pump(main_window)
+    assert not bad, "; ".join(bad)
+
+    # 登记残值: 在**当前(旧)**条底上够不到 3:1 的那几对。根因不是令牌深浅 —— 同一批
+    # 色压到令牌底 bg_container 上是 3.23~3.24:1(上面 r_tok 那半边逐档断着)。根因是
+    # 条底还在旧 Theme 的 header_bg=#ede4ff, 和 `// 银狼` text_hint 那条 3.012 登记
+    # **同一个根因、同一个 P5 出口**。改前这两格是硬编码 #00ff88(1.09:1)/
+    # #ffaa00(1.56:1) —— 现在的 2.80 是**改善**, 不是回归。
+    # P5 把条底迁到令牌后这个集合会变空 → 这条转红, 提示删掉登记, **不是放行**。
+    REGISTERED_LOW = {("day", "scanned", 2.8), ("day", "connected", 2.8)}
+    assert low == REGISTERED_LOW, (
+        f"旧条底上低于 3:1 的档位变了: {sorted(low)} != 登记 {sorted(REGISTERED_LOW)}\n"
+        f"  多了   → 新引入的不可读档位, 不能就这么放行\n"
+        f"  少了/变了 → 条底或色已变(P5 迁移生效?), 请核后更新这份登记")
+
+
+def test_wechat_status_table_covers_every_status_the_bot_emits():
+    """控制器的状态表必须**穷尽** bot 真正会发的那几个 status —— 结构化枚举
+
+    为什么单独来一条: P4-3 我在"唯一出口/都迁移了"这类断言上栽过两次, 两次都是
+    **范围没枚举全**。所以这里不写"我认为 status 有几个", 而是去 wechat_bot.py 的
+    源码里把 `_notify("xxx"` 全抓出来, 与控制器那张表求集合相等 —— 以后 bot 加了
+    新状态而控制器没跟上, 这条先红, 而不是等用户看见一个没上色的标签。
+    """
+    import re
+    from pathlib import Path
+    from src.gui.wechat_controller import WeChatController
+
+    bot_src = (Path(__file__).resolve().parents[1]
+               / "src" / "services" / "wechat_bot.py").read_text(encoding="utf-8")
+    emitted = set(re.findall(r'_notify\(\s*"([a-z_]+)"', bot_src))
+    assert emitted, "没从 wechat_bot.py 抓到任何 _notify 状态 —— 正则失效了, 别当绿"
+    handled = set(WeChatController._STATUS)
+    assert emitted == handled, (
+        f"bot 发的状态与控制器处理的对不上:\n"
+        f"  bot 发了但控制器没处理: {sorted(emitted - handled)}\n"
+        f"  控制器处理了但 bot 不发: {sorted(handled - emitted)}")
+
+
+def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch):
+    """扫码弹窗: 每个颜色都得是令牌取值、按钮表必须 #objectName 限定
+
+    exec_ 换成空实现 —— 模态框在离屏会话里会挂死(同 _dispose_window 的注记)。
+    """
+    import re
+    from PyQt5.QtWidgets import QDialog, QPushButton
+    from src.gui import styles
+
+    monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+    main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr")
+
+    dialogs = [d for d in main_window.findChildren(QDialog)
+               if d.windowTitle() == "微信扫码登录"]
+    assert dialogs, "弹窗没建出来(或被 exec_ 的替身吃掉了)"
+    dlg = dialogs[-1]
+    tk = styles.resolved_tokens()
+    r = tk["radius"]["button"]
+
+    bad = []
+    sheets = [("弹窗", dlg.styleSheet())]
+    for name in ("wxQrCopy", "wxQrClose"):
+        b = dlg.findChild(QPushButton, name)
+        if b is None:
+            bad.append(f"弹窗里没有认领 #{name} 的按钮")
+            continue
+        sheets.append((name, b.styleSheet()))
+    # 令牌**取值**的词表 —— 表里每个颜色都得是其中一员。
+    # 不能断"表里没有 #rrggbb": 令牌本身就是 #rrggbb 字符串, 插值进 f-string 之后
+    # 当然是字面量, 这种断法**永远不可能绿**(本用例改前就是这么写的, 从没跑过 ——
+    # 被 -k 过滤静默 deselect 了)。真正的判据是"这个色**来自**令牌": 于是写死
+    # #00e5ff 会因为不在词表里而红, 令牌插值照样绿。
+    vocab = set()
+
+    def _collect(o):
+        if isinstance(o, str):
+            vocab.add(o)
+        elif isinstance(o, dict):
+            for v in o.values():
+                _collect(v)
+
+    _collect(tk)
+
+    for who, sheet in sheets:
+        for lit in re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)", sheet):
+            if lit not in vocab:
+                bad.append(f"{who} 的样式表里有非令牌取色 {lit}: {sheet!r}")
+        if re.search(r"(?m)^\s*QPushButton\s*[,{]", sheet) and who != "弹窗":
+            bad.append(f"{who} 用了裸 QPushButton 选择器(会匹配整棵子树), "
+                       f"必须 #objectName 限定")
+
+    copy_btn = dlg.findChild(QPushButton, "wxQrCopy")
+    if copy_btn is not None:
+        if f"border-radius: {r}px" not in copy_btn.styleSheet():
+            bad.append(f"「复制链接」的圆角不是 radius 目录的 button={r}: "
+                       f"{copy_btn.styleSheet()!r}")
+        hv = copy_btn.styleSheet().split(":hover", 1)[-1]
+        if tk["primary"] not in hv:
+            bad.append(f"「复制链接」hover 没取令牌 primary: {hv!r}")
+    close_btn = dlg.findChild(QPushButton, "wxQrClose")
+    if close_btn is not None:
+        hv = close_btn.styleSheet().split(":hover", 1)[-1]
+        if tk["error"] not in hv:
+            bad.append(f"「关闭」hover 没取令牌 error(与标题栏 ✕ 同一语义): {hv!r}")
+
+    dlg.deleteLater()
+    assert not bad, "; ".join(bad)
+
+
+def test_wechat_controller_writes_no_color_literals():
+    """wechat_controller.py 里**一个颜色字面量都不许有** —— 源码级不变量
+
+    模块 docstring 就是这么承诺的("一个颜色字面量都不写")。这条与像素门禁互补:
+    像素断"这次渲染对不对", 这条断"以后没人偷偷塞回去"。注释里提到色号也算 ——
+    那正是上一版 9 处硬编码的藏身处。
+    """
+    import re
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1]
+           / "src" / "gui" / "wechat_controller.py").read_text(encoding="utf-8")
+    hits = [(i, ln.strip()) for i, ln in enumerate(src.splitlines(), 1)
+            if re.search(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b", ln)]
+    assert not hits, "wechat_controller.py 里出现颜色字面量了:\n  " + "\n  ".join(
+        f"{i}: {ln}" for i, ln in hits)
+
+
+def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
+    """标题栏三只键的圆角必须取 radius 目录的 button, 不许写死字面量
+
+    §3.4 形状: 卡片 12 / 气泡 14 / 按钮 9 / 输入 9 / 抽屉 16 —— 这套在
+    design_tokens.RADIUS 里**已经是令牌**(tok['radius']['button']=9), 所以这是
+    "取目录"而不是"把 6 改写成 9"。
+
+    **为什么这里没有像素判据**(如实登记, 别当成漏了): 三只键静止态是
+    `background: transparent`, 圆角只在 hover 时可见, 而 hover 填充是
+    `color_alpha(令牌, 10)` 压在条底上 —— 6px 与 9px 的角差在那个 alpha 下不足
+    1 个通道, 像素断不出来的。拿真 QSS 渲的 A/B 对照图见
+    `memory/ui-redesign-state.md`(结论: 38×30 上 9px 是柔圆角, 不是药丸形)。
+    """
+    from src.gui import styles
+    from src.gui.styles import get_titlebar_style
+
+    tk = styles.resolved_tokens()
+    r = tk["radius"]["button"]
+    qss = get_titlebar_style()
+    rule = re.search(r"QPushButton#titleBarSettings[^{]*\{([^}]*)\}", qss)
+    assert rule, "条上找不到三只键那条规则"
+    body = rule.group(1)
+    assert f"border-radius: {r}px" in body, \
+        f"三只键的圆角不是 radius 目录的 button={r}: {body!r}"
+    others = re.findall(r"border-radius:\s*(\d+)px", body)
+    assert others == [str(r)], f"同一规则里有别的圆角字面量: {others}"

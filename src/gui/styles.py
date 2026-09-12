@@ -838,13 +838,31 @@ def get_titlebar_style() -> str:
         QLabel#titleBarPersona {{
             margin-left: 8px;
         }}
+        /* 微信状态: 只认属性, 不认内联表 —— WeChatController 改的是 wxState
+           属性(改完 unpolish/polish), 色由这里下发。这样状态色跟得上主题/人设
+           切换, 也**不会**在标签上留内联表压过本条。
+           注意 `idle`(未连接/停止)**故意不列**: 它取上面那条基础 text_hint。 */
+        QLabel#titleBarWechat[wxState="connecting"],
+        QLabel#titleBarWechat[wxState="scanned"] {{
+            color: {tok['warning']};
+        }}
+        QLabel#titleBarWechat[wxState="qr"] {{
+            color: {tok['primary']};
+        }}
+        QLabel#titleBarWechat[wxState="connected"] {{
+            color: {tok['success']};
+        }}
+        QLabel#titleBarWechat[wxState="expired"],
+        QLabel#titleBarWechat[wxState="error"] {{
+            color: {tok['error']};
+        }}
         QPushButton#titleBarSettings,
         QPushButton#titleBarMin,
         QPushButton#titleBarClose {{
             background: transparent;
             color: {tok['text_hint']};
             border: none;
-            border-radius: 6px;
+            border-radius: {tok['radius']['button']}px;
             font-weight: bold;
         }}
         QPushButton#titleBarSettings:hover {{

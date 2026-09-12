@@ -1,6 +1,14 @@
 """微信桥接控制器 — 从 MainWindow 提取的独立模块
 
 管理微信 Bot 的生命周期、状态回调和 QR 弹窗。
+
+色值口径（P4 微信批次收口）：本文件**一个颜色字面量都不写**。
+  · 状态标签 —— 只写文案 + `wxState` 属性；色由 `get_titlebar_style()` 里
+    `QLabel#titleBarWechat[wxState="..."]` 那组规则从令牌层下发。改属性后必须
+    unpolish/polish 一次，否则样式不重算。
+    (改前是 9 处硬编码色直接 setStyleSheet 覆写标签 —— 那是 P4-3 时点在
+    标题栏那边的第 3 件"不跟条走"的控件，收口点在这里。)
+  · QR 弹窗 —— 取 `resolved_tokens()`。
 """
 
 import threading
@@ -11,7 +19,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from .styles import theme, mono_font, sans_font
+from .styles import resolved_tokens, mono_font, sans_font
 
 
 class WeChatController:
@@ -67,7 +75,7 @@ class WeChatController:
         self._thread.start()
         print("[WeChat] 后台线程已启动")
         self._status_label.setText("⏳ 连接中...")
-        self._status_label.setStyleSheet("color: #ffaa00; background: transparent; border: none;")
+        self._set_state("connecting")
 
     def stop(self):
         """停止微信桥接（保留 token，下次自动重连）"""
@@ -75,7 +83,7 @@ class WeChatController:
             self._bot.stop()
             self._bot = None
         self._status_label.setText("")
-        self._status_label.setStyleSheet("color: #888; background: transparent; border: none;")
+        self._set_state("idle")
 
     def revoke(self):
         """退出登录（清除 token，下次需要重新扫码）"""
@@ -83,48 +91,64 @@ class WeChatController:
             self._bot.revoke()
             self._bot = None
         self._status_label.setText("")
-        self._status_label.setStyleSheet("color: #888; background: transparent; border: none;")
+        self._set_state("idle")
 
     def _on_status(self, status: str, detail: str = ""):
         """微信状态回调（从后台线程调用，通过信号回到主线程）"""
         self._status_signal.emit(status, detail)
 
+    # 状态 → (标签文案, wxState 属性值)。色不在表里 —— 见模块 docstring:
+    # 色由 get_titlebar_style() 的 [wxState="..."] 规则下发。这张表是**唯一**
+    # 的"状态↔属性值"真相源, 门禁按它逐项断言。
+    _STATUS = {
+        "qr_ready":      ("🔗 扫码",      "qr"),
+        "scanned":       ("📱 已扫码",    "scanned"),
+        "connected":     ("✅ 微信已连接", "connected"),
+        "disconnected":  ("",            "idle"),
+        "token_expired": ("⚠ Token过期",  "expired"),
+        "error":         ("",            "error"),   # 文案要拼 detail, 下面单独写
+    }
+
+    def _set_state(self, state: str):
+        """改 wxState 属性并让样式重算 —— 全程不碰 setStyleSheet
+
+        polish 是必须的: 属性选择器的生效靠它, 老样式表下改属性不会自动重算。
+        """
+        w = self._status_label
+        w.setProperty("wxState", state)
+        w.style().unpolish(w)
+        w.style().polish(w)
+
     def _update_ui(self, status: str, detail: str):
-        """在主线程更新微信状态 UI"""
+        """在主线程更新微信状态 UI —— 只写文案与状态属性, 颜色一律由条下发"""
+        if status not in self._STATUS:
+            return
+        text, state = self._STATUS[status]
+        if status == "error":
+            text = f"❌ {detail[:30]}"
+        self._status_label.setText(text)
+        self._set_state(state)
         if status == "qr_ready":
-            self._status_label.setText("🔗 扫码")
-            self._status_label.setStyleSheet("color: #00e5ff; background: transparent; border: none;")
             self._show_qr_dialog(detail)
-        elif status == "scanned":
-            self._status_label.setText("📱 已扫码")
-            self._status_label.setStyleSheet("color: #ffaa00; background: transparent; border: none;")
-        elif status == "connected":
-            self._status_label.setText("✅ 微信已连接")
-            self._status_label.setStyleSheet("color: #00ff88; background: transparent; border: none;")
-        elif status == "disconnected":
-            self._status_label.setText("")
-            self._status_label.setStyleSheet("color: #888; background: transparent; border: none;")
-        elif status == "token_expired":
-            self._status_label.setText("⚠ Token过期")
-            self._status_label.setStyleSheet("color: #ff4060; background: transparent; border: none;")
         elif status == "error":
-            self._status_label.setText(f"❌ {detail[:30]}")
-            self._status_label.setStyleSheet("color: #ff4060; background: transparent; border: none;")
             self._status_label.setToolTip(detail)
 
     def _show_qr_dialog(self, qr_url: str):
-        """显示二维码链接对话框"""
-        t = theme()
+        """显示二维码链接对话框（色值全来自令牌层, 不再读旧 Theme）"""
+        tok = resolved_tokens()
+        p = tok["primary"]              # 原 neon_cyan
+        e = tok["error"]                # 原 neon_pink（与标题栏 ✕ 悬停同一语义）
+        r = tok["radius"]["button"]     # §3.4 按钮 9
         dialog = QDialog(self._parent)
         dialog.setWindowTitle("微信扫码登录")
         dialog.setFixedSize(420, 200)
         dialog.setStyleSheet(f"""
             QDialog {{
-                background: {t.bg_card};
-                color: {t.text_primary};
+                background: {tok["bg_card"]};
+                color: {tok["text_primary"]};
             }}
             QLabel {{
-                color: {t.text_primary};
+                color: {tok["text_primary"]};
                 background: transparent;
             }}
         """)
@@ -135,7 +159,7 @@ class WeChatController:
 
         title = QLabel("请用微信扫描二维码登录")
         title.setFont(mono_font(12))
-        title.setStyleSheet(f"color: {t.neon_cyan}; font-weight: bold;")
+        title.setStyleSheet(f"color: {p}; font-weight: bold;")
         layout.addWidget(title)
 
         hint = QLabel("复制下方链接到微信中打开，或扫描二维码：")
@@ -143,7 +167,7 @@ class WeChatController:
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        link_label = QLabel(f'<a href="{qr_url}" style="color: {t.neon_cyan};">{qr_url[:60]}...</a>')
+        link_label = QLabel(f'<a href="{qr_url}" style="color: {p};">{qr_url[:60]}...</a>')
         link_label.setOpenExternalLinks(True)
         link_label.setFont(mono_font(9))
         link_label.setWordWrap(True)
@@ -151,37 +175,41 @@ class WeChatController:
         layout.addWidget(link_label)
 
         btn_layout = QHBoxLayout()
+        # 按钮自带表 → 选择器必须 #objectName 限定(禁裸 QPushButton:
+        # 裸选择器会匹配整棵子树, 是"就近级联覆盖"的经典踩点)
         copy_btn = QPushButton("复制链接")
+        copy_btn.setObjectName("wxQrCopy")
         copy_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {t.bg_hover};
-                color: {t.text_primary};
-                border: 1px solid {t.border};
-                border-radius: 6px;
+            QPushButton#wxQrCopy {{
+                background: {tok["bg_hover"]};
+                color: {tok["text_primary"]};
+                border: 1px solid {tok["border"]};
+                border-radius: {r}px;
                 padding: 6px 16px;
                 font-size: 12px;
             }}
-            QPushButton:hover {{
-                border-color: {t.neon_cyan};
-                color: {t.neon_cyan};
+            QPushButton#wxQrCopy:hover {{
+                border-color: {p};
+                color: {p};
             }}
         """)
         copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(qr_url))
         btn_layout.addWidget(copy_btn)
 
         close_btn = QPushButton("关闭")
+        close_btn.setObjectName("wxQrClose")
         close_btn.setStyleSheet(f"""
-            QPushButton {{
+            QPushButton#wxQrClose {{
                 background: transparent;
-                color: {t.text_secondary};
-                border: 1px solid {t.border};
-                border-radius: 6px;
+                color: {tok["text_secondary"]};
+                border: 1px solid {tok["border"]};
+                border-radius: {r}px;
                 padding: 6px 16px;
                 font-size: 12px;
             }}
-            QPushButton:hover {{
-                border-color: {t.neon_pink};
-                color: {t.neon_pink};
+            QPushButton#wxQrClose:hover {{
+                border-color: {e};
+                color: {e};
             }}
         """)
         close_btn.clicked.connect(dialog.close)
