@@ -431,7 +431,35 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 ---
 
-### Task 7: 声波/思考/通话态去霓虹色
+### Task 7: 声波/思考/通话态去霓虹色 ✅ 已完成（4 个提交）
+
+> **提交链**：`6eab904`（实现）→ `6261009`（8 条门禁）→ `9143a48`（行号引用改准）→ `e375e14`（收口：`try/finally` + 门禁改断像素 + 删不可达 API + **口径改准与判别门禁**）→ `95e8f7c`（质量审查四条：旧因果措辞收尾 + 新契约子规则门禁 + 像素断言容差 + 七条顺手）。全量 **219 passed**，`-q -s | grep -c '^Traceback'` = 0。
+>
+> **质量审查四条的落地要点**：① 被推翻的旧因果**仍躺在本轮重写过的文件里**（`test_chat_glass.py` 与 `chat_view.py` 各一处）—— 已在原处改成 refutation 措辞（"旧措辞…是反的，P3C-7e 改准"），并把 **Task 8 的清扫范围从"未碰文件"扩成"未碰文件 + 碰过文件里本轮漏改的同类措辞"**；② 三条新契约的 5 条子规则补进 `test_required_subrules_present`（删 `:pressed` 实测变红）；③ 底纹像素断言从"逐字节相等"改 **±1 容差**（点阵圆心落在像素角上、覆盖率实测 236/255 ⇒ 余量只有 ~2.5%）；④ 判别表**补第八行**"中间层只声明 `padding`（不碰 `color`）"⇒ 契约赢（这是"只压它声明了的属性"这半句的闭环）。`PixelButton.ink()` → 读 `palette().color(ButtonText)`（与描边同源）+ 新门禁"光晕用调色板墨色"。波形门禁补**末柱**取样（原先只采第 0 根 ⇒ `bubble_me_stops[1]` 写死也能全绿）。`test_all_contract_names_present` 反向检查**改剥注释**（松绑后塞私增 `#GlassBogus` 仍红）。
+>
+> **登记补**：`GlowCard`/`GlowBorderWidget` **也是零调用者**（除 `PixelDivider`/`NeonCorner` 外的另两个，P5 死代码清单要补上）；`95e8f7c` 的提交前缀用了 `docs(ui):` 但内容是代码 + 测试（历史不改写，记一笔）；判别门禁用 `QPalette.WindowText` 属间接观测（Qt 若改调色板映射会假红）—— 价值远大于风险，保留，但**别当"像素证据"引用**。
+>
+> **两种形状（按控件能不能自绘分派）**：① **真自绘件 paint 时读 `resolved_tokens()`**（下一帧就跟随，无刷新钩子）—— `WaveformWidget` 渐变 → `bubble_me_stops` 两端逐柱过渡；`NeonRing` 弧 → `emphasis_stops`、跟踪环 → `text_hint`@α50；`BackgroundGrid` → `tint_color()` 单出口（primary@α5，**保持观感权重只换色相**，理由是不另立第二套配色真相源）。② **QSS 型控件认领契约**（`#GlassCallStatus`/`#GlassThinkingLabel`/`#GlassStopBtn`）—— 理由：自绘件的色只能靠内联样式表，而控件自己挂样式表会**就近覆盖**契约；走契约则 `refresh_theme()` 里**一行都不用加**。因此**删掉了 `thinking_row` 的中间层样式表**（登记项 9 的前置）。`PixelLabel`/`PixelButton` 字号改 px 出口（`_KNOWN_GAPS` 的 sw_decor **文件级**登记保留是对的 —— `NeonBadge` 仍是 pt 且在聊天区外）。
+>
+> ## 🔴 重大口径更正：「中间层样式表截断」→「**就近级联覆盖**」
+>
+> P2 时期写下的"中间层一旦自带样式表，祖先的契约规则整棵子树都到不了"**因果是错的**。Task 7 规格审查用合成控件树 + 读 Qt 5.15.2 `qstylesheetstyle.cpp` 判定：
+> 1. `styleRules(obj)` 沿 `parentObject()` **把所有祖先的样式表合并进来**，**与本层有没有样式表无关**；② 合并时按位置赋 `depth` ⇒ **越近的祖先优先级越高，且先于选择器特异度**；③ **裸声明式样式表**（无选择器的 `background: transparent;`）会被解析成 **`* { … }`** ⇒ 匹配整棵子树。
+>
+> ⇒ **正确口径：中间层的样式表不是截断，是就近级联覆盖** —— 它**声明了的属性**且**选择器匹配到子孙**的，以更高优先级压过契约；**没声明的属性照常从契约来**。这解释了本项目此前全部观察：**为什么恰好 `background: transparent` 出事、而 `padding: 2px` 不出事**。
+>
+> **判别门禁（已落地，七场景两向）**：`tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_truncation` —— 中间层无样式表 / 裸声明 / `QPushButton{…}`（不匹配）/ `QWidget#unrelated{…}`（不匹配）/ `QWidget#mid{…}`（只匹配自己）⇒ **契约赢**；`QWidget{…}`（类型选择器匹配子孙）/ `#CascadeTarget{…}`（ID 匹配子孙）⇒ **中间层赢**；另有背景条证 `background: transparent` 会压透契约底。
+>
+> **三条推论**：① 纪律"链上不许有中间层样式表"**结果上仍然对**（对裸声明式表而言），但**理由是错的、代价被高估**；真正的危险判据 = **"中间层声明了契约也声明的属性，且选择器匹配到认领控件"**。② **"color 能穿过中间层"是脆的，不能引用** —— 那只是那行没声明 `color`；**它只要写一个 `color` 就赢**（第 7 行即反证）。③ 中间层样式表**真会**打破契约的 `:hover`/`:pressed`（实测：`thinking_row` 那行让 STOP 键 `:pressed` 底从实心 `#6f7bff` 变 `#000000`）—— 这条今天只由结构链断言兜，**没有专门门禁**。
+> 受影响的注释已改准（`chat_view.py` 六处、`glass_decor.py` 的长注释与 P3C-7 契约段、`sw_decor.py` 两处 docstring、测试四处）；**未碰文件里的旧措辞清扫归 Task 8**。记忆层也已更正（`qt-qss-intermediate-truncation` 重写为真机制 + 判别表）。
+>
+> **两处实测陷阱（已修）**：① 深色档的 `border/border_soft/scrollbar_*` 是**只给 QSS 的 `rgba(...)` 串**，`QColor("rgba(...)")` **解析失败且不报错** → 喂 `QPen` 静默画黑（跟踪环整圈 33 个 `#000000`）。② "抓帧不得有纯黑"这类断言**会误伤合法透明底**（控件没有底时 grab 画布本身就是黑的）→ 改成"取色出口 + 像素合成期望"两条一起断。
+>
+> **收口轮的四条**：`try/finally: p.end()` 补齐（`WaveformWidget`/`NeonRing`/`BackgroundGrid` + `PixelButton`；注入异常后连跑 **5/5 都是"报红且进程活着"**，此前 2/3 概率 `exit=139` 静默死）；两条门禁从"只断取色出口"升级为**也断像素**（原先两条绕过实测全绿：绘制层回霓虹 / 绕开 `track_color()`）；删掉本次新引入的**不可达 `color` API**（`color` 形参 + 两分支 + `PixelLabel._color` + `BackgroundGrid._color`/`set_tint`/`set_color`，`ink()` 收敛）；`#GlassStopBtn` 的注释改成**逐条如实**（色 目的 · 圆角 6→9px 令牌归位 · `letter-spacing` —— **Qt 的 QSS 根本不支持它，新旧两处都是空转** · hover 底旧 5.9%→新 25%/10% **更亮**、原"同档"说法是错的 · pressed 旧 12% 纱→新**实心 primary**，差异最明显）。
+>
+> **登记**：① 三条契约规则进了全 App 契约表却只被 ChatView 一支消费 ⇒ 加重 plan M1 的"10KB 契约只有一条可达"，M1 做 scope 拆分时要一起看；② `PixelDivider`/`NeonCorner` 仍是零调用者且带 `color` 形参的旧装饰类（P5 死代码清扫）；③ `test_all_contract_names_present` 的反向检查**不剥注释**（在注释里写选择器形状会被当契约外选择器打红）—— 收口时定；④ 提交正文有一处笔误 `buf_grid`（历史不改写）。
+
+
 
 **Files:**
 - Modify: `src/gui/chat_widgets.py`（`WaveformWidget.paintEvent` 的 cyan→pink 硬编码渐变）
