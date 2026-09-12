@@ -1141,6 +1141,273 @@ def test_persona_card_click_switches_persona(main_window, qapp):
         "淡入结束后没摘掉 opacity effect —— 动画没跑完"
 
 
+# ══════════════════════════════════════════════════════════════
+#  设置面板「角色管理」页(P4 登记项) —— 那一页从前是只空框
+# ══════════════════════════════════════════════════════════════
+# 缺陷: settings_panel._make_persona_page 建了一只 self._persona_list(QListWidget),
+# **全仓没有任何一处往里加过项** —— 页面上写着"选择你的AI伙伴，点击可切换当前使用的
+# AI人设", 画面上却永远是个空框。
+#
+# 口径(三条):
+#   · 卡片**只有一个来源**: MainWindow._make_persona_card(抽屉与设置页共用);
+#   · 填充**只有一份**: MainWindow._fill_persona_cards(两个面各调一次);
+#   · 高亮挂在 `_update_persona_ui`(**唯一漏斗**)上 —— 不论切换从哪儿发起
+#     (抽屉卡片 / 设置页卡片 / Ctrl+1..4 / Ctrl+P 开抽屉再点 / 历史里点一条旧会话),
+#     设置页的高亮都跟着走。
+# 断言读的是**卡片自己画出来的那个像素**(左色条: 选中 = 角色色实心条, 未选中 =
+# 透明 → 透出面板底), 不是"内部变量说了什么"。
+
+# 两个读数门槛(标定口径: `_color_distance` 是 RGB 差的**平方和**, 满量程 195075):
+#   · 亮/暗之间 = 角色色条(如 #ffaa00)对页面底(#1b1f25) —— 实测 7.2万~8.7万;
+#   · "暗 vs 暗"只差面板六边形纹理(alpha 6)与取样行的位置 —— 实测 < 75;
+#   · 跨主题(深 #221840 / 浅 #ffffff)实测 13.9万。
+# 取 2000 / 300 两档, 两边都留了数量级的余量。
+_LIT = 2000       # 色条"亮起来/熄下去"、或卡片换主题色 的最小差
+_DIM = 300        # "同一层底"允许的最大差
+
+
+def _settings_persona_page(win, app):
+    """展开设置面板 → 切到角色页 → 渲染一帧(未布局时 mapTo 给的是陈旧坐标)"""
+    _realize(win, app)
+    win.settings_panel.slide_in(win.rect())
+    _pump(app, 400)                          # 滑入动画 300ms
+    win.settings_panel.switch_to_page(1)     # 「角色」页(与左侧导航同一索引)
+    app.processEvents()
+    win.settings_panel.grab()
+
+
+def _settings_cards(win):
+    """设置页上的角色卡(布局序 == persona_manager 列表序; 末尾那项是 addStretch)"""
+    lay = win.settings_panel.persona_cards_layout
+    return [lay.itemAt(i).widget() for i in range(lay.count() - 1)]
+
+
+def _card_bar_color(card, panel):
+    """卡片左侧色条的像素 —— 选中 = 角色色实心条, 未选中 = 透明(透出面板底)"""
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor
+    bar = card.layout().itemAt(0).widget()
+    assert bar is not None and bar.height() > 0, \
+        "卡片左色条没有几何 —— 角色页没布局(前置: 页面没真的展开/切过去?)"
+    pt = bar.mapTo(panel, QPoint(1, bar.height() // 2))
+    img = panel.grab().toImage()
+    return QColor(img.pixel(pt.x(), pt.y()))
+
+
+def test_settings_persona_page_lists_every_persona(main_window, qapp):
+    """结构: 设置页的卡片数 == persona_manager **现取**的条数(不写死 4)
+
+    变异: 把设置页的填充去掉(回到空框) → 这里红, 下面的点击/高亮也红。
+    """
+    _settings_persona_page(main_window, qapp)
+    personas = main_window.persona_manager.get_all_personas()
+    cards = _settings_cards(main_window)
+    assert len(cards) == len(personas), \
+        f"设置面板「角色管理」页有 {len(cards)} 张卡, 角色列表有 {len(personas)} 个" \
+        f"(现取 —— 不写死 4)"
+    # 不是空框: 每张卡都得真的占位(有几何), 且都排在页面里面
+    page = main_window.settings_panel._stack.widget(1)
+    for i, card in enumerate(cards):
+        assert card.height() > 0 and card.width() > 0, f"第 {i} 张卡没有几何"
+        assert card.mapTo(page, card.rect().topLeft()).y() >= 0, f"第 {i} 张卡排到了页面外"
+
+
+def test_settings_persona_page_does_not_show_the_palette_fallback(main_window, qapp):
+    """页面底 = 面板自己的表面色 —— 不得露出 Qt 调色板兜底的 Window 色
+
+    实测踩到的坑(与本用例同批): QScrollArea.setWidget() 会给内容控件**打开**
+    autoFillBackground, 于是那块按调色板 Window 色(#efefef, 与模式无关)铺满 ——
+    未选中卡片的色条是透明的, 那条 4px 宽的列与卡片间隙就露成一道道浅色带(深色档
+    下极显眼)。这与 P3A-5 的抽屉视口是同一个病(smoke 里那条
+    test_drawer_viewport_paints_the_contract_not_the_palette_base 的口径)。
+
+    读法是**对照**读法: 取未选中卡的透明色条列, 与同一行上滚动区**外侧**的页边距
+    像素比 —— 两处都应当透出同一层表面。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor
+    from PyQt5.QtWidgets import QApplication
+
+    _settings_persona_page(main_window, qapp)
+    panel = main_window.settings_panel
+    personas = main_window.persona_manager.get_all_personas()
+    cards = _settings_cards(main_window)
+    names = [p.name for p in personas]
+    cur_i = names.index(main_window.chat_manager.current_session.persona_id)
+    dim_i = next(i for i in range(len(names)) if i != cur_i)
+
+    bar = cards[dim_i].layout().itemAt(0).widget()
+    assert bar.height() > 0, "前置: 页面没布局"
+    pt = bar.mapTo(panel, QPoint(1, bar.height() // 2))
+    img = panel.grab().toImage()
+    got = QColor(img.pixel(pt.x(), pt.y()))
+    ref = QColor(img.pixel(pt.x() - 8, pt.y()))     # 同一行, 16px 页边距里
+
+    fallback = QApplication.palette().window().color().name()
+    assert got.name() != fallback, \
+        f"未选中卡的透明色条列露出了 Qt 调色板的兜底色 {fallback}(内容控件没关掉 " \
+        f"autoFillBackground)"
+    assert _color_distance(got, ref) < _DIM, \
+        f"色条列({got.name()})与同一行的页面底({ref.name()})不是同一层 —— " \
+        f"卡片之间的缝隙会露成另一种底色"
+
+
+def test_settings_persona_cards_follow_the_theme(main_window, qapp):
+    """切主题后设置页的卡片必须按新主题重灌 —— 面板是常驻的, 不像抽屉那样被拆掉
+
+    卡片整张(底/描边)是按构造那一刻的旧 Theme 烘死的(见 _make_persona_card), 而
+    settings_panel 在 _propagate_theme 里只走 apply_theme()(契约重下发), **内联**
+    的那几色不会跟着变 —— 不重灌的话切到浅色档后, 那几行卡片还是深色底。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QColor
+    from src.gui import styles
+
+    _settings_persona_page(main_window, qapp)
+    panel = main_window.settings_panel
+    names = [p.name for p in main_window.persona_manager.get_all_personas()]
+    cur_i = names.index(main_window.chat_manager.current_session.persona_id)
+    dim_i = next(i for i in range(len(names)) if i != cur_i)
+
+    def body_px():
+        """未选中卡的**卡片主体**像素(取右下角内侧, 避开头像/文字)"""
+        cards = _settings_cards(main_window)
+        frame = cards[dim_i].layout().itemAt(1).widget()
+        pt = frame.mapTo(panel, QPoint(frame.width() - 6, frame.height() - 6))
+        return QColor(panel.grab().toImage().pixel(pt.x(), pt.y()))
+
+    dark = body_px()
+    try:
+        main_window._on_theme_switch("day")
+        qapp.processEvents()
+        light = body_px()
+        want = styles.resolved_tokens()["bg_card"]
+        assert _color_distance(dark, light) > _LIT, \
+            f"切浅色档后卡片底没变({dark.name()} → {light.name()}) —— 卡片没重灌"
+        assert light.name() == want, \
+            f"浅色档的卡片底 {light.name()} != 该档的卡片色 {want}"
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        qapp.processEvents()
+
+
+def test_settings_persona_card_click_switches_and_moves_the_highlight(main_window, qapp):
+    """设置页点第 N 张卡 → 真切角色 + 高亮只留在那张卡上(旧卡取消高亮)
+
+    点的是卡片自己(压它身上的 mousePressEvent, 与角色抽屉同一个落点), 不是直接调
+    `_on_persona_card_clicked` —— 接线断了要能红。切换是异步的(100ms 淡出 → 落库 →
+    180ms 淡入), 所以要跑事件循环, 且**刷新会重建卡片**: 旧引用已 deleteLater, 重新
+    取一遍布局里的卡(不是拿旧对象读)。
+    """
+    _settings_persona_page(main_window, qapp)
+    personas = main_window.persona_manager.get_all_personas()
+    names = [p.name for p in personas]
+    assert len(names) >= 3, "前置: 至少三个角色(要挑出 当前 / 目标 / 旁观 三张卡)"
+    cards = _settings_cards(main_window)
+    assert len(cards) == len(names), "前置: 设置页没填上(见上一条用例)"
+
+    cm = main_window.chat_manager
+    page = main_window.settings_panel
+    old_i = names.index(cm.current_session.persona_id)
+    target_i = next(i for i, n in enumerate(names) if i != old_i)
+    other_i = next(i for i in range(len(names)) if i not in (target_i, old_i))
+
+    before = {i: _card_bar_color(cards[i], page) for i in (target_i, old_i, other_i)}
+
+    _click(cards[target_i], qapp)          # 真的按下去(卡片自己的 mousePressEvent)
+    assert cm.current_session.persona_id == names[old_i], \
+        "前置: 切换是异步的(等淡出走完)"
+    _pump(qapp, 800)                       # 100ms 淡出 + 180ms 淡入 + 余量
+    assert cm.current_session.persona_id == names[target_i], \
+        "点设置页里的角色卡没切角色"
+
+    cards = _settings_cards(main_window)   # 刷新重建过, 旧引用不能再用
+    after = {i: _card_bar_color(cards[i], page) for i in (target_i, old_i, other_i)}
+
+    assert _color_distance(after[target_i], before[target_i]) > _LIT, \
+        f"第 {target_i} 张卡没亮起来({before[target_i].name()} → " \
+        f"{after[target_i].name()})"
+    assert _color_distance(after[old_i], before[old_i]) > _LIT, \
+        f"旧角色({names[old_i]})的卡没取消高亮({before[old_i].name()} → " \
+        f"{after[old_i].name()})"
+    for i in (old_i, other_i):             # 高亮**只**在新卡上
+        assert _color_distance(after[target_i], after[i]) > _LIT, \
+            f"高亮不止在新卡上: 卡 {target_i} {after[target_i].name()} 与卡 {i} " \
+            f"{after[i].name()} 几乎同色"
+    assert _color_distance(after[old_i], after[other_i]) < _DIM, \
+        f"两张未选中的卡读数不该差这么多: {after[old_i].name()} vs " \
+        f"{after[other_i].name()}(旧卡没真的回到未选中态)"
+
+
+def test_settings_highlight_follows_a_switch_from_elsewhere(main_window, qapp):
+    """从**别处**换角色(Ctrl+1..4 那条既有路), 设置页的高亮也必须跟上
+
+    变异: 只在构造时"填充过一次"而不挂到刷新点上 → 设置页永远停在上一个角色上
+    → 这里红(两个方向各断一次: 新卡没亮 + 旧卡没熄)。
+    """
+    _settings_persona_page(main_window, qapp)
+    personas = main_window.persona_manager.get_all_personas()
+    names = [p.name for p in personas]
+    cm = main_window.chat_manager
+    page = main_window.settings_panel
+    old_i = names.index(cm.current_session.persona_id)
+    target_i = next(i for i, n in enumerate(names) if i != old_i)
+
+    cards = _settings_cards(main_window)
+    assert len(cards) == len(names), "前置: 设置页没填上(见结构用例)"
+    before = {i: _card_bar_color(cards[i], page) for i in (old_i, target_i)}
+
+    # Ctrl+1..4 的那条路(快捷键表直接指到它); 它内部落到 _on_persona_card_clicked
+    main_window._switch_persona_by_index(target_i)
+    _pump(qapp, 800)
+    assert cm.current_session.persona_id == names[target_i], \
+        "前置: 别处的切换没生效(本用例就无从谈起)"
+
+    cards = _settings_cards(main_window)
+    after = {i: _card_bar_color(cards[i], page) for i in (old_i, target_i)}
+    assert _color_distance(after[target_i], before[target_i]) > _LIT, \
+        f"从别处切到 {names[target_i]} 后, 设置页那张卡没亮({before[target_i].name()}" \
+        f" → {after[target_i].name()})"
+    assert _color_distance(after[old_i], before[old_i]) > _LIT, \
+        f"从别处切走后, 设置页还停在旧角色 {names[old_i]} 的高亮上"
+
+
+def test_persona_cards_have_one_builder(main_window, qapp, monkeypatch):
+    """角色卡片只有**一个**构造器: 抽屉与设置页共用 _make_persona_card
+
+    立论: 本仓对"两个来源"零容忍 —— 设置页若自己再写一套卡片构造, 两处的卡(头像/
+    角色色/选中态)就会各自漂移。这里数的是**构造器的调用次数**: 唯一漏斗刷一轮,
+    应当给两处卡片面各灌一轮 = 2 × 角色数; 谁再写第二份构造器, 这个数就对不上
+    (那一轮不走 `_make_persona_card`), "设置页根本没填"同样对不上。
+
+    抽屉那一面要先开一次 —— 内容面是开抽屉那一刻才建的(`_persona_list_layout`),
+    且抽屉开着时唯一漏斗会重开它(内容按角色烘死, 不重开就跟不上), 于是两处各一轮。
+    """
+    seen = []
+    real = type(main_window)._make_persona_card
+
+    def spy(self, name, is_active):
+        seen.append((name, is_active))
+        return real(self, name, is_active)
+
+    monkeypatch.setattr(type(main_window), "_make_persona_card", spy)
+    personas = main_window.persona_manager.get_all_personas()
+    cur = main_window.chat_manager.current_session.persona_id
+
+    main_window._show_persona_panel()        # 抽屉那一面(内容面 + 卡片)
+    _pump(qapp, 400)
+    assert getattr(main_window, "_persona_drawer", None) is not None, "前置: 抽屉没开"
+
+    seen.clear()
+    main_window._update_persona_ui(cur)      # 切角色路径的权威刷新函数(唯一漏斗)
+    assert len(seen) == 2 * len(personas), \
+        f"一次刷新应为两处卡片面各构造一轮 = 2 × {len(personas)} 张, 实测 {len(seen)}" \
+        f"(少了 = 有一处没走同一个构造器 / 没被刷新)"
+    assert [n for n, is_active in seen if is_active] == [cur, cur], \
+        f"两处卡片面各应恰好把当前角色({cur})标成选中态一次, 实测 {seen}"
+
+
 def test_ctrl_h_opens_the_history_drawer(main_window, qapp):
     """Ctrl+H 必须真的打开历史抽屉
 

@@ -296,10 +296,29 @@ class SettingsPanel(QWidget):
         desc.setObjectName("GlassSectionTitle")
         lay.addWidget(desc)
 
-        self._persona_list = QListWidget()
-        self._persona_list.setObjectName("GlassInput")
-        self._persona_list.setWordWrap(True)
-        lay.addWidget(self._persona_list, 1)
+        # 角色卡片区 —— 本面板只提供**内容面**(容器 + 布局 + 滚动), 卡片由主窗口填:
+        # settings_panel 不认识 PersonaManager, 卡片构造器(_make_persona_card)与点击
+        # 落点(_on_persona_card_clicked)都在 main_window —— 两边共用同一份, 不在这里
+        # 建第二套。旧写法是一只**从没被填过**的 QListWidget(永远是空框), 已删。
+        # 滚动区认领 #GlassScroll(与角色抽屉同一支契约: 视口 transparent + 8px 细条);
+        # 容器**不挂** setStyleSheet —— 中间层自带样式表会以更近的 depth 压过祖先契约。
+        scroll = QScrollArea()
+        scroll.setObjectName("GlassScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        host = QWidget()
+        self.persona_cards_layout = QVBoxLayout(host)
+        self.persona_cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.persona_cards_layout.setSpacing(8)
+        self.persona_cards_layout.addStretch()      # 刷新方约定: 末尾那项是 stretch
+        scroll.setWidget(host)
+        # QScrollArea.setWidget() 会给内容控件**打开** autoFillBackground —— 于是它按
+        # 调色板 Window 色(#efefef, 与模式无关)铺满整块, 未选中卡片的透明色条列与
+        # 卡片间隙就露成一条条浅色带(深色档下相当于 P3A-5 的抽屉视口那个病)。这里是
+        # **唯一**一处必须显式关掉的地方; 既有三处滚动内容改用 `background:transparent;`
+        # 内联样式表达到同一效果, 但本面板不认领任何契约, 少一层中间层样式表更干净。
+        host.setAutoFillBackground(False)
+        lay.addWidget(scroll, 1)
 
         return page
 

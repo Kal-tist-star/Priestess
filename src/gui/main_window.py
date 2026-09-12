@@ -1080,17 +1080,36 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         return outer
 
     def _refresh_persona_list(self):
-        """刷新角色卡片列表"""
+        """刷新角色抽屉的卡片列表"""
         # 同上: hasattr 挡不住死壳 —— 切主题 dispose() 掉抽屉后再调本方法,
         # 旧写法会 RuntimeError: wrapped C/C++ object of type QVBoxLayout has been deleted
+        self._fill_persona_cards(getattr(self, '_persona_list_layout', None))
+
+    def _refresh_settings_persona_cards(self):
+        """刷新**设置面板「角色管理」页**的卡片列表(P4: 那一页从前是只空框)
+
+        面板本身不认识 PersonaManager(它只提供内容面 `persona_cards_layout`,
+        见 settings_panel._make_persona_page) —— 卡片由这里填, 与角色抽屉**同一份**
+        构造器(_make_persona_card)和同一份填充逻辑(_fill_persona_cards): 全仓只有
+        一个卡片来源, 抽屉与设置页长得一样、点下去的落点也一样。
+        """
+        self._fill_persona_cards(
+            getattr(self.settings_panel, 'persona_cards_layout', None))
+
+    def _fill_persona_cards(self, layout):
+        """把角色卡片按**当前角色**重灌进 layout —— 抽屉与设置页共用的唯一一份填充
+
+        0 基顺序 == `persona_manager.get_all_personas()` 的顺序(与
+        _switch_persona_by_index 同源): 卡片区的第 N 张就是角色列表的第 N 位,
+        **不硬编码角色名**。末尾那项是调用方预留的 addStretch。
+        """
         from .glass_drawer import widget_alive
-        if not widget_alive(getattr(self, '_persona_list_layout', None)):
+        if not widget_alive(layout):
             return
-        while self._persona_list_layout.count() > 1:
-            item = self._persona_list_layout.takeAt(0)
+        while layout.count() > 1:
+            item = layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        t = theme()
         current_persona = ""
         if self.chat_manager.current_session:
             current_persona = self.chat_manager.current_session.persona_id
@@ -1098,7 +1117,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         for persona in personas:
             is_active = (persona.name == current_persona)
             card = self._make_persona_card(persona.name, is_active)
-            self._persona_list_layout.insertWidget(self._persona_list_layout.count() - 1, card)
+            layout.insertWidget(layout.count() - 1, card)
 
     def _on_persona_card_clicked(self, persona_name: str):
         """点击角色卡片——切换人设（带动画过渡）"""
@@ -1570,6 +1589,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _propagate_theme(self, theme_name):
         """广播主题变化到所有子组件"""
         self.settings_panel.apply_theme()
+        # 设置面板的角色卡片同理: 它整张是按**当时的主题**烘出来的(卡片底/描边取
+        # 旧 Theme 的 bg_card/border), 而面板是常驻的、不像抽屉那样切主题就被拆掉
+        # 重建 —— 不在这里重灌, 浅色档下那几行卡片会留着深色档的底。
+        self._refresh_settings_persona_cards()
         t = theme()
         self.setStyleSheet(f"""
             QMainWindow {{ background: transparent; }}
@@ -1971,6 +1994,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.chat_view.refresh_theme()
         if hasattr(self, 'settings_panel') and self.settings_panel.is_expanded:
             self.settings_panel.apply_theme()
+        # 设置面板「角色管理」页的卡片也要跟着高亮走(P4): 它是按**当时**的角色烘出来
+        # 的(选中态 = 左色条 + 角色色底), 不重灌就会停在上一个角色上。挂在这里 =
+        # 挂在**唯一漏斗**上 —— 不论从哪儿换的角色(抽屉卡片 / 设置页卡片 / Ctrl+1..4 /
+        # Ctrl+P 开出抽屉再点 / 历史里点一条旧会话)都过这一行。构造期那一发
+        # (:129)也已经能刷 —— 面板在 init_ui 里(:227)先于它建好。
+        if hasattr(self, 'settings_panel'):
+            self._refresh_settings_persona_cards()
         # 桌面宠物同步人设
         if hasattr(self, 'pet_overlay'):
             self.pet_overlay.set_persona(persona_name)
