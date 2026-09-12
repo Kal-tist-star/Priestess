@@ -473,7 +473,45 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 ---
 
-### Task 8: 收口
+### Task 8: 收口 ✅ 已完成（2 个提交）
+
+> **提交链**：`0f12bea`（六件：预览脚本 / `模块清单.md` / spec 同步 / 旧口径清扫 / 测试日志导 tmp / 终验）→ `39a2745`（三处回填：预览脚本死常量 / 底纹取色口径 / spec 限宽读数）。全量 **219 passed**，`-q -s | grep -c '^Traceback'` = 0，`logs/puresis.log` **+0**。
+>
+> **六件落地要点**：
+> 1. **`scripts/preview_input_row.py`**：深/浅 × 宽/窄四张 + 总览；两个坑按 `preview_chat` 的修法办（`flags=QWidget.DrawChildren`、沙箱自铺中央渐变两端色），窄档靠 `setMinimumSize(0,0)` 造出。自检读数：发送键面 = 令牌 `primary` Δ0（墨 `emphasis_text`，深 5.44:1 / 浅 3.46:1）、输入框面/输入行底 Δ0~1、宽档 6 键 / 窄档 `mic+send`、深色亮底 0.1%。
+> 2. **`模块清单.md`**：契约 **25 条**（= `len(OBJECT_NAMES)`；我在任务书里写的 22 是错的）+ 容器 3 条；补主题刷新链与断点消费者；**删掉**已失效的"仍走旧 `Theme`"那句；新增"零调用者"表（`GlowCard`/`GlowBorderWidget`/`PixelDivider`/`NeonCorner`/`get_scrollable_style` + 悬空 import）；测试条数 153 → **219**。
+> 3. **spec 同步**：§4.1/§4.2/§4.3/§5/§6.2/§9 六处（注：实现者上轮把像素件那段误记成 §6.3，**实际落在 §6.2**，内容无误、标签错，历史不改写）；四条新事实全部落纸 —— 窄档不可达 / 像素件改"需认领契约" / 浅色时间戳对比度残余决策 / `Esc` 优先级定案 + 理由。§6.2 的"哪一阶段加了哪几条契约"经规格审查**逐提交核对属实**（P2 11 + P3A 5 + P3B 3 + P3C-3 3 + P3C-7 3 = 25），不是猜的。
+> 4. **旧口径清扫**：改 6 处（`test_chat_theme_switch` ×2、`preview_chat` ×1、drawer ×3），旧因果在 code 与规格/清单里已无残留；**未误伤**"`setStyleSheet` 是替换不是合并"这类正确说法（说的是同一控件再写一份，真·替换语义）。
+> 5. **测试日志导 tmp**：`tests/conftest.py` **落点在导入期钉住**（handler 可能尚未建），session 级 autouse fixture 只做核对，与既有的"字体出口名悬挂"检查并存。读数：**改前 `20224→20318（+94）` → 改后 `+0`**；规格审查另用"抢先建 handler"的反例验证门禁**会红（219 errors）**，非空转。
+> 6. **终验**：219 passed（多次一致）、traceback 0、预览脚本 `QT_QPA_PLATFORM=windows` 跑通 0 告警。
+>
+> **顺带修掉的既有缺陷**：`preview_chat.py` 在本机 GBK 控制台**本来就崩**（`UnicodeEncodeError`，且那条 traceback 会经 `sys.excepthook` **落进用户真实日志**）→ 已补编码守卫；`VIEW_W 760→768`（旧值恒差 8px 滚动条）；落了 Task 5 登记给 Task 8 的 M1/M2/M4/M5。
+>
+> **登记**：`scripts/preview_*.py` **自身**导入 src 时仍按真实 `project_root()` 建 handler（异常路径会写用户日志，测试侧已导 tmp，脚本侧未）→ 后续；`tests/test_chat_glass.py` 的辅助逻辑仍按"最近的带样式祖先"向上找（**充分非必要**，docstring 已带新口径说明）；`.superpowers/preview/` 留有两张未跟踪草稿 PNG（无害）；预览四张里**窄档是纯函数前瞻**（720 宽窗口在交付形态下不可达）—— 看图时别当活行为。
+
+### Task 9（终审收口）：整个 P3C 的最终审查结论与收口 ✅ 已完成（1 个提交 `bdb4d06`）
+
+> 终审（区间 `3b4725b..HEAD`，含 Task 0 热修）判定：**八件任务合起来自洽，代码 ready**。它给出的两条 Important 已在 `bdb4d06` 修掉，全量 **221 passed**、`-q -s` traceback 0、真实日志 +0。
+>
+> **C1（Important，修掉）**：`AvatarLabel.paintEvent` 是全仓**唯一被本阶段改过却没补 `try/finally: p.end()`** 的 paintEvent（Task 2c 改过其字号行、Task 7 改同文件的 `WaveformWidget` 时漏了它）。终审实测：注入异常 → `Windows fatal exception 0xc0000374`（**堆损坏**）/ exit 127 / **零红灯**，整套 219 条被带走；而它是**生产里被画得最多的控件**（`crash.log` 里 7683 条 `_tick_all`）。补齐后连跑 **5/5 都是"报红且进程活着"**，并新增渲染级门禁 `test_avatar_label_paints_without_raising`（`_ErrorSpy` 形态）。
+>
+> **C2（Important，修掉）**：计划里登记给 P4/P5 的前提"**excepthook 够不着虚函数异常**"**被本仓自己的 `crash.log` 证伪**。终审量了两支：**默认钩子**下确会 exit 127 静默死；**`main.py` 装的自定义钩子能收到异常、进程存活**——`crash.log`（2.3 MB）里就有 **162 条 `radial_menu.py ... in paintEvent`** 的 traceback，与 `main.py` 的写入格式逐字对应，**那正是用户报障前最后一次运行的现场**（一个阶段没人读过）。正确口径已改进 6 处代码/测试注释；**新事实登记**：`crash.log` **2.3 MB / 7893 条、自 2026-06-03 起没轮转、没有任何代码或脚本读它**。
+>
+> **新增门禁：契约生产者可达性**（`test_every_contract_has_a_reachable_producer`，AST 扫 `setObjectName("<契约名>")` 字面量）—— 把 M1/登记① 的"10KB 契约只有一条可达"从注释变成**读数**：**零生产者 2 条**（`GlassPrimaryBtn` 只在预览沙箱里；`GlassTab` 唯一生产点在零导入的死文件 `settings_view.py`）+ **单生产者 13/25**（终审给的数字核实属实）。口径：零生产者 → 红（配显式登记表 + **两向计数**：缺口新增红、缺口被填上也红，逼人删登记，同 `_PANEL_GHOSTS`）；单生产者 → **只钉读数**（新增消费者是正常演进，报红会惩罚改善）。
+>
+> **其余回填**：日志门禁失败形态统一为 `pytest.exit(returncode=1)` 单条读数（原先是 219 errors，与同文件邻居相反）；`模块清单.md` 两个零导入死文件（`settings_view.py` 774 行、`persona_view.py` 741 行）进了零调用者表 + 补上 Task 8 要的**仍留旧皮清单**；`_KNOWN_GAPS` 由文件级收窄到 `sw_decor.py:500` 并配"登记不腐"两核；两条同名异实用例改名（`..._token_arithmetic` / `..._rendered`）；预览脚本总览图注标明**窄档不可达**。
+>
+> **终审的第三条 Minor（C3）—— 记为 P5 的必做依据**：Task 2 的整个立论是"一处来源"，但聊天区底/标题栏/角色头部/中央渐变**仍取旧 `Theme`**，而 Task 1/Task 5 的期望色**从旧色板推导** ⇒ **门禁把"两套色板"从临时状态升格成了受保护的事实**。后果就是浅色档时间戳对比度 2.704（令牌层 3.125 ⇒ 门禁绿、屏幕不达标）。**P5 迁渐变不是可选项** —— 不迁，这条缝就是永久的（迁时这 3 个面**必然响红**，按设计）。
+>
+> **终审的"若只允许再做三件事"**：① AvatarLabel 收尾（已做）；② 契约生产者门禁（已做）；③ 日志门禁失败形态 + C2 前提更正 + 给 `crash.log` 登记（已做）。
+>
+> **终审未报、但值得记的门禁体检结论**：本阶段新增约 **67 条用例**、约 20 个门禁族，期望值几乎全部"从令牌/纯函数现算"，**未发现"宣称 > 实际"的假门禁**，反而抓到两处**主动删假门禁**（"命中数==白名单数"恒真后删除；"总数相等"升级为**逐项一对一**堵换手）。唯一近重复是一对同名异实用例（已改名）。
+>
+> **仍在生产树里的同类隐患（终审登记，未做）**：`chat_view.py` 里还有 5 处"中间层样式表"（里程碑行裸声明、里程碑卡片 `QWidget{…}` **类型选择器会匹配子孙**、时间分隔线、贴纸、加载更多）—— 今天无害**只因为子孙各自带着内联样式表**；谁哪天"清理"掉那几行，卡片的 `padding: 6px 16px` 就会当场吃到标签上。
+
+
+
+
 
 - [ ] `scripts/preview_input_row.py`：深/浅 × 宽/窄档四张 + 网格总览（照 `preview_chat.py` 的沙箱口径，`QT_QPA_PLATFORM=windows` 才有字）。
 - [ ] `模块清单.md`：更新 GUI 段落（新契约、刷新路径、断点消费者、仍留旧皮的清单）。
