@@ -939,6 +939,17 @@ class ChatView(QWidget):
         PAD_LR = 24      # 气泡契约的水平内边距 padding: 10px 12px → 12+12
         PAD_V = 20       # 垂直内边距 10+10(下面用户气泡自算高度要用)
         AI_BORDER = 2    # AI 气泡另有一条 border: 1px solid → 左右各 1
+        # 字**墨迹**比 advance 宽(字形外溢 + 非整数 DPR 下的物理像素取整), 而
+        # QLabel 在**内容区右界**处是直接裁字(不是省略号); 用户气泡的宽又恰好是
+        # advance + padding ⇒ 内容区刚好等于 advance ⇒ 末字右边被削掉一条 ——
+        # 用户报的"右边还是残缺了一点"。
+        # 实测(QT_SCALE_FACTOR=1.25 + Microsoft YaHei, "你好"): 按 advance 给宽,
+        # 墨迹画到第 47 列就断(自然墨迹要到第 50 列); 宽度放到 advance+4 才画满。
+        # ⚠️ 这个差**量不出来**: QFontMetricsF.boundingRect 给 25.83 ≤ 26, 它会告诉
+        # 你"够用" —— 所以只能按实测的物理像素留余量, 不能靠度量自证。
+        # (AI 气泡不需要: 它的 documentMargin(4×2)就落在 textWidth 内部, 同款实测
+        #  墨迹离视口右缘还有 10~21 物理像素的余量。)
+        INK_SLACK = 4
 
         # ── 气泡 ── 样式一律由 glass_qss 的契约出(底/圆角/字号/内边距),
         # 这里只认领 objectName; 内联 setStyleSheet 会就近压过契约里同名的属性。
@@ -959,7 +970,7 @@ class ChatView(QWidget):
             # "我的气泡框里最后一个字只能显示一半"(现场: 2026-09-12 12:01 的报障
             # 截图, 那颗气泡正好 20px 高、字被切在中间)。P3D-2
             fm = bubble.fontMetrics()
-            text_w = fm.horizontalAdvance(display_content)
+            text_w = fm.horizontalAdvance(display_content) + INK_SLACK
             # stylesheet padding: 10px上下 12px左右 → 左右共24px (无描边, 故不加 AI_BORDER)
             if text_w > MAX_BUBBLE - PAD_LR:
                 bubble.setWordWrap(True)

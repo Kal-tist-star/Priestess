@@ -80,9 +80,42 @@ for lab in labels:
     if avail_w < need_w - 0.5 or avail_h < need_h - 0.5:
         bad.append((text[:28], lab.width(), lab.height(), avail_w, avail_h, need_w, need_h))
 
-print(f"被裁的用户气泡: {len(bad)} / {len(labels)}")
+print(f"被裁的用户气泡(按度量): {len(bad)} / {len(labels)}")
 for t, w, h, aw, ah, nw, nh in bad[:12]:
     print(f"  {t!r}\n     控件 {w}x{h} 可用 {aw}x{ah} 需要 {nw}x{nh}")
+
+
+# ── 像素级判据: 直接看"内容区最右一列有没有墨" ──────────────────────────
+# 度量能对上的前提是"量的字体 == 画的字体"; 这条绕开这个前提 —— 真被横向裁掉时,
+# 字迹会一直顶到内容区右边界(那一列有墨)。
+def ink_cols(lab):
+    img = lab.grab().toImage()
+    wc = (lab.width() - img.width()) // 2          # grab() 不含窗口边框偏移时算 0
+    out = []
+    for x in range(img.width()):
+        n = 0
+        for y in range(img.height()):
+            p = img.pixel(x, y)
+            if 0.3 * ((p >> 16) & 255) + 0.6 * ((p >> 8) & 255) + 0.1 * (p & 255) > 180:
+                n += 1
+        if n:
+            out.append(x)
+    return (min(out), max(out)) if out else None
+
+
+clip = []
+for lab in labels:
+    span = ink_cols(lab)
+    if span is None:
+        continue
+    left_pad = (lab.width() - lab.contentsRect().width()) // 2
+    # 内容区右边界(= 控件宽 - padding)那一列若有墨 → 右侧被切
+    right_edge = lab.width() - left_pad
+    if span[1] >= right_edge - 1:
+        clip.append((lab._msg_content[:26], lab.width(), left_pad, span))
+print(f"像素级: 字迹顶到内容区右界的用户气泡 = {len(clip)} / {len(labels)}")
+for t, w, lp, span in clip[:8]:
+    print(f"  {t!r}: 控件宽 {w} padding {lp} 字迹 {span}")
 print("样例度量(最后一个):", labels[-1].width(), labels[-1].height(),
       labels[-1].contentsRect().width(), labels[-1].contentsRect().height(),
       labels[-1].fontMetrics().horizontalAdvance(labels[-1]._msg_content),

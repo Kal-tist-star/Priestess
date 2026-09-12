@@ -3460,3 +3460,30 @@ def test_user_bubble_height_is_ours_not_the_layouts(chat):
     need = fm.boundingRect(0, 0, long.width() - 24, 10000, Qt.TextWordWrap, long._msg_content).height()
     assert long.height() - 20 >= need, (
         f"换行档用户气泡内容区 {long.height() - 20}px < 文本需要 {need}px")
+
+
+@pytest.mark.parametrize("text", ["你好", "凯尔希你好", "今晚还打吗 我这边刚上号 你要是也想上就说一声"])
+def test_user_bubble_leaves_room_for_the_ink(chat, text):
+    """用户气泡的宽度必须**为字墨迹留余量**(padding 之外再给 4px)
+
+    机制: QLabel 在**内容区右界**处是直接裁字(不是省略号), 而气泡宽 = advance +
+    padding ⇒ 内容区刚好等于 advance; 可墨迹比 advance 宽(字形外溢 + 非整数 DPR 下
+    的物理像素取整)。用户报的"右边还是残缺了一点"就是这个 —— 真机实测(125% 缩放 +
+    Microsoft YaHei, "你好"): 按 advance 给宽时墨迹只画到第 47 列就断了, 把宽度放到
+    advance+4 才画满到第 50 列(自然墨迹宽); 用 QFontMetricsF 的 boundingRect 反而
+    会告诉你"25.83 ≤ 26, 够用" —— 所以**不能靠度量自证**, 只能留余量。
+
+    ⚠️ 这条钉在**宽度算式**上, 不是像素上: 离屏测试环境 DPR=1 时根本不裁(裁切只在
+    非整数 DPR 出现), 且夹具里 QSS 契约没下发、contentsRect 拿不到 padding。像素级
+    的现场在 scripts/probe_user_bubble_ink.py 与 scripts/probe_bubble_render_125.py
+    (QT_SCALE_FACTOR=1.25) 里。变异: 去掉 chat_view 的 INK_SLACK → 本条红。
+    """
+    chat.clear_messages()
+    chat._add_message("user", text, "银狼")
+    chat.grab()
+    lab = _bubble_of(chat, "user")
+    fm = lab.fontMetrics()
+    want = fm.horizontalAdvance(text) + 24 + 4      # 契约 padding(12+12) + 墨迹余量 4
+    assert lab.width() >= want, (
+        f"用户气泡宽 {lab.width()}px < advance({fm.horizontalAdvance(text)}) + 24 + 4 "
+        f"= {want}px —— 没给墨迹留余量, 末字右侧会被裁: {text!r}")
