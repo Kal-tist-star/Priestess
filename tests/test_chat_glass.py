@@ -1479,7 +1479,9 @@ def test_event_filter_survives_construction_window(chat):
     """构造期(过滤器已装 call_status_label, input_field 还没建)不得抛异常
 
     实测踩过: 合并两份 eventFilter 后, 第二支直接读 self.input_field, 而
-    call_status_label 上的安装(chat_view.py:115) 早于 input_field 创建(:184)
+    call_status_label 上的安装早于 input_field 创建(前者在状态区那段、后者在
+    输入行那段; 原先这里写的是两个行号, 它们随 P3C 几轮改动早已漂移 ⇒ 改成
+    相对位置描述, 不再跟着行号过期)
     —— 构造期到达该标签的 polish/paint 事件会让过滤器抛 AttributeError
     (PyQt 把它打到 stderr; 在严格的 excepthook 下会直接 abort)。
     """
