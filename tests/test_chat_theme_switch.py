@@ -810,7 +810,7 @@ def _wx_ink(win):
 
 
 def test_wechat_status_ink_follows_the_token_layer(main_window):
-    """六个状态的墨色必须逐档等于令牌, 且**状态标签身上零内联表** —— 两档主题都断
+    """七档 wxState(六档 bot 状态 + connecting)的墨色逐档等于令牌, 且**状态标签身上零内联表** —— 两档主题都断
 
     这是 P4-3 留的那半边的门禁: 当时只能断"构造期条上那几件零内联表", 运行期
     WeChatController 一接管就挂上内联表(9 处硬编码), 那条门禁看不见。
@@ -821,6 +821,15 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
     # qr_ready 会弹模态框(exec_ 挂死离屏会话), 本用例只关心标签 → 换掉
     ctrl._show_qr_dialog = lambda url: None
 
+    # 驱动表 = _WX_EXPECT 那六档 **+ `connecting`**。
+    # 为什么单列 connecting: 它是 `start()` 直接设的**本地态**, 不经 `_STATUS`,
+    # 上面那张表驱动不到 —— 而它是**用户在微信启动时最先看到**的一档。规格/质量
+    # 两轮复核各自实测: 把条上 [wxState="connecting"] 那条规则整条删掉, 门禁全绿。
+    drives = [(s, st, k, lambda s=s: ctrl._update_ui(s, "boomed-detail"))
+              for s, (st, k) in _WX_EXPECT.items()]
+    drives.append(("connecting", "connecting", "warning",
+                   lambda: ctrl._set_state("connecting")))
+
     bad, seen_bg, seen_ink, low = [], {}, {}, set()
     for idx, mode in ((0, "night"), (1, "day")):
         main_window.settings_panel._theme_combo.setCurrentIndex(idx)
@@ -830,8 +839,8 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
         seen_bg[mode] = bar_bg
         # 条底若迁到令牌容器色, 看上去是这层(浅色档实色 #f7f8fc, 深色档是要合成的白纱)
         tok_bar_bg = _wc_over(tk["bg_container"], bar_bg)
-        for status, (state, key) in _WX_EXPECT.items():
-            ctrl._update_ui(status, "boomed-detail")
+        for status, state, key, fire in drives:
+            fire()
             lbl = _wx_label(main_window)
             sheet = lbl.styleSheet()
             if sheet:
@@ -858,7 +867,7 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
     assert seen_bg["night"] != seen_bg["day"], \
         f"前置: 两档条底相同({seen_bg}), 浅色那一档等于没测"
     assert len(set(seen_ink.values())) >= 2, \
-        f"前置: 六个状态的墨色全一样({set(seen_ink.values())}), 判据没有区分度"
+        f"前置: 这些档位的墨色全一样({set(seen_ink.values())}), 判据没有区分度"
     main_window.settings_panel._theme_combo.setCurrentIndex(0)     # 归位
     _pump(main_window)
     assert not bad, "; ".join(bad)
@@ -866,14 +875,77 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
     # 登记残值: 在**当前(旧)**条底上够不到 3:1 的那几对。根因不是令牌深浅 —— 同一批
     # 色压到令牌底 bg_container 上是 3.23~3.24:1(上面 r_tok 那半边逐档断着)。根因是
     # 条底还在旧 Theme 的 header_bg=#ede4ff, 和 `// 银狼` text_hint 那条 3.012 登记
-    # **同一个根因、同一个 P5 出口**。改前这两格是硬编码 #00ff88(1.09:1)/
+    # **同一个根因、同一个 P5 出口**。改前三格是硬编码 #00ff88(1.09:1)/
     # #ffaa00(1.56:1) —— 现在的 2.80 是**改善**, 不是回归。
     # P5 把条底迁到令牌后这个集合会变空 → 这条转红, 提示删掉登记, **不是放行**。
-    REGISTERED_LOW = {("day", "scanned", 2.8), ("day", "connected", 2.8)}
+    # `connecting` 与 `scanned` 共用 warning 令牌, 所以同值 —— 它改前是 #ffaa00(1.56)。
+    REGISTERED_LOW = {("day", "connecting", 2.8), ("day", "scanned", 2.8),
+                      ("day", "connected", 2.8)}
     assert low == REGISTERED_LOW, (
         f"旧条底上低于 3:1 的档位变了: {sorted(low)} != 登记 {sorted(REGISTERED_LOW)}\n"
         f"  多了   → 新引入的不可读档位, 不能就这么放行\n"
         f"  少了/变了 → 条底或色已变(P5 迁移生效?), 请核后更新这份登记")
+
+
+def test_wxstate_vocabulary_matches_the_bar_rules(main_window):
+    """控制器能设的 wxState 取值域 == 条里 [wxState=...] 的规则域 —— 集合相等
+
+    为什么单来一条(**规格 / 质量两轮复核各自独立点到这同一个洞**): 门禁 2 穷尽的
+    是"bot 发出的 status", 而 wxState 是"**控制器的取值域**" —— 两个集合不是一回事。
+    `connecting` 由 `start()` 直接 `_set_state("connecting")` 设, 不进 `_STATUS`,
+    于是两头都够不着它: 把条上那条规则**整条删掉**, 12 条门禁全绿 —— 而它是用户
+    在微信启动时**最先看到**的一档。老毛病: 条上 7 档规则只锁了 6 档。
+
+    `idle` 是**唯一**登记例外(故意不列规则, 取条的基础 text_hint), 所以断
+    `(可设取值 - {idle}) == 规则集`; 并**反向**断 idle 不在规则里 —— 谁哪天"顺手"
+    给 idle 补一条规则, 静息色就悄悄变了, 这条要拦住。
+    """
+    from src.gui.styles import get_titlebar_style
+    from src.gui.wechat_controller import WeChatController
+
+    wx_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "src", "gui", "wechat_controller.py")
+    src = open(wx_py, encoding="utf-8").read()
+    settable = set(re.findall(r'_set_state\(\s*"([a-z_]+)"', src))
+    settable |= {v[1] for v in WeChatController._STATUS.values()}
+    rules = set(re.findall(r'\[wxState="([a-z_]+)"\]', get_titlebar_style()))
+
+    IDLE = "idle"
+    assert len(rules) >= 6 and len(settable) >= 6, \
+        f"前置: 取值域/规则域有一边太小(取值 {sorted(settable)}, 规则 {sorted(rules)}), " \
+        f"判据没有区分度"
+    assert settable - {IDLE} == rules, (
+        f"控制器能设的 wxState 与条上的规则对不上 ——\n"
+        f"  设了但没规则(会静默落回基础 text_hint): "
+        f"{sorted(settable - {IDLE} - rules)}\n"
+        f"  有规则但没人设(死规则): {sorted(rules - settable)}")
+    assert IDLE not in rules, (
+        "idle 被补了规则 —— 它的口径是'无专属规则, 取基础 text_hint', "
+        "补规则等于改了静息色, 请核后更新这条登记")
+
+
+def test_wechat_lifecycle_methods_do_not_reattach_inline_sheets(main_window, monkeypatch):
+    """start / stop / revoke 三条路径也不许往状态标签上挂内联表
+
+    改前那 9 处硬编码里, 这 3 处正好落在这三条路径上。源码级那条门禁只认
+    `#rrggbb` 字面量, **拦不住"取值改走令牌但仍挂内联表"的回归**(质量复核实测:
+    把 stop() 改回挂表、取值用令牌, 5 条门禁全绿)。而内联表落在更近一层, 会压过
+    条下发的同名属性(复核实测: connected 的 #3fd08a 被压回 text_hint #8b949e)。
+    """
+    import types
+    import src.gui.wechat_controller as wc
+
+    # start() 会起真线程去连微信 —— 换空壳, 只留"设文案 + 设状态"那两行
+    monkeypatch.setattr(wc.threading, "Thread",
+                        lambda *a, **k: types.SimpleNamespace(start=lambda: None))
+    ctrl = main_window._wechat_ctrl
+    for name, call in (("start", lambda: ctrl.start("银狼")),
+                       ("stop", ctrl.stop),
+                       ("revoke", ctrl.revoke)):
+        call()
+        lbl = _wx_label(main_window)
+        assert lbl.styleSheet() == "", \
+            f"{name}() 往状态标签挂了内联表: {lbl.styleSheet()!r} —— 就近级联覆盖"
 
 
 def test_wechat_status_table_covers_every_status_the_bot_emits():
@@ -905,7 +977,7 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
     exec_ 换成空实现 —— 模态框在离屏会话里会挂死(同 _dispose_window 的注记)。
     """
     import re
-    from PyQt5.QtWidgets import QDialog, QPushButton
+    from PyQt5.QtWidgets import QDialog, QLabel, QPushButton
     from src.gui import styles
 
     monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
@@ -919,13 +991,18 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
     r = tk["radius"]["button"]
 
     bad = []
-    sheets = [("弹窗", dlg.styleSheet())]
+    # 每项 = (谁, 样式表, 文本)。**文本必须一起查**: 链接那行的色写在
+    # `<a href=... style="color: ...">` 里, 只看 styleSheet() 会整个漏掉它
+    # (质量复核实测: 标题改成非令牌色 rgb(255,0,0), 门禁全绿)。
+    sheets = [("弹窗", dlg.styleSheet(), "")]
     for name in ("wxQrCopy", "wxQrClose"):
         b = dlg.findChild(QPushButton, name)
         if b is None:
             bad.append(f"弹窗里没有认领 #{name} 的按钮")
             continue
-        sheets.append((name, b.styleSheet()))
+        sheets.append((name, b.styleSheet(), ""))
+    for i, l in enumerate(dlg.findChildren(QLabel)):
+        sheets.append((f"标签{i}", l.styleSheet(), l.text()))
     # 令牌**取值**的词表 —— 表里每个颜色都得是其中一员。
     # 不能断"表里没有 #rrggbb": 令牌本身就是 #rrggbb 字符串, 插值进 f-string 之后
     # 当然是字面量, 这种断法**永远不可能绿**(本用例改前就是这么写的, 从没跑过 ——
@@ -942,27 +1019,44 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
 
     _collect(tk)
 
-    for who, sheet in sheets:
-        for lit in re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)", sheet):
+    for who, sheet, text in sheets:
+        for lit in re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)", sheet + text):
             if lit not in vocab:
-                bad.append(f"{who} 的样式表里有非令牌取色 {lit}: {sheet!r}")
-        if re.search(r"(?m)^\s*QPushButton\s*[,{]", sheet) and who != "弹窗":
-            bad.append(f"{who} 用了裸 QPushButton 选择器(会匹配整棵子树), "
+                bad.append(f"{who} 里有非令牌取色 {lit}: {(sheet + text)!r}")
+        # 裸选择器检查**不再豁免弹窗表**: 弹窗自己那两条裸 QDialog{}/QLabel{}
+        # 是有意留的(它自成一棵树), 但裸 QPushButton 会连按钮一起匹配 —— 改前
+        # 的豁免让"弹窗表里塞一条裸 QPushButton 规则"完全看不见(复核实测 NC3)。
+        # `[,{:[` 要含 `:` —— 否则 `QPushButton:hover {` 这种形态漏掉(实测 NC2,
+        # 而改前 hover 规则**正是这个写法**)。
+        if re.search(r"(?m)^\s*QPushButton\s*[,{:[]", sheet):
+            bad.append(f"{who} 用了裸 QPushButton 选择器(会匹配本控件子树), "
                        f"必须 #objectName 限定")
 
     copy_btn = dlg.findChild(QPushButton, "wxQrCopy")
     if copy_btn is not None:
-        if f"border-radius: {r}px" not in copy_btn.styleSheet():
-            bad.append(f"「复制链接」的圆角不是 radius 目录的 button={r}: "
-                       f"{copy_btn.styleSheet()!r}")
-        hv = copy_btn.styleSheet().split(":hover", 1)[-1]
-        if tk["primary"] not in hv:
-            bad.append(f"「复制链接」hover 没取令牌 primary: {hv!r}")
+        sh = copy_btn.styleSheet()
+        if f"border-radius: {r}px" not in sh:
+            bad.append(f"「复制链接」的圆角不是 radius 目录的 button={r}: {sh!r}")
+        if ":hover" not in sh:
+            bad.append(f"「复制链接」没有 hover 规则: {sh!r}")
+        else:
+            # 断到**字段**: 只在 hover 段里找令牌的话, "border 换了、color 没换"
+            # 这种半改法看不见(复核实测 NC4)
+            hv = sh.split(":hover", 1)[-1]
+            for prop in ("color", "border-color"):
+                if f"{prop}: {tk['primary']}" not in hv:
+                    bad.append(f"「复制链接」hover 的 {prop} 没取令牌 primary: {hv!r}")
     close_btn = dlg.findChild(QPushButton, "wxQrClose")
     if close_btn is not None:
-        hv = close_btn.styleSheet().split(":hover", 1)[-1]
-        if tk["error"] not in hv:
-            bad.append(f"「关闭」hover 没取令牌 error(与标题栏 ✕ 同一语义): {hv!r}")
+        sh = close_btn.styleSheet()
+        if ":hover" not in sh:
+            bad.append(f"「关闭」没有 hover 规则: {sh!r}")
+        else:
+            hv = sh.split(":hover", 1)[-1]
+            for prop in ("color", "border-color"):
+                if f"{prop}: {tk['error']}" not in hv:
+                    bad.append(f"「关闭」hover 的 {prop} 没取令牌 error"
+                               f"(与标题栏 ✕ 同一语义): {hv!r}")
 
     dlg.deleteLater()
     assert not bad, "; ".join(bad)
@@ -1005,10 +1099,19 @@ def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
     tk = styles.resolved_tokens()
     r = tk["radius"]["button"]
     qss = get_titlebar_style()
-    rule = re.search(r"QPushButton#titleBarSettings[^{]*\{([^}]*)\}", qss)
-    assert rule, "条上找不到三只键那条规则"
-    body = rule.group(1)
-    assert f"border-radius: {r}px" in body, \
-        f"三只键的圆角不是 radius 目录的 button={r}: {body!r}"
-    others = re.findall(r"border-radius:\s*(\d+)px", body)
-    assert others == [str(r)], f"同一规则里有别的圆角字面量: {others}"
+    bad = []
+    for name in ("titleBarSettings", "titleBarMin", "titleBarClose"):
+        # 断**该名字的全部规则**, 不止第一条 —— QSS 里后写的同名规则胜出, 只查
+        # 第一条的话"末尾再追加一条 QPushButton#titleBarMin { border-radius: 6px }"
+        # 能全绿(质量复核实测 NA6), 而 Min 键真的会变 6px。
+        rules = re.findall(r"QPushButton#%s[^{]*\{([^}]*)\}" % name, qss)
+        if not rules:
+            bad.append(f"条上找不到 {name} 的规则(名字被改了?)")
+            continue
+        vals = [v for body in rules
+                for v in re.findall(r"border-radius:\s*(\d+)px", body)]
+        if not vals:
+            bad.append(f"{name} 没声明圆角")
+        elif set(vals) != {str(r)}:
+            bad.append(f"{name} 的圆角不是 radius 目录的 button={r}: {vals}")
+    assert not bad, "; ".join(bad)

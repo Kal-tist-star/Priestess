@@ -98,8 +98,12 @@ class WeChatController:
         self._status_signal.emit(status, detail)
 
     # 状态 → (标签文案, wxState 属性值)。色不在表里 —— 见模块 docstring:
-    # 色由 get_titlebar_style() 的 [wxState="..."] 规则下发。这张表是**唯一**
-    # 的"状态↔属性值"真相源, 门禁按它逐项断言。
+    # 色由 get_titlebar_style() 的 [wxState="..."] 规则下发。
+    # ⚠️ 这张表**不是** wxState 取值域的全部: `connecting` 是 start() 直接设的
+    # **本地态**, bot 不会发它, 所以它不在这张表里(先前这里写着"唯一真相源",
+    # 是错的)。取值域由门禁 test_wxstate_vocabulary_matches_the_bar_rules 从
+    # 源码扫 _set_state 字面量 + 本表的值, 与条上的规则集合求**相等**, 多一档
+    # 少一档都红 —— 别再在这句话里下"唯一"这类断言。
     _STATUS = {
         "qr_ready":      ("🔗 扫码",      "qr"),
         "scanned":       ("📱 已扫码",    "scanned"),

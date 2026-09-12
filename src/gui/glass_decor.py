@@ -65,8 +65,10 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   (text_secondary)、三只键的**基色**与两件 hint 文字取 text_hint、标题取
   text_primary(底座色, 与角色无关), 与 Glass* 那套配方不同源。
   它们之间唯一的硬约束是 **不得给单只挂内联表** —— 就近级联覆盖, 会压过条上下发的
-  同名属性。(⚠️ 但"零内联表"不等于"跟条走": v4 徽记、StatusDot、以及运行期被
-  WeChatController 以硬编码色覆写的微信状态, 都不跟条走 —— 见 main_window._refresh_titlebar)
+  同名属性。(⚠️ 但"零内联表"不等于"跟条走": v4 徽记、StatusDot 都不跟条走 ——
+  见 main_window._refresh_titlebar。微信状态原是第三件, **P4 微信批次已收口**: 它的色
+  现在由本函数下方那组 `[wxState="..."]` **属性规则**下发, WeChatController 只改属性
+  + unpolish/polish, 不再挂内联表 —— 于是它归到"跟条走"那半边了。)
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。
