@@ -114,6 +114,18 @@ class ChibiPet(QLabel):
         self._persona = persona_name
         self._pixmaps.clear()
         self._is_avatar_mode = False
+        # 下面两行是"旧图残留"的两个入口, 缺一个都会看到上一位角色的图(用户报的
+        # "输入框左边的人物和当前的角色不符"):
+        #  1) _current_emotion 必须一起清 —— 贴纸档的图**只**由 set_emotion("默认")
+        #     落地, 而那个函数的守卫是 emotion != self._current_emotion; 上一轮已经
+        #     把它设成 "默认" 了, 于是切角色时那行直接早退、从不 setPixmap。实测逐次
+        #     切换: 只有 银狼->流萤 和 流萤->银狼 两步的图不变; 头像档(凯尔希/
+        #     普瑞赛斯)永远正常, 因为那条分支自己 setPixmap —— 所以症状是"有时对有
+        #     时不对", 取决于上一位是不是贴纸档。
+        #  2) clear() 兜底: 下面任一分支没落地成功(角色名不在表里、头像文件缺失)时,
+        #     标签上不能留着上一位的图。宁可空白也不要错的图。
+        self._current_emotion = None
+        self.clear()
 
         info = PERSONA_MAPS.get(persona_name)
         if info is None:

@@ -1670,6 +1670,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 self._header_style_badge.set_color(
                     _resolve_persona_accent(pn, resolved_tokens()["mode"]))
 
+        # 桌宠浮层(P5-A 补): 它的名字色/光晕/菜单底也是**构造期按当时的令牌烘死**的,
+        # 与标题栏/角色头部同一类。两个轴各一个漏斗(与主窗口那套一致):
+        #   · 角色轴 —— _update_persona_ui() → pet_overlay.set_persona()(那边内部
+        #     自己调 apply_theme, 不经过这里);
+        #   · 模式轴 —— 本方法。不补这一脚, 切主题后浮层名字/菜单底/光晕留着上一档
+        #     的色(浮层是常驻顶层窗口, 不像抽屉那样切主题会被拆掉重建)。
+        # hasattr 是**必需**的: __init__ 里 apply_theme() 在 :124, 而 pet_overlay 在
+        # :150 才建 —— 启动那一刻它还不存在(与 _handle_pet_toggle 同一口径)。
+        if hasattr(self, 'pet_overlay'):
+            self.pet_overlay.apply_theme()
+
     def _propagate_theme(self, theme_name):
         """广播主题变化到所有子组件"""
         self.settings_panel.apply_theme()

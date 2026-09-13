@@ -1435,3 +1435,79 @@ def test_neon_divider_takes_the_persona_accent_at_low_alpha(main_window):
         f"切角色后分隔线不是新角色色压出来的(残差 {resid2}, alpha {a2:.3f}, 像素 {after})")
     main_window._update_persona_ui("银狼")      # 归位(与本文件其它用例同一习惯)
     _pump(main_window)
+
+
+def test_pet_overlay_follows_the_theme_and_persona(main_window):
+    """桌宠浮层的名字色/菜单底必须跟着**主题与角色**两个轴重发 —— 它是常驻顶层窗口
+
+    用户报的"桌宠的名字和人物对不上"两半都在这里: `set_persona` 原来只赋值不落地,
+    而取色只在构造期烘一次。浮层**不像抽屉**那样切主题会被拆掉重建(抽屉的内容烘在
+    构造里、拆了就等于没了), 它是自始至终活着的那一个 —— 所以两个轴都得有人显式喊:
+      · 角色轴 —— _update_persona_ui() → pet_overlay.set_persona();
+      · 模式轴 —— _refresh_theme_surfaces() → pet_overlay.apply_theme()。
+    变异: 删掉 _refresh_theme_surfaces 里那一行 ⇒ 名字色留在深色档, 本条红。
+
+    ⚠️ 这条**不拿像素断**: _pump/_px 走 grab(), 它会强制整树重画 —— 漏了刷新钩子
+    也照样出图, 像素上根本看不见(本文件 neon_divider 那条记的是同一个坑)。所以断
+    **样式表内容必须等于当前令牌那个色** —— 断的是"重发没重发", 不是"画没画"。
+    """
+    from PyQt5.QtCore import Qt
+
+    from src.gui import styles
+
+    ov = main_window.pet_overlay
+    assert ov._menu.windowFlags() & Qt.Popup,         "前提失效: 菜单不是弹出式顶层窗口 —— '底下没有可叠的层'这条理由就不成立了"
+    assert styles.resolved_tokens()["mode"] == "dark", "本用例前提: 起点是深色档"
+
+    main_window._update_persona_ui("流萤")
+    _pump(main_window)
+    assert styles.get_persona_accent() == "flare", "切角色没进令牌层, 本用例失去意义"
+    assert ov._name_label.text() == "流萤", "切角色后桌宠名字还是上一位的"
+    tok_dark = styles.resolved_tokens()          # ← 切完角色再取, 否则拿的是上一位的色
+    assert tok_dark["primary"] in ov._name_label.styleSheet(),         f"名字色不是当前角色色 {tok_dark['primary']}: {ov._name_label.styleSheet()!r}"
+    dark_name = ov._name_label.styleSheet()
+
+    main_window.settings_panel._theme_combo.setCurrentIndex(1)   # 真实信号链 → 浅色
+    _pump(main_window)
+    tok_light = styles.resolved_tokens()
+    assert tok_light["mode"] == "light", "没切到浅色档"
+    assert tok_light["primary"] != tok_dark["primary"],         "前提失效: 深浅两档的角色色相同 —— 这条就断不出东西了"
+    assert ov._name_label.styleSheet() != dark_name, (
+        "切主题后桌宠的名字色没重发 —— 它是常驻顶层窗口, 不刷新就留着上一档的色")
+    assert tok_light["primary"] in ov._name_label.styleSheet()
+    assert tok_light["overlay_bg"] in ov._menu.styleSheet(),         "切主题后菜单底没跟着令牌走(顶层弹窗要 overlay_bg, 不是那层纱)"
+
+    main_window._update_persona_ui("银狼")        # 归位(与本文件其它用例同一习惯)
+    _pump(main_window)
+
+
+def test_input_row_chibi_follows_the_persona(main_window):
+    """输入行左边那只 chibi 必须**真的**跟着切角色走 —— 断的是接线, 不只是组件
+
+    test_toast_pet_surfaces.py 里那条只测 ChibiPet 自己; 而"用户看到的是上一位的图"
+    还要求 main_window 真的喊了它(chat_view.chibi_label.set_persona)。变异: 删掉
+    _update_persona_ui 里那行 ⇒ 本条红(组件那条仍绿 —— 两者互补)。
+    """
+    from src.gui.chibi_pet import PERSONA_MAPS
+
+    pet = main_window.chat_view.chibi_label
+
+    def shown():
+        px = pet.pixmap()
+        if px is None or px.isNull():
+            return None
+        key = px.cacheKey()
+        for fn, p in pet._pixmaps.items():
+            if not p.isNull() and p.cacheKey() == key:
+                return fn
+        return None
+
+    main_window._update_persona_ui("银狼")
+    _pump(main_window)
+    assert shown() in PERSONA_MAPS["银狼"][0].values(),         f"银狼档下标签上不是银狼的图: {shown()!r}"
+
+    main_window._update_persona_ui("流萤")        # ← 修复前这一步图不变
+    _pump(main_window)
+    got = shown()
+    assert got is not None, "切到流萤后标签上留着一张不属于流萤的图(旧图残留)"
+    assert got in PERSONA_MAPS["流萤"][0].values(), f"流萤档下不是流萤的图: {got!r}"
