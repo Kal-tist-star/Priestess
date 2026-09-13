@@ -18,6 +18,22 @@ _ENV_API_KEYS = {
 }
 
 
+def _str_map(raw) -> Dict[str, str]:
+    """只收 {str: str}，别的形状（手改坏的 json / null / 列表 / 嵌套字典）一律当空
+
+    ⚠️ **这里不许抛异常**。`_load_config` 的 except 会把**整份**配置换成
+    `AppConfig()`，里面含用户 DPAPI 加密的密钥密文；紧接着任何一次 `set()` 都会把
+    settings.json 覆盖成默认值 —— 密钥就真没了。所以坏一格只坏一格。
+
+    顺带收敛一类事故：key 里带点号时 `ConfigManager.set` 会把它写成嵌套字典
+    （`ui.pet_outfits.凯.尔希` → `{"凯": {"尔希": ...}}`）—— 值不是 str 的条目
+    直接丢弃，不往下传。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
+
+
 if sys.platform == "win32":
     import ctypes
     import ctypes.wintypes
@@ -94,6 +110,15 @@ class AppConfig:
     window_width: int = 1200
     window_height: int = 800
     language: str = "zh-CN"
+    # 桌宠换装：{角色名: 换装 key}。key 的取值域见 DesktopOverlay.PERSONA_OUTFITS；
+    # 只记"被显式选过"的角色，缺省 {} ⇒ 每个角色都走它自己的默认档。
+    # ⚠️ 必须是 field(default_factory=dict)，不能写 `= {}` —— 后者是 dataclass 的
+    #    可变默认值错误，在**类创建时**就抛，于是 config.py 整个 import 不了
+    #    （全仓用例一起 error，而不只是这条红的）。
+    # 为什么按角色分而不是一个全局标量：换装 key 只在**角色内**唯一（`default`
+    #    每个角色都有），摊平成一个标量后 凯尔希 的档会落到 银狼 头上 ——
+    #    本仓"名字和人物对不上"那一族的又一扇门。
+    pet_outfits: Dict[str, str] = field(default_factory=dict)
 
     # 语音配置
     tts_enabled: bool = True
@@ -145,7 +170,10 @@ class AppConfig:
                 "font_size": self.font_size,
                 "window_width": self.window_width,
                 "window_height": self.window_height,
-                "language": self.language
+                "language": self.language,
+                # dict(...) 不是装饰：不加的话递出去的是**活着的那个字典**，
+                # ConfigManager.set 会改到它 = 绕过 save_config 的"改了没存"。
+                "pet_outfits": dict(self.pet_outfits)
             },
             "voice": {
                 "tts_enabled": self.tts_enabled,
@@ -209,6 +237,7 @@ class AppConfig:
             window_width=ui.get("window_width", 1200),
             window_height=ui.get("window_height", 800),
             language=ui.get("language", "zh-CN"),
+            pet_outfits=_str_map(ui.get("pet_outfits")),
 
             # 语音配置
             tts_enabled=voice.get("tts_enabled", True),

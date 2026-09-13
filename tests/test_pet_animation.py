@@ -15,6 +15,7 @@
 clone 上根本不存在。拿它当夹具等于把门禁建在沙子上(本地绿、别处红)。
 唯一碰真素材的是最后一条, 且**没有就 skip**。
 """
+import contextlib
 import json
 import os
 import sys
@@ -353,10 +354,37 @@ def test_overlay_set_persona_swaps_animation_source(qapp, tmp_path):
 #  ③ 真素材(没有就 skip —— 见文件头)
 # ══════════════════════════════════════════════════════════════════════
 
-def _real_anim_root():
+def _real_outfit_roots():
+    """盘上**真有帧的每一套**: {(角色, key): {动画名: 帧目录}}
+
+    ⚠️ 从**注册表**遍历, 不硬写某一套的目录名。原来这里写死 `pet/003_kalts`, 于是
+    加一套外观时, "取景一致 / 像素对得上 / 动作齐全"这三条**一条都盖不到新那套**
+    —— 门禁全绿而新时装可能整整大了 20%。这与本仓那条"门禁要关**类**不关**档**"
+    是同一笔账: 判据按数据驱动, 加一套自动被盖住。
+    """
     from src.gui.desktop_overlay import DesktopOverlay
     from src.gui.pet_animation import find_animations
-    return find_animations(DesktopOverlay.ASSETS_DIR / "pet" / "003_kalts")
+    out = {}
+    for persona, table in DesktopOverlay.PERSONA_OUTFITS.items():
+        for key, _label, rel in table:
+            anims = find_animations(DesktopOverlay.ASSETS_DIR / rel)
+            if anims:
+                out[(persona, key)] = anims
+    return out
+
+
+# 明确豁免: (角色, key) → {缺的动作: 为什么}
+# 豁免必须是**具名、带理由、且能失效**的 —— 见 test_outfit_exemptions_are_still_live。
+OUTFIT_EXEMPT = {
+    ("凯尔希", "kalts2"): {
+        "Interact": ("思衡托那套的 Interact 是**召唤 Mon3tr**: 包围盒 828×627, 而它自己"
+                     "的 Relax 只有 237×417 —— 没有任何一个缩放能同时满足'它不溢出 256px"
+                     "画布'和'三套外观共用一个缩放'。取 0.5438 会溢出画布 450px(旧的"
+                     "'不许出血'判据结构性拒绝), 取它自成一档的 0.2899 则三套一起小 47%。"
+                     "取舍: 略过这一个动作。代价 = 点它一次回落待机(_play_emotion 里"
+                     "已有的兜底), 不是空白也不是崩。"),
+    },
+}
 
 
 def _manifests(root):
@@ -391,11 +419,31 @@ def _assert_one_framing(root):
     return scales
 
 
-def _write_manifest(d, scale, batch="A", offset=(0.0, 0.0)):
+def _write_manifest(d, scale, batch="A", offset=(0.0, 0.0), bounds=None, size=8):
     (d / "manifest.json").write_text(json.dumps({
-        "scale": scale, "batch": batch,
+        "scale": scale, "batch": batch, "size": size,
         "offsetX": offset[0], "offsetY": offset[1],
+        "bounds": bounds or {"minX": 0.0, "minY": 0.0, "maxX": 1.0, "maxY": 1.0},
     }), encoding="utf-8")
+
+
+def _make_ink_frames(root, model, anim, box, size=8, color=RED):
+    """在**透明底**的 size×size 画布上, 把色块画进 box=(x0,y0,x1,y1)
+
+    与 make_frames 的区别是"墨只占一块" —— 造"墨不在正中"的帧要它。
+    """
+    from PyQt5.QtGui import QColor, QPainter, QPixmap
+    from PyQt5.QtCore import Qt as _Qt
+    d = root / model / anim
+    d.mkdir(parents=True, exist_ok=True)
+    pm = QPixmap(size, size)
+    pm.fill(_Qt.transparent)
+    p = QPainter(pm)
+    x0, y0, x1, y1 = box
+    p.fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1, QColor(color))
+    p.end()
+    assert pm.save(str(d / "frame_000.png")), "造帧失败"
+    return d
 
 
 def test_framing_gate_has_teeth(qapp, tmp_path):
@@ -438,15 +486,42 @@ def test_framing_gate_catches_offset_drift_within_a_batch(qapp, tmp_path):
 
 
 def test_real_frames_share_one_scale_and_batch_offsets():
-    """真素材落盘证据: 缩放全域相等 + 同批偏移相等
+    """每一套真素材内部: 缩放全域相等 + 同批偏移相等
 
     各自取景的话(实测 Relax 0.5697 / Interact 0.5650), 待机切互动的那一瞬间
     角色会跳大小、跳位置。
     """
-    anims = _real_anim_root()
-    if len(anims) < 2:
+    roots = _real_outfit_roots()
+    if not any(len(a) >= 2 for a in roots.values()):
         pytest.skip("本机没有渲染好的凯尔希帧(assets/ 不进版本库)")
-    _assert_one_framing(anims)
+    for (persona, key), anims in sorted(roots.items()):
+        if len(anims) < 2:
+            continue
+        _assert_one_framing(anims)
+
+
+def test_every_rendered_outfit_shares_one_scale():
+    """**换装不跳大小**: 所有外观的 scale 必须是**同一个数**(跨套也是)
+
+    这一条是"缩放全域统一"往上抬了一层。上面那条管的是**一套之内**各批一致; 各套
+    是**分开跑的 render.js**, 每次自己算一遍 common 的最小值 ⇒ 不传 `--scale` 的话
+    换了时装角色会突然变大变小 —— 与"待机切互动跳大小"是同一类缺陷, 只是换装这一下
+    比切动作显眼得多(用户主动点的)。
+
+    比的是**浮点原值**, 不是四舍五入后的: manifest 存的是全精度, 拿 0.5438 去比会
+    在第 4 位小数上判不等 —— 而那就是"少渲一点"与"多渲一点"的差别, 肉眼看得出。
+    """
+    roots = _real_outfit_roots()
+    if len(roots) < 2:
+        pytest.skip("本机渲染好的外观不足两套, 比不出'跨套共享'")
+    scales = {}
+    for pair, anims in sorted(roots.items()):
+        for name, m in _manifests(anims).items():
+            scales[f"{pair[1]}/{name}"] = m["scale"]
+    uniq = set(scales.values())
+    assert len(uniq) == 1, (
+        "各套外观的缩放不一致, 换装会跳大小: %s\n  %s"
+        % (sorted(uniq), json.dumps(scales, ensure_ascii=False, indent=2)))
 
 
 def _ink_union(frames):
@@ -483,43 +558,225 @@ def test_real_frames_pixels_match_the_claimed_framing():
     顺带钉"不许出血": manifest 声称的框必须落在画布内 —— 取景算错时最先坏的就是
     这条(角色被画框切掉一块)。
     """
-    anims = _real_anim_root()
-    if not anims:
+    roots = _real_outfit_roots()
+    if not roots:
         pytest.skip("本机没有渲染好的凯尔希帧(assets/ 不进版本库)")
-    TOL = 2                                   # 抗锯齿边缘像素的余量
-    bad = []
-    for name, d in sorted(anims.items()):
-        m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
-        b, s = m["bounds"], m["scale"]
-        claim_w = (b["maxX"] - b["minX"]) * s
-        claim_h = (b["maxY"] - b["minY"]) * s
-        if claim_w > m["size"] or claim_h > m["size"]:
-            bad.append(f"{name}: 声称 {claim_w:.1f}×{claim_h:.1f}px, 画布只有 {m['size']}")
-            continue
-        box = _ink_union(sorted(d.glob("frame_*.png")))
-        assert box is not None, f"{name} 一帧都没画出东西"
-        got_w, got_h = box[2] - box[0] + 1, box[3] - box[1] + 1
-        if abs(got_w - claim_w) > TOL or abs(got_h - claim_h) > TOL:
-            bad.append(f"{name}: 帧里 {got_w}×{got_h}px, manifest 声称 "
-                       f"{claim_w:.1f}×{claim_h:.1f}px")
+    bad = _framing_complaints(roots)
     assert not bad, "manifest 的取景数和帧对不上:\n  " + "\n  ".join(bad)
 
 
-def test_real_frames_cover_the_registered_animations():
-    """桌宠登记要播的动画, 真素材里得**都有** —— 少一个就会静默回落静态图
+# 抗锯齿边缘像素的余量(两个方向都用它兜底)
+FRAMING_TOL = 2
+# "框比墨大"一侧的**相对**余量。为什么不能也用 2px 封顶 —— 见 test_ink_slack_has_teeth:
+# 实测真素材里最大的那条是 kalts2/Sleep 的 0.97%(宽)/1.23%(高), 来自附件四边形的
+# 边缘落在图集的透明边距上(几何范围 > 看得见的像素)。2% 是**实测包络 + 一点余量**,
+# 不是拍的: 真正要抓的那类"框是虚的"实测是 **42%**(见下)。
+INK_SLACK = 0.02
 
-    `rest_animations()` 那三个(待机/坐/睡)也算 —— 状态机会走到它们。
+
+def _framing_complaints(roots):
+    """逐套逐动画比对 "manifest 声称多大" ↔ "帧里真画了多大"; 返回问题清单
+
+    抽成函数是为了让下面的**区分度前置**能拿合成帧去喂它 —— 判据不跑一遍反例,
+    它哪天退化成 `return []` 也没人知道。
+    """
+    bad = []
+    for (persona, key), anims in sorted(roots.items()):
+        for name, d in sorted(anims.items()):
+            # manifest 是**渲染期**写的, 帧坏了它不知道; 这里读的是第二次,
+            # 与 _manifests() 那条路各读各的(那边只取 scale/batch)。
+            m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+            b, s = m["bounds"], m["scale"]
+            claim_w = (b["maxX"] - b["minX"]) * s
+            claim_h = (b["maxY"] - b["minY"]) * s
+            where = f"{key}/{name}"
+            if claim_w > m["size"] or claim_h > m["size"]:
+                bad.append(f"{where}: 声称 {claim_w:.1f}×{claim_h:.1f}px, "
+                           f"画布只有 {m['size']}")
+                continue
+            box = _ink_union(sorted(d.glob("frame_*.png")))
+            assert box is not None, f"{where} 一帧都没画出东西"
+            got_w, got_h = box[2] - box[0] + 1, box[3] - box[1] + 1
+
+            # 方向①**出血**: 画到了框外面。这是硬错 —— 取景算错时最先坏的就是它
+            # (角色被画框切掉一块), 而且只该差在抗锯齿那一两个像素上。
+            if got_w - claim_w > FRAMING_TOL or got_h - claim_h > FRAMING_TOL:
+                bad.append(f"{where}: 出血 —— 帧里 {got_w}×{got_h}px 超出了 manifest "
+                           f"声称的 {claim_w:.1f}×{claim_h:.1f}px")
+            # 方向②**虚框**: 框比墨大出一大截。框虚了不报错、也不出血, 只是"居中"
+            # 会拿一个看不见的框去对 → 角色静默偏在一边(实测时遗 Sit 偏右 28px)。
+            # 所以这一侧要按**比例**判: 图集的透明边距能合法地支起 ~1%, 而虚框
+            # 一撑就是几十个百分点, 两个量级分得开。
+            if (claim_w - got_w > max(FRAMING_TOL, INK_SLACK * claim_w)
+                    or claim_h - got_h > max(FRAMING_TOL, INK_SLACK * claim_h)):
+                bad.append(f"{where}: 框是虚的 —— manifest 声称 {claim_w:.1f}×{claim_h:.1f}px, "
+                           f"帧里只画了 {got_w}×{got_h}px"
+                           f"(虚了 {100 * (claim_w - got_w) / max(claim_w, 1):.0f}%)")
+    return bad
+
+
+def test_ink_slack_has_teeth(qapp, tmp_path):
+    """**区分度前置**: 虚框要红, 出血要红, 真素材那条 1% 的不能误伤
+
+    没有这一条, `_framing_complaints` 里那两条判据是不是真在比对全靠人读代码相信。
+    三个场景各对应一个真实来历:
+      · 出血     —— 框算小了
+      · 虚框 40% —— **时遗 Sit 实测的那一档**: `F_M3_II` 全程 a=0 却停在 x=-213.7,
+                    框从 249.7 被撑到 353.5(虚 42%), 角色坐姿偏右 28px
+      · 虚框 1%  —— kalts2/Sleep 实测的 0.97%, 图集透明边距, **不许**红
+    """
+    # 画布 128×128, 墨固定占 0..49(50px)—— 留出"框虚得下、又不出画布"的窗口:
+    # 画布太小的话, 虚框会先撞上"声称超过画布"那条判据, 这条用例就测不到虚框了。
+    SIZE, INK = 128, (0, 0, 49, 49)
+
+    def mk(name, claim_w, claim_h):
+        d = _make_ink_frames(tmp_path, "m", name, INK, size=SIZE)
+        _write_manifest(d, 1.0, batch=name, size=SIZE,
+                        bounds={"minX": 0.0, "minY": 0.0,
+                                "maxX": claim_w, "maxY": claim_h})
+        return d
+
+    clean = mk("Clean", 50.0, 50.0)
+    assert _framing_complaints({("凯尔希", "default"): {"Clean": clean}}) == []
+
+    # 框只给 40 ⇒ 帧里 50px 画到框外了
+    out = mk("Bleed", 40.0, 50.0)
+    bad = _framing_complaints({("凯尔希", "default"): {"Bleed": out}})
+    assert len(bad) == 1 and "出血" in bad[0], bad
+
+    # 框给 70 ⇒ 虚 40%(时遗 Sit 那一档实测 42%)
+    fat = mk("Fat", 70.0, 50.0)
+    bad = _framing_complaints({("凯尔希", "default"): {"Fat": fat}})
+    assert len(bad) == 1 and "框是虚的" in bad[0], bad
+
+    # 框大 1.2% ⇒ 图集透明边距那一档, **不许**红
+    thin = mk("Thin", 50.6, 50.6)
+    assert _framing_complaints({("凯尔希", "default"): {"Thin": thin}}) == [], \
+        "把图集透明边距那 1% 也判成了虚框 —— 门禁会常年假红"
+
+
+def test_single_animation_batches_put_the_ink_in_the_middle():
+    """**独处一批的动画, 墨必须落在画布正中**(±2px)
+
+    这条比"框和墨一样大"更贴用户看到的东西, 而且它**不依赖 manifest 诚实** ——
+    框虚了、框小了, 只要"居中"是照那个框算的, 墨就会被推偏, 这一条独立地红。
+    时遗 Sit 那 28px 就是这么被抓出来的。
+
+    只查**独处一批**的(manifest.batch 里就一个名字): 一批多个动画时它们**共用**
+    一个居中, 本来就是"谁都不一定在正中" —— 硬要求各自居中, 等于把"缩放全域统一、
+    居中按姿势分批"这个设计判死。
+
+    ⚠️ 按 `manifest.batch` 的**字面**判"独处", 不是按盘上还剩几个动画: 一批三个
+    渲完之后谁删掉一个, 那个 survivor 的偏移仍是照三个的并集算的, 拿它当"独处"
+    会假红。
+    """
+    roots = _real_outfit_roots()
+    if not any(_is_solo_batch(d) for anims in roots.values() for d in anims.values()):
+        pytest.skip("本机没有'独处一批'的外观动画可查")
+    bad = _centering_complaints(roots)
+    assert not bad, "独处一批的角色没画在正中:\n  " + "\n  ".join(bad)
+
+
+def _is_solo_batch(d):
+    """这一批是不是**只有它一个动画** —— 按 manifest.batch 的**字面**判
+
+    不是按盘上还剩几个: 一批三个渲完之后谁删掉一个, 那个 survivor 的偏移仍是照
+    三个的并集算的, 拿它当"独处"会假红。
+    """
+    m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    return len(m["batch"].split(",")) == 1
+
+
+def _centering_complaints(roots):
+    """独处一批的动画, 墨盒中心离画布中心多远; 返回问题清单
+
+    抽出来是为了让下面那条**区分度前置**能拿合成帧喂它 —— 这条判据的关键是那个
+    `_is_solo_batch` 前置, 不拿"同批多动画"的反例跑一遍, 就不知道前置还在不在。
+    """
+    bad = []
+    for (persona, key), anims in sorted(roots.items()):
+        for name, d in sorted(anims.items()):
+            if not _is_solo_batch(d):
+                continue
+            m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+            box = _ink_union(sorted(d.glob("frame_*.png")))
+            assert box is not None, f"{key}/{name} 一帧都没画出东西"
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            mid = (m["size"] - 1) / 2
+            if abs(cx - mid) > FRAMING_TOL or abs(cy - mid) > FRAMING_TOL:
+                bad.append(f"{key}/{name}: 墨盒中心 ({cx:.1f},{cy:.1f}), 画布中心 "
+                           f"({mid:.1f},{mid:.1f}) —— 偏了 {cx - mid:+.1f}x {cy - mid:+.1f}y")
+    return bad
+
+
+def test_ink_centering_gate_has_teeth(qapp, tmp_path):
+    """**区分度前置**: 独处一批的偏了要红, 同批多动画的偏了**不许**红
+
+    两半缺一不可:
+      · 前半 —— 判据真的在比对(它哪天退化成 `return []` 就没声了);
+      · 后半 —— 判据没**误伤设计**: 一批多动画共用居中, "其中一个不在正中"本来
+        就是对的(站着的和躺下的不该各自居中 —— 那正是"缩放全域统一、居中按姿势
+        分批"要的效果)。把 `_is_solo_batch` 前置去掉 ⇒ 后半红, 那是**把对的
+        设计判死**。
+    """
+    solo = _make_ink_frames(tmp_path, "m", "Solo", (0, 0, 1, 1))     # 墨偏在左上角
+    _write_manifest(solo, 1.0, batch="Solo")
+    bad = _centering_complaints({("凯尔希", "default"): {"Solo": solo}})
+    assert len(bad) == 1 and "偏了" in bad[0], bad
+
+    a = _make_ink_frames(tmp_path, "m", "One", (0, 0, 1, 1))
+    b = _make_ink_frames(tmp_path, "m", "Two", (0, 0, 1, 1))
+    _write_manifest(a, 1.0, batch="One,Two")
+    _write_manifest(b, 1.0, batch="One,Two")
+    assert _centering_complaints(
+        {("凯尔希", "default"): {"One": a, "Two": b}}) == [], \
+        "同批多动画被判成'独处' ⇒ 居中判据把设计判死了"
+
+
+def test_real_frames_cover_the_registered_animations():
+    """**每一套**外观里, 行为会去要的动画都得有 —— 少一个就静默回落静态图
+
+    显式列出**行为会去要的**每一个动画(情绪映射 + 闲置三档 + 拖动), 不用一个汇总
+    常量代劳 —— 那常量本身要是漏了一档, 这条门禁就跟着瞎。
+
+    ⚠️ 遍历注册表(不是硬写一套)。"只渲了一半"是常态而非异常, 所以**豁免必须写进
+    OUTFIT_EXEMPT 并给出理由**, 不许靠"这条门禁只测默认那套"糊过去 —— 那样下次加
+    一套时装, 缺动作会自动静默通过。豁免表本身的保鲜由下一条门禁负责。
     """
     from src.gui.desktop_overlay import DesktopOverlay as D
-    anims = _real_anim_root()
-    if not anims:
+    roots = _real_outfit_roots()
+    if not roots:
         pytest.skip("本机没有渲染好的凯尔希帧(assets/ 不进版本库)")
-    # 显式列出**行为会去要的**每一个动画(情绪映射 + 闲置三档 + 拖动), 不用一个
-    # 汇总常量代劳 —— 那常量本身要是漏了一档, 这条门禁就跟着瞎。
     need = (set(D.ANIM_FOR_EMOTION.values()) | set(D.REST_LADDER)
             | {D.ANIM_MOVE})
-    missing = need - set(anims)
-    assert not missing, f"登记的动画没渲出来: {sorted(missing)}"
+    bad = []
+    for pair, anims in sorted(roots.items()):
+        exempt = set(OUTFIT_EXEMPT.get(pair, {}))
+        missing = need - set(anims) - exempt
+        if missing:
+            bad.append(f"{pair[1]}({pair[0]}): 缺 {sorted(missing)}")
+    assert not bad, "登记的动画没渲出来:\n  " + "\n  ".join(bad)
+
+
+def test_outfit_exemptions_are_still_live():
+    """豁免表不许**腐烂**: 每一条豁免都得对应"真渲了、且真缺那个动作"
+
+    三条都断: ① 豁免的动作**真的**缺(补渲之后这条豁免就成了摆设, 而摆设会掩盖
+    下一个真的缺口); ② 豁免的名字必须是注册表里**真有帧**的那一套(拼错一个 key
+    就成了一条永远不生效的豁免 —— 看着有、其实没管); ③ 每条豁免**都写了理由**
+    (空字典 = 把门禁关掉却不留字据)。
+    """
+    roots = _real_outfit_roots()
+    if not roots:
+        pytest.skip("本机没有渲染好的凯尔希帧(assets/ 不进版本库)")
+    for pair, exempt in OUTFIT_EXEMPT.items():
+        assert pair in roots, f"豁免指向一套盘上没有帧的外观: {pair}"
+        assert exempt, f"{pair} 的豁免是空的, 那就别登记它"
+        for anim, why in exempt.items():
+            assert anim not in roots[pair], (
+                f"{pair} 的 {anim} 其实已经渲出来了 —— 把这条豁免删掉, "
+                f"否则它盖住的不只是这一档")
+            assert len(why) > 20, f"{pair}/{anim} 的豁免没写清理由"
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -772,3 +1029,537 @@ def test_overlay_keeps_walking_when_the_idle_ladder_asks_for_a_rest(qapp, tmp_pa
         assert shown_color(pet._image_label) in (RED, BLUE), "闲置表把画面换掉了"
     finally:
         pet.deleteLater()
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  ⑤ 换装 —— 右键菜单切换外观, 选择跨重启保留
+#
+#  帧是**现造的两套纯色图**, 登记表也是现造的 —— 抄生产表的话, 哪天注册表改了名
+#  这条门禁就跟着瞎。它断的是**机制**: 换装把帧源换成哪一套、被拒时动不动、菜单
+#  勾选认的是 key 还是标签、切角色会不会把选择丢了。
+# ══════════════════════════════════════════════════════════════════════
+
+TWO_OUTFITS = {"凯尔希": (("default", "默认", "pet/A"),
+                          ("alt", "换装", "pet/B"))}
+
+
+@contextlib.contextmanager
+def outfit_env(root, table=TWO_OUTFITS):
+    """整段用例期间: ASSETS_DIR 指到 root, 且角色→外观表换成 table
+
+    ⚠️ 两样都得**撑满整条用例**, 不能用现有的 make_pet(它只在构造那一瞬间打补丁)。
+    `available_outfits()` 是**重建菜单 / 切角色时**才读盘的, 那已经在构造之后 ——
+    补丁还原了的话它扫的是真 assets/, 于是"只渲了一套就不该有子菜单"这类断言
+    在本机(有真素材)和全新 clone(没有)上给出**不同答案**, 门禁就建在沙子上了。
+    """
+    from src.gui.desktop_overlay import DesktopOverlay
+    old_dir, old_tbl = DesktopOverlay.ASSETS_DIR, DesktopOverlay.PERSONA_OUTFITS
+    DesktopOverlay.ASSETS_DIR, DesktopOverlay.PERSONA_OUTFITS = root, table
+    try:
+        yield
+    finally:
+        DesktopOverlay.ASSETS_DIR, DesktopOverlay.PERSONA_OUTFITS = old_dir, old_tbl
+
+
+def test_outfit_switch_repaints_from_the_new_directory(qapp, tmp_path):
+    """换装后标签上**真的**换成了那一套的帧 —— 断像素, 不断"规则写了什么"
+
+    只断 `_player.name` 的话, "名字换了、图上还是上一套"照样绿。
+    另外钉住: 接得上的动作要**接着演**, 不闪回待机(Relax 两套都有)。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        assert shown_color(pet._image_label) == RED, "起手不是默认那套的帧"
+        assert pet.outfit() == "default"
+
+        assert pet.set_outfit("alt") is True
+        assert shown_color(pet._image_label) == BLUE, "换了登记值, 图上没换"
+        assert pet._player.name == pet.ANIM_IDLE, "换了衣服却闪回待机"
+
+
+def test_outfit_switch_keeps_the_current_posture(qapp, tmp_path):
+    """坐着换装**还是坐着**, 且换成新那套的坐姿帧
+
+    状态机已经把这只宠物带到 Sit 了, 换装是"换衣服"不是"叫醒它" —— 被重置回
+    Relax 的话, 用户看到的是"点一下换装它就站起来了"。
+    """
+    for root, relax, sit in (("pet/A", RED, GREEN), ("pet/B", BLUE, CYAN)):
+        make_frames(tmp_path, root, "Relax", [relax])
+        make_frames(tmp_path, root, "Sit", [sit])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        _age(pet, pet.SIT_AFTER + 1)
+        pet._on_idle_tick()
+        assert pet._player.name == pet.ANIM_SIT, "该坐没坐上"
+
+        assert pet.set_outfit("alt") is True
+        assert pet._player.name == pet.ANIM_SIT, "换装把角色从坐姿拽起来了"
+        assert shown_color(pet._image_label) == CYAN, "坐姿没换成新那套的帧"
+
+
+def test_outfit_switch_falls_back_when_the_new_outfit_lacks_the_pose(qapp, tmp_path):
+    """新那套没有当前姿势 ⇒ 回落待机, 且**不留上一套的残帧**
+
+    只渲了一半是常态(assets/ 不进版本库)。留残帧的话: 登记值已经是 B、图上还是
+    A 的坐姿 —— 正是本仓反复踩的"名字和画面对不上"。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/A", "Sit", [GREEN])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])          # B 没有 Sit
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        _age(pet, pet.SIT_AFTER + 1)
+        pet._on_idle_tick()
+        assert pet._player.name == pet.ANIM_SIT
+
+        assert pet.set_outfit("alt") is True
+        assert pet._player.name == pet.ANIM_IDLE, "新那套没有 Sit 却没回落"
+        assert shown_color(pet._image_label) == BLUE, "留着上一套的坐姿残帧"
+
+
+def test_outfit_switch_refuses_a_key_without_frames_and_changes_nothing(qapp, tmp_path):
+    """登记的 key 但盘上没有帧 ⇒ 拒绝, 且**一个字段都不许动**
+
+    动了就是"屏幕上画着 A、存档写着 B、菜单勾着 B"三头不一致。
+    特别钉住: 播放器**还在放**(不是停了表留个定格), 登记值也没变。
+    """
+    import shutil
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        assert pet.set_outfit("alt") is True
+        assert shown_color(pet._image_label) == BLUE
+
+        shutil.rmtree(tmp_path / "pet/B")        # 模拟"帧被删了 / 就没渲完"
+        assert pet.set_outfit("default") is True
+        assert shown_color(pet._image_label) == RED
+        assert pet.set_outfit("alt") is False, "没有帧也当成功了"
+        assert pet.outfit() == "default", "被拒了却改了登记值"
+        assert shown_color(pet._image_label) == RED, "被拒了却动了画面"
+        assert pet._player.is_playing(), "被拒了却把播放器停了(留个定格)"
+
+
+def test_outfit_switch_rejects_unknown_and_foreign_keys(qapp, tmp_path):
+    """不认识的 key / 别的角色的 key / 空串 ⇒ 拒绝, 画面与登记值都不动
+
+    第二半是**取值来源**那一条: 归属由"当前角色的那张表"说了算, 不是"仓库里有没有
+    这个名字"。不查归属的话, 银狼的档会套到凯尔希身上。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    table = {"凯尔希": (("default", "默认", "pet/A"), ("alt", "换装", "pet/B")),
+             "银狼":   (("wolf", "默认", "pet/A"),)}
+    with outfit_env(tmp_path, table):
+        pet = make_pet(qapp, tmp_path)
+        for bad in ("nope", "wolf", "ALT"):
+            assert pet.set_outfit(bad) is False, "接受了 %r" % (bad,)
+        assert pet.outfit() == "default"
+        assert shown_color(pet._image_label) == RED
+
+
+def test_empty_outfit_key_means_the_default_entry(qapp, tmp_path):
+    """空串 = "没存过 / 已清空" ⇒ 归到该角色的默认档, **不是**拒绝
+
+    配置里没这一条时 `_saved_outfit` 返回空串; 拿它直接去比对 key 的话会判成
+    "不认识的 key", 于是启动时推不进去 —— 表面上没事(反正已经是默认档了), 但
+    "复位到默认档"这个动作就永远做不成, 陈旧值也清不掉。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        assert pet.set_outfit("alt") is True
+        assert pet.set_outfit("") is True, "空串被当成坏 key 拒了"
+        assert pet.outfit() == "default"
+        assert shown_color(pet._image_label) == RED
+
+
+def test_stale_outfit_key_falls_back_to_the_default_entry(qapp, tmp_path):
+    """存着的 key 解析不出来 ⇒ 落**该角色的第一项**, 不是没素材
+
+    ⚠️ 两种"解析不出来"**都要覆盖**, 而且**第二种才是真正常见的那种**:
+      · 表里根本没这个名字(注册表改过 key) —— 只查表就能兜住;
+      · **表里有、帧没了**(用户删了 `assets/pet/1052_kalts2/`, 或只渲了一半,
+        assets/ 本来就不进版本库) —— 这一种**只有"顺手校验帧在不在"才兜得住**。
+    只写第一种的话, `_outfit_entry` 里那个 `_has_frames` 条件有没有都一样(变异
+    存活, 实测过), 而它的缺失正是"一只有 448 帧的角色整个降级成静态单图"。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])       # 只有默认那档有帧
+    with outfit_env(tmp_path):
+        for stale in ("早就下架了", "alt"):              # 表里没有的 / 表里有但没帧的
+            pet = make_pet(qapp, tmp_path)
+            pet._outfit = stale
+            pet._load_animation()
+            assert pet._has_anim is True, (
+                "陈旧的 key %r 把有帧的角色降级成了静态图" % (stale,))
+            assert pet.outfit() == "default", "陈旧 key %r 没落到默认档" % (stale,)
+            assert pet._animation_model() == tmp_path / "pet/A"
+
+
+def test_outfit_switch_leaves_the_name_the_size_and_the_theme_alone(qapp, tmp_path):
+    """换装**不是换角色**: 名字、角色、尺寸、取色都不许跟着动
+
+    从 set_persona 抄一行过来就是"名字和人物对不上"的又一扇门(名字标签被写成
+    "换装"这种字眼), 而调 apply_theme 则暗示"外观决定角色色"。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        before = (pet._name_label.text(), pet.persona(), pet._pet_size,
+                  pet._name_label.styleSheet(), pet.width(), pet.height())
+        pet.set_outfit("alt")
+        after = (pet._name_label.text(), pet.persona(), pet._pet_size,
+                 pet._name_label.styleSheet(), pet.width(), pet.height())
+        assert before == after, "换装动了名字/角色/尺寸/取色"
+
+
+def test_outfit_switch_does_not_wake_a_sleeping_pet(qapp, tmp_path):
+    """睡着的角色换装**还睡着**, 闲置计时也不许归零
+
+    换装不是"有人在"。顺手 _poke() 一下的话, 90 秒的档会被无限推迟 —— 而且用户
+    点一下菜单就看见它醒了, 像是被吵到。
+    """
+    for root in ("pet/A", "pet/B"):
+        make_frames(tmp_path, root, "Relax", [RED])
+        make_frames(tmp_path, root, "Sleep", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        _age(pet, pet.SLEEP_AFTER + 1)
+        pet._on_idle_tick()
+        assert pet._player.name == pet.ANIM_SLEEP, "该睡没睡"
+        clock = pet._last_activity
+
+        assert pet.set_outfit("alt") is True
+        assert pet._last_activity == clock, "换装把闲置计时归零了(等于把它叫醒)"
+        assert pet._player.name == pet.ANIM_SLEEP, "换装把睡着的角色弄醒了"
+
+
+def test_choosing_an_outfit_emits_outfit_changed(qapp, tmp_path):
+    """菜单点一下 → 发 outfit_changed(key); 被拒的那次**不发**
+
+    main_window 靠这个信号落盘。被拒也发的话, 存档会写上一个屏幕上没画出来的值。
+    """
+    import shutil
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        seen = []
+        pet.outfit_changed.connect(seen.append)
+
+        acts = {a.data(): a for a in pet._outfit_group.actions()}
+        acts["alt"].trigger()
+        assert seen == ["alt"], "点了菜单却没发信号(或发错了值): %r" % (seen,)
+
+        del seen[:]
+        shutil.rmtree(tmp_path / "pet/B")
+        acts["alt"].trigger()
+        assert seen == [], "被拒的那次也发了信号 ⇒ 存档会写上一个没画出来的值"
+
+
+def test_outfit_menu_lists_only_available_outfits_and_ticks_by_key(qapp, tmp_path):
+    """子菜单只列**盘上真有帧**的档, 按登记次序, 且勾的是**当前那一档**
+
+    勾选必须按 key 认(不是"列表第 0 项") —— 当前那档不是第一项时, 按位置勾会勾错行。
+    """
+    from PyQt5.QtWidgets import QActionGroup
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])          # 只有两档有帧
+    table = {"凯尔希": (("default", "默认", "pet/A"),
+                        ("gone", "没渲", "pet/不存在"),
+                        ("alt", "换装", "pet/B"))}
+    with outfit_env(tmp_path, table):
+        pet = make_pet(qapp, tmp_path)
+        assert pet._outfit_menu is not None, "两档可用却没有子菜单"
+        acts = pet._outfit_group.actions()
+        assert [a.data() for a in acts] == ["default", "alt"], "列了没帧的那一档"
+        assert [a.text() for a in acts] == ["默认", "换装"], "标签不是表里写的"
+        assert [a.isChecked() for a in acts] == [True, False], "没勾在当前那档上"
+
+        assert pet.set_outfit("alt") is True
+        assert [a.isChecked() for a in acts] == [False, True], "换装后勾选没跟着走"
+        assert isinstance(pet._outfit_group, QActionGroup)
+        assert pet._outfit_group.isExclusive()
+
+
+def test_outfit_submenu_is_absent_when_there_is_nothing_to_choose(qapp, tmp_path):
+    """可用外观 < 2 ⇒ **连子菜单带分隔线一起不加**
+
+    这是全新 clone 的契约: assets/ 不进版本库 ⇒ 凯尔希一档都没有 ⇒ 右键菜单必须
+    与加这个功能**之前逐字相同**(3 个 action / 2 条分隔线)。一档的子菜单不是选择,
+    零档的是谎话。
+    """
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)                      # 一帧都没有
+        assert pet._outfit_menu is None, "一档都没有却摆了子菜单"
+        shape = [(a.text(), a.isSeparator()) for a in pet._menu.actions()]
+        assert shape == [("💬 打开聊天", False), ("", True), ("➖ 最小化", False),
+                         ("", True), ("❌ 隐藏", False)], "菜单形状变了: %r" % (shape,)
+
+    make_frames(tmp_path, "pet/A", "Relax", [RED])           # 只有一档有帧
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        assert pet._outfit_menu is None, "只有一档可选却摆了子菜单"
+
+
+def test_outfit_action_carries_the_key_not_the_label(qapp, tmp_path):
+    """action 里带的是 **key**(data), 不是靠标签反查
+
+    断的是**取值来源**: 把标签从"换装"改成"时遗"不许影响任何持久化 —— 靠 text
+    反查的话, 改一个字就把存进去的值改了。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    with outfit_env(tmp_path):
+        pet = make_pet(qapp, tmp_path)
+        act = [a for a in pet._outfit_group.actions() if a.text() == "换装"][0]
+        assert act.data() == "alt", "action 里带的不是 key: %r" % (act.data(),)
+        act.trigger()
+        assert pet.outfit() == "alt"
+
+
+def test_outfit_menu_rebuilds_on_persona_switch(qapp, tmp_path):
+    """切角色要**重建**子菜单 —— 外观表是按角色查的
+
+    凯尔希有两档、银狼只有一档 ⇒ 切过去子菜单必须消失; 切回来还得在。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    table = {"凯尔希": (("default", "默认", "pet/A"), ("alt", "换装", "pet/B")),
+             "银狼":   (("default", "默认", "pet/B"),)}
+    with outfit_env(tmp_path, table):
+        pet = make_pet(qapp, tmp_path, persona="银狼")
+        assert pet._outfit_menu is None, "银狼只有一档, 不该有子菜单"
+        pet.set_persona("凯尔希")
+        assert pet._outfit_menu is not None, "切到凯尔希没重建出子菜单"
+        assert [a.data() for a in pet._outfit_group.actions()] == ["default", "alt"]
+        pet.set_persona("银狼")
+        assert pet._outfit_menu is None, "切回银狼子菜单还在"
+
+
+def test_persona_switch_reresolves_the_outfit_without_losing_it(qapp, tmp_path):
+    """切角色: 当前 key 在新角色的表里**查不到就落它的默认档**, 但**别把 key 抹了**
+
+    两半各自钉一件事:
+      · 前半 —— 归属按**当前角色的表**判。不重解析的话, 凯尔希的 "alt" 会跟着银狼
+        走: 银狼的表里没有这个 key, 于是它要么画一张不属于自己的帧(两个角色的 alt
+        指向同一目录时看不出来), 要么 `_animation_model()` 拿到 None —— 一只有帧的
+        角色整个降级成静态单图。
+      · 后半 —— `_outfit` 是**用户偏好**, 不是"当前角色那一档"的缓存。切角色时把它
+        复位成默认的话, 凯尔希(时遗) → 银狼 → 凯尔希 回来就变回默认了 —— 用户没改
+        过任何设置, 偏好却没了。这与"切角色要重建菜单"是两件事, 别顺手一起做。
+
+    ⚠️ 两边的 key **故意不同**: 给银狼也配一个 "alt" 的话, "没重解析"这个变异体
+    会让银狼停在 alt 上(它的默认是 pet/C) —— 看着也红, 但红的是"没落默认"那一句,
+    而**后半**(切回来还记着)在"复位成默认"和"正确保留"两种实现下都是绿的, 测不到。
+    分离的 key 让两半各自有区分度。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])       # 凯尔希默认
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])      # 凯尔希的 alt
+    make_frames(tmp_path, "pet/C", "Relax", [GREEN])     # 银狼默认(就这一档)
+    table = {"凯尔希": (("default", "默认", "pet/A"), ("alt", "换装", "pet/B")),
+             "银狼":   (("default", "默认", "pet/C"),)}
+    with outfit_env(tmp_path, table):
+        pet = make_pet(qapp, tmp_path, persona="凯尔希")
+        assert pet.set_outfit("alt") is True
+        assert shown_color(pet._image_label) == BLUE
+
+        pet.set_persona("银狼")
+        assert pet.outfit() == "default", "凯尔希的 key 没在新角色的表里重新解析"
+        assert shown_color(pet._image_label) == GREEN, "银狼画的是凯尔希那套的帧"
+
+        pet.set_persona("凯尔希")
+        assert pet.outfit() == "alt", "切回来把用户的换装偏好弄丢了"
+        assert shown_color(pet._image_label) == BLUE, "名字回到凯尔希了, 图没跟上"
+
+
+def test_outfit_switch_never_recreates_the_menu_object(qapp, tmp_path):
+    """换装/切角色都不许**重建 self._menu 本身**
+
+    apply_theme() 把样式表写在那个对象上; 换掉它 = 菜单退回 Qt 默认样式(浅灰底深色
+    字贴在深色应用里), 而 test_chat_theme_switch 那两条正是读 ov._menu.styleSheet()
+    与 windowFlags() —— 会当场变红。
+    """
+    make_frames(tmp_path, "pet/A", "Relax", [RED])
+    make_frames(tmp_path, "pet/B", "Relax", [BLUE])
+    table = {"凯尔希": (("default", "默认", "pet/A"), ("alt", "换装", "pet/B")),
+             "银狼":   (("default", "默认", "pet/A"),)}
+    with outfit_env(tmp_path, table):
+        pet = make_pet(qapp, tmp_path)
+        menu = pet._menu
+        sheet = pet._menu.styleSheet()
+        pet.set_outfit("alt")
+        pet.set_persona("银狼")
+        pet.set_persona("凯尔希")
+        assert pet._menu is menu, "菜单对象被重建了(样式表会跟着没)"
+        assert pet._menu.styleSheet() == sheet, "菜单样式表变了"
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  ⑥ main_window 的接线 —— 菜单点了要落盘, 重启要推回去
+#
+#  MainWindow 造不起(要真 QApplication + 一串服务), 但**方法体本身是纯的** ——
+#  它只碰 config_manager 和 pet_overlay 两个属性。所以拿一个替身对象当 self 去跑
+#  **真代码**, 断的是落盘形状与推送的值。抓不到的是"__init__ 里忘了 connect",
+#  那条只能靠真跑一次(见计划的验收)。这里抓的是另一种: 键路径写法。
+# ══════════════════════════════════════════════════════════════════════
+
+class _FakeOverlay:
+    """只实现 main_window 用到的几个方法, 并**记下**推过来的值"""
+
+    def __init__(self, persona="凯尔希"):
+        self._persona = persona
+        self._outfit = ""
+        self.pushed = []
+
+    def persona(self):
+        return self._persona
+
+    def set_persona(self, name):
+        self._persona = name
+
+    def outfit(self):
+        return self._outfit
+
+    def set_outfit(self, key):
+        self.pushed.append(key)
+        self._outfit = key
+        return True
+
+
+class _Auto:
+    """取什么有什么、调什么返回它自己、迭代为空 —— "这行别管它, 让它过去\""""
+
+    def __getattr__(self, name):
+        return self
+
+    def __call__(self, *a, **k):
+        return self
+
+    def __iter__(self):
+        return iter(())
+
+
+# 这几个走**真实现**: 它们就是被测的接线本身。替身若把它们也蒸发掉, 测的就是
+# "替身什么都没做" —— 第一版正是这样, 于是真漏斗调 `self._restore_pet_outfit()`
+# 落在 `_Auto()` 上空转, 用例报"那一格没被读回来", 而缺陷其实已经被修好了。
+_FUNNEL_REAL = ("_restore_pet_outfit", "_on_outfit_changed", "_on_config_changed")
+
+
+class _FunnelStub:
+    """够**真**的 `_update_persona_ui` 跑完的自身替身
+
+    `__getattr__` 只兜底**取不到**的属性 —— 显式给的(config_manager / pet_overlay)
+    照常命中, 上面那三个方法取**真实现**, 其余(标签/图标栏/标题栏/抽屉表…)蒸发。
+    用途见 `test_switching_persona_in_the_real_funnel_...`: 切角色这条路上"要不要把
+    偏好读回来"是**接线**问题, 拿假漏斗测等于没测。
+    """
+
+    def __init__(self, cm, overlay):
+        self.config_manager = cm
+        self.pet_overlay = overlay
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        if name in _FUNNEL_REAL:
+            return getattr(_mw(), name).__get__(self)
+        return _Auto()
+
+
+def _mw_stub(tmp_path, persona="凯尔希", outfits=None, funnel=False):
+    """一个够用的 MainWindow 替身: 真的 ConfigManager(落在 tmp_path) + 假浮层"""
+    import types
+    from src.models.config import ConfigManager
+    cm = ConfigManager(config_path=str(tmp_path / "settings.json"))
+    if outfits is not None:
+        cm.set("ui.pet_outfits", outfits)
+    ov = _FakeOverlay(persona)
+    ns = _FunnelStub(cm, ov) if funnel else types.SimpleNamespace(
+        config_manager=cm, pet_overlay=ov)
+    return ns, cm
+
+
+def _mw():
+    from src.gui.main_window import MainWindow
+    return MainWindow
+
+
+def test_choosing_an_outfit_in_the_menu_lands_in_the_config(tmp_path):
+    """菜单选的那一档要按**角色名**落进 ui.pet_outfits, 且是**扁平**的一层
+
+    ⚠️ 键路径写错(比如 `ui.pet_outfits.凯尔希`)不会报错 —— ConfigManager.set 会把
+    点号当层级, 写出 `{"ui": {"pet_outfits": {"凯": {"尔希": ...}}}}`, 读回来是
+    `{"凯": {"尔希": ...}}` —— 一个"看着有值、其实取不到"的形状。门禁因此断**落盘的
+    原始 JSON**, 不断 `cm.get()`(它对这个坏形状照样返回一个像样的 dict)。
+    """
+    ns, cm = _mw_stub(tmp_path)
+    _mw()._on_outfit_changed(ns, "sale14")
+
+    assert cm.get("ui.pet_outfits") == {"凯尔希": "sale14"}, "没落盘 / 落错了形状"
+    raw = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert raw["ui"]["pet_outfits"] == {"凯尔希": "sale14"}, "键路径被点号切成了层级"
+
+    # 换角色再把偏好写一次 ⇒ 两个角色各留各的, 互不覆盖(摊平成一个标量就会)
+    ns.pet_overlay._persona = "银狼"
+    _mw()._on_outfit_changed(ns, "default")
+    assert cm.get("ui.pet_outfits") == {"凯尔希": "sale14", "银狼": "default"}
+
+
+def test_startup_pushes_the_saved_outfit_back_into_the_overlay(tmp_path):
+    """存着的偏好要在构造之后立刻推回去 —— 不推的话"记住了"就只是记住了"""
+    ns, _cm = _mw_stub(tmp_path, outfits={"凯尔希": "sale14"})
+    _mw()._restore_pet_outfit(ns)
+    assert ns.pet_overlay.pushed == ["sale14"], "没把存着的那一档推回去"
+
+    ns2, _cm2 = _mw_stub(tmp_path / "b", persona="银狼", outfits={"凯尔希": "sale14"})
+    _mw()._restore_pet_outfit(ns2)
+    assert ns2.pet_overlay.pushed == [], "别的角色的偏好串到这个角色头上了"
+
+
+def test_a_persona_without_a_stored_preference_is_left_alone(tmp_path):
+    """**没存过**的角色不许推空串 —— 推了就把用户刚选的那档冲掉
+
+    浮层的 `_outfit` 是**跨角色的单值**。"凯尔希(时遗) → 银狼 → 凯尔希"能回到时遗,
+    靠的就是换到银狼时那个 key 不被清; 换过去推个空串, 回来就是默认档了。
+    "没存过"的正确处理是**什么都不做** —— 浮层自己会落在该角色的第一档, 与推空串
+    的结果一样, 但不会累及那个 key。
+    """
+    ns, _cm = _mw_stub(tmp_path, outfits={"凯尔希": "sale14"})
+    ns.pet_overlay._persona = "银狼"                 # 换到没存过的角色
+    _mw()._restore_pet_outfit(ns)
+    assert ns.pet_overlay.pushed == [], "没存过的角色也推了 —— 上一档被冲掉"
+
+
+def test_switching_persona_in_the_real_funnel_recalls_the_stored_outfit(tmp_path):
+    """切进**有偏好**的角色 ⇒ 要把那一格读回来 —— 走真漏斗, 不是走那条启动行
+
+    ⚠️ 这条盖的是**接线**: `_restore_pet_outfit` 只在构造之后调一次的话, "上次退出
+    时停的角色不是凯尔希"这一格就永远用不上 —— 切到凯尔希画面回默认档、菜单勾默认,
+    而配置里明写着 sale14; 下次启动恰好又停凯尔希, 它又变回时遗。用户看见的是
+    "忽记忽忘"(同一次运行里切走再切回来反而是对的, 因为 `_outfit` 没被清)。
+    """
+    ns, _cm = _mw_stub(tmp_path, persona="银狼",
+                       outfits={"凯尔希": "sale14", "银狼": "default"}, funnel=True)
+    assert ns.pet_overlay.pushed == []               # 构造期那一发还没跑
+    _mw()._update_persona_ui(ns, "凯尔希")            # ← 真漏斗: 抽屉/快捷键/历史都走它
+    assert ns.pet_overlay.pushed == ["sale14"], "切到有偏好的角色, 那一格没被读回来"
+
+
+def test_config_changed_pushes_the_outfit_into_the_overlay(tmp_path):
+    """设置面板改了 ui.pet_outfits ⇒ 浮层要跟着换(与字号那条同一个漏斗)"""
+    ns, _cm = _mw_stub(tmp_path)
+    _mw()._on_config_changed(ns, "ui.pet_outfits", {"凯尔希": "kalts2"})
+    assert ns.pet_overlay.pushed == ["kalts2"]
+
+    _mw()._on_config_changed(ns, "ui.pet_outfits", "手改坏的值")
+    assert ns.pet_overlay.pushed == ["kalts2"], "坏形状也往下推了(该当没存过)"
+
+    # 形状对但**不含本角色**也是"没有偏好", 不是"偏好是默认档" —— 与上面同一条口径。
+    # 拿它去复位, 用户会看见画面自己换了, 而设置里没人改过这一格。
+    _mw()._on_config_changed(ns, "ui.pet_outfits", {"银狼": "default"})
+    assert ns.pet_overlay.pushed == ["kalts2"], "缺本角色那一格也当成了'回默认档'"

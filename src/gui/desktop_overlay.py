@@ -40,6 +40,7 @@ class DesktopOverlay(QWidget):
     clicked = pyqtSignal()           # 单击
     double_clicked = pyqtSignal()    # 双击回到聊天
     emotion_changed = pyqtSignal(str) # 表情变化
+    outfit_changed = pyqtSignal(str)  # 换装成功(带 key) —— main_window 靠它落盘
 
     # 表情集合（使用现有chibi素材）
     EMOTIONS = {
@@ -79,17 +80,26 @@ class DesktopOverlay(QWidget):
         "普瑞赛斯": ("avatars", PRIESTESS_ART),
     }
 
-    # ── 角色 → 动画帧集(相对 assets/) ────────────────────────────────────
+    # ── 角色 → 可换的外观(有序, 第一个是默认) ────────────────────────────
+    # 每项 = (key, 菜单标签, 帧集目录(相对 ASSETS_DIR))。
+    #   · key 是**持久化用的稳定标识**, 写进 settings.json 的 ui.pet_outfits;
+    #     标签是给人看的 —— 两者分开, 改标签不会让已存的偏好失效。
+    #   · 顺序即菜单顺序, **第一项是默认档**。
     # **只有离线渲染过帧的角色登记在这里**; 没登记的照旧走 PERSONA_ART 那张静态图。
-    # 凯尔希那套由 ark_models_out/spine/render.js 从方舟 Spine 3.8 基建小人渲出,
-    # 落在 assets/pet/003_kalts/ 下, 5 个动作分**两批**:
-    #   · 站姿批 Relax,Interact,Move   · 躺坐批 Sit,Sleep
-    # 两批**共用缩放、各自居中**(躺下那个姿势一个人就 441.4 宽, 并成一批会把站着的
-    # 拖小 20%)。渲染命令与取舍写在 pet_animation 模块 docstring 里。
+    # 凯尔希那几套由 ark_models_out/spine/render.js 从方舟 Spine 3.8 基建小人渲出,
+    # 每个外观 5 个动作分**两批**: ·站姿批 Relax,Interact,Move ·躺坐批 Sit,Sleep
+    # (时遗的 Sleep 与 Sit 包围盒纵向不相交, 单独成第三批)。各批**共用缩放、各自
+    # 居中**(躺下那个姿势一个人就 441.4 宽, 并成一批会把站着的拖小 20%)。
+    # ⚠️ 缩放是**全部外观共用一个数**(0.5437621715334593) —— 换装不许让角色跳大小;
+    #    命令与取舍写在 pet_animation 模块 docstring 里。
     # ⚠️ assets/ 不进版本库 ⇒ 全新 clone 上这里取不到东西, 会自动回落静态图;
     #    所以本表是**可选增强**, 不是必需依赖(见 pet_animation 模块 docstring)。
-    PERSONA_ANIM = {
-        "凯尔希": "pet/003_kalts",
+    PERSONA_OUTFITS = {
+        "凯尔希": (
+            ("default", "默认",   "pet/003_kalts"),
+            ("sale14",  "时遗",   "pet/003_kalts_sale14"),
+            ("kalts2",  "思衡托", "pet/1052_kalts2"),
+        ),
     }
 
     # 可播的动画名。方舟那套基建小人**一共就这 6 个动作, 且全是姿势不是表情**
@@ -126,6 +136,12 @@ class DesktopOverlay(QWidget):
         # 有没有动画帧。**必须在 _init_ui() 之前定**: 它里面第一件事就是
         # _update_image(), 那条路要读这个标志(False ⇒ 走静态图, 不碰播放器)
         self._has_anim = False
+        # 用户选的外观 key(空串 = 没选过 ⇒ 走当前角色的默认档)。**这是偏好不是缓存**:
+        # 切角色时**不重置**(否则 凯尔希(时遗)→银狼→凯尔希 回来就变回默认了), 只在
+        # 当前角色的表里查不到时按默认档解析 —— 见 _outfit_entry()。
+        self._outfit = ""
+        self._outfit_menu = None         # 换装子菜单(可用外观 < 2 时是 None)
+        self._outfit_group = None        # 它的 QActionGroup(同一时刻只有一个勾)
 
         # 窗口属性
         self.setWindowFlags(
@@ -228,6 +244,63 @@ class DesktopOverlay(QWidget):
         hide_action = self._menu.addAction("❌ 隐藏")
         hide_action.triggered.connect(self.hide)
 
+        # 换装子菜单最后加。**它自己决定加不加** —— 可用外观 < 2 时一个都不加,
+        # 于是全新 clone(assets/ 不在版本库里)上的菜单与加这个功能之前**逐字相同**。
+        self._sync_outfit_menu()
+
+    def _sync_outfit_menu(self):
+        """按当前角色重建换装子菜单 —— 加/删/勾选都在这里
+
+        **只在两个地方调**: _init_menu() 之后、set_persona() 里。换装本身不重建
+        (它只挪勾选, 见 _choose_outfit), 因为 QMenu 是**独立顶层弹窗**, 重建它就得
+        重新下发样式表 —— 而 apply_theme() 是把表写在那个对象上的, 换掉对象 = 菜单
+        退回 Qt 默认样式(浅灰底深色字贴在深色应用里)。
+
+        可用外观 < 2 ⇒ **连子菜单带它的 action 一起摘掉**。一档的子菜单不是选择,
+        零档的是谎话; 而"只剩一条能选的菜单"是用户点了才发现没得选。
+        """
+        avail = self.available_outfits()
+        if len(avail) < 2:
+            if self._outfit_menu is not None:
+                self._menu.removeAction(self._outfit_menu.menuAction())
+                self._outfit_menu.deleteLater()
+                self._outfit_menu = None
+                self._outfit_group = None
+            return
+
+        from PyQt5.QtWidgets import QActionGroup
+        if self._outfit_menu is None:
+            self._outfit_menu = QMenu("👗 换装", self._menu)
+            # 与 _menu 同名: 样式表是按 **objectName** 下发的, 而子菜单弹出时是独立
+            # 顶层窗口 —— 换个名字就一条规则都匹配不上, 底会透出桌面(与 bg_card 那个
+            # 坑同源: 顶层弹窗底下没有可叠的层, 必须不透明的 overlay_bg)。
+            self._outfit_menu.setObjectName("PetMenu")
+            self._menu.addMenu(self._outfit_menu)
+
+        self._outfit_menu.clear()        # 只清条目, **不动 QMenu 对象本身**
+        self._outfit_group = QActionGroup(self)
+        self._outfit_group.setExclusive(True)
+        current = self.outfit()
+        for key, label, _rel in avail:
+            act = self._outfit_menu.addAction(label)
+            act.setCheckable(True)
+            # key 走 **action.data()**, 不靠标签反查 —— 改标签(时遗/思衡托都是改过的)
+            # 不许影响任何持久化。
+            act.setData(key)
+            act.setChecked(key == current)
+            self._outfit_group.addAction(act)
+            act.triggered.connect(lambda _checked=False, k=key: self._choose_outfit(k))
+
+        self._outfit_menu.setStyleSheet(self._menu_qss())
+
+    def _choose_outfit(self, key: str):
+        """菜单点了某一档。**换成了才发信号** —— main_window 靠它落盘
+
+        被拒也发的话, 存档里会写上一个屏幕上没画出来的值(菜单/画面/存档三头不一致)。
+        """
+        if self.set_outfit(key):
+            self.outfit_changed.emit(key)
+
     def set_persona(self, persona: str):
         """切换角色 —— 名字 / 图 / 取色三样都得跟着走
 
@@ -242,6 +315,9 @@ class DesktopOverlay(QWidget):
         self._load_animation()          # 换角色先换动画源, 再照新角色出图
         self._update_image(self._current_emotion)
         self.apply_theme()
+        self._sync_outfit_menu()        # 外观表是按角色查的 —— 换了角色就得重建
+        # ⚠️ 这里**不重置 self._outfit**: 它是用户偏好, 换角色只是换个地方解析它
+        # (见 _outfit_entry)。重置的话 凯尔希(时遗)→银狼→凯尔希 回来就变回默认了。
 
     def apply_theme(self):
         """按**当前角色 × 当前模式**的令牌重下发本浮层的外观
@@ -253,7 +329,6 @@ class DesktopOverlay(QWidget):
         """
         tok = resolved_tokens()
         accent = tok["primary"]        # 令牌 primary = 当前角色专属色
-        menu_bg, menu_fg, menu_border = tok["overlay_bg"], tok["text_primary"], tok["border"]
 
         self._name_label.setStyleSheet(
             f"#PetName {{ color: {accent}; background: transparent; border: none; }}")
@@ -265,11 +340,25 @@ class DesktopOverlay(QWidget):
         # 菜单底取 overlay_bg, **不是** bg_card: QMenu 是独立顶层弹窗, 底下没有可叠的
         # 层, 而令牌层的 bg_card 是 rgba(255,255,255,0.06) 的半透明纱 —— 用它会直接
         # 透出桌面(与微信二维码弹窗同一个坑)。
-        self._menu.setStyleSheet(f"""
+        self._menu.setStyleSheet(self._menu_qss())
+        # 子菜单是**另一个顶层窗口**, 不跟着父菜单走 —— 得自己下发一遍。它俩同名,
+        # 所以同一份表对两个对象都成立; 对象不存在时(可用外观 < 2)跳过。
+        if self._outfit_menu is not None:
+            self._outfit_menu.setStyleSheet(self._menu_qss())
+
+    def _menu_qss(self) -> str:
+        """右键菜单的样式表 —— 主菜单与换装子菜单**共用一份**
+
+        抽出来是因为子菜单弹出时是独立顶层窗口, apply_theme() 必须给它单独下发一次;
+        两份字面量各写一遍的话, 改令牌时只改一处 = 子菜单还留着上一档的色/底。
+        """
+        tok = resolved_tokens()
+        accent = tok["primary"]
+        return f"""
             #PetMenu {{
-                background: {menu_bg};
-                color: {menu_fg};
-                border: 1px solid {menu_border};
+                background: {tok["overlay_bg"]};
+                color: {tok["text_primary"]};
+                border: 1px solid {tok["border"]};
                 border-radius: 8px;
                 padding: 4px;
             }}
@@ -278,7 +367,7 @@ class DesktopOverlay(QWidget):
                 background: {color_alpha(accent, 15)};
                 color: {accent};
             }}
-        """)
+        """
 
     def persona(self) -> str:
         return getattr(self, '_persona', '银狼')
@@ -344,10 +433,103 @@ class DesktopOverlay(QWidget):
 
     # ── 动画那条路 ──────────────────────────────────────────────────────
 
+    # ── 换装 ────────────────────────────────────────────────────────────
+
+    def _has_frames(self, rel: str) -> bool:
+        """这一套在盘上**真的有帧**吗 —— 判据与播放器**共用同一个函数**
+
+        自己再写一遍 `glob("frame_*.png")` 的话, 菜单认的"可用"和播放器认的"可播"
+        就是两套判据, 迟早出现"菜单列了、点了没反应"(或反过来, 有帧却不给选)。
+        """
+        from .pet_animation import find_animations
+        return bool(find_animations(self.ASSETS_DIR / rel))
+
+    def available_outfits(self):
+        """当前角色**真有帧**的外观(保序)"""
+        return tuple(e for e in self.PERSONA_OUTFITS.get(self.persona(), ())
+                     if self._has_frames(e[2]))
+
+    def _outfit_entry(self):
+        """当前该用哪一档 —— (key, 标签, 目录), 这个角色没登记就是 None
+
+        解析次序:
+          1. 用户选过的 key **且它真有帧** ⇒ 就用它;
+          2. 否则该角色**第一个真有帧**的档;
+          3. 谁都没帧(全新 clone / 还没渲) ⇒ 表里第一项。
+
+        ⚠️ **第 1 步必须带"真有帧"这个条件**。只查"在不在表里"的话, 用户删掉
+        `assets/pet/1052_kalts2/`(或只渲了一半)之后, 存着的 "kalts2" 照样被选中 ⇒
+        `_animation_model()` 给一个空目录 ⇒ `_has_anim=False` ⇒ **一只有 448 帧的角色
+        整个降级成静态单图**, 而默认档就在旁边。这是"名字和画面对不上"的同一族。
+
+        第 3 步回落是为了让 `_animation_model()` 至少指到一个**表里写着的**目录:
+        没帧时 set_model 自然会返回 False 走静态图, 但目录得是名字对得上的那个。
+        """
+        table = self.PERSONA_OUTFITS.get(self.persona(), ())
+        if not table:
+            return None
+        for entry in table:
+            if entry[0] == self._outfit and self._has_frames(entry[2]):
+                return entry
+        for entry in table:
+            if self._has_frames(entry[2]):
+                return entry
+        return table[0]
+
+    def outfit(self) -> str:
+        """当前**实际生效**的那一档 key(不是 self._outfit 的原样回显)
+
+        回显原值的话, 存着一个陈旧 key 时菜单会**一个勾都不打**(没有 action 的
+        data 等于它) —— 用户看到"没选任何一档", 而屏幕上明明画着一档。
+        """
+        entry = self._outfit_entry()
+        return "" if entry is None else entry[0]
+
+    def set_outfit(self, key: str) -> bool:
+        """换一套外观。key 不适用(不属于当前角色 / 那一档没帧)⇒ 返回 False, **什么都不动**
+
+        `key=""` 是**合法**的, 意思是"清掉偏好、回到默认档" —— 配置里没这一条时
+        存的就是空串, 拿它直接去比对会判成"坏 key", 于是"复位到默认"这个动作永远做
+        不成, 陈旧值也清不掉。
+
+        **比 set_persona 少做什么**: 不碰 _persona、不碰名字标签、不调 apply_theme()
+        —— 换的是衣服不是人, 外观与角色专属色无关。
+        **和 set_persona 一样必须做的**: `_load_animation()` **无条件**调(停表发生在
+        set_model 里面, 短路会让上一套的帧接着播 —— 这个仓反复踩的"名字和画面对不上"),
+        且不调 _poke()(换装不是"有人在", 不许把它从睡里叫醒、也不许推迟 90 秒那一档)。
+        """
+        if not self._select_outfit(key):
+            return False
+        self._load_animation()
+        self._update_image(self._current_emotion)
+        # 只挪勾选, **不重建 QMenu 对象**(它就是 apply_theme 写样式表的那个对象)
+        if self._outfit_group is not None:
+            want = self.outfit()
+            for act in self._outfit_group.actions():
+                act.setChecked(act.data() == want)
+        return True
+
+    def _select_outfit(self, key: str) -> bool:
+        """把 key 落到 self._outfit 上; 不适用就返回 False 且**不写**
+
+        归属由**当前角色的那张表**说了算, 不是"仓库里有没有这个名字" —— 不查归属
+        的话, 银狼的档会套到凯尔希身上。
+        """
+        if key == "":
+            self._outfit = ""
+            return True
+        for entry in self.PERSONA_OUTFITS.get(self.persona(), ()):
+            if entry[0] == key and self._has_frames(entry[2]):
+                self._outfit = key
+                return True
+        return False
+
+    # ── 动画那条路 ──────────────────────────────────────────────────────
+
     def _animation_model(self):
-        """当前角色的动画帧集目录; 没登记这个角色就是 None"""
-        rel = self.PERSONA_ANIM.get(self.persona())
-        return None if rel is None else self.ASSETS_DIR / rel
+        """当前外观的动画帧集目录; 这个角色没登记就是 None"""
+        entry = self._outfit_entry()
+        return None if entry is None else self.ASSETS_DIR / entry[2]
 
     def _load_animation(self):
         """按当前角色重装动画源。没登记 / 没帧 / 帧读不出来 ⇒ _has_anim=False 走静态图

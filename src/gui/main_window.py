@@ -149,6 +149,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         _p = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else "银狼"
         self.pet_overlay = DesktopOverlay(persona=_p)
         self.pet_overlay.double_clicked.connect(self.show_and_raise)
+        # 换装偏好: 菜单里选的那一档由浮层发信号, 这里落盘(浮层不碰配置 —— 与
+        # double_clicked 同形); 再把它推回去, 于是下次启动还是那一套。
+        self.pet_overlay.outfit_changed.connect(self._on_outfit_changed)
+        self._restore_pet_outfit()
         self.pet_overlay.show()
         # 输入行的宠物键必须**如实**反映浮层现状(P3C-4): 这里是浮层唯一被显示的地方
         # (桌宠右键菜单只有"隐藏"), 所以启动态 = 已显示 = 键已勾选。不这么设的话,
@@ -1266,9 +1270,54 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 聊天区/chrome 还是旧皮"的半截主题, 而门禁(只测这一条路径)抓不到。
         self.theme_changed.emit(theme_name)
 
+    def _restore_pet_outfit(self):
+        """把存着的换装偏好推给桌宠 —— **启动后**与**每次切角色**都要调
+
+        存的是 **{角色名: key}**, 只记"被显式选过"的角色。两条规则缺一不可:
+
+        ① **只在存过这一格时才推**。浮层的 `_outfit` 是**跨角色的单值** —— 换到一个
+           没存过的角色时推空串, 会把用户刚选的那一档冲掉, 于是"凯尔希(时遗) →
+           银狼 → 凯尔希"回来就不是时遗了。不推的后果与推空串**一样**(浮层自己落
+           在该角色的第一档), 但那个 key 保住了。
+        ② 已经在那一档上就不推: 白重装一遍动画 = 换角色时画面闪一下。
+
+        只在构造之后调一次是不够的(那是第一版): 上次退出时停的角色若不是凯尔希,
+        "凯尔希: sale14"这一格就永远读不到 —— 切到凯尔希画面回默认档、菜单勾默认,
+        而配置里明写着 sale14; 下次启动恰好又停凯尔希, 它又变回来。用户看见的是
+        "忽记忽忘"。所以它挂在 `_update_persona_ui` 那条**唯一漏斗**上。
+        """
+        saved = self.config_manager.get("ui.pet_outfits", {})
+        if not isinstance(saved, dict):
+            return                      # 手改坏的 json —— 当没存过, 别把启动打挂
+        want = saved.get(self.pet_overlay.persona(), "")
+        if want and self.pet_overlay.outfit() != want:
+            self.pet_overlay.set_outfit(want)
+
+    def _on_outfit_changed(self, key: str):
+        """桌宠换了装 ⇒ 落盘。**按角色名分格存**
+
+        ⚠️ 键路径只能是 `ui.pet_outfits`(两段)。写成 `ui.pet_outfits.<角色名>` 的话
+        `ConfigManager.set` 会把点号当层级切出嵌套字典, 存成 `{"凯": {"尔希": ...}}`
+        —— 不报错, 只是下次读不到(见 config._str_map 的说明)。
+        整格重写而不是逐角色 set: `pet_outfits` 是一整个字段, 走 to_dict/from_dict
+        往返时必须一次给全, 否则别的角色的偏好会被这一格覆盖掉。
+        """
+        outfits = self.config_manager.get("ui.pet_outfits", {})
+        outfits = dict(outfits) if isinstance(outfits, dict) else {}
+        outfits[self.pet_overlay.persona()] = key
+        self.config_manager.set("ui.pet_outfits", outfits)
+
     def _on_config_changed(self, key_path: str, value):
         """配置变更处理"""
-        if key_path == "ui.font_size":
+        if key_path == "ui.pet_outfits":
+            # 设置面板改了换装偏好 ⇒ 浮层跟着换(与字号那条同一个漏斗)。**形状不对、
+            # 或形状对但不含本角色那一格, 都是"没有偏好"而不是"偏好是默认档"** ——
+            # 与 _restore_pet_outfit 同一条口径(它连"存过"都要求), 拿垃圾或缺格去
+            # 复位, 用户会看见画面自己换了, 而设置里没人动过这一格。
+            if (hasattr(self, 'pet_overlay') and isinstance(value, dict)
+                    and self.pet_overlay.persona() in value):
+                self.pet_overlay.set_outfit(value[self.pet_overlay.persona()])
+        elif key_path == "ui.font_size":
             from .styles import apply_font_size
             apply_font_size(int(value))
             # 刷新聊天界面
@@ -2101,6 +2150,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 桌面宠物同步人设
         if hasattr(self, 'pet_overlay'):
             self.pet_overlay.set_persona(persona_name)
+            # 换完人还得把**这一格**的换装偏好读回来 —— 偏好是按角色分开存的, 只在
+            # 启动那一刻读一次的话, "上次退出时停的不是这个角色"就永远读不到它。
+            # 挂在这条唯一漏斗上 = 不论从哪儿换角色(抽屉卡片 / 设置页 / Ctrl+1..4 /
+            # Ctrl+P / 历史里点旧会话)都过这一行。
+            self._restore_pet_outfit()
         if hasattr(self, 'pet_engine'):
             self.pet_engine.set_persona(persona_name)
         # 四只抽屉的内容与 chrome 色都是**开抽屉那一刻**按当时的角色烘出来的:
