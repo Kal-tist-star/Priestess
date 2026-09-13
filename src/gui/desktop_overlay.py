@@ -4,11 +4,12 @@
 
 功能:
   - 始终在桌面最上层
-  - 可拖拽移动
+  - 可拖拽移动（拎起来就在原地走）
   - 双击回到聊天窗口
   - 右键菜单（聊天/最小化/退出）
   - 自动切换表情
   - 点击互动反应
+  - **闲置状态机**: 30 秒没人管就坐下、90 秒睡着, 一碰就醒（见 _rest_anim）
 
 用法:
     from .desktop_overlay import DesktopOverlay
@@ -18,6 +19,7 @@
 
 import os
 import random
+import time
 from PyQt5.QtWidgets import (
     QWidget, QLabel, QMenu, QAction, QVBoxLayout, QGraphicsDropShadowEffect,
 )
@@ -80,28 +82,47 @@ class DesktopOverlay(QWidget):
     # ── 角色 → 动画帧集(相对 assets/) ────────────────────────────────────
     # **只有离线渲染过帧的角色登记在这里**; 没登记的照旧走 PERSONA_ART 那张静态图。
     # 凯尔希那套由 ark_models_out/spine/render.js 从方舟 Spine 3.8 基建小人渲出,
-    # 落在 assets/pet/003_kalts/{Relax,Interact}/。
+    # 落在 assets/pet/003_kalts/ 下, 5 个动作分**两批**:
+    #   · 站姿批 Relax,Interact,Move   · 躺坐批 Sit,Sleep
+    # 两批**共用缩放、各自居中**(躺下那个姿势一个人就 441.4 宽, 并成一批会把站着的
+    # 拖小 20%)。渲染命令与取舍写在 pet_animation 模块 docstring 里。
     # ⚠️ assets/ 不进版本库 ⇒ 全新 clone 上这里取不到东西, 会自动回落静态图;
     #    所以本表是**可选增强**, 不是必需依赖(见 pet_animation 模块 docstring)。
     PERSONA_ANIM = {
         "凯尔希": "pet/003_kalts",
     }
 
-    # 情绪 → 动画名。表里没有的情绪一律回落 ANIM_IDLE。
-    # **只有 ANIM_IDLE 循环**, 其余播一遍就回待机(靠 FramePlayer.finished)。
-    ANIM_IDLE = "Relax"
+    # 可播的动画名。方舟那套基建小人**一共就这 6 个动作, 且全是姿势不是表情**
+    # (模型只有 1 套皮肤, `data.skins.length == 1`, 没有表情差分)。所以不拿它们
+    # 硬套情绪 —— 表里没有的情绪一律回落 ANIM_IDLE, 这是素材缺口的**如实**写法。
+    ANIM_IDLE, ANIM_SIT, ANIM_SLEEP = "Relax", "Sit", "Sleep"
+    ANIM_MOVE, ANIM_INTERACT = "Move", "Interact"
+
+    # 情绪 → 动画名。只有 "idle" 特殊: 它不是某个动画, 而是**闲置档**(见 _rest_anim)
     ANIM_FOR_EMOTION = {
-        "idle":  "Relax",
-        "happy": "Interact",     # 鼠标悬停 → 播一遍互动动作
+        "idle":  ANIM_IDLE,
+        "happy": ANIM_INTERACT,   # 鼠标悬停 / AI 回复里的 (开心) → 播一遍互动动作
     }
+
+    # 持续状态才循环; INTERACT 是"演一次就完", 靠 FramePlayer.finished 回闲置档。
+    ANIM_LOOPING = frozenset({ANIM_IDLE, ANIM_SIT, ANIM_SLEEP, ANIM_MOVE})
+
+    # 闲置三档: 依次变"闲"。**次序本身就是判据**(门禁钉了 SIT_AFTER < SLEEP_AFTER) ——
+    # 反过来的话"Sit 那一档"永远走不到, 而代码读着毫无异样。
+    REST_LADDER = (ANIM_IDLE, ANIM_SIT, ANIM_SLEEP)
+    SIT_AFTER, SLEEP_AFTER = 30.0, 90.0
 
     def __init__(self, persona: str = "银狼", parent=None):
         super().__init__(parent)
         self._persona = persona
         self._current_emotion = "idle"
         self._dragging = False
+        self._moved = False              # 这次按住有没有真的挪动过(区分"拖"和"戳")
         self._drag_pos = QPoint()
         self._pet_size = 120
+        # 闲置状态机的输入: 上次"有人在"的时刻。构造时算一次 —— _load_animation()
+        # 那条路会读它(_rest_anim), 放在后面就是 AttributeError
+        self._last_activity = time.time()
         # 有没有动画帧。**必须在 _init_ui() 之前定**: 它里面第一件事就是
         # _update_image(), 那条路要读这个标志(False ⇒ 走静态图, 不碰播放器)
         self._has_anim = False
@@ -142,6 +163,12 @@ class DesktopOverlay(QWidget):
         self._emotion_timer = QTimer(self)
         self._emotion_timer.timeout.connect(self._random_emotion)
         self._emotion_timer.start(8000)
+
+        # 闲置检查表。**1 秒一拍就够** —— 档位是 30/90 秒级的, 没理由跟着 24fps 跑。
+        # 它跟播放器一样随 show/hide 起停(见 showEvent/hideEvent)。
+        self._idle_timer = QTimer(self)
+        self._idle_timer.timeout.connect(self._on_idle_tick)
+        self._idle_timer.start(1000)
 
         # 注意：此窗口基于 UpdateLayeredWindow 绘制，逐帧移动/缩放会触发
         # UpdateLayeredWindowIndirect 报错并刷屏日志，故不做弹跳/呼吸等物理动画
@@ -256,9 +283,21 @@ class DesktopOverlay(QWidget):
     def persona(self) -> str:
         return getattr(self, '_persona', '银狼')
 
-    def set_emotion(self, emotion: str):
-        """设置表情"""
-        if emotion != self._current_emotion:
+    def set_emotion(self, emotion: str, restart: bool = False):
+        """设置表情
+
+        `restart=True` = "这是用户的明确动作, 就算表情没变也**重头演一遍**"。
+        连点桌宠两下而第二下没反应, 就是被两道去重门一起吞掉的: set_emotion 的
+        "没变就跳过" + FramePlayer 的"同一动画不重播"。两道门本身都对(鼠标划进
+        划出不该把待机打断重来), 所以只能由调用方显式要重来 —— 见 poke()。
+        """
+        if emotion != "idle":
+            # 有人(用户或 AI)在表达 ⇒ 算活动。**"idle" 不算** —— 鼠标移开、
+            # _random_emotion 的每 8 秒一拍都会走到那个值, 算进去就永远坐不下。
+            self._poke()
+        if restart:
+            self._player.stop()          # 清掉当前动画名, 让下一句真的重头播
+        if emotion != self._current_emotion or restart:
             self._current_emotion = emotion
             self._update_image(emotion)
             self.emotion_changed.emit(emotion)
@@ -325,17 +364,20 @@ class DesktopOverlay(QWidget):
     def _play_emotion(self, emotion: str) -> bool:
         """按情绪挑动画播。
 
+        `"idle"` 不是"某一个动画", 而是**闲置档** —— 播待机/坐/睡由 _rest_anim()
+        按闲置时长决定。其余情绪查 ANIM_FOR_EMOTION。
+
         播不成就回落待机动作(比如某个动画没渲), 待机也没有才返回 False 让调用方走
         静态图 —— **这份兜底是给"素材只渲了一半"准备的**, 不是给"没素材"准备的。
         """
-        name = self.ANIM_FOR_EMOTION.get(emotion, self.ANIM_IDLE)
-        # 只有待机动作循环; 其余播一遍就停, 由 _on_anim_finished 接回待机
-        if self._player.play(name, loop=(name == self.ANIM_IDLE)):
+        name = (self._rest_anim() if emotion == "idle"
+                else self.ANIM_FOR_EMOTION.get(emotion, self.ANIM_IDLE))
+        if self._player.play(name, loop=(name in self.ANIM_LOOPING)):
             return True
         return name != self.ANIM_IDLE and self._player.play(self.ANIM_IDLE, loop=True)
 
     def _on_anim_finished(self, name: str):
-        """非循环动画播完 → 回待机
+        """非循环动画播完(目前只有 Interact) → 回**当前闲置档**
 
         ⚠️ **必须同时把 `_current_emotion` 归位**: 不归位的话, 播完互动动作后
         `_current_emotion` 还停在 'happy', 而实际在播的是待机 —— 之后任何一处
@@ -347,7 +389,68 @@ class DesktopOverlay(QWidget):
         """
         if self._has_anim:
             self._current_emotion = "idle"
-            self._player.play(self.ANIM_IDLE, loop=True)
+            self._play_emotion("idle")     # 走 _rest_anim: 可能是坐或睡, 不只是待机
+
+    # ── 闲置状态机 ──────────────────────────────────────────────────────
+    # 6 个动作全是**姿势**, 没有一个情绪差分 ⇒ 不硬套情绪, 改当"时间在走"的证据:
+    # 你不管它, 它就坐下、睡着; 一碰就醒。三个动作因此全都用上了。
+
+    def _poke(self):
+        """记一次"有人在" —— 闲置计时归零。**只记时间, 不动画面**"""
+        self._last_activity = time.time()
+
+    def _rest_anim(self) -> str:
+        """当前该播的**闲置档**; 拖动中一律走
+
+        `_dragging` 那一条不是可有可无: 拖到一半鼠标划出窗口会触发 leaveEvent →
+        set_emotion("idle") → 又走回这里, 没有这条的话角色会在被拎着的时候突然
+        坐下甚至睡着。
+        """
+        if self._dragging:
+            return self.ANIM_MOVE
+        idle = time.time() - self._last_activity
+        if idle >= self.SLEEP_AFTER:
+            return self.ANIM_SLEEP
+        if idle >= self.SIT_AFTER:
+            return self.ANIM_SIT
+        return self.ANIM_IDLE
+
+    def _on_idle_tick(self):
+        """闲置档到点了就换姿势。
+
+        两处**故意不做事**, 都是有代价换来的:
+        ① 互动动作正在演时让台 —— 否则"点一下"的反馈会被下一拍直接吞掉;
+        ② 目标档没渲出来时逐档回落 —— assets/ 不进版本库, "只渲了一半"是常态,
+           停表会留个定格, 比不坐不睡难看得多。
+
+        ⚠️ ① 的判据是**播放器现在在演什么**(`_player.name`), 不是 `_current_emotion`。
+        那面记账旗会停在 'happy' 而实际播着待机 —— 只要 Interact 没渲出来,
+        `_play_emotion("happy")` 就会回落待机并返回 True, 而循环动画**不发
+        finished**, 没人把旗改回来 ⇒ 这只桌宠永远坐不下也睡不着(预览脚本现场
+        抓到的)。断"取值来源"不要断"记账值"。
+        """
+        if not self._has_anim or self._player.name not in self.ANIM_LOOPING:
+            return
+        want = self._rest_anim()
+        if self._player.name == want:
+            return
+        for name in (want, self.ANIM_IDLE):
+            if self._player.play(name, loop=True):
+                return
+
+    def poke(self) -> bool:
+        """被戳了一下: **重头**演一遍互动动作 + 闲置计时归零
+
+        返回是否真的演上了(没素材时返回 False, 由调用方决定要不要别的手势)。
+        """
+        self._poke()                             # 归零计时是 poke 自己的契约, 别指望
+                                                 # set_emotion 顺手做掉(它确实也做,
+                                                 # 见下面那行; 两处都留着, 谁先被改
+                                                 # 都不会让"戳一下"变成"不重置")
+        if not self._has_anim:
+            return False
+        self.set_emotion("happy", restart=True)
+        return self._player.name == self.ANIM_INTERACT
 
     def _random_emotion(self):
         """随机切换表情(表按**当前角色**取: 单图角色只有 idle 一档, 等于不切)"""
@@ -392,17 +495,34 @@ class DesktopOverlay(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._dragging = True
+            self._moved = False
             self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
+            self._poke()                     # 按住也算"有人在"(睡着时不会半路又睡回去)
             self.clicked.emit()
         elif event.button() == Qt.RightButton:
             self._menu.exec_(event.globalPos())
 
     def mouseMoveEvent(self, event):
-        if self._dragging:
-            self.move(event.globalPos() - self._drag_pos)
+        if not self._dragging:
+            return
+        target = event.globalPos() - self._drag_pos
+        if target == self.pos():
+            return                           # 按住没挪窝: 这还算"戳", 见 mouseReleaseEvent
+        self._moved = True
+        self.move(target)
+        # 拎着就走 —— 原地走循环, **不做逐帧位移**(桌面浮层那条 UpdateLayeredWindow
+        # 约束还在, 见 __init__ 末尾)。没渲 Move 时 play() 返回 False, 安静留着当前画面
+        if self._has_anim:
+            self._player.play(self.ANIM_MOVE, loop=True)
 
     def mouseReleaseEvent(self, event):
+        if not self._dragging:
+            return
         self._dragging = False
+        # 拖动结束要**显式重刷**: 松手后画面还停在 Move, 而闲置档这一拍未必轮得到
+        self.set_emotion("idle", restart=True)
+        if not self._moved:
+            self.poke()                      # 只是戳了一下, 没拖动 ⇒ 演一遍互动
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -419,8 +539,10 @@ class DesktopOverlay(QWidget):
         self.set_emotion("idle")
 
     def showEvent(self, event):
-        """重新现身 → 把动画接回去(藏起来时被 hideEvent 停掉了)"""
+        """重新现身 → 把动画和闲置表都接回去(藏起来时被 hideEvent 停掉了)"""
         super().showEvent(event)
+        self._poke()                         # 现身本身就算"有人在", 别一露面就坐着
+        self._idle_timer.start(1000)
         if self._has_anim:
             self._update_image(self._current_emotion)
 
@@ -428,6 +550,7 @@ class DesktopOverlay(QWidget):
         """藏起来就停表 —— 24fps 的表挂在看不见的窗口上纯属白烧 CPU"""
         super().hideEvent(event)
         self._player.stop()
+        self._idle_timer.stop()
 
     def show_and_dance(self):
         """显示并切换开心表情"""
