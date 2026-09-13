@@ -27,6 +27,7 @@ from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QFontMetrics
 from ..utils.path_utils import project_root
 from .chibi_pet import _AVATAR_FILES          # 头像文件名只存一份, 别在这里再抄一遍
 from .design_tokens import FONT_SIZES
+from .pet_animation import FramePlayer
 from .styles import color_alpha, px_mono_font, resolved_tokens
 
 
@@ -76,6 +77,24 @@ class DesktopOverlay(QWidget):
         "普瑞赛斯": ("avatars", PRIESTESS_ART),
     }
 
+    # ── 角色 → 动画帧集(相对 assets/) ────────────────────────────────────
+    # **只有离线渲染过帧的角色登记在这里**; 没登记的照旧走 PERSONA_ART 那张静态图。
+    # 凯尔希那套由 ark_models_out/spine/render.js 从方舟 Spine 3.8 基建小人渲出,
+    # 落在 assets/pet/003_kalts/{Relax,Interact}/。
+    # ⚠️ assets/ 不进版本库 ⇒ 全新 clone 上这里取不到东西, 会自动回落静态图;
+    #    所以本表是**可选增强**, 不是必需依赖(见 pet_animation 模块 docstring)。
+    PERSONA_ANIM = {
+        "凯尔希": "pet/003_kalts",
+    }
+
+    # 情绪 → 动画名。表里没有的情绪一律回落 ANIM_IDLE。
+    # **只有 ANIM_IDLE 循环**, 其余播一遍就回待机(靠 FramePlayer.finished)。
+    ANIM_IDLE = "Relax"
+    ANIM_FOR_EMOTION = {
+        "idle":  "Relax",
+        "happy": "Interact",     # 鼠标悬停 → 播一遍互动动作
+    }
+
     def __init__(self, persona: str = "银狼", parent=None):
         super().__init__(parent)
         self._persona = persona
@@ -83,6 +102,9 @@ class DesktopOverlay(QWidget):
         self._dragging = False
         self._drag_pos = QPoint()
         self._pet_size = 120
+        # 有没有动画帧。**必须在 _init_ui() 之前定**: 它里面第一件事就是
+        # _update_image(), 那条路要读这个标志(False ⇒ 走静态图, 不碰播放器)
+        self._has_anim = False
 
         # 窗口属性
         self.setWindowFlags(
@@ -94,10 +116,20 @@ class DesktopOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
 
-        self._init_ui()
+        self._init_ui()           # 里面会 _update_image("idle") —— 此刻还没装动画, 先走静态图
         self._init_menu()
+
+        # 播放器要在 _init_ui() 之后(要拿到 _image_label)、_apply_pet_size() 之前
+        # (那个函数会调 retarget, 还没建就 AttributeError)
+        self._player = FramePlayer(self._image_label, self, fps=24)
+        self._player.finished.connect(self._on_anim_finished)
+
         self.apply_theme()        # 名字色/发光色/菜单底先按当前令牌烘一遍
         self._apply_pet_size()
+
+        # 尺寸定下来之后再装载动画, 并重刷一遍 —— 装上了就切进动画那条路
+        self._load_animation()
+        self._update_image(self._current_emotion)
 
         # 初始位置（右下角）
         screen = self.screen().availableGeometry()
@@ -180,6 +212,7 @@ class DesktopOverlay(QWidget):
         """
         self._persona = persona
         self._name_label.setText(persona)
+        self._load_animation()          # 换角色先换动画源, 再照新角色出图
         self._update_image(self._current_emotion)
         self.apply_theme()
 
@@ -241,7 +274,14 @@ class DesktopOverlay(QWidget):
         return self.PERSONA_ART.get(self.persona())
 
     def _update_image(self, emotion: str):
-        """更新表情图片"""
+        """更新表情 —— **当前角色有动画帧就播动画**, 否则走静态图那条路
+
+        两条路是"增强 + 兜底"的关系, 不是二选一: 动画是离线渲出来的本地素材
+        (assets/ 不进版本库), 拿不到时必须原样退回原来的静态图行为, 不留白屏。
+        """
+        if self._has_anim and self._play_emotion(emotion):
+            return
+
         entry = self._art()
         if entry is None:
             self._image_label.clear()     # 未登记角色: 宁可空白也不要错的图
@@ -262,6 +302,52 @@ class DesktopOverlay(QWidget):
             # 角色的图 —— 名字已经换了、图还是旧的, 正是"名字和人物对不上"的另一种
             # 形态(与 ChibiPet.set_persona 里那个 clear() 同一个坑)。
             self._image_label.clear()
+
+    # ── 动画那条路 ──────────────────────────────────────────────────────
+
+    def _animation_model(self):
+        """当前角色的动画帧集目录; 没登记这个角色就是 None"""
+        rel = self.PERSONA_ANIM.get(self.persona())
+        return None if rel is None else self.ASSETS_DIR / rel
+
+    def _load_animation(self):
+        """按当前角色重装动画源。没登记 / 没帧 / 帧读不出来 ⇒ _has_anim=False 走静态图
+
+        ⚠️ **无论有没有动画源都要调 set_model**, 因为停表就发生在它里面。
+        写成 `model is not None and self._player.set_model(...)` 的话, 切到没动画的
+        角色时右边被短路跳过 —— 上一位角色的帧会**继续播下去**(名字已经换了、图上
+        还在动), 正是这个仓反复踩的"名字和人物对不上"的同一形态。实测: 凯尔希 →
+        银狼 之后 `is_playing()` 仍是 True。
+        """
+        self._has_anim = self._player.set_model(self._animation_model(), self._pet_size)
+        return self._has_anim
+
+    def _play_emotion(self, emotion: str) -> bool:
+        """按情绪挑动画播。
+
+        播不成就回落待机动作(比如某个动画没渲), 待机也没有才返回 False 让调用方走
+        静态图 —— **这份兜底是给"素材只渲了一半"准备的**, 不是给"没素材"准备的。
+        """
+        name = self.ANIM_FOR_EMOTION.get(emotion, self.ANIM_IDLE)
+        # 只有待机动作循环; 其余播一遍就停, 由 _on_anim_finished 接回待机
+        if self._player.play(name, loop=(name == self.ANIM_IDLE)):
+            return True
+        return name != self.ANIM_IDLE and self._player.play(self.ANIM_IDLE, loop=True)
+
+    def _on_anim_finished(self, name: str):
+        """非循环动画播完 → 回待机
+
+        ⚠️ **必须同时把 `_current_emotion` 归位**: 不归位的话, 播完互动动作后
+        `_current_emotion` 还停在 'happy', 而实际在播的是待机 —— 之后任何一处
+        "重刷当前状态"的调用(`minimize_mode()`、`showEvent`)都会拿那个陈旧的
+        'happy' 去重播一遍互动动作。实测: 互动播完 → 缩到 40px, 播的就又是
+        Interact 了。
+        这里**不发 emotion_changed**: 那是给外部听众的"用户可见情绪变化", 而这条
+        只是内部动画回位; 发出去会凭空多一次信号。
+        """
+        if self._has_anim:
+            self._current_emotion = "idle"
+            self._player.play(self.ANIM_IDLE, loop=True)
 
     def _random_emotion(self):
         """随机切换表情(表按**当前角色**取: 单图角色只有 idle 一档, 等于不切)"""
@@ -295,6 +381,7 @@ class DesktopOverlay(QWidget):
         没改图标签(它还钉在 120), 缩到 40 时图会被窗口切掉一块 —— 那条是**真缺陷**。
         """
         self._image_label.setFixedSize(self._pet_size, self._pet_size)
+        self._player.retarget(self._pet_size)   # 帧按新边长重取(保持当前动画与进度)
         show_name = self._pet_size > 60
         self._name_label.setVisible(show_name)
         name_h = self._name_label.height() if show_name else 0
@@ -330,6 +417,17 @@ class DesktopOverlay(QWidget):
     def leaveEvent(self, event):
         """鼠标离开时恢复默认表情"""
         self.set_emotion("idle")
+
+    def showEvent(self, event):
+        """重新现身 → 把动画接回去(藏起来时被 hideEvent 停掉了)"""
+        super().showEvent(event)
+        if self._has_anim:
+            self._update_image(self._current_emotion)
+
+    def hideEvent(self, event):
+        """藏起来就停表 —— 24fps 的表挂在看不见的窗口上纯属白烧 CPU"""
+        super().hideEvent(event)
+        self._player.stop()
 
     def show_and_dance(self):
         """显示并切换开心表情"""
