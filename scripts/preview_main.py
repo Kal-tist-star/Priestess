@@ -32,9 +32,16 @@
    这条路径成立。所以本脚本的浅色图里那几件是**真浅色档**(实测 PURESIS 13.92:1),
    不是深色档残留(P3A-6 终审订正)。本脚本因此**看不到**上面那个 1.03:1。
 
-   ⚠️ 仍未收口的是条**正下方**那道 3px `NeonDivider`: `sw_decor.NeonDivider.paintEvent`
-   读 `theme().neon_cyan / neon_pink` —— 跟主题、**不跟角色**(四角色下众数逐字节相同),
-   是这条 chrome 上第三处取色出口, 属 P5。
+   ✅ **P5-A 已收口** —— **P5-B7 复核订正**: 本节原文写的是「仍未收口的是条**正下方**
+   那道 3px `NeonDivider`: `sw_decor.NeonDivider.paintEvent` 读 `theme().neon_cyan
+   / neon_pink` —— 跟主题、**不跟角色**」。那句话描述的是 **`4ed45b9`(P5-A)之前**的
+   状态; 今天它取 `resolved_tokens()["primary"]`(单出口 `accent_color()`, 该键
+   `design_tokens.py:278` 已按模式折叠), 两条轴各有一条像素门禁:
+   角色轴 = `test_neon_divider_takes_the_persona_accent_at_low_alpha`(拟合 + 刷新钩子 spy),
+   模式轴 = `test_neon_divider_follows_the_theme_axis_too`。
+   ⚠️ 本脚本出图时若在那条线上仍读到青→品红, 那是**渲染没跟上**(自绘件无定时器),
+   不是取色没迁 —— 别照抄这句话当结论。
+
 3. **窗口是 FramelessWindowHint + WA_TranslucentBackground**, 整窗 grab() 带
    alpha、四角透明 —— 存图前先合成到不透明底, 否则角上发透明/发黑。
 

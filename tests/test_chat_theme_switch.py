@@ -1500,6 +1500,82 @@ def test_neon_divider_takes_the_persona_accent_at_low_alpha(main_window):
     _pump(main_window)
 
 
+def test_neon_divider_follows_the_theme_axis_too(main_window):
+    """条下沿那道 3px 在**两档主题**下都得是**当档**的 primary —— 只跑深色档不算数
+
+    它取的是 `resolved_tokens()["primary"]`, 而这个键**已按模式折叠**
+    (`design_tokens.py:278`: `light_primary if is_light else primary`)。这正是"迁到
+    令牌层"比旧 `Theme` 霓虹常量多出来的那一半: 旧实现两档下都是同一根青→品红的线,
+    与模式无关、也与角色无关。
+
+    它比上面那条 `..._takes_the_persona_accent_at_low_alpha` 多管一条轴: 那条 fit 的
+    是**当时活着**的 token(深浅两档它都对, 但它从没切过档), 且切角色那半只切到流萤。
+    **两条合起来**: 那条管**角色**轴, 本条管**模式**轴。
+
+    ⚠️ 本条的 `resid` 抓的是**取色来源**, 不是"重画没重画" —— `_pump()` 走 `grab()`,
+    它会强制整树重画, 于是"漏了刷新钩子"在像素上根本看不见(仓里那条已知的洞)。
+    刷新钩子由上面那条的 **spy** 覆盖(`_refresh_titlebar` 两条漏斗各踢一次
+    `update()` 的替身断言), 本条不重复它, 也不假装覆盖了它。
+
+    变异: 把 `accent_color()` 改成构造期烘一次、缓存起来 —— fixture 在深色档构造,
+    缓存值正好等于深色档的 primary ⇒ 上面那条与全量都照样绿, **只有本条红**。
+    """
+    from PyQt5.QtCore import QPoint
+
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    d = main_window._neon_divider
+    assert d is not None and d.height() == 3, "前置: 那不是标题栏下沿的 3px 分隔线"
+
+    persona = styles.get_persona_accent()
+    want_dark = resolve(persona, "dark")["primary"]
+    want_light = resolve(persona, "light")["primary"]
+    assert want_dark != want_light, (
+        f"前置: 角色 {persona} 两档主色相同({want_dark}), 本条没有区分度")
+
+    def fit(measured, primary, backdrop):
+        t, b, m = _parse_color(primary), _parse_color(backdrop), _parse_color(measured)
+        den = sum((t[i] - b[i]) ** 2 for i in range(3))
+        num = sum((m[i] - b[i]) * (t[i] - b[i]) for i in range(3))
+        a = num / den if den else 0.0
+        resid = max(abs(b[i] + a * (t[i] - b[i]) - m[i]) for i in range(3))
+        return a, resid
+
+    mid = d.width() // 2                      # 渐变中段 = 该行 alpha 的峰值
+
+    def band():
+        p = d.mapTo(main_window, QPoint(mid, 0))
+        return _px(main_window, p.x(), p.y()), _central_gradient_at(main_window, p.y())
+
+    try:
+        main_window._on_theme_switch("night")
+        _pump(main_window)
+        assert styles.resolved_tokens()["mode"] == "dark", "前置: 没切到深色档"
+        got_dark, back_dark = band()
+        a_d, r_d = fit(got_dark, want_dark, back_dark)
+        assert r_d <= 3, (
+            f"深色档的分隔线不是当档 primary {want_dark} 压出来的(残差 {r_d}, "
+            f"alpha {a_d:.3f}, 像素 {got_dark}, 底 {back_dark})")
+
+        main_window._on_theme_switch("day")
+        _pump(main_window)
+        assert styles.resolved_tokens()["mode"] == "light", "前置: 没切到浅色档"
+        got_light, back_light = band()
+        a_l, r_l = fit(got_light, want_light, back_light)
+        assert r_l <= 3, (
+            f"浅色档的分隔线不是**当档** primary {want_light} 压出来的(残差 {r_l}, "
+            f"alpha {a_l:.3f}, 像素 {got_light}, 底 {back_light}) —— 把色在构造期烘死、"
+            f"或写死深色档那个 {want_dark} 就会这样")
+        assert a_l > 0.05, (
+            f"浅色档的分隔线 alpha {a_l:.3f} 太低(像素 {got_light}, 底 {back_light})"
+            f" —— 可见性没了")
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")           # 归位(与本文件其它用例同一习惯)
+        _pump(main_window)
+
+
 def test_pet_overlay_follows_the_theme_and_persona(main_window):
     """桌宠浮层的名字色/菜单底必须跟着**主题与角色**两个轴重发 —— 它是常驻顶层窗口
 
