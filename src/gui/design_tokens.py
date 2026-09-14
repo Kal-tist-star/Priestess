@@ -21,6 +21,7 @@ from typing import Mapping, Optional, Tuple
 __all__ = ["BasePalette", "PersonaAccent", "DARK_BASE", "LIGHT_BASE",
            "BASES", "ACCENTS", "RADIUS", "SPACING", "FONT_SIZES",
            "BUBBLE_ME_ANGLE", "BG_ANGLE", "EMPHASIS_TEXT",
+           "gradient_line", "bg_gradient_line",
            "relative_luminance", "contrast_ratio", "resolve_accent", "resolve",
            "DEFAULT_PERSONA", "DEFAULT_MODE", "scaled_px", "DESIGN_BASE_PX"]
 
@@ -150,8 +151,14 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
 })
 
 # ── 形状常量（spec §3.4）──
-BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(唯一真相源, 消费方换算为 QSS x1,y1,x2,y2)
-BG_ANGLE = 140           # 主底渐变角度(唯一真相源)
+BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(消费方: glass_decor.glass_qss → gradient_line)
+# 主底渐变角度。⚠️ 这个值原先写着 140(对应 spec §3.1 那句 `linear-gradient(140deg,…)`),
+# 但**没有任何消费方** —— 渲染在 main_window._apply_window_base 里硬写竖直, 而唯一的
+# "门禁"是 `assert BG_ANGLE == 140`(常量对常量, 结构上断不出没人用)。于是那句"唯一真相源"
+# 是假的, 且一直绿着。P5 裁决(用户拍板): **竖直**才是既定方向(实现、像素门禁、验收都是它),
+# 所以把值改成 180 追认竖直、并让渲染**真的读它**(见 bg_gradient_line), spec §3.1/§3.2 同步更正。
+# 消费门禁: tests/test_chat_theme_switch.py 的两条(拨动本常量, 断表跟不跟、像素转不转轴)。
+BG_ANGLE = 180
 EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 浅端 >=3.0(实测最低5.69); 全停靠点最低 3.08(普瑞赛斯浅色 #6a48c8)
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
@@ -190,7 +197,7 @@ def scaled_px(px: int, base: int) -> int:
 AI_BUBBLE_BORDER_ALPHA = 0.22
 
 
-def bubble_gradient_line(angle_deg: float = BUBBLE_ME_ANGLE) -> tuple:
+def gradient_line(angle_deg: float) -> tuple:
     """CSS 角度 → QSS qlineargradient 的单位坐标 (x1, y1, x2, y2)
 
     CSS 约定: 0° 指向上方, 顺时针为正。Qt 的 y 轴向下, 故方向的 y 分量取负
@@ -198,12 +205,27 @@ def bubble_gradient_line(angle_deg: float = BUBBLE_ME_ANGLE) -> tuple:
     取过中心、两端各 0.5 单位的线段: 包围盒是单位正方形, 这足以表达方向,
     与 CSS 那种"按包围盒对角线放大到恰好覆盖四角"的取法在视觉上一致。
 
-    纯 stdlib, 无 Qt —— 与 BUBBLE_ME_ANGLE 同文件, 保证角度只有一个真相源。
+    纯 stdlib, 无 Qt。
+
+    名字原为 `bubble_gradient_line`, 角度走默认参数(= BUBBLE_ME_ANGLE)。P5 改名:
+    主底也用上了它, 而一个叫 "bubble" 的函数去画窗口背景, 正是"名不副实"那一类
+    —— `BG_ANGLE` 就是这么烂掉的(注释说着一件事, 行为是另一件, 没人发现)。
+    **角度改成必传**: 每个消费方都得点名自己那个常量, 免得又出现"这个默认值是谁的"。
     """
     rad = math.radians(angle_deg)
     dx, dy = math.sin(rad), -math.cos(rad)
     return (round(0.5 - dx / 2, 4), round(0.5 - dy / 2, 4),
             round(0.5 + dx / 2, 4), round(0.5 + dy / 2, 4))
+
+
+def bg_gradient_line() -> tuple:
+    """主底渐变的 QSS 坐标 —— `BG_ANGLE` **唯一**的消费口
+
+    每次调用现读模块级 `BG_ANGLE`(不烘进默认参数), 于是门禁能把常量拨到别的角度、
+    断言渲染真的跟着走 —— 那是"断取值来源"唯一可行的做法: 值比对分辨不出
+    "读了常量"与"硬写了一串恰好相同的数"(竖直 180° 曾经两者逐字节相同)。
+    """
+    return gradient_line(BG_ANGLE)
 
 
 # ── 对比度工具（WCAG 2.1, 供门禁测试与 P2 消费方复用）──

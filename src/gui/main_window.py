@@ -2300,14 +2300,27 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         普瑞赛斯的紫 `#120c2b` —— 要手动切一次主题才变。P5-A 之前不露馅, 是因为
         旧 Theme 的底色与角色无关。
 
-        ⚠️ spec §3.1 那支渐变的角度是 140deg, 这里仍是竖直(x1:0,y1:0,x2:0,y2:1)
-        —— 旧账, 与本次"取值来源"迁移分开记(见 模块清单)。
+        ⚠️ **渐变的轴**不再硬写(P5): 那四个坐标由 `bg_gradient_line()` 换出来 ——
+        它是令牌层 `BG_ANGLE` 唯一的消费口。改前这里是硬写的竖直, 而 `BG_ANGLE`
+        却挂着 140°、注释写着"唯一真相源", **没有任何消费方**(全仓只有 `__all__`、
+        它自己的注释、和一条 `assert BG_ANGLE == 140` 的测试 —— 常量对常量, 断不出
+        没人用, 于是那句"真相源"是假的且一直绿着)。用户裁决: 竖直才是既定方向
+        (spec §3.1 那支 140deg 从来没实现过, 而实现/像素门禁/验收都是竖直),
+        故 `BG_ANGLE` 改 180 追认、渲染改成真读它, spec §3.1/§3.2 同步更正。
+        **换出来的坐标与原来硬写的那四个数逐字节等价** ⇒ 本轮视觉零变化。
+
+        门禁(tests/test_chat_theme_switch.py): 把 `BG_ANGLE` 拨到 90° 后 —— ①表里的轴
+        必须跟着变(**不能**拿当前值比对: 竖直档"读常量"与"硬写"两串完全相同, 值比对
+        分辨不出来) ②同一 y 上左右两点的像素必须不再同色(只断字符串证明不了"画的就是
+        那层")。
         """
+        from .design_tokens import bg_gradient_line
+        gx1, gy1, gx2, gy2 = bg_gradient_line()
         tok = resolved_tokens()
         self.setStyleSheet(f"""
             QMainWindow {{ background: transparent; }}
             QWidget#centralWidget {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                background: qlineargradient(x1:{gx1}, y1:{gy1}, x2:{gx2}, y2:{gy2},
                     stop:0 {tok['bg_start']}, stop:1 {tok['bg_end']});
                 border: 1px solid {tok['border']};
                 border-radius: 8px;

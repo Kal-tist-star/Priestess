@@ -573,20 +573,29 @@ CRLF，行数 2337 不变。`preview_main.py` 里另有 **14 个裸 LF（既有�
 > `set_mode`/`enable_drift` 全仓零调用者）。所以本轮按"停画"执行；"要不要给它做开关"是**新功能**，
 > 不在 P5 清理的范围内，登记在 T7 表里。
 
-### - [ ] B4 · `#GlassScroll` 补 hover（登记）
+### - [x] B4 · `#GlassScroll` 补 hover · 2026-09-14 已落地
 
 契约层只有 3 条 `#GlassScroll` 滚动条规则（`glass_decor.py:435-442`），**全无 `:hover`**；旧 `Theme` 层有一条（`styles.py:375-377`，在**活的** `get_global_stylesheet()` 里），但按本仓已实证的"**就近级联覆盖**"，它来自最远的祖先、被更近的契约规则压住 ⇒ **玻璃滚动条今天没有 hover 反馈**。
 **不是遗漏，是过渡态**：补 3 行即可，但会撞上 `tests/test_glass_decor.py` 的契约几何门禁（需同步补断言）—— 属于"加交互态"而非"清理"，**登记**。
+
+**✅ 落地**：契约里补 `#GlassScroll QScrollBar::handle:vertical:hover { background: {t['primary']}; }`（`glass_decor.py:459`，值前有注记写明下面那条"抓不到像素"的实测）。值取 `primary` —— 与 `#GlassRailItem:checked`、`#GlassNav::item:selected` **同源：角色色即交互色**，不是新语义。
+- 门禁在 QSS 层，两条：`test_required_subrules_present` 把该选择器**加进必选清单**（少一条规则就红）；`test_key_rules_use_the_expected_token` 断 `background: {t['primary']}` 落在该规则体内（**变异实测口径：换成 `scrollbar_thumb` / `bg_hover` 都必须红**）。
+- ⚠️ **这条进不了像素门禁，如实登记（不假装覆盖）**：`widget.grab()` 走 `QWidgetPrivate::render()`，自建 `State_None` 的 `QStyleOption` ⇒ **hover 态永远抓不到**（实测把该规则改成品红，逐字节不变）；换 `drawComplexControl(CC_ScrollBar, opt | State_MouseOver)` 也只证明**基态**规则生效（改基态色会变），**子控件上的 `:hover` 不认** —— 那条走 `QStyleSheetStyle` 自己的事件跟踪，灌不进去。
+- ⚠️ **顺带堵的一个假红（B6 带出来的）**：`test_glass_decor.py` 的几何两条扫 `宽高: 值;` 时不剥注释，而 B6 那段注记里恰好有"…那 20 个像素…"且前面出现过 `width: 0` ⇒ 正则一路吞成 `width: 20`，**门禁对着注释报了一次假红**。抽成共用的 `_strip_qss_comments()`（`test_qss_uses_accent_from_tokens` 早就单方面剥了注释，几何那两条没有）。口径：**门禁扫的是"下发了什么样式"，不是"文件里出现过什么字"** —— 顺带堵住"把规则删掉、只在注释里留一句 `border-radius: 12px`"那条假绿。
 
 ### - [ ] B5 · `_add_form_row` 的框套框（登记）
 
 `src/gui/settings_panel.py:196-200`：容器已经 `setObjectName("GlassCard")` **认领了契约**，又在**同一个对象**上挂内联 `setStyleSheet("padding: 8px;")` —— 正是 CLAUDE.md 禁止的那件事（"控件**不得**自带内联样式表"）。**11 个调用点**（`:265,273,342,347,372,381,405,412,418,424`）。
 **不是"就删一行"**：去掉 8px 会挪动整页版式 ⇒ 设计面。**登记**。
 
-### - [ ] B6 · 图标栏「⋯」的菜单指示三角（登记）
+### - [x] B6 · 图标栏「⋯」的菜单指示三角 · 2026-09-14 已落地
 
 `main_window.py:446` 建 `QPushButton("⋯")`，`:466` `setMenu(more_menu)` ⇒ 右下角多出一个小三角压在 `⋯` 上。全仓 `grep "menu-indicator" src/` **零命中** —— 从来没压过。
-**登记**（不是清理，是补一条缺失的规则）。
+
+**✅ 落地**：契约里补 `#GlassRailItem::menu-indicator { image: none; }`（`glass_decor.py`，值前有长注释记着下面这两条实测）。
+- 门禁 `test_smoke_glass.py::test_rail_more_paints_no_platform_menu_indicator` —— **差分像素**：`setMenu(None)` 前后各 `grab()` 一次整条 Rail 求差，断言"按钮区域多出来的**任何**墨只可能是指示器"（外加两条前置：菜单真挂着、`⋯` 真在抓图范围内 —— 空 diff 不算绿）。**RED 原文：`⋯ 上多画了 20 个像素(平台菜单三角), 落在 x31..38 y609..612`**。
+- 离屏平台**不渲字体**（`⋯` 自己不落墨）反而让这条判据更干净。
+- ⚠️ **实测否掉了"顺手补 `width: 0`"**：平台仍报 `PM_MenuButtonIndicator=12`，看着像"挤偏 6px"，但拿 icon 当量尺、在「纯图标」与「图文混排」两条分支各量一次，**质心 Δx 都是 0.0** ⇒ 补宽高今天是个**空操作**，只会多一句没人能验证的声明。**不改代码去迁就猜测。**
 
 ### - [x] B7 · `NeonDivider`（标题栏正下方那条 3px）迁令牌层 · 2026-09-14 复核：**P5-A 已落地**，本轮只补门禁
 
@@ -741,11 +750,19 @@ CRLF，行数 2337 不变。`preview_main.py` 里另有 **14 个裸 LF（既有�
 那份重扫脚本留在临时目录，**没有**收进 `scripts/` —— 往 `scripts/` 加工具属生产代码，要配门禁 + 变异自检，
 不在 T7 范围内。复现靠的是文档里那四条口径，不是脚本本身。
 
-### - [ ] T8 · `crash.log` 轮转（**需你点头，见拍板 4**）
+### - [x] T8 · `crash.log` 轮转 · 2026-09-14 已落地（用户批准「⑤」）
 
 现状实测：**2,315,326 字节 / 7,893 条**，首条 `2026-06-03 14:34:10`、末条 `2026-09-12 00:28:44`。唯一写者是 `main.py:103` 的自定义 `excepthook`，`open(..., "a")` + **无 size 判断、无轮转**；**全仓零读取者**（`grep -rn crash` 只有 `main.py:95/99/103` + 两处注释 + 测试注释）。`main.py:99` 已有明文登记。
 **做法**：换成 `logs/` 旁边已经在跑的 `RotatingFileHandler` 那套（`puresis.log` / `.log.1` / `.log.2` 三档），或复用 `src/utils/logger.py`；存量 2.3MB **改名归档，不删**。
 **注**：末几条纹路是 `radial_menu.py:142 pen.setWidth(1.5)` 的 `TypeError: argument 1 has unexpected type 'float'` —— 那是**历史现场**，不代表今天还有这个 bug（改前先核 `radial_menu.py:142` 现状）。
+
+**✅ 落地** —— 走过的路线与上面那两段预案都不同，**落点选 `src/utils/logger.py`**（新增 `CRASH_LOG_MAX_BYTES` / `rotate_crash_log` / `write_crash_log`），`main.py` 的 excepthook 改成一行转调：
+- **为什么不在 `main.py` 里做，也不用 `RotatingFileHandler`**：`main.py` 一 import 就 `ctypes.CDLL` 预载 torch 的 DLL，拿它当被测量量的宿主太贵，还会把"轮转对不对"和"torch 装没装"绑在一起；`RotatingFileHandler` 的 `doRollover` 是"改名链 + 删最老"（5MB×5 那套），跟这里要的"只留一份现场快照"不是同一个形状。
+- **口径刻意不同于 `logs/puresis.log` 的 5MB×5**：crash.log **只留一份 `.1`** —— 它是"用户报障前**最后一次运行**"的现场快照，不是审计流水；留五份只会让人不知道该看哪份。阈值 **2MiB**（存量 2.3MB 首次写入即触发一次轮转，存量**改名归档不删**）。`os.replace` ⇒ 上一份 `.1` 被覆盖，不是堆积。
+- 写入格式**逐字未动**（crash.log 已有的 7,893 条就是这个格式，`tests/conftest.py` 顶部的 P3C-9 更正按它比对过）。`write_crash_log` **不抛异常**（`rotate` 吞 `OSError`、`open` 段整体 try）：这条路只在未捕获异常里走，日志自己再炸一次没意义。
+- 门禁 `tests/test_crash_log_rotation.py`（**5 条**，纯文件行为、不 import Qt/main）：`test_under_the_limit_just_appends` / `test_the_threshold_is_exact_at_the_byte` / `test_over_the_limit_rotates_and_keeps_exactly_one_backup` / `test_first_ever_crash_creates_the_file` / `test_oversized_existing_file_is_rotated_before_writing`。
+- ⚠️ **一条变异存活逼出来的**：夹具第一版拿 `"甲" * MAX` 当超限文件，而"甲"在 UTF-8 里是 **3 字节** ⇒ 实际 600 字节，`getsize(path) < max_bytes` 改成 `<=` **全绿存活** —— 阈值边界（`<` vs `<=`）根本没被碰到。改成**字节级**夹具并新增 `test_the_threshold_is_exact_at_the_byte`（`b"a"*(MAX-1)` → 不轮转、`b"a"*MAX` → 轮转）。**用字节造字节。**
+- **`radial_menu.py:142` 现状已核**：今天全仓 `setWidth(<浮点>)` **零命中** ⇒ 那条 `TypeError` 确属历史现场。
 
 ### - [x] T9 · `preview_main.py` docstring 的 P3A-6 清单更新（doc-only）· 2026-09-14 已落地
 
@@ -776,18 +793,66 @@ CRLF，行数 2337 不变。`preview_main.py` 里另有 **14 个裸 LF（既有�
 P3B/P3C 做了 d）⇒ 改成一句明说「今天真正还活着的只剩 b（等 B2），e 的三角仍在（B6，纯装饰）」。
 ---
 
+---
+
+## D 组 · P5 复核新发现（本计划书圈选时**没有**这三条）
+
+> A/B/C 三组是本计划书写下时圈定的。下面三条是 **P5 执行中复核新发现的**，经用户批准（「⑥ ⑦ 一起做」「⑯ 追认」）随本批落地，补记在此 —— 否则"这一批到底改了什么"在仓库里重建不出来。
+
+### - [x] ⑥ · 内联表"裸选择器"判据自己的两个洞（`test_toast_pet_surfaces._selectors`）· 2026-09-14 已落地
+
+判据本身是 P4 微信批次立的（自建弹窗的内联表必须 `#objectName` 限定，禁裸类型/裸声明）。本轮**拿它去量，量出来的却是判据自己漏**：
+
+| 方向 | 形态 | 为什么当时绿 |
+|---|---|---|
+| **漏判** | `"#A{...} background: green;"` —— 裸声明挂在花括号**之后** | `([^{}]+)\{` 一个字符都抓不到。而裸声明的作用域是本控件**子树**（等价 `*{...}`），落在花括号前还是后**没有区别** |
+| **过严** | 合规的 `QLabel#ToastMsg` 被算成不合规 | 原判据是 `sel.startswith("#")`。这个写法比裸 `#ToastMsg` **还窄**（把类型也钉死了），却判成违规 —— **过严的门禁会教人绕开它，比漏判更坏** |
+
+- 判据改成 `_is_scoped()`：**逐段**要求 `#`（不是整串看）。`#Toast QLabel` 含 `#`，但后一段是裸类型 —— 它匹配的是 `#Toast` 子树里的**全部** QLabel，正是要禁的那种作用域。
+- **判据自己的判据**：新增 `test_scoped_selector_criterion_itself`，过松 / 过严**两个方向各造样例**，都要能被打红（不建控件、不碰 qapp —— 故意让它在没有 Qt 的宿主里也能跑）。
+- 顺带：判之前先剥注释（`/* ... */` 不是声明，与 `test_glass_decor` / `test_chat_theme_switch` 同一口径），否则"表尾跟一句注释"会被误报成裸声明。
+
+### - [x] ⑦ · 微信二维码弹窗的裸类型选择器 · 2026-09-14 已落地
+
+`wechat_controller.py` 里那个自建 QDialog：`QDialog {…}` / `QLabel {…}` 两条**裸类型** + 标题那行**整张表就是裸声明**（`f"color: {p}; font-weight: bold;"`）—— 而同一个弹窗里两个按钮反倒是 `#wxQrCopy` / `#wxQrClose` **限定过的**。
+**它不在 spec §6.2 的豁免里**：那条豁免只给 `NeonBadge` / `PixelDivider` / `NeonCorner` 三件**叶子像素件**（自带表、无子孙、不嵌别的契约件，裸选择器的作用域里没有别人可伤）；自建弹窗**嵌真实子控件**，裸选择器在本子树内相当于 `*{...}`。
+
+- 三个标签各认领 `#wxQrTitle` / `#wxQrHint` / `#wxQrLink`、弹窗自己认领 `#wxQrDialog`；"给所有 QLabel 上色"那条共享规则**随之删掉** —— 谁要什么色写在谁头上。
+- 门禁 `test_chat_theme_switch.py::test_qr_dialog_uses_tokens_and_qualified_selectors` **当场点名过这三条**（RED 原文：`弹窗 用了裸选择器 'QDialog'…` / `QLabel#0 用了裸选择器 'color: #a98cf0; font-weight: bold;'…`）。
+- 同批补的一条判据：自带表**必须至少有一条规则点名控件自己** —— 防 `#wxQrTitle`→`#wxQrHint` 这类**错配**（改名改错一个，上面那些判据一条都不报）。
+
+### - [x] ⑯ · 主底渐变的角度：追认竖直 + 让渲染真读常量（用户裁决 **A′**）· 2026-09-14 已落地
+
+**前提修正**：这条原本登记成"spec 文本旧了"（spec §3.1 写 `140deg`、代码写竖直）。查下来比"旧账"更糟 —— **三条源各说各话**：
+
+- 令牌层 `BG_ANGLE = 140  # 主底渐变角度(**唯一真相源**)` 是个**死常量**：全仓只有 `__all__`、它自己的注释、和一条 `assert dt.BG_ANGLE == 140` 三个读者 —— **常量对常量，结构上断不出"没人用"**，于是那句"真相源"是假的、且一直绿着；
+- 渲染（`main_window._apply_window_base`）**硬写竖直**、从不读它；
+- 像素门禁（`test_chat_theme_switch._central_gradient_at`）**按 y 插值**算期望 —— 把"竖直"又抄了一份进测试。
+
+**裁决 A′**：竖直是**实现 + 像素门禁 + 历次验收**三方都在用的方向（140° 从来没实现过）⇒ **追认竖直**，常量改 `180`、**让渲染真的读它**，spec §3.1/§3.2 同步更正 —— **视觉零变化**。
+
+- **换算函数改名**：`bubble_gradient_line(angle_deg=BUBBLE_ME_ANGLE)` → **`gradient_line(angle_deg)`**（角度改**必传**），新增 `bg_gradient_line()` = `gradient_line(BG_ANGLE)`，**每次调用现读模块级常量**（不烘进默认参数）。一个叫 "bubble" 的函数去画窗口背景，正是 `BG_ANGLE` 那类"名不副实"的同类病。
+- **两条门禁都靠"拨动常量"，不靠值比对** —— 这是本条最值钱的一句：**竖直 180° 的换算结果 `(0.5, 0.0, 0.5, 1.0)` 与原来硬写的那四个数逐字节相同** ⇒ 拿当前值比对**分辨不出"读了常量"与"硬写了一串恰好相同的数"**。所以：
+  - `test_window_base_axis_comes_from_the_token` —— 把常量拨到 90°，**表里的轴必须跟着走**（带一条前置：90° 与当前角度换出的坐标必须不同，否则拨动分辨不出任何东西）；
+  - `test_window_base_pixels_turn_with_the_token` —— 拨到 90°，同一 y 上**左右两点必须不再同色**（只断字符串证明不了"画的就是那层"）。
+- **顺带收掉第二处隐藏的"竖直"副本**：`_central_gradient_at` 改成经通用的 `_gradient_at(win, x, y, angle)` 从 `BG_ANGLE` 推导。**180° 下 `t = v`（含 clamp 逐项相同）⇒ 与旧的按 y 插值已证等价**，7 处既有采样点取值零变化 —— 这条是**证明**，不是"没测到"。
+- 变异自检 **4/4 全红**：① 渲染把轴硬写回竖直 ② `BG_ANGLE` 退回 140 ③ 换算函数 y 分量不取负 ④ `bg_gradient_line` 把角度烘死。**另声明 1 条已证等价变异**（`_central_gradient_at` 退回按 y 插值）并写明理由 —— 证得出来的从"存活"里剔除，不硬凑门禁。
+- 完整来龙去脉另见 `模块清单.md` §四那条与 spec §3.1 的 **P5 更正（2026-09-14）**。
+
+---
+
 ## 执行顺序
 
 1. **T1 先红** —— 新门禁跑出今天的零导入清单，抄进本计划（这一步是"发现"，不改任何生产代码）
 2. **T2 → T3 → T4 → T5**，每步**前后各跑一次 preview** 存图比对
 3. **T6 收尾四条判据**
 4. ⛔ **检查点**：B 组圈选结果（拍板 2、3）—— 圈中的做 B1/B2/B3，其余进 T7 登记表
-5. **T7/T9 文档同步**；T8 待拍板 4
+5. **T7/T9 文档同步**；T8 待拍板 4 —— **2026-09-14 全部收口**（T8 已批准落地；另补 **D 组**三条新发现：⑥ ⑦ ⑯）
 6. 全量测试 + 提交 + 更新 `memory/ui-redesign-state.md`
 
 ## 验收
 
-- `python -m pytest tests/ -q` 全绿（346 → 约 348：**新增 T1 一条门禁**；T2/T3 若删掉含断言的旧用例，条数会减，**减少的必须逐条说明**） —— **P5-T6 实测：347 passed**（102.28 s，0 failed）
+- `python -m pytest tests/ -q` 全绿（346 → 约 348：**新增 T1 一条门禁**；T2/T3 若删掉含断言的旧用例，条数会减，**减少的必须逐条说明**） —— **P5-T6 实测：347 passed**（102.28 s，0 failed）；**P5 尾巴批次收尾实测：360 passed**（135.82 s，0 failed）—— 351 → 360，**+9 逐条对得上**：B6 门禁 1（差分像素）+ T8 门禁 5（`test_crash_log_rotation.py`）+ ⑥ 判据自检 1 + ⑯ 门禁 2；B4 与 ⑦ 是**改既有门禁**（必选清单加一条、判据收紧），不增条数
 - **A 组硬判据**：~~`scripts/preview_main.py` 的 8 张图 sha256 **与开工前存档逐张相同**~~ —— **P5-T6 实测作废**（该工具输出逐字节不可复现），改判**当场自校准**的违约上限，见 §T6 实测结果
 - **新门禁有牙齿**：新建一个零导入 `src/` 文件 → 红；加回 `settings_view.py` → 红 —— **P5-T6 已实跑**：M1/M3 均 `rc=1, 1 failed`，另加 M2（假登记条目），**3/3 全红**
 - `python -m pytest tests/test_smoke_glass.py -q -k reachable_producer` 绿，且 `_SINGLE_PRODUCER_READING` **仍是 13**（见 §⚠️2）

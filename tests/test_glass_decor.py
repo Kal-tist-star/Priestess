@@ -8,6 +8,20 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _strip_qss_comments(qss):
+    """去掉 QSS 注释 —— **注释不是样式**, 更不该被门禁当成声明扫
+
+    B6 实测: `test_non_radius_geometry_is_whitelisted` 的 `宽高: 值;` 正则会一路
+    吞到下一个分号, 于是注释里一句"…那 20 个像素…"(前面恰好出现过 `width: 0`)
+    被读成 `width: 20` —— 假红。`test_qss_uses_accent_from_tokens` 早就单方面
+    剥了注释(它自己写着"注释里出现的色值不算数"), 几何那两条没有; 这里是把它
+    抽成共用的口径, 顺带堵住同一类: **门禁扫的是"下发了什么样式", 不是"文件里
+    出现过什么字"**。
+    """
+    import re
+    return re.sub(r"/\*.*?\*/", "", qss, flags=re.S)
+
+
 def test_qss_uses_accent_from_tokens():
     """双组合(flare/dark + kelsier/light)覆盖 hex 与 rgba 两个盲区"""
     import re
@@ -20,7 +34,7 @@ def test_qss_uses_accent_from_tokens():
         assert "GlassPrimaryBtn" in qss and "GlassCard" in qss
         # 注释里出现的色值不算数(QSS 注释不是样式) —— 否则注释无法引用色号,
         # 且真正的硬编码色可以藏进注释躲过扫描
-        body = re.sub(r"/\*.*?\*/", "", qss, flags=re.S)
+        body = _strip_qss_comments(qss)
         # 契约: 只允许 tokens 里的值(不得出现样式函数硬编码的裸露色值)
         hexes = set(re.findall(r"#[0-9a-fA-F]{6}", body))
         allowed = set()
@@ -93,6 +107,9 @@ def test_required_subrules_present():
         "#GlassTab::pane", "#GlassTab QTabBar::tab", "#GlassTab QTabBar::tab:selected",
         "#GlassScroll", "#GlassScroll QScrollBar:vertical",
         "#GlassScroll QScrollBar::handle:vertical",
+        # B4: 滚动条悬停反馈(此前三条规则一条 hover 都没有, 旧 Theme 层那条被
+        # 更近的契约规则压住了 —— 见 glass_decor 里该规则的注记)
+        "#GlassScroll QScrollBar::handle:vertical:hover",
         "#GlassScroll QScrollBar::add-line", "#GlassScroll QScrollBar::sub-line",
         "#GlassSlider::groove:horizontal", "#GlassSlider::handle:horizontal",
         "#GlassSlider::sub-page:horizontal",
@@ -139,11 +156,13 @@ def test_geometry_values_are_derived_or_whitelisted():
     DERIVED = {2, 4, 5, 7}
     for mode in ("dark", "light"):
         t = dt.resolve("silver_wolf", mode)
-        qss = glass_qss(t)
+        qss = _strip_qss_comments(glass_qss(t))
         allowed = set(t["radius"].values()) | DERIVED
         found = {int(m) for m in re.findall(r"border-radius:\s*(\d+)px", qss)}
         assert found <= allowed, f"{mode} 圆角出现未授权数值: {sorted(found - allowed)}"
         for key in ("card", "button", "input"):
+            # 也走剥过注释的正文 —— 否则把规则整条删掉、只在注释里留一句
+            # "border-radius: 12px" 就能让"令牌真被消费"那半假绿
             assert f"border-radius: {t['radius'][key]}px" in qss, \
                 f"{mode} radius[{key}] 令牌未被消费"
 
@@ -163,7 +182,7 @@ def test_non_radius_geometry_is_whitelisted():
                "12px", "14px", "16px", "24px", "-5px"}
     PROPS = ("padding", "width", "height", "margin", "min-height")
     for mode in ("dark", "light"):
-        qss = glass_qss(dt.resolve("silver_wolf", mode))
+        qss = _strip_qss_comments(glass_qss(dt.resolve("silver_wolf", mode)))
         bad = set()
         for prop in PROPS:
             # (?<![-\w]) 防 "height" 命中 "min-height" 的尾巴
@@ -216,15 +235,21 @@ def test_key_rules_use_the_expected_token():
         assert f"background: {t['bg_container']}" in rail, mode
         assert "border-right: 1px solid" in rail, mode
         assert f"border-left: 2px solid {t['primary']}" in body(qss, "#GlassRailItem:checked"), mode
+        # B4 滚动条悬停: 必须取**角色色**(与上面那条 :checked 同源), 不是"某个色"。
+        # 变异实测口径: 换成 scrollbar_thumb / bg_hover 都必须红。
+        # ⚠️ 这条**只能**在 QSS 层钉 —— 子控件上的 :hover 离屏取不到像素(见 glass_decor
+        # 里该规则上方的注记: grab() 自建 State_None, drawComplexControl 不认子控件 hover)。
+        assert f"background: {t['primary']}" in \
+            body(qss, "#GlassScroll QScrollBar::handle:vertical:hover"), mode
         # 抽屉根节点必须用不透明的 overlay_bg
         panel_body = body(qss, "QWidget#settingsPanel")
         assert f"background: {t['overlay_bg']}" in panel_body, mode
         assert "rgba" not in panel_body.split("background:")[1].split(";")[0], \
             f"{mode} 抽屉底半透明 —— 下层聊天气泡会透上来(P2-3c 实测回归)"
         # 气泡渐变的坐标必须来自令牌角度(消费点门禁): 只看函数单测的话,
-        # 把 glass_qss 里写成 bubble_gradient_line(90) 仍全绿(审查变异实测存活)
-        from src.gui.design_tokens import bubble_gradient_line as _bgl
-        _gx1, _gy1, _gx2, _gy2 = _bgl()
+        # 把 glass_qss 里写成 gradient_line(90) 仍全绿(审查变异实测存活)
+        from src.gui.design_tokens import BUBBLE_ME_ANGLE, gradient_line
+        _gx1, _gy1, _gx2, _gy2 = gradient_line(BUBBLE_ME_ANGLE)
         ub = body(qss, "#GlassUserBubble")
         assert f"qlineargradient(x1:{_gx1}, y1:{_gy1}, x2:{_gx2}, y2:{_gy2}" in ub, mode
         assert f"stop:0 {t['bubble_me_stops'][0]}" in ub and \

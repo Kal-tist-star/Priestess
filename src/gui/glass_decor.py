@@ -29,7 +29,7 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassDrawerTitle  抽屉 chrome 标题(◆ 历史 / ◆ 切换角色 / ◆ 数据仪表盘 / 记忆页标题)
                     —— 色 = 令牌 primary, 切角色跟着走(P3A-6)
   GlassUserBubble   用户消息气泡 —— 底 = 角色专属色双色渐变, 角度取令牌
-                    BUBBLE_ME_ANGLE(130°, 四角色统一), 由 bubble_gradient_line()
+                    BUBBLE_ME_ANGLE(130°, 四角色统一), 由 gradient_line()
                     换算成 QSS 的 qlineargradient 坐标; 尖角在右下(spec §5)
   GlassAiBubble     AI 消息气泡 —— 底 = 卡片底 bg_card + 角色色 22% 描边
                     (AI_BUBBLE_BORDER_ALPHA); 尖角在左下(spec §5)
@@ -72,8 +72,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 """
 # 模块级 import 仅此一条: design_tokens 是纯 stdlib(无 Qt)的数据层, 故不破坏本模块
 # "零 Qt 依赖"的刻意约定 —— glass_qss 依旧可无 QApplication 直接测试。
-from .design_tokens import (AI_BUBBLE_BORDER_ALPHA, DESIGN_BASE_PX,
-                            bubble_gradient_line, scaled_px)
+from .design_tokens import (AI_BUBBLE_BORDER_ALPHA, BUBBLE_ME_ANGLE, DESIGN_BASE_PX,
+                            gradient_line, scaled_px)
 
 OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
@@ -123,7 +123,7 @@ def glass_qss(t: dict, scale: float = 1.0) -> str:
     # 取 0.10 留余量并保持可见
     glow = t["primary_glow"] if t["mode"] == "dark" else _rgba_from_hex(p, 0.10)
     # 用户气泡渐变: 角度令牌 → QSS 单位坐标; 两端停靠点 = 角色专属色(已按模式折叠)
-    gx1, gy1, gx2, gy2 = bubble_gradient_line()
+    gx1, gy1, gx2, gy2 = gradient_line(BUBBLE_ME_ANGLE)
     me0, me1 = t['bubble_me_stops']
     return f"""
 /* ── 抽屉/浮层容器 ──
@@ -375,6 +375,15 @@ QWidget#settingsPanel {{
     color: {t['text_primary']};
     border-left: 2px solid {p};
 }}
+/* B6: `⋯`(Rail 溢出键 —— main_window 里全仓唯一一处 setMenu)右下角那个**平台默认**
+   的菜单三角。它画在按钮下沿、还越出按钮矩形一格, spec §5 的图标栏只有「悬停/
+   选中」两态, 没有这件。契约层没有它的设计, 整条抹掉。
+   ⚠️ 只写 `image: none` 就够, 别顺手补 `width: 0` —— 实测(离屏, 真窗口 _rail_more)
+   抹掉后那 20 个像素一个不剩; 平台仍报 PM_MenuButtonIndicator=12, 但**并不挤内容**:
+   拿 icon 当量尺, 在「纯图标」与「图文混排」两条分支各量一次, 质心 Δx 都是 0.0
+   (字在离屏平台不渲, 所以只能拿位图当尺 —— 而 `⋯` 走的正是图文混排那条)。
+   补 width/height 今天是个**空操作**, 只会多一句没人能验证的声明。 */
+#GlassRailItem::menu-indicator {{ image: none; }}
 /* ── 抽屉 chrome 标题(◆ 历史 / ◆ 切换角色 / ◆ 数据仪表盘 / 记忆页标题) ──
    P3A-6: 四只抽屉的标题原先各写各的旧主题色(t.neon_cyan, 与角色无关), 切角色后
    Rail 换了色而抽屉标题恒为旧霓虹青 —— 同一屏两套色。契约统一取令牌 primary,
@@ -437,6 +446,18 @@ QWidget#settingsPanel {{
 }}
 #GlassScroll QScrollBar::handle:vertical {{
     background: {t['scrollbar_thumb']}; border-radius: 4px; min-height: 24px;
+}}
+/* B4: 悬停反馈。这三条 `#GlassScroll` 规则此前**一条 :hover 都没有** —— 旧 Theme 层
+   那条 `QScrollBar::handle:vertical:hover {{ background: primary }}` 一直活着
+   (在 `get_global_stylesheet()` 里), 只是按"就近级联覆盖"被上面这条**更近**的契约
+   规则压住了 ⇒ 玻璃滚动条拖起来没有任何反馈。这里把同一口径搬进契约层, 值不变
+   (角色色 = 交互色, 与 `#GlassRailItem:checked`、`#GlassNav::item:selected` 同源)。
+   ⚠️ 这条**进不了像素门禁**, 实测记录在案: `grab()` 自建一个 `State_None` 的
+   QStyleOption(hover 规则改成品红也逐字节不变); 换 `drawComplexControl(...,
+   opt|State_MouseOver)` 只证明**基态**规则生效(改基态色会变), 子控件上的 :hover
+   照样不认 —— 那条走 QStyleSheetStyle 自己的事件跟踪, 灌不进去。 */
+#GlassScroll QScrollBar::handle:vertical:hover {{
+    background: {t['primary']};
 }}
 #GlassScroll QScrollBar::add-line, #GlassScroll QScrollBar::sub-line {{ height: 0; }}
 """

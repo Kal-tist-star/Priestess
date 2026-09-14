@@ -25,7 +25,6 @@ if not getattr(_sys0, 'frozen', False):
 
 import sys
 import os
-import datetime
 import asyncio
 import tempfile
 from pathlib import Path
@@ -84,7 +83,6 @@ def setup_environment():
                 except Exception:
                     pass
 
-    import traceback as _tb
     def excepthook(exc_type, exc_value, exc_tb):
         # 本钩子是**唯一**接得住虚函数异常的地方(P3C-9 终审实测更正):
         #   · 没装自定义 excepthook 的宿主(PyQt 默认钩子 —— 例如只 import
@@ -96,14 +94,14 @@ def setup_environment():
         #     格式逐字对应 —— 那正是用户报障前最后一次运行的现场。
         #   · 所以"excepthook 够不着虚函数异常"是**错的说法**, 别据此去给自绘件/
         #     定时器路径加 try/except 兜底; 真正要记的是"没装钩子的进程没人接得住"。
-        # 📌 P4/P5 登记: crash.log 现 2.3MB / 7893 条(**没有任何代码或脚本读它**,
-        #    自 2026-06-03 起没轮转)—— 给它一条读取/轮转路径, 或并入 logs/ 的
-        #    RotatingFileHandler。口径全文见 tests/conftest.py 顶部的 P3C-9 更正。
+        # ✅ T8 已收口(2026-09-14): 写入前先按大小轮转 —— 口径与门禁在
+        #    `src/utils/logger.write_crash_log` / `tests/test_crash_log_rotation.py`。
+        #    换掉的是这里原来那句 `open(..., "a")`(无轮转, 实测 2,315,326 字节)。
+        #    落点放 logger.py 而非这里: main.py 一 import 就 CDLL 预载 torch 的 DLL,
+        #    拿它当被测量量的宿主太贵。格式逐字未动(见 conftest.py 的 P3C-9 更正)。
         try:
-            with open(os.path.join(_app_dir, "crash.log"), "a", encoding="utf-8") as f:
-                f.write(f"[{datetime.datetime.now()}] 未捕获的异常:\n")
-                _tb.print_exception(exc_type, exc_value, exc_tb, file=f)
-                f.write("\n")
+            from src.utils.logger import write_crash_log
+            write_crash_log(_app_dir, exc_type, exc_value, exc_tb)
         except Exception:
             pass
         sys.__excepthook__(exc_type, exc_value, exc_tb)

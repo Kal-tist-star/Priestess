@@ -144,16 +144,17 @@ class WeChatController:
         e = tok["error"]                # 原 neon_pink（与标题栏 ✕ 悬停同一语义）
         r = tok["radius"]["button"]     # §3.4 按钮 9
         dialog = QDialog(self._parent)
+        dialog.setObjectName("wxQrDialog")     # ← 表挂在自己身上, 选择器也认领这个名字
         dialog.setWindowTitle("微信扫码登录")
         dialog.setFixedSize(420, 200)
+        # ⚠️ 自建弹窗**不适用** CLAUDE.md 那条"叶子像素件"豁免 —— 它嵌真实子控件,
+        # 所以每一段选择器都得 #objectName。改前这里是裸 `QDialog{}` + 裸 `QLabel{}`,
+        # 在本子树里等价 `*{...}`(门禁实测点名过这两条)。三个标签各自认领名字之后,
+        # 那条"给所有 QLabel 上色"的共享规则也就不需要了 —— 谁要什么色写在谁头上。
         dialog.setStyleSheet(f"""
-            QDialog {{
+            #wxQrDialog {{
                 background: {tok["overlay_bg"]};
                 color: {tok["text_primary"]};
-            }}
-            QLabel {{
-                color: {tok["text_primary"]};
-                background: transparent;
             }}
         """)
 
@@ -162,19 +163,29 @@ class WeChatController:
         layout.setSpacing(12)
 
         title = QLabel("请用微信扫描二维码登录")
+        title.setObjectName("wxQrTitle")
         title.setFont(mono_font(12))
-        title.setStyleSheet(f"color: {p}; font-weight: bold;")
+        # 改前这里是**整张表就是裸声明**的写法(`"color: X; font-weight: bold;"`),
+        # 作用域同样是本控件 + 全部子孙; 认领名字之后跟另外两个标签一个口径。
+        title.setStyleSheet(
+            f'#wxQrTitle {{ color: {p}; background: transparent; font-weight: bold; }}')
         layout.addWidget(title)
 
         hint = QLabel("复制下方链接到微信中打开，或扫描二维码：")
+        hint.setObjectName("wxQrHint")
         hint.setFont(sans_font(11))
         hint.setWordWrap(True)
+        hint.setStyleSheet(
+            f'#wxQrHint {{ color: {tok["text_primary"]}; background: transparent; }}')
         layout.addWidget(hint)
 
         link_label = QLabel(f'<a href="{qr_url}" style="color: {p};">{qr_url[:60]}...</a>')
+        link_label.setObjectName("wxQrLink")
         link_label.setOpenExternalLinks(True)
         link_label.setFont(mono_font(9))
         link_label.setWordWrap(True)
+        link_label.setStyleSheet(
+            f'#wxQrLink {{ color: {tok["text_primary"]}; background: transparent; }}')
         link_label.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
         layout.addWidget(link_label)
 

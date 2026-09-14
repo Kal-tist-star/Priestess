@@ -762,6 +762,63 @@ def test_rail_is_46px_and_claims_contract(main_window):
     assert _opaque_pixels(icons.memory(active=True), 20) > 0
 
 
+def test_rail_more_paints_no_platform_menu_indicator(main_window):
+    """`⋯`(Rail 溢出键)上不得压着平台默认的那个菜单三角(B6)
+
+    `setMenu()` 会给 QPushButton 挂一个平台样式的指示三角 —— 它画在按钮**右下角**
+    并越过按钮下沿(spec §5 的图标栏只有「悬停/选中」两态, 没有这个件)。
+
+    判据 = **差分像素**: 同一棵树连抓两次, 唯一变量是"这个按钮挂没挂菜单"。
+      · **不押坐标** —— 落点由平台样式算(实测 `subcontrol-position` 一改就差 24px),
+        钉死坐标会把"样式换了落点"读成缺陷;
+      · **不断 QSS 文本** —— 那只证明"规则写了什么"(工作纪律 2);
+      · **不依赖文字** —— 本机 offscreen 不渲字, `⋯` 本身不落墨; 正因如此, 按钮
+        矩形里多出来的任何一像素**只可能**是指示器(真机多一层字也照样成立)。
+    与"有没有菜单"无关的那部分两边完全一致, 所以这条也顺带钉住了"别为了遮三角
+    把按钮整个改样"。
+    """
+    mw = main_window
+    btn = mw._rail_more
+    menu = btn.menu()
+    assert menu is not None, "前置: ⋯ 今天没挂菜单 —— 本用例失去对象"
+    rail = mw._sidebar
+    assert rail.objectName() == "GlassRail", "前置: 抓到别的树上了"
+    pos = btn.mapTo(rail, btn.rect().topLeft())
+    assert (btn.width() > 0 and btn.height() > 0
+            and 0 <= pos.x() < rail.width() and 0 <= pos.y() < rail.height()), \
+        f"前置: ⋯ 不在抓图范围内(mapTo={pos.x()},{pos.y()}) —— 空 diff 不算绿"
+
+    def _shot():
+        _pump(mw, 20)
+        return rail.grab().toImage()
+
+    def _ink(img):
+        bg = img.pixelColor(0, 0)
+        return [(x, y) for y in range(img.height()) for x in range(img.width())
+                if max(abs(img.pixelColor(x, y).red() - bg.red()),
+                       abs(img.pixelColor(x, y).green() - bg.green()),
+                       abs(img.pixelColor(x, y).blue() - bg.blue())) > 24]
+
+    with_menu = _shot()
+    try:
+        btn.setMenu(None)
+        without = _shot()
+    finally:
+        btn.setMenu(menu)
+
+    assert with_menu.size() == without.size(), "两次抓图尺寸不一致"
+    assert _ink(with_menu), \
+        "整条 Rail 一个落墨像素都没有 —— 抓空了, 这份读数不算数"
+    extra = [(x, y) for y in range(with_menu.height())
+             for x in range(with_menu.width())
+             if with_menu.pixelColor(x, y) != without.pixelColor(x, y)]
+    assert not extra, (
+        f"⋯ 上多画了 {len(extra)} 个像素(平台菜单三角), 落在 "
+        f"x{min(p[0] for p in extra)}..{max(p[0] for p in extra)} "
+        f"y{min(p[1] for p in extra)}..{max(p[1] for p in extra)}; "
+        f"首几个 {extra[:6]}")
+
+
 def test_rail_icons_keep_one_size_after_nav_reset(main_window):
     """切导航键换图标后, 仍必须是 Rail 那套 20px 原生位图
 

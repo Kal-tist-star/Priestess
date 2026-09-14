@@ -262,15 +262,23 @@ def _composite_over_int_alpha(top, backdrop, alpha):
                                   (c.blue(), d.blue()))]).name()
 
 
-def _central_gradient_at(win, y):
-    """主窗口中央渐变在窗口坐标 y 处的像素 —— "聊天区底"的实际来源
+def _gradient_at(win, x, y, angle):
+    """窗口坐标 (x, y) 处, `QWidget#centralWidget` 那条 qlineargradient 的**插值**
+
+    QSS 的 qlineargradient 按**对象包围盒的归一化坐标**定义: 采样点 P 投影到渐变轴
+    A→B 上, t = (P-A)·(B-A)/|B-A|², 再按 t 在两端色之间插值。轴两端各距中心 0.5,
+    故 |B-A| = 1(见 `design_tokens.gradient_line`), 于是
+    t = 0.5 + (u-0.5)·dx + (v-0.5)·dy; u/v 是采样点在中央控件里的归一化坐标
+    (取像素中心 +0.5)。
 
     P3C-5 之前聊天区底是 self.scroll 自己挂的 get_scrollable_style(): 一块**平底**
     `background: {bg_gradient_start}`, 所以期望值能写成"等于 bg_gradient_start"。
     滚动区认领 #GlassScroll(底 transparent)之后, 那片像素**就是** main_window
-    给 centralWidget 画的竖直渐变(QWidget#centralWidget 的 qlineargradient,
-    见 main_window.apply_theme) —— 期望值必须按**渐变**推导: 两端色 + 采样点在
-    中央控件里的相对高度(取像素中心 +0.5)。
+    给 centralWidget 画的那条渐变 —— 期望值必须按**渐变**推导。
+
+    ⚠️ **别退回"按 y 插值"**(P5): 那是把"竖直"再抄一份进测试里 —— BG_ANGLE 一改,
+    期望值就悄悄错, 而门禁照绿。角度走 `gradient_line()`(**与渲染同一个换算函数**),
+    所以期望与主窗口画的表同源: 拨 BG_ANGLE, 两边一起走。
 
     两端色取自**令牌层**(P5-A): centralWidget 那条 qlineargradient 现在就是
     `resolved_tokens()["bg_start"]/["bg_end"]` —— 普瑞赛斯的紫底例外已经在 resolve()
@@ -282,14 +290,31 @@ def _central_gradient_at(win, y):
     from PyQt5.QtCore import QPoint
     from PyQt5.QtGui import QColor
     from src.gui import styles
+    from src.gui.design_tokens import gradient_line
     tok = styles.resolved_tokens()
     cw = win.centralWidget()
-    top = cw.mapTo(win, QPoint(0, 0)).y()
-    frac = min(max((y - top + 0.5) / max(cw.height(), 1), 0.0), 1.0)
+    o = cw.mapTo(win, QPoint(0, 0))
+    u = (x - o.x() + 0.5) / max(cw.width(), 1)
+    v = (y - o.y() + 0.5) / max(cw.height(), 1)
+    x1, y1, x2, y2 = gradient_line(angle)
+    t = min(max(0.5 + (u - 0.5) * (x2 - x1) + (v - 0.5) * (y2 - y1), 0.0), 1.0)
     a, b = QColor(tok["bg_start"]), QColor(tok["bg_end"])
-    return QColor(*[round(a.red() + (b.red() - a.red()) * frac),
-                    round(a.green() + (b.green() - a.green()) * frac),
-                    round(a.blue() + (b.blue() - a.blue()) * frac)]).name()
+    return QColor(*[round(a.red() + (b.red() - a.red()) * t),
+                    round(a.green() + (b.green() - a.green()) * t),
+                    round(a.blue() + (b.blue() - a.blue()) * t)]).name()
+
+
+def _central_gradient_at(win, y):
+    """"聊天区底"在窗口坐标 y 处的像素 —— 取**当前** BG_ANGLE, x 取中央控件水平中点
+
+    180°(竖直)下 t 只剩 v 那一项、与 x 无关 ⇒ 本函数对既有调用点的取值**逐字不变**;
+    留它只是省得那 7 处采样点各自写一遍 x(以及各自再挑一个角度来传)。
+    """
+    from PyQt5.QtCore import QPoint
+    from src.gui.design_tokens import BG_ANGLE
+    cw = win.centralWidget()
+    o = cw.mapTo(win, QPoint(0, 0))
+    return _gradient_at(win, o.x() + cw.width() // 2, y, BG_ANGLE)
 
 
 def _bar_fill(win, y):
@@ -1117,6 +1142,40 @@ def test_wechat_status_table_covers_every_status_the_bot_emits():
         f"  控制器处理了但 bot 不发: {sorted(handled - emitted)}")
 
 
+def _bare_selectors(sheet):
+    """表里**逐段**没被 `#objectName` 锚住的选择器(裸类型 / 裸声明)
+
+    与 `tests/test_toast_pet_surfaces.py::_is_scoped` 同一口径, 刻意在本文件里
+    再写一份小的: 两个文件各自独立可跑, 不互相 import(测试模块之间耦合会让
+    "跑单文件"这件事突然失效)。
+
+    ⚠️ 两个方向都踩过: **过严** = 要求"整串以 # 开头", 于是合规的 `QLabel#ToastMsg`
+    (类型 + objectName, 比裸 `#ToastMsg` 还窄)被判违规; **过松** = 只看整串含不含
+    `#`, 于是 `#Dlg QLabel` 里那个裸类型被放过。
+    """
+    out = []
+    sheet = _strip_comments(sheet, "qss")
+    if not sheet.strip():
+        return out
+    # 花括号**之外**的裸声明也要报 —— 它与花括号**里面**那种作用域完全一样
+    # (本控件 + 全部子孙, 等价 `*{...}`), 只是写法不同。漏掉这一半的话,
+    # `title.setStyleSheet("color: X; font-weight: bold;")` 这种整张表就是裸
+    # 声明的写法一个字符都扫不到(实测量过: 改前它确实全绿)。
+    if "{" not in sheet:
+        return [sheet.strip()[:60]]
+    tail = sheet.rsplit("}", 1)[-1].strip()
+    if tail:
+        out.append(f"<花括号之后的裸声明> {tail[:60]!r}")
+    for chunk in re.findall(r"([^{}]+)\{", sheet):
+        for sel in (s.strip() for s in chunk.split(",")):
+            if not sel:
+                continue
+            parts = [p for p in re.split(r"[\s>+~]+", sel) if p]
+            if not parts or not all("#" in p for p in parts):
+                out.append(sel)
+    return out
+
+
 def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch):
     """扫码弹窗: 每个颜色都得是令牌取值、按钮表必须 #objectName 限定
 
@@ -1143,10 +1202,11 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
     #   · **子控件要枚举全** —— 改前只扫 QLabel 和两只点名的按钮, 复核往弹窗里塞
     #     一个别的类型的子控件(自带硬编码色)就完全看不见(实测 D3/D6)。
     # 于是这里把弹窗自己和**每一个**子控件都收进来, 不再点名类型。
-    sheets = [("弹窗", dlg.styleSheet(), "")]
+    sheets = [(dlg, "弹窗", dlg.styleSheet(), "")]
     for i, w in enumerate(dlg.findChildren(QWidget)):
         who = w.objectName() or f"{type(w).__name__}#{i}"
-        sheets.append((who, w.styleSheet(), w.text() if hasattr(w, "text") else ""))
+        sheets.append((w, who, w.styleSheet(),
+                       w.text() if hasattr(w, "text") else ""))
     for name in ("wxQrCopy", "wxQrClose"):
         if dlg.findChild(QPushButton, name) is None:
             bad.append(f"弹窗里没有认领 #{name} 的按钮")
@@ -1173,7 +1233,20 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
     KW = re.compile(r"^(?:red|green|blue|white|black|gray|grey|orange|yellow|purple|"
                     r"pink|cyan|magenta|silver|navy|teal|lime|aqua|fuchsia|maroon|olive)$")
 
-    for who, sheet, text in sheets:
+    for w, who, sheet, text in sheets:
+        # **认领的名字必须真的用上**: 自带表里至少要有一条规则点名这个控件自己。
+        # 否则"把 #wxQrTitle 写成 #wxQrHint"这种错配(色是令牌、选择器也都限定了)
+        # 全绿 —— 而它渲染出来是**根本没有样式**(QLabel 回落调色板黑), 正是
+        # 这个仓"字符串层全绿、渲染层全错"的老病。认领名字这件事必须闭到环上。
+        own = w.objectName()
+        if sheet and own:
+            sels = [s.strip()
+                    for chunk in re.findall(r"([^{}]+)\{", _strip_comments(sheet, "qss"))
+                    for s in chunk.split(",")]
+            if not any(re.search(r"#%s(?![A-Za-z0-9_])" % re.escape(own), s)
+                       for s in sels):
+                bad.append(f"{who} 自带表里没有一条规则点名它自己 —— "
+                           f"认了名字却没接上: {sels}")
         sheet = _strip_comments(sheet, "qss")   # 注释里的色号能满足子串断言(D8)
         blob = sheet + text
         residual = blob
@@ -1190,9 +1263,16 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
         # 的豁免让"弹窗表里塞一条裸 QPushButton 规则"完全看不见(复核实测 NC3)。
         # `[,{:[` 要含 `:` —— 否则 `QPushButton:hover {` 这种形态漏掉(实测 NC2,
         # 而改前 hover 规则**正是这个写法**)。
-        if re.search(r"(?m)^\s*QPushButton\s*[,{:[]", sheet):
-            bad.append(f"{who} 用了裸 QPushButton 选择器(会匹配本控件子树), "
-                       f"必须 #objectName 限定")
+        #
+        # ⚠️ 2026-09-14 再收一档("关类不关档"): 原来是**点名 QPushButton**, 于是
+        # 同一个洞里换个类型(QLabel / QDialog / QFrame...)照样瞎; 而当时弹窗表里
+        # 就有两条裸 QDialog{}/QLabel{}(那条豁免注释自己都写着"是有意留的")。
+        # 现在改成**逐段**要求 `#objectName`: 只要有一段是裸类型就判违规。
+        # 判据与 `tests/test_toast_pet_surfaces.py::_is_scoped` 同一口径(过严的
+        # 那一半 —— "整串以 # 开头" —— 见那边的 `test_scoped_selector_criterion_itself`)。
+        for sel in _bare_selectors(sheet):
+            bad.append(f"{who} 用了裸选择器 {sel!r}(会匹配本控件子树), "
+                       f"必须逐段 #objectName 限定")
 
     def _hv_block(sh, sel):
         """取出 `sel:hover { ... }` 那**一块**的内容 —— 不是"从 :hover 往后全要"
@@ -1353,6 +1433,85 @@ def test_window_base_follows_the_persona_override(main_window):
                 f"浅色档三个角色的窗口底应当同色(例外仅深色生效), 实测 {seen}")
     main_window.settings_panel._theme_combo.setCurrentIndex(0)       # 归位
     _pump(main_window)
+
+
+def test_window_base_axis_comes_from_the_token(main_window, monkeypatch):
+    """窗口底那条 qlineargradient 的**轴**必须是 BG_ANGLE 换算出来的, 不是硬写的
+
+    ⚠️ 为什么不能"拿当前值比对": BG_ANGLE 现在就是 180°(竖直), 而改前那四个坐标
+    **硬写**的正好也是竖直 —— 两串逐字节相同 ⇒ 值比对**分辨不出**"读了常量"还是
+    "又硬写了一遍"。分辨它的唯一办法是把常量**动起来**, 看表跟不跟。这是那条
+    "断**取值来源**、不断字面量形式"的直接应用。
+
+    变异: 把 `_apply_window_base` 里的坐标改回硬写的竖直 ⇒ 本用例红(常量拨到 90° 了,
+    表里的轴却没动)。
+    """
+    import re
+
+    from src.gui import design_tokens as dt
+
+    def axis():
+        m = re.search(r"qlineargradient\(([^)]*)\)", main_window.styleSheet())
+        assert m, "前置: 窗口自己的表里没有 qlineargradient —— 抓到别的表上了"
+        return tuple(float(v) for v in
+                     re.findall(r"[xy]\d\s*:\s*(-?\d*\.?\d+)", m.group(1)))
+
+    assert axis() == dt.gradient_line(dt.BG_ANGLE) == (0.5, 0.0, 0.5, 1.0), \
+        f"前置: 当前 BG_ANGLE={dt.BG_ANGLE} 换出来不是竖直? 本用例的对照失去意义"
+    assert dt.gradient_line(90) != dt.gradient_line(dt.BG_ANGLE), \
+        "前置: 90° 与当前角度换出的坐标相同 —— 拨动常量分辨不出任何东西"
+
+    orig = dt.BG_ANGLE
+    monkeypatch.setattr(dt, "BG_ANGLE", 90)
+    try:
+        main_window._apply_window_base()
+        assert axis() == dt.gradient_line(90) == (0.0, 0.5, 1.0, 0.5), (
+            f"BG_ANGLE 拨到 90°(水平)了, 窗口底的轴还是 {axis()} —— 那四个坐标是"
+            f"**硬写**的, 并没有真的读 BG_ANGLE")
+    finally:
+        monkeypatch.setattr(dt, "BG_ANGLE", orig)
+        main_window._apply_window_base()
+
+
+def test_window_base_pixels_turn_with_the_token(main_window, monkeypatch):
+    """BG_ANGLE 拨到 90°(水平) ⇒ **画出来的那层**必须跟着转轴
+
+    上一条只证明"表里写了", 不证明"画的就是那层" —— 本仓栽过这种跟头(规则全绿、
+    渲染全错)。所以落在像素上: 同一 y 上取左右两个 x, 竖直档它们应当**同色**、
+    水平档必须**不同色**。两档都量, 才不至于被"某处像素恰好不动"骗过。
+
+    变异: 坐标改回硬写 ⇒ 水平档那一半红(两个 x 仍然同色)。
+    """
+    from src.gui import design_tokens as dt
+
+    xs = (CHAT_PT[0] - 250, CHAT_PT[0] + 250)      # 同一 y 上的左右两点
+    y = CHAT_PT[1]
+
+    def gap():
+        _pump(main_window)
+        img = main_window.grab().toImage()
+        assert 0 <= xs[0] < xs[1] < img.width() and 0 <= y < img.height(), \
+            f"前置: 采样点越界(窗口 {img.width()}x{img.height()}, 采样 x={xs}@{y})"
+        a, b = img.pixelColor(xs[0], y), img.pixelColor(xs[1], y)
+        return (max(abs(a.red() - b.red()), abs(a.green() - b.green()),
+                    abs(a.blue() - b.blue())), a.name(), b.name())
+
+    d0, a0, b0 = gap()
+    assert d0 <= 2, (
+        f"前置: 竖直档下同一 y 的 x={xs[0]}/{xs[1]} 本该同色, 却差 {d0}({a0}/{b0})"
+        f" —— 采样点压到别的东西上了(气泡?), 换个点再来")
+
+    orig = dt.BG_ANGLE
+    monkeypatch.setattr(dt, "BG_ANGLE", 90)
+    try:
+        main_window._apply_window_base()
+        d1, a1, b1 = gap()
+        assert d1 > 2, (
+            f"BG_ANGLE 拨到 90°(水平)了, 同一 y 上 x={xs[0]} 与 x={xs[1]} 仍同色"
+            f"({a1}/{b1}) —— 画的不是那张表, 像素没跟着常量转轴")
+    finally:
+        monkeypatch.setattr(dt, "BG_ANGLE", orig)
+        main_window._apply_window_base()
 
 
 def test_qr_dialog_sits_on_an_opaque_overlay_base(main_window, monkeypatch):

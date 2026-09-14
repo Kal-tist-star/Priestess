@@ -91,20 +91,51 @@ def _rgba(spec):
     raise AssertionError(f"看不懂的颜色写法: {spec!r}")
 
 
+_BARE = "<裸声明"
+
+
 def _selectors(sheet):
-    """QSS 里每条规则的**选择器组**(逗号拆开) —— 只要选择器, 不要声明体
+    """QSS 里每条规则的**选择器组**(逗号拆开) + 花括号**之外**的裸声明
 
     ⚠️ 一张**没有花括号**的表("background: transparent;")也必须算进来: 它整张就是
     声明体, 作用域是"本控件 + 全部子孙"(等价 `*{...}`)。第一版只扫 `xxx {` 那种形态,
     于是这条漏网 —— 变异 M13 把 `#PetImage { ... }` 改回裸声明, 门禁照样全绿。
     门禁要关**类**, 不能只关它当时见过的那个**档**。
+
+    ⚠️ 补的是同一个洞的**另一半**: `"#A{...} background: green;"` —— 花括号**之后**
+    还挂着的裸声明, `([^{}]+){` 一个字符都抓不到。裸声明的作用域是整棵子树, 落在
+    花括号前还是后**没有区别**, 判据就不该只认前一种写法。
+    注释先剥掉再判 —— `/* ... */` 不是声明(与 test_glass_decor / test_chat_theme_switch
+    同一条口径), 否则"表尾跟一句注释"会被误报成裸声明。
     """
+    body = re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
+    if not body.strip():
+        return []
     out = []
-    if "{" not in sheet and sheet.strip():
-        return ["<裸声明: 整张表没有选择器>"]
-    for chunk in re.findall(r"([^{}]+)\{", sheet):
+    for chunk in re.findall(r"([^{}]+)\{", body):
         out.extend([s.strip() for s in chunk.split(",") if s.strip()])
+    tail = body.rsplit("}", 1)[-1].strip()
+    if tail or "{" not in body:
+        out.append(f"{_BARE}: 不在任何规则里 {tail[:40]!r}")
     return out
+
+
+def _is_scoped(sel):
+    """选择器是否**每一段**都被 `#objectName` 锚住(禁裸类型 / 禁裸声明)
+
+    `#Toast` / `QLabel#ToastMsg` / `#Dlg QLabel#x` 算合规 —— 末一种的**后一段**也
+    带 `#`, 匹配面被钉死在那个名字上。
+
+    ⚠️ 只看"含不含 `#`"不够: `#Toast QLabel` 含 `#`, 但后一段是裸类型 ——
+    它匹配的是 `#Toast` 子树里的**全部** QLabel, 正是裸声明那种"连子孙一起匹配"
+    的作用域, 所以判据是**逐段**看, 不是整串看。
+    (原判据写的是 `sel.startswith("#")`, 那是**过严**: 合规的
+    `QLabel#ToastMsg` 被算成不合规 —— 过严的门禁会教人绕开它。)
+    """
+    if sel.startswith(_BARE):
+        return False
+    parts = [p for p in re.split(r"[\s>+~]+", sel.strip()) if p]
+    return bool(parts) and all("#" in p for p in parts)
 
 
 def _assert_sheets_are_scoped(root, ctx, qapp):
@@ -113,6 +144,10 @@ def _assert_sheets_are_scoped(root, ctx, qapp):
     为什么是**整个子树**: 裸声明在本控件子树内等价于 `*{...}` —— 匹配的是子孙,
     而不只是自己。所以"这件是叶子、裸着没事"不能当通则用; 自建弹窗(嵌真实子控件)
     更不行。契约件(glass_decor 认领 objectName 的那批)连表都不该自带。
+
+    判据在 `_is_scoped()` —— **逐段**要求 `#objectName`, 不是"整串以 # 开头"。
+    后者过严(把合规的 `QLabel#ToastMsg` 判成违规), 两个方向的自检见
+    `test_scoped_selector_criterion_itself`。
     """
     from PyQt5.QtWidgets import QWidget
     bad = []
@@ -121,11 +156,49 @@ def _assert_sheets_are_scoped(root, ctx, qapp):
         if not sheet:
             continue
         for sel in _selectors(sheet):
-            if not sel.startswith("#"):
+            if not _is_scoped(sel):
                 bad.append((w.__class__.__name__, w.objectName() or "<无名>", sel))
     assert not bad, (
         f"{ctx}: 有 {len(bad)} 条不带 # 限定的内联选择器 —— 裸选择器在子树里相当于 "
         f"*{{...}}, 会连子孙一起匹配、并在更近一层压过玻璃契约: {bad}")
+
+
+def test_scoped_selector_criterion_itself(is_not_the_real_gate=None):
+    r"""判据自己的判据 —— **过松**和**过严**两个方向都要能被打红
+
+    这条例外不是"漏判"而是"误判": 原判据写 `sel.startswith("#")`, 于是**合规**的
+    `QLabel#ToastMsg`(类型 + objectName —— 比裸 `#ToastMsg` 还窄, 因为它把类型也钉死了)
+    被算成不合规。过严的门禁会教人绕开它, 比漏判更坏。
+
+    另一半是漏判: 裸声明挂在花括号**之后**(`"#A{...} background: green;"`)时
+    `([^{}]+)\{` 一个字符都抓不到 —— 而裸声明的作用域是本控件**子树**(等价 `*{...}`),
+    落在花括号前还是后没有区别, 判据就不该只认前一种写法。
+
+    (参数是个占位: 本用例不建控件、不碰 qapp, 故意让它在没有 Qt 的宿主里也能跑。)
+    """
+    # 该判违规的 —— 三种形态: 裸类型 / 裸声明 / **只锚住了前一段**
+    for sheet in (
+        "QLabel { color: red; }",                    # 裸类型
+        "QPushButton:hover { color: red; }",         # 裸类型 + 伪态
+        "* { color: red; }",                         # 通配
+        "background: transparent;",                  # 整张表没有选择器
+        "#Toast { color: red; } background: green;",  # 裸声明**挂在花括号之后**
+        "#Toast QLabel { color: red; }",             # 含 `#` 但后一段仍是裸类型
+        "QWidget#settingsPanel QLabel { color: red; }",
+    ):
+        assert [s for s in _selectors(sheet) if not _is_scoped(s)], \
+            f"这条该判违规却放过了: {sheet!r}"
+
+    # 该判合规的 —— 每一段都被 #objectName 锚住
+    for sheet in (
+        "#Toast { color: red; }",
+        "QLabel#ToastMsg { color: red; }",
+        "QPushButton#wxQrCopy:hover { color: red; }",
+        "#Dlg QLabel#x { color: red; }",
+        "#Toast { color: red; }\n/* 注释结尾 —— 注释不是声明 */",
+    ):
+        assert not [s for s in _selectors(sheet) if not _is_scoped(s)], \
+            f"这条是合规的却被判违规: {sheet!r}"
 
 
 def _shown_file(label, table):

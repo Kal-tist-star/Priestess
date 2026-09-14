@@ -81,7 +81,12 @@ def test_shape_constants_pinned():
     assert dt.SPACING == (4, 8, 12, 16, 24, 32)
     assert dt.FONT_SIZES == {"body": 15, "sub": 13, "hint": 11}
     assert dt.BUBBLE_ME_ANGLE == 130
-    assert dt.BG_ANGLE == 140
+    # 主底角度: **竖直**。它此前钉在 140° 上, 而渲染硬写竖直、从不读它 ⇒ 那句
+    # "唯一真相源"是假的(P5 才发现: 全仓只有 __all__、它自己的注释、和这一行三个读者)。
+    # 现在渲染真的读它了 —— 但"读没读"**不能**由本行断: 常量对常量, 结构上就断不出来。
+    # 消费由 Qt 侧那两条(test_chat_theme_switch.py: 轴跟不跟 / 像素转不转轴, 拨动常量)
+    # 守着; 本行只钉**设计值**, 跟 RADIUS/SPACING 一个性质。
+    assert dt.BG_ANGLE == 180
     assert dt.EMPHASIS_TEXT == "#0b0f16"
 
 
@@ -392,27 +397,40 @@ def test_light_elevation_ladder():
         f"深色 bg_container 必须等于 bg_card: {dt.DARK_BASE.bg_container} != {dt.DARK_BASE.bg_card}"
 
 
-def test_bubble_gradient_line_from_angle():
-    """CSS 角度 → QSS qlineargradient 单位坐标
+def test_gradient_line_from_angle():
+    """CSS 角度 → QSS qlineargradient 单位坐标(气泡与**主底**共用这一个换算)
 
     口径: CSS 0° 指向上方、顺时针为正; Qt 的 y 轴向下, 故方向的 y 分量取负。
     取过中心、两端各 0.5 单位的线段(包围盒是单位正方形, 这足以表达方向)。
+
+    函数名从 `bubble_gradient_line` 改成中性的 `gradient_line`(P5): 主窗口底也用上它了,
+    而一个叫 "bubble" 的函数去画窗口背景, 正是"名不副实"那一类 —— `BG_ANGLE` 就是
+    这么烂掉的(名字/注释说着一件事, 行为是另一件, 没人发现)。角度不再是默认参数:
+    每个消费方**必须点名**自己用的是哪个常量, 免得又出现"这个默认值是谁的"的问题。
     """
-    from src.gui.design_tokens import BUBBLE_ME_ANGLE, bubble_gradient_line
+    from src.gui.design_tokens import (BG_ANGLE, BUBBLE_ME_ANGLE, bg_gradient_line,
+                                       gradient_line)
 
     # 四个正交方向(易核对)
-    assert bubble_gradient_line(0) == (0.5, 1.0, 0.5, 0.0)      # 向上: 底→顶
-    assert bubble_gradient_line(90) == (0.0, 0.5, 1.0, 0.5)     # 向右: 左→右
-    assert bubble_gradient_line(180) == (0.5, 0.0, 0.5, 1.0)    # 向下: 顶→底
-    assert bubble_gradient_line(270) == (1.0, 0.5, 0.0, 0.5)    # 向左: 右→左
+    assert gradient_line(0) == (0.5, 1.0, 0.5, 0.0)      # 向上: 底→顶
+    assert gradient_line(90) == (0.0, 0.5, 1.0, 0.5)     # 向右: 左→右
+    assert gradient_line(180) == (0.5, 0.0, 0.5, 1.0)    # 向下: 顶→底
+    assert gradient_line(270) == (1.0, 0.5, 0.0, 0.5)    # 向左: 右→左
 
-    # 默认参数 = BUBBLE_ME_ANGLE(=130), 且四点都在单位盒内
-    line = bubble_gradient_line()
-    assert line == bubble_gradient_line(BUBBLE_ME_ANGLE)
+    # 气泡角度(=130), 且四点都在单位盒内
+    line = gradient_line(BUBBLE_ME_ANGLE)
     assert all(0.0 <= v <= 1.0 for v in line)
     # 130° 是"向右下" —— 起点在左上、终点在右下
     x1, y1, x2, y2 = line
     assert x1 < 0.5 < x2 and y1 < 0.5 < y2
+
+    # 主底: 竖直 = 顶→底。这两条正是 main_window 里**原来硬写**的那四个数 ——
+    # 现在渲染由 bg_gradient_line() 取, 所以这里同时钉住"换出来的值没变"(视觉零回归)
+    # 和"取的是常量"(bg_gradient_line 读的就是 BG_ANGLE)。
+    assert bg_gradient_line() == (0.5, 0.0, 0.5, 1.0)
+    assert bg_gradient_line() == gradient_line(BG_ANGLE)
+    assert gradient_line(BG_ANGLE) != gradient_line(BUBBLE_ME_ANGLE), \
+        "两个角度换算结果相同 —— 上面那两条相等断言失去区分度"
 
 
 def test_ai_bubble_border_alpha_is_spec_value():
