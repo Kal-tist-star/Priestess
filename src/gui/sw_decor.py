@@ -10,7 +10,6 @@
 - PixelButton:     霓虹发光按钮        ← **需认领契约**(见下)
 - GlowCard:        毛玻璃发光卡片
 - NeonBadge:       霓虹标签            ← color 形参(见下)
-- ScanlineOverlay: 扫描线覆盖层
 - GlowBorderWidget: 呼吸发光边框容器
 - NeonRing:        霓虹进度环
 
@@ -36,8 +35,7 @@ from PyQt5.QtGui import (
     QRadialGradient, QLinearGradient, QBrush, QPainterPath,
 )
 
-from .splash_screen import _try_mono_font
-from .styles import theme, color_alpha, px_mono_font, resolved_tokens
+from .styles import theme, color_alpha, px_mono_font, resolved_tokens, _try_mono_font
 
 
 # ============================================================
@@ -525,45 +523,6 @@ class NeonBadge(QLabel):
     def set_color(self, color: str):
         self._color = color
         self._update_style()
-
-
-# ============================================================
-#  扫描线覆盖层
-# ============================================================
-
-class ScanlineOverlay(QWidget):
-    """扫描线覆盖层 — 极淡水平线纹理，营造CRT质感"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self._opacity = 0.03
-
-    def set_opacity(self, opacity: float):
-        self._opacity = max(0.0, min(1.0, opacity))
-        self.update()
-
-    def paintEvent(self, event):
-        t = theme()
-        if not t.scanline_enabled:
-            return
-
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, False)
-        color = QColor(255, 255, 255)
-        color.setAlphaF(self._opacity)
-        p.setPen(QPen(color, 1))
-
-        # 只绘制可见区域，避免4000x4000全量绘制
-        rect = event.rect()
-        y_start = max(0, rect.top() - rect.top() % 3)
-        y_end = min(rect.bottom(), self.height())
-        w = rect.right()
-        for y in range(y_start, y_end, 3):
-            p.drawLine(rect.left(), y, w, y)
-
-        p.end()
 
 
 # ============================================================

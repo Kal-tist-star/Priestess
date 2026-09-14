@@ -29,7 +29,7 @@ from .styles import (
 from .layout_breakpoints import visible_input_tools, CHAT_MAX_WIDTH
 from .design_tokens import FONT_SIZES
 from .glass_decor import apply_glass
-from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, ScanlineOverlay, NeonRing
+from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, NeonRing
 from .bg_grid import BackgroundGrid
 from .chat_widgets import AvatarLabel, AiBubble, WaveformWidget
 from .chibi_pet import ChibiPet
@@ -147,20 +147,16 @@ class ChatView(QWidget):
         layout.addWidget(self.scroll)
 
         # 背景六边形底纹
-        # P3C-5 记账: 这两层底纹**仍在画**, 本轮没动它们 —— 停掉"扫描线/网格默认
-        # 渲染"是 P5 的范围。变化只在于可见性: 视口认领 #GlassScroll 之后是透明的,
-        # 于是 bg_grid(挂在滚动区上、被 lower 到视口之下)会从消息列两侧透出来。
-        # 扫描线那层挂在视口**之上**, 但 ScanlineOverlay.paintEvent 首行就按
-        # `theme().scanline_enabled` 早退, 而该令牌深浅两档都是 False ⇒ 它今天
-        # 一条线都不画(不是本轮改的, 是本轮才让它的"不画"变得可见)。
+        # P3C-5 记账 | P5-T5 更新: 视口认领 #GlassScroll 之后是透明的, 于是这层底纹
+        # (挂在滚动区上、被 lower 到视口之下)会从消息列两侧透出来 —— 它**仍在画**。
+        # T5 摘的是**扫描线**那三层; 网格退场是**另一笔**(计划书 B3, 尚未执行, 且它写的
+        # 「做法」没提 `test_chat_glass.py:3161` 这条门禁正读着 `chat.bg_grid`)。
+        # 扫描线那层(原挂在视口**之上**)已随 P5-T5 整件退场: 它的 paintEvent 首行
+        # 按 `theme().scanline_enabled` 早退, 而该令牌深浅两档都是 False ⇒ 从未画过一线;
+        # ⚠️ `scanline_enabled` 令牌字段本身**还在**(长在旧 Theme 上; T7 登记)。
         self.bg_grid = BackgroundGrid(self.scroll)
         self.bg_grid.setGeometry(0, 0, 4000, 4000)
         self.bg_grid.lower()
-
-        # 扫描线覆盖
-        self.scanline = ScanlineOverlay(self.scroll)
-        self.scanline.setGeometry(0, 0, 4000, 4000)
-        self.scanline.setAttribute(Qt.WA_TransparentForMouseEvents)
 
         # ── 声波纹区域（通话中显示） ──
         self.waveform_widget = WaveformWidget(self)

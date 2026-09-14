@@ -16,8 +16,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
 from PyQt5.QtGui import QFont, QColor, QPainter, QPen, QPainterPath, QBrush
 
-from .styles import mono_font, resolved_tokens
-from .splash_screen import _try_mono_font
+from .styles import mono_font, resolved_tokens, _try_mono_font
 
 
 class SettingsPanel(QWidget):

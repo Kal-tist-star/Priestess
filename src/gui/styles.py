@@ -8,7 +8,7 @@
     color = t.primary
 
 旧代码仍可使用:
-    from .styles import COLORS, FONTS, get_theme_colors
+    from .styles import COLORS, FONTS
 """
 
 from dataclasses import dataclass
@@ -274,6 +274,36 @@ def sans_font(size: int = 12) -> QFont:
     return QFont("sans-serif", actual_size)
 
 
+# ── `_try_mono_font`（P5-T3 自 splash_screen.py 原样搬来） ──────────
+# ⚠️ **别**顺手把它并进上面的 `mono_font` —— 两者**不等价**, 合了就是视觉变化:
+#    · 候选表不同: 本函数是 ["JetBrains Mono","Consolas","Courier New"],
+#      而 `MONO_FAMILIES` 在中段多一个 "Cascadia Code";
+#    · 尺子不同: 本函数收 **pt** 直接进 QFont, `mono_font` 先按 `_base_font_size`
+#      缩放(见 P3C-2 那段注释)。
+#    合并会在装了 Cascadia / 改过字号缩放的机器上换掉字体。本轮的判据是 A 组
+#    「零视觉变化」, 所以**原样搬、一个字都不改**; 要统一家族是设计决定, 另开一轮。
+_FAMILIES = None
+
+
+def _get_families():
+    global _FAMILIES
+    if _FAMILIES is None:
+        _FAMILIES = _available_families()   # ← 复用本模块已有的那份, 别再造第二个
+    return _FAMILIES
+
+
+def _try_mono_font(size: int = 14) -> QFont:
+    families = _get_families()
+    for name in ["JetBrains Mono", "Consolas", "Courier New"]:
+        if name in families:
+            font = QFont(name, size)
+            font.setStyleHint(QFont.Monospace)
+            return font
+    font = QFont("Courier New", size)
+    font.setStyleHint(QFont.Monospace)
+    return font
+
+
 # ============================================================
 #  聊天区字号（P3C-2）—— px 口径, 一个出口
 #  ⚠️ 聊天区（气泡/时间戳/其 markdown 正文/分隔线/里程碑…）一律用这三个,
@@ -477,71 +507,6 @@ def get_menu_style() -> str:
     """
 
 
-# ============================================================
-#  银狼风格组件样式
-# ============================================================
-
-def get_neon_button_style(variant: str = "primary") -> str:
-    """霓虹按钮样式 — primary(青色渐变) / secondary(透明边框) / danger(品红)"""
-    t = _current
-    if variant == "primary":
-        return f"""
-            QPushButton {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 {t.primary}, stop:1 {t.primary_dim});
-                color: #ffffff;
-                border: none;
-                border-radius: 10px;
-                padding: 8px 20px;
-                font-size: 13px;
-                font-weight: 600;
-            }}
-            QPushButton:hover {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 {t.primary}, stop:1 {t.secondary});
-                border: 1px solid {t.primary};
-            }}
-            QPushButton:pressed {{
-                background: {t.primary_dim};
-            }}
-            QPushButton:disabled {{
-                background: {t.bg_hover};
-                color: {t.text_hint};
-            }}
-        """
-    elif variant == "secondary":
-        return f"""
-            QPushButton {{
-                background: transparent;
-                color: {t.text_secondary};
-                border: 1px solid {t.border};
-                border-radius: 10px;
-                padding: 8px 20px;
-                font-size: 13px;
-            }}
-            QPushButton:hover {{
-                color: {t.primary};
-                border-color: {t.primary};
-                background: {color_alpha(t.primary, 10)};
-            }}
-        """
-    else:  # danger
-        return f"""
-            QPushButton {{
-                background: transparent;
-                color: {t.error};
-                border: 1px solid {color_alpha(t.error, 30)};
-                border-radius: 10px;
-                padding: 8px 20px;
-                font-size: 13px;
-            }}
-            QPushButton:hover {{
-                background: {color_alpha(t.error, 20)};
-                border-color: {t.error};
-            }}
-        """
-
-
 def get_glass_card_style() -> str:
     """毛玻璃卡片 — 半透明底 + 微弱发光边框"""
     t = _current
@@ -550,41 +515,6 @@ def get_glass_card_style() -> str:
             background: {t.bg_card};
             border: 1px solid {t.border};
             border-radius: 12px;
-        }}
-    """
-
-
-def get_glass_input_style() -> str:
-    """毛玻璃输入框 — 深色底 + 青色聚焦"""
-    t = _current
-    return f"""
-        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-            background: {t.bg_input};
-            border: 1px solid {t.border};
-            border-radius: 8px;
-            padding: 7px 12px;
-            font-size: 13px;
-            color: {t.text_primary};
-            min-height: 18px;
-        }}
-        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-            border-color: {t.primary};
-            background: {t.bg_hover};
-        }}
-        QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
-            border-color: {t.border_glow};
-        }}
-        QComboBox::drop-down {{
-            border: none;
-            width: 24px;
-        }}
-        QComboBox QAbstractItemView {{
-            background: {t.bg_card};
-            border: 1px solid {t.border};
-            border-radius: 8px;
-            selection-background-color: {t.bg_hover};
-            selection-color: {t.primary};
-            color: {t.text_primary};
         }}
     """
 
@@ -643,45 +573,6 @@ def get_gaming_tab_style() -> str:
         }}
         QTabBar::tab:hover {{
             color: {t.text_secondary};
-        }}
-    """
-
-
-def get_scrollable_style() -> str:
-    """滚动区域统一样式"""
-    t = _current
-    return f"""
-        QScrollArea {{
-            border: none;
-            background: {t.bg_gradient_start};
-        }}
-        QScrollArea > QWidget > QWidget {{
-            background: transparent;
-        }}
-        QScrollArea > QWidget {{
-            background: transparent;
-        }}
-        QScrollBar:vertical {{
-            background: transparent;
-            width: 4px;
-            margin: 0;
-            border: none;
-        }}
-        QScrollBar::handle:vertical {{
-            background: {t.scrollbar_thumb};
-            border-radius: 2px;
-            min-height: 30px;
-        }}
-        QScrollBar::handle:vertical:hover {{
-            background: {t.primary};
-        }}
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-            height: 0;
-            border: none;
-            background: none;
-        }}
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-            background: none;
         }}
     """
 
@@ -903,9 +794,44 @@ def get_persona_header_style() -> str:
         }}
     """
 
+# 角色头部三条文字: (属性名, 令牌键, 附加声明)
+# 这张表是**对外契约** —— main_window 的构造期与刷新型两个调用点都按它下发。
+# 键名/顺序与 tests/test_chat_theme_switch.py 的 _TEXT_SURFACES 一一对应。
+PERSONA_HEADER_TEXT = (
+    ("name", "text_primary", "font-weight: 700;"),
+    ("desc", "text_secondary", ""),
+    ("tagline", "text_hint", "font-style: italic;"),
+)
+
+
+def get_persona_header_text_styles() -> dict:
+    """角色头部三条文字的样式 —— 单出口(P5-B2)
+
+    与上面的 `get_persona_header_style` 同一个病: 这三条**逐字相同的字面量**
+    原先在 `_create_persona_header`(构造期)与 `_refresh_theme_surfaces`(刷新型)
+    各写一份, 改一处漏一处就是"切主题只换一半"。
+
+    ⚠️ 取值从**旧 Theme** 搬到令牌层是**语义变化, 不是改名** —— 两套色板的文字色
+    不同, 而旧那套在屏上是**可读性缺陷**。真平台(windows 平台, offscreen 无字体
+    渲染画不出来)实测的墨色众数对合成底色:
+
+        desc     深色 4.27:1 → 9.14:1     浅色 4.77:1 → 7.12:1
+        tagline  深色 **1.65:1** → 5.38:1  浅色 **2.63:1** → 3.48:1
+        (name 两档基本不动: 14.07 → 14.13 / 16.07 → 14.11)
+
+    1.65:1 连仓里那条 3.0 的非文本下限都不到。原门禁之所以全绿, 是因为它拿
+    `styles.theme()` 当期望值(等于锁住旧色), P5-B2 已把它的来源改成
+    `resolved_tokens()` —— 判据要断**取值来源**, 断字面量会连缺陷一起钉死。
+    """
+    tok = resolved_tokens()
+    return {role: (f"color: {tok[key]}; background: transparent; border: none;"
+                   + (f" {extra}" if extra else ""))
+            for role, key, extra in PERSONA_HEADER_TEXT}
+
+
 
 # ============================================================
-#  旧 API 兼容层 — 供 settings_view / persona_view / memory_view 使用
+#  旧 API 兼容层 — 供 memory_view 使用(settings_view / persona_view 已随 P5-T2 删除)
 #  新代码请不要使用这些
 # ============================================================
 
@@ -962,37 +888,6 @@ def FONTS():
             "medium": "500",
             "normal": "400",
         },
-    }
-
-
-def get_theme_colors(theme_name: str = "dark") -> dict:
-    """旧 API — 返回主题色字典。新代码请用 theme()"""
-    t = THEME_DAY if theme_name == "light" else THEME_NIGHT
-    return {
-        "bg_primary": t.bg_gradient_start,
-        "bg_secondary": t.bg_gradient_end,
-        "bg_card": t.bg_card,
-        "bg_hover": t.bg_hover,
-        "bg_input": t.bg_input,
-        "header_bg": t.header_bg,
-        "sidebar_bg": t.sidebar_bg,
-        "text_primary": t.text_primary,
-        "text_secondary": t.text_secondary,
-        "text_hint": t.text_hint,
-        "border": t.border,
-        "border_glow": t.border_glow,
-        "divider": t.divider,
-        "shadow": t.shadow,
-        "glow_violet": f"0 0 16px {COLORS['violet']}33",
-        "glow_cyan": f"0 0 12px {COLORS['cyan']}22",
-        "chat_bg": t.bg_gradient_start,
-        "bubble_user": t.bubble_user,
-        "bubble_user_text": t.bubble_user_text,
-        "bubble_ai": t.bubble_ai,
-        "bubble_ai_text": t.bubble_ai_text,
-        "bubble_ai_border": t.bubble_ai_border,
-        "input_bg": t.bg_input,
-        "input_border": t.border,
     }
 
 

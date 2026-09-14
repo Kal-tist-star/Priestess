@@ -139,17 +139,17 @@ def test_panel_claims_every_contract(panel):
 #   · **单生产者 → 只报读数**(钉住数字, 不报红): 加消费者是正常演进, 报红会惩罚
 #     改善; 但这个读数是 M1「`apply_glass(self)` 的 10KB 契约只有一条可达」的量化,
 #     变了必须有人看一眼再更新。
-#   · **预览沙箱(`scripts/`)** 与 **死文件** 不算生产者: 前者不是交付形态(认领了也
-#     没有用户可见的界面吃到), 后者零导入 —— 若把它们算进来, `GlassPrimaryBtn` 会
-#     显得"有人消费", 而那正是本条要戳破的假象。
-_DEAD_SOURCE_FILES = ("src/gui/settings_view.py", "src/gui/persona_view.py")
+#   · **预览沙箱(`scripts/`)** 不算生产者: 它不是交付形态(认领了也
+#     没有用户可见的界面吃到) —— 若把它算进来, `GlassPrimaryBtn` 会显得
+#     "有人消费", 而那正是本条要戳破的假象。(原先这里还有一半是"**死文件**也
+_DEAD_SOURCE_FILES = ()   # ← P5-T2: 那两件文件已**删掉**, 那半条随之退场
 
 _UNPRODUCED_CONTRACTS = {
     "GlassPrimaryBtn": "src/ 里零生产点(唯一的生产点在预览沙箱 scripts/preview_glass.py; "
-                       "死文件 settings_view.py 只把它当**字符串**列在按钮表里, 不是 "
+                       "已删的 settings_view.py 当年也只把它当**字符串**列在按钮表里, 不是 "
                        "setObjectName) —— 主按钮真正落地时认领(P4)",
-    "GlassTab": "唯一生产点在死文件 settings_view.py 的选项卡初始化里 —— 现役三个"
-                "面板都没有 QTabWidget(P4/P5)",
+    "GlassTab": "唯一生产点原先在死文件 settings_view.py 的选项卡初始化里, **该文件 "
+                "P5-T2 已删** ⇒ src/ 整个零生产点; 现役三个面板都没有 QTabWidget(P4/P5)",
 }
 
 # 读数(2026-09-12 实测): 25 条识别契约里 **13 条只有一个生产点**; 连 3 条容器契约
@@ -266,6 +266,103 @@ def test_every_contract_has_a_reachable_producer():
         f"单生产者读数变了: 实测 {len(single)} 条(single={single}), "
         f"钉住的是 {_SINGLE_PRODUCER_READING} —— 变多看是契约面变窄还是有人删了"
         f"消费者, 变少看是不是有人加了消费者; 确认方向后更新本文件的读数与 docstring")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════
+#  P5 死代码退场: src/ 下不得有**零导入**的模块
+# ══════════════════════════════════════════════════════════════════════════
+# spec §7 的 P5 验收原文是「无死代码引用, 模块清单同步」—— 本用例把它变成可跑的。
+#
+# 立论: 死文件**不会自己报错**, 它只会慢慢长出误导。今天两个已证案例都长在这个文件里:
+#   · `settings_view.py` 把 `#GlassPrimaryBtn` 当**字符串**列在按钮表里 —— 上面那条契约
+#     门禁起初把它算成"有消费者", 差点让 _UNPRODUCED_CONTRACTS 漏登记这条缺口;
+#   · `persona_view.py` 的那条 import 是**活的**, 所以它一被删, 连带的
+#     `styles.get_scrollable_style` 也跟着变成零引用(见 scripts/preview_main.py docstring)。
+# 上一版把死文件**登记在册**(_DEAD_SOURCE_FILES), 但那只保证"登记为死的那几个确实零导入",
+# **发现不了新出现的** —— 死文件是会长出来的。本用例反过来: 默认谁都不许是死的。
+#
+# ⚠️ **被检对象只算 `src/` + `main.py`, 但导入者还要算 `scripts/`**。这条不对称是第一版
+#    **实测**出来的: 第一版拿 _app_source_files() 当导入者, 于是把
+#    `src/services/rvc_service.py` 判成死的 —— 而它**真的**被 `scripts/rvc_server.py` import,
+#    那支脚本又被活代码 `voice_service._ensure_rvc_server()` 以子进程拉起(端口 9870)。
+#    契约门禁把 scripts/ 除外是对的(预览沙箱认领了也没有用户可见的界面吃到), 但**模块存活**
+#    不是这么回事: 一支被 app 启动的脚本是**进程外的入口**, 不是沙箱。
+_ENTRY_MODULES = {
+    # 相对路径 → 理由。**新增必须逐条登记并写理由**(口径同 _UNPRODUCED_CONTRACTS)。
+    # ⚠️ **登记 ≠ 无罪**: 进了这张表只说明"本轮够不着", 不说明它该活着 —— 它仍然零导入。
+    #    放进来是为了让门禁回到绿, 并把"还欠一笔"写在明面上, 而不是把它洗白。
+    "src/services/audio_routing_service.py":
+        "全仓零导入(唯一 API `set_routing_service` 的注入点 `speech_synthesis.py:45` "
+        "零调用者, 见 `模块清单.md:87`)。**P5 不删**: 拍板的删除边界是 `src/gui/` 的"
+        "零引用件, `src/services/` 是公开 API 形状、风险类别不同(④档, 钦定不做) "
+        "⇒ 登记不删, 等单独裁决",
+}
+_ENTRY_MODULE_COUNT = 1
+
+
+def _script_source_files():
+    """`scripts/**/*.py` —— **只当导入者**, 不当被检对象(理由见上面那条不对称)"""
+    import glob
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return [(os.path.relpath(p, root).replace(os.sep, "/"),
+             open(p, encoding="utf-8-sig", errors="ignore").read())
+            for p in sorted(glob.glob(os.path.join(root, "scripts", "**", "*.py"),
+                                      recursive=True))]
+
+
+def _unimported_modules(subjects, importers):
+    """零导入的模块 → {相对路径, ...}
+
+    `subjects` = 必须有人 import 的模块(=`_app_source_files()`);
+    `importers` = 谁的 import 算数(= subjects ∪ `_script_source_files()`)。
+
+    `main.py` 是**入口**(天然没有 import 语句指向它)、`__init__.py` 是包体, 两者都
+    不参与本判据; 其余每个模块必须至少被 import 一次。
+
+    边界(启发式, 非证明 —— 与 _object_name_producers 同款声明):
+      · 复用 `_importers_of`, 它按**模块基名**匹配, 且把所有同名文件一并当"自己"排除。
+        若仓库里存在两份同名模块(PEP 允许, 本仓没有), 其中一份被 import 时另一份会被
+        算成"有人用" —— **宁可漏判, 不可误报**: 假红会逼人往白名单里塞条目, 那条单子
+        一被塞就废了(和 _UNPRODUCED_CONTRACTS 一个道理)。
+      · `sys.path.insert(...)` + **裸名** import(本仓 `scripts/rvc_convert.py` 就是这种
+        写法: `from rvc_service import ...`)静态匹配不到 —— 只有 `from src.services.
+        rvc_service import ...` 这种带包名的才算。方向同上: **宁可漏判**。
+      · 动态加载(`importlib.import_module("x")` / `__import__`)同理看不见。
+    """
+    out = set()
+    for rel, _ in subjects:
+        base = os.path.basename(rel)
+        if not rel.endswith(".py") or rel == "main.py" or base == "__init__.py":
+            continue
+        if not _importers_of(importers, base[:-3]):
+            out.add(rel)
+    return out
+
+
+def test_no_source_module_is_unimported():
+    """src/ 下不得有零导入的模块 —— P5 验收「无死代码引用」的可跑化
+
+    与上面那条契约门禁的分工: 那条问"**契约**有没有人吃", 这条问"**文件**有没有人用"。
+    两条是一对: 死文件喂给契约门禁的正是**假生产者**(它的 setObjectName 看着像消费),
+    这条把输入端清干净, 那条才能对整个契约集下"零生产者即红"的判断 —— 否则
+    _DEAD_SOURCE_FILES 那张补丁式登记表就得一直维护下去。
+    """
+    subjects = _app_source_files()
+    unimported = _unimported_modules(subjects, subjects + _script_source_files())
+    reg = set(_ENTRY_MODULES)
+
+    assert len(_ENTRY_MODULES) == _ENTRY_MODULE_COUNT, (
+        f"零导入例外表条数变了: 实测 {len(_ENTRY_MODULES)}, 钉住 {_ENTRY_MODULE_COUNT}"
+        f" —— 登记表可增可减, 但每增一条都该有人看一眼: 加例外 = 给死代码续命")
+
+    assert unimported == reg, (
+        f"零导入的模块集变了。\n"
+        f"  实测: {sorted(unimported)}\n"
+        f"  登记: {sorted(reg)}\n"
+        f"  新出现的(该删; 真要留就登记进 _ENTRY_MODULES + 写理由 + 改 "
+        f"_ENTRY_MODULE_COUNT): {sorted(unimported - reg)}\n"
+        f"  已被填上的(有人 import 了, 从登记表里删掉): {sorted(reg - unimported)}")
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
@@ -2100,6 +2197,109 @@ def test_delete_session_confirm_is_tokenized(main_window, qapp, monkeypatch):
     assert f"background: {t['bg_card']}" in seen["qss"], \
         "删除确认框没有下发令牌样式(深色档会走系统原生配色)"
 
+
+def test_exit_confirm_is_tokenized(main_window, qapp, monkeypatch):
+    """退出确认框必须走令牌层 —— 它是 P3A-6 漏掉的**第四处**
+
+    P3A-6 把另外三处确认框(history_panel 的 删会话/新建/清空)迁到了令牌层,
+    `closeEvent` 里这个内联 `QMessageBox` 是漏网的第四处: 它走旧 `Theme`,
+    hover 取 `t.neon_cyan`(#00e5ff, **与角色无关**, 切角色纹丝不动)。
+
+    判据断**取值来源**、不断字面量形式: 同一个对话框在两个角色下各出一次图,
+    每次的 hover 色都必须等于**那一刻**的 `resolved_tokens()["primary"]`。
+    旧写法两次都出 #00e5ff ⇒ 两次相同 ⇒ 红。
+    """
+    from PyQt5.QtGui import QCloseEvent
+    from PyQt5.QtWidgets import QMessageBox
+    from src.gui import styles
+
+    try:
+        _realize(main_window, qapp)
+        styles.set_theme("night")
+
+        shots = []
+        for slug in ("silver_wolf", "flare"):
+            styles.set_persona_accent(slug)
+            seen = {}
+
+            def _spy(self):
+                seen["qss"] = self.styleSheet()
+                return QMessageBox.No       # 三个自定义键都不是它 ⇒ 落 else: event.ignore()
+
+            monkeypatch.setattr(QMessageBox, "exec_", _spy)
+            main_window.closeEvent(QCloseEvent())
+
+            assert seen, f"{slug}: 退出确认框没弹出来(路径在半路抛异常)"
+            shots.append((styles.resolved_tokens(), seen["qss"]))
+
+        (tok_a, qss_a), (tok_b, qss_b) = shots
+        assert tok_a["primary"] != tok_b["primary"], \
+            "前置: 两个角色色应当不同, 否则本条没有区分度"
+        assert qss_a != qss_b, (
+            "切了角色, 退出确认框的样式表却一模一样 —— 它没从令牌层取色"
+            "(旧写法 hover 恒为 t.neon_cyan, 与角色无关)")
+        for tok, qss in shots:
+            # 逐点钉死**取值来源与键的对应**: 期望值现算 resolved_tokens(),
+            # 于是"换个令牌键"(bg_card 写成 bg_hover)也活不下来。
+            for want in (f"background: {tok['bg_card']}",        # 对话框底
+                         f"color: {tok['text_primary']}",        # 正文
+                         f"background: {tok['bg_hover']}",       # 按钮底
+                         f"border: 1px solid {tok['border']}",   # 按钮描边
+                         f"border-color: {tok['primary']}",      # hover 描边 = 角色色
+                         f"color: {tok['primary']}"):            # hover 文字 = 角色色
+                assert want in qss, \
+                    f"退出确认框缺少 {want!r} —— 取值来源/键的对应不对"
+    finally:
+        styles.set_persona_accent("silver_wolf")
+
+
+def test_exit_confirm_buttons_do_what_they_say(main_window, qapp, monkeypatch):
+    """退出确认框三只键的**行为**契约 —— 此前这条路径一条门禁都没有
+
+    P5-B1 动的就是这个函数, 顺带把契约钉住:
+      · 「隐藏到托盘」= 藏起来但**不关**(`event.ignore()`) —— 若写成 accept,
+        程序会真退出, 托盘图标跟着没, 与按钮文字承诺的相反;
+      · 「退出程序」= 真关(`event.accept()`);
+      · 「取消」= 什么都不做(窗口照旧可见)。
+
+    ⚠️ 不能调 `close()`: `closeEvent` 会弹**模态**框, 离屏下把测试会话挂死
+    (`main_window` 夹具的 docstring 记着这条)。这里把 `exec_` 与 `clickedButton`
+    一起换掉, 直接调 `closeEvent`, 把"用户点了哪只键"喂进去 —— 于是被断言的
+    仍是**真实**的那段分支代码, 不是复制品。
+    """
+    from PyQt5.QtGui import QCloseEvent
+    from PyQt5.QtWidgets import QMessageBox, QPushButton
+
+    hole = {"label": None}
+
+    def _spy(self):
+        btns = {b.text(): b for b in self.findChildren(QPushButton)}
+        assert hole["label"] in btns, \
+            f"确认框里没有 {hole['label']!r} 这只键(现有 {sorted(btns)})"
+        hole["btns"] = btns
+        return QMessageBox.No
+
+    monkeypatch.setattr(QMessageBox, "exec_", _spy)
+    monkeypatch.setattr(QMessageBox, "clickedButton",
+                        lambda self: hole["btns"][hole["label"]])
+
+    for label, want_visible, want_accepted in (("隐藏到托盘", False, False),
+                                               ("退出程序", True, True),
+                                               ("取消", True, False)):
+        # 每轮复位成"窗口可见" —— 上一轮可能刚把它藏了
+        main_window.show()
+        qapp.processEvents()
+        assert main_window.isVisible(), f"{label}: 前置, 窗口本来就不可见"
+
+        hole["label"] = label
+        event = QCloseEvent()
+        main_window.closeEvent(event)
+
+        assert main_window.isVisible() == want_visible, \
+            f"「{label}」之后窗口可见性不对(要 {want_visible})"
+        assert event.isAccepted() == want_accepted, \
+            f"「{label}」之后 event 的接受态不对(要 {want_accepted}) —— " \
+            f"「隐藏到托盘」若 accept 就等于真退出, 与按钮文字承诺的相反"
 
 def test_new_session_from_sidebar_resets_the_rail(main_window, qapp, monkeypatch):
     """⋯→新建会话 = 「全收」: 抽屉全关 **且** Rail 勾选态全复位、头像不高亮

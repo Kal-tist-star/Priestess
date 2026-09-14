@@ -47,7 +47,6 @@ data/chats.db            # 聊天历史（明文 SQLite）
 docs/superpowers/        # specs / plans / legacy
 scripts/                 # preview_*.py（预览）/ probe_*.py（现场探针）/ 工具脚本
 ```
-死文件（全仓零导入，勿在此投入）：`src/gui/settings_view.py`、`src/gui/persona_view.py`。
 
 ## 核心组件（一句话each）
 

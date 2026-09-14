@@ -14,11 +14,11 @@ from PyQt5.QtWidgets import (
     QDialog, QDialogButtonBox, QGraphicsOpacityEffect, QScrollArea,
 )
 from PyQt5.QtCore import Qt, QTimer, QPoint, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QParallelAnimationGroup, QSequentialAnimationGroup
-from PyQt5.QtGui import QIcon, QFont, QColor, QPainter, QPen, QLinearGradient, QBrush, QRadialGradient, QPixmap, QPainterPath
+from PyQt5.QtGui import QIcon, QFont, QPainter, QLinearGradient, QBrush, QRadialGradient, QPixmap, QPainterPath
 
 from .styles import (
     theme, mono_font, sans_font, set_theme, get_global_stylesheet, get_menu_style,
-    get_sidebar_nav_style, get_titlebar_style, get_persona_header_style,
+    get_sidebar_nav_style, get_titlebar_style, get_persona_header_style, get_persona_header_text_styles,
     color_alpha, set_persona_accent,
     resolved_tokens,
 )
@@ -488,7 +488,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     def _create_persona_header(self):
         """创建角色装饰头部 — 展示当前人设头像、名称、描述，支持全身边缘图"""
-        t = theme()
+        text_styles = get_persona_header_text_styles()
         header = QWidget()
         header.setObjectName("personaHeader")
         header.setFixedHeight(78)
@@ -516,7 +516,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         name_row.setSpacing(8)
         self._header_name = QLabel("")
         self._header_name.setFont(mono_font(13))
-        self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
+        self._header_name.setStyleSheet(text_styles["name"])
         name_row.addWidget(self._header_name)
         # P4-2: 构造期缺省色也取令牌层(旧串 t.neon_cyan 是两套色板并存的残留)。
         # 真实颜色由 _update_persona_header 按当前角色下发; 主题切换时由
@@ -530,11 +530,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         desc_row.setSpacing(8)
         self._header_desc = QLabel("")
         self._header_desc.setFont(mono_font(10))
-        self._header_desc.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none;")
+        self._header_desc.setStyleSheet(text_styles["desc"])
         desc_row.addWidget(self._header_desc)
         self._header_tagline = QLabel("")
         self._header_tagline.setFont(mono_font(9))
-        self._header_tagline.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none; font-style: italic;")
+        self._header_tagline.setStyleSheet(text_styles["tagline"])
         desc_row.addWidget(self._header_tagline)
         desc_row.addStretch()
         self._header_active_dot = StatusDot()
@@ -1597,49 +1597,19 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         return card
 
-    # ── 霓虹边框呼吸动画 ─────────────────────────────
+    # ── 霓虹边框呼吸动画（P5-T5 后**已无实际绘制**） ──────
+    # 原先这里还有个 `paintEvent` 在画呼吸发光边框, 但它首行就是
+    # `if not t.scanline_enabled: return`, 而该令牌深浅两档都是 False ⇒ **从未画过**。
+    # 摘掉后剩下的唯一语句只有 `super().paintEvent(event)`(纯转发), 删掉整个覆写等于
+    # 让 Qt 直接调到同一个基类实现 ⇒ 逐像素等价。
+    # ⚠️ `_tick_glow` / `_glow_timer` **仍在跑**(50ms 一次 `self.update()`),
+    #    `_glow_phase` / `_glow_intensity` 由此变成只写不读 —— 属「活着的空转」。
+    #    动计时器不在「零视觉变化」的证明范围内, 故 P5 不动, 已登记进 T7 的表。
 
     def _tick_glow(self):
         self._glow_phase += 0.05
         self._glow_intensity = (math.sin(self._glow_phase) + 1) / 2
         self.update()
-
-    def paintEvent(self, event):
-        """绘制霓虹边框呼吸发光（拖拽时简化绘制）"""
-        super().paintEvent(event)
-        t = theme()
-        if not t.scanline_enabled:
-            return
-
-        central = self.centralWidget()
-        if not central:
-            return
-
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-
-        geo = central.geometry()
-        x, y, w, h = geo.x(), geo.y(), geo.width(), geo.height()
-
-        glow_alpha = int(20 + 50 * getattr(self, '_glow_intensity', 0.5))
-        border_color = QColor(t.neon_cyan)
-        border_color.setAlpha(glow_alpha)
-
-        pen = QPen(border_color, 2)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(x, y, w - 1, h - 1, 8, 8)
-
-        # 外发光层 — 拖拽时只画1层，静止时画5层
-        layers = 1 if getattr(self, '_is_dragging', False) else 5
-        for i in range(layers):
-            glow_color = QColor(t.neon_cyan)
-            glow_color.setAlpha(max(0, glow_alpha - i * 12))
-            pen = QPen(glow_color, 1)
-            p.setPen(pen)
-            p.drawRoundedRect(x - i - 1, y - i - 1, w + i * 2 + 1, h + i * 2 + 1, 8 + i, 8 + i)
-
-        p.end()
 
     # ── 信号连接 ──────────────────────────────────────
 
@@ -1699,15 +1669,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         排在 apply_theme() **之后**, 所以启动那一刻它必然还不可见,
         守卫会让整段被跳过(那正是本缺陷的一半)。给隐藏控件下发样式表本就无害。
         """
-        t = theme()
         # 标题栏的角色色(◆ logo / ⚙ ✕ 的 hover / v4 徽记)整段走这一个出口
         self._refresh_titlebar()
         if hasattr(self, '_persona_header'):
             self._persona_header.setStyleSheet(get_persona_header_style())
-            self._header_name.setStyleSheet(f"color: {t.text_primary}; background: transparent; border: none; font-weight: 700;")
-            self._header_desc.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border: none;")
+            text_styles = get_persona_header_text_styles()
+            self._header_name.setStyleSheet(text_styles["name"])
+            self._header_desc.setStyleSheet(text_styles["desc"])
             if hasattr(self, '_header_tagline'):
-                self._header_tagline.setStyleSheet(f"color: {t.text_hint}; background: transparent; border: none; font-style: italic;")
+                self._header_tagline.setStyleSheet(text_styles["tagline"])
             # P4-2: 风格标签的色**随模式折叠**(深色 primary / 浅色 light_primary),
             # 所以切主题必须重下发 —— 它是 set_color() 烘进控件**自己**样式表的,
             # 不在这几条 QSS 的覆盖范围内。角色名取自 _update_persona_header 记下的
@@ -2249,7 +2219,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.activateWindow()
 
     def closeEvent(self, event):
-        """关闭时保存会话、停止微信桥接并弹出确认对话框"""
+        """关闭时保存会话、停止微信桥接并弹出确认对话框
+
+        P5-B1: 确认框迁令牌层 —— 它是 P3A-6 漏掉的**第四处**(另三处在
+        `history_panel` 的 删会话/新建/清空)。旧写法 `t = theme()` 逐字取旧 `Theme`
+        的 `bg_card`/`text_primary`/`bg_hover`/`border`，hover 取 `t.neon_cyan`
+        (#00e5ff, **与角色无关** —— 切角色纹丝不动)；现在取 `resolved_tokens()`，
+        hover 取**角色色** `primary`。
+        """
         # 保存当前会话和状态
         if self.chat_manager.current_session:
             self.chat_manager.storage.save_session(self.chat_manager.current_session)
@@ -2257,7 +2234,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self.config_manager.set("state.last_session_id", self.chat_manager.current_session.id)
         if hasattr(self, '_wechat_ctrl'):
             self._wechat_ctrl.stop()
-        t = theme()
+        t = resolved_tokens()
         dialog = QMessageBox(self)
         dialog.setWindowTitle("退出确认")
         dialog.setText("您希望如何处理？")
@@ -2272,24 +2249,24 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 设置按钮样式
         dialog.setStyleSheet(f"""
             QMessageBox {{
-                background: {t.bg_card};
-                color: {t.text_primary};
+                background: {t['bg_card']};
+                color: {t['text_primary']};
             }}
             QLabel {{
-                color: {t.text_primary};
+                color: {t['text_primary']};
                 background: transparent;
             }}
             QPushButton {{
-                background: {t.bg_hover};
-                color: {t.text_primary};
-                border: 1px solid {t.border};
+                background: {t['bg_hover']};
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
                 border-radius: 6px;
                 padding: 8px 20px;
                 min-width: 80px;
             }}
             QPushButton:hover {{
-                border-color: {t.neon_cyan};
-                color: {t.neon_cyan};
+                border-color: {t['primary']};
+                color: {t['primary']};
             }}
         """)
 

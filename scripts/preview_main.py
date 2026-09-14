@@ -41,6 +41,9 @@
 ────────────────────────────────────────────────────────────────────────
 P3A-6 逐张目检的发现(下面这些**都**不由 P3A 引入; 其中 c 与 e 的文字色部分已在
 P3A-6 收口轮修掉, 其余属 P4/P3B, 本脚本不改生产代码):
+  ⚠️ **P5-T9 复核后更新**: 那句「其余属 P4/P3B」**已经落地完了** —— a/c 两轮修掉，
+     d 由 P3B/P3C 做完（见下）。**今天真正还活着的只剩 b 一条**（等 B2），
+     e 的三角也仍在（登记为 B6，纯装饰）。
   a. ~~**标题栏**整条仍在旧 `Theme` 上: 内部 QLabel(◆ logo / PURESIS / v4 徽记 /
      `// 角色名`)的颜色是 `_create_titlebar` 构造期烘死的, 切主题只重下发背景
      (`get_titlebar_style()`), 文字色不跟着走。~~ —— **P4-3 已全部修掉**: 条内 7 件
@@ -53,13 +56,23 @@ P3A-6 收口轮修掉, 其余属 P4/P3B, 本脚本不改生产代码):
      Theme 的 `text_secondary`/`text_hint`, 不是令牌层 + `_PERSONA_INFO` 里硬编码的
      徽记色), 实测渲染对比度: 深色 tagline **1.77:1**、浅色 tagline 2.27:1、
      浅色描述 4.13:1 —— 深色那行基本读不出来(浅色 13.92:1 的只有角色名)。
+     —— ⚠️ **P5-T9 复核**: 本条**仍然准确, 不是「一半过时」**。实测取色点:
+     `main_window.py:491 t = theme()`、`:519/:533/:537` 分别取旧 Theme 的
+     `text_primary`/`text_secondary`/`text_hint`，切主题的**重发**路径
+     `:1672-1680` 同样从旧 Theme 取 ⇒ 深色下那行依旧读不出来。
+     它要**等 B2 落地之后**才作废 —— 在那之前别划掉它。
   c. ~~**历史抽屉**内容面还是旧皮肤(`historyList` 的 `background:
      theme().bg_gradient_start` + 霓虹标题条), 故它在浅色下与背后聊天区同色、
      看不出是一块浮层~~ —— **P3A-6 收口已修**: 列表底改 `overlay_bg`、标题走
      #GlassDrawerTitle 契约、按钮/分隔线/选中态取令牌 primary, 浅色下抽屉体
      (#f7f8fc)与聊天区(#ede4ff)已可区分。剩下的历史**条目布局**仍属 P4。
-  d. **聊天区与输入行**整体仍是旧主题(发送键在深色下是旧霓虹青、在浅色下是令牌
-     紫), 属 P3B。
+  d. ~~**聊天区与输入行**整体仍是旧主题(发送键在深色下是旧霓虹青、在浅色下是令牌
+     紫), 属 P3B。~~ —— **P3B/P3C 已完成**: 聊天区认领 `#GlassUserBubble`/
+     `#GlassAiBubble`/`#GlassScroll`, 输入行认领 `#inputContainer`/`#GlassInput`/
+     `#GlassInputHint`/`#GlassSendBtn`(`chat_view.py:225/238/254/315`);
+     发送键在 P3C 已从霓虹青渐变改成**角色色实心**。`chat_view.py` 里剩下的
+     几处 `setStyleSheet` 都在**构建期**、且取的是令牌（`:780` 是 `tok['primary']`），
+     不是旧 `Theme` —— 见该文件 `:405-428` 那段 P3C-1 记账。
   e. 图标栏「⋯」按钮右下角多出一个小三角(与 ⋯ 叠在一起): 它是 QPushButton 挂了
      QMenu, 未压掉 `::menu-indicator` 子控件(P3A-6 终审订正: 不是 QToolButton)。
      —— 同一处的**文字色**缺陷已在本轮修掉(#GlassRailItem 补 color, 深色下原为
@@ -211,6 +224,72 @@ def _rail_report(img, win, tokens):
             out.append(f"{name} 面 {face} "
                        f"对正文 {contrast_ratio(tokens['text_primary'], face):.2f}:1")
     return out
+def _chan_delta(a, b) -> int:
+    """两个颜色的**逐通道最大差** —— 仓里既有的残差口径
+
+    不用欧氏距离: 三通道各差 30 的混色会被读成"接近", 而它就是另一种颜色。
+    """
+    ca, cb = QColor(a), QColor(b)
+    return max(abs(ca.red() - cb.red()),
+               abs(ca.green() - cb.green()),
+               abs(ca.blue() - cb.blue()))
+
+
+def _header_text_report(img, tokens, win):
+    """角色头部三条文字的**墨色**对令牌层的残差(P5-B2) → (读数, 缺陷)
+
+    头部是文字色, 而文字在离屏平台**画不出来**(本机 offscreen 无字体渲染, 见
+    tests/test_smoke_glass.py 的模块 docstring) —— 所以"切主题后头部文字到底什么
+    色"这件事, pytest 那条路只能核样式表字符串, 落到像素只能在这条真实平台的
+    预览路径上。
+
+    "墨色"取**离底色够远的像素里的众数**, 不是"最远那个": 最远那个会被 ClearType
+    的 RGB 镶边带偏(实测同一格字, 最远像素偏红/偏蓝, 众数才是字芯)。
+
+    判据是**残差**, 不是"看着像": 迁移前这里 12~92(墨色恒等于旧 Theme 的
+    #f0e8ff/#8878b8/#4a3870, 与令牌层无关), 迁移后 0。
+    """
+    import collections
+    from src.gui.design_tokens import contrast_ratio
+    parts, bad = [], []
+    for role, key in (("name", "text_primary"), ("desc", "text_secondary"),
+                      ("tagline", "text_hint")):
+        lab = getattr(win, "_header_" + role, None)
+        if lab is None or not lab.isVisible() or not lab.text():
+            continue
+        tl = lab.mapTo(win, QPoint(0, 0))
+        if not (0 <= tl.x() and 0 <= tl.y()
+                and tl.x() + lab.width() <= img.width()
+                and tl.y() + lab.height() <= img.height()):
+            continue
+        # 抽屉开着时会把头部压住 —— 那时量到的是抽屉的底, 不是它的
+        under = win.childAt(tl.x(), tl.y())
+        if under is not lab and not lab.isAncestorOf(under):
+            parts.append(f"头部{role} 被盖住(其上是 {under})")
+            continue
+        box = collections.Counter()
+        for y in range(tl.y(), tl.y() + lab.height()):
+            for x in range(tl.x(), tl.x() + lab.width()):
+                box[img.pixel(x, y)] += 1
+        if not box:
+            continue
+        face = box.most_common(1)[0][0]
+        ink = collections.Counter({p: n for p, n in box.items()
+                                   if _chan_delta(p, face) > 60})
+        if not ink:
+            parts.append(f"头部{role} 无字芯像素(抗锯齿吃掉了?)")
+            continue
+        imode = ink.most_common(1)[0][0]
+        res = _chan_delta(imode, tokens[key])
+        ratio = contrast_ratio(QColor(imode).name(), QColor(face).name())
+        parts.append(f"头部{role} 墨 {QColor(imode).name()} 残差 {res} "
+                     f"屏上 {ratio:.2f}:1")
+        if res:
+            bad.append(f"头部{role} 墨色不是令牌层的 {key}={tokens[key]}"
+                       f"(残差 {res})")
+        if ratio < 3.0:
+            bad.append(f"头部{role} 屏上 {ratio:.2f}:1 < 3.0")
+    return parts, bad
 
 
 def _readability(img, tokens, win, drawer_pt=None) -> str:
@@ -220,7 +299,9 @@ def _readability(img, tokens, win, drawer_pt=None) -> str:
     正文对比度 1.04:1"的图, 靠规格审查才发现。这里把同一件事印在终端上。
     """
     from src.gui.design_tokens import contrast_ratio
-    parts, bad = list(_rail_report(img, win, tokens)), []
+    parts = list(_rail_report(img, win, tokens))
+    _hdr_parts, bad = _header_text_report(img, tokens, win)
+    parts += _hdr_parts
     probes = [("聊天区", QPoint(600, 400))]
     if drawer_pt is not None:
         probes.append(("抽屉视口", drawer_pt))

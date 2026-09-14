@@ -48,7 +48,7 @@ a = Analysis(
                    'faster_whisper', 'ctranslate2',
                    'src.core.api_client', 'src.core.chat_manager',
                    'src.models.config', 'src.models.persona', 'src.models.chat_message',
-                   'src.gui.main_window', 'src.gui.chat_view', 'src.gui.settings_view', 'src.gui.persona_view',
+                   'src.gui.main_window', 'src.gui.chat_view',
                    'src.gui.memory_view', 'src.gui.sw_decor', 'src.gui.styles',
                    'src.utils.path_utils',
                    'src.services.storage_service', 'src.services.notification_service',

@@ -82,7 +82,11 @@ class AvatarLabel(QLabel):
         path = str(project_root() / "assets" / "avatars" / filename)
         return path if os.path.exists(path) else None
 
-    def __init__(self, text="", color="#00e5ff", size=36, image_path=None,
+    # `color` **必填**(P5-T4): 原默认值是旧霓虹青 "#00e5ff" —— 一个纯地雷: src/ 的
+    # 调用者(chat_view 气泡头像 / main_window 图标栏+头部)本来就都显式传色, 那个默认值
+    # 唯一的作用就是"谁漏传谁静默拿到旧霓虹青"。改动后漏传当场 TypeError。
+    # ⚠️ `text` 随之也必填 —— 无默认值的形参不能跟在有默认值的后面, 而 color 是第 2 个。
+    def __init__(self, text, color, size=36, image_path=None,
                  ring_color=None):
         super().__init__()
         self._text = text

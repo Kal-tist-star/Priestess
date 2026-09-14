@@ -858,11 +858,11 @@ _PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py",
 # 行号会漂 ⇒ 下面的门禁自己核"登记不腐"两件事(见 test_... 里的 _KNOWN_GAPS 段):
 #   ① 该文件确实**不在**扫描面内(缺口 = "不在扫描面", 不是豁免);
 #   ② 那一行确实还有一个 pt 口径的调用(哪天迁成 px, 就必须删掉这条登记)。
-# ⚠️ 这张表按**行号**登记(P5-A 从 500 改到 509 —— NeonDivider 取色迁移在上面加了 9 行)。
+# ⚠️ 这张表按**行号**登记(P5-A 从 500 改到 509 —— NeonDivider 取色迁移在上面加了 9 行; P5-T3 又改到 508, P5-T5 再改到 507 —— 各有一行从**上方**被删掉: 前者是那条 `from .splash_screen import _try_mono_font`, 后者是组件清单 docstring 里的 `- ScanlineOverlay: 扫描线覆盖层`)。
 # 行号会随上方任何改动漂移, 但不会**静默**漂: 下面的"登记不腐"两核会在那一行找不到
 # pt 调用时直接报红并要求删/改这条登记 —— 真出现"旧号无调用、新号有调用"时,
 # 必须把号改到新位置(而不是删登记), 否则紧接着的扫描会把新号当未豁免面抓出来。
-_KNOWN_GAPS = ("src/gui/sw_decor.py:509",)
+_KNOWN_GAPS = ("src/gui/sw_decor.py:507",)
 
 # 字号出口的两套口径。pt 那套要豁免, px 那套是目标。
 _PT_EXITS = ("mono_font", "sans_font")
@@ -1399,7 +1399,7 @@ def test_avatar_label_paints_without_raising(qapp, caplog):
     av = None
     try:
         real_hook = _nonfatal_excepthook()
-        av = AvatarLabel("测", size=48)      # 无图分支: 走 fillRect + px_font 那一路
+        av = AvatarLabel("测", "#6f7bff", size=48)  # P5-T4: color 已必填; 无图分支 = fillRect + px_font
         av.show()                            # show 才有首帧 polish
         QApplication.processEvents()
         av.grab()                            # 渲染一帧
@@ -1605,8 +1605,8 @@ def test_chat_view_takes_no_legacy_neon_colors():
          整屏唯一与角色无关的高饱和色, 正是本轮换皮要顶掉的那批;
       ② 旧 Theme 的属性取色 t.neon_*(AST Attribute)—— `{t.xxx}` 正则扫不到
          f-string 里的函数实参, 那种漏法 P3A-6 踩过一次, 故按 AST 走;
-      ③ 旧样式出口 get_neon_button_style()(它**没有**退场: persona_view 三处仍在
-         用); get_input_area_style 已在 P3C-3c 随输入行换皮删掉(零调用者)。
+      ③ 旧样式出口 get_neon_button_style() —— **P5-T2 补删**(persona_view 一删
+         它就零调用者了)。下面那条仍然留着当**禁令**: chat_view 不许捡回来。
 
     口径与 pt 门禁同款(**两向 + 逐项匹配**): 每个命中点必须带同行 `neon-ok:` 标记
     且**恰好**对上一条白名单条目(零对上/对上多条都报错), 同时每条白名单条目必须

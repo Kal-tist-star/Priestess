@@ -436,7 +436,6 @@ def _assert_surfaces_match_theme(win, ctx):
     深色档只差 2~3/通道。所以同时断结构: 滚动区零样式表 + 认领 #GlassScroll。
     """
     from src.gui import styles
-    lg = styles.theme()
     tk = styles.resolved_tokens()
     for name, (x, y), expect, widget, tol in _surfaces(win):
         under = win.childAt(x, y)
@@ -451,10 +450,10 @@ def _assert_surfaces_match_theme(win, ctx):
 
     for attr, token_name, label in _TEXT_SURFACES:
         sheet = getattr(win, attr).styleSheet()
-        want = getattr(lg, token_name)
+        want = tk[token_name]
         assert want in sheet, (
             f"{ctx}: {label}({attr}) 的文字色没跟着主题刷新 —— "
-            f"样式表里没有当前主题的 {token_name}={want}: {sheet!r}")
+            f"样式表里没有**令牌层**的 {token_name}={want}: {sheet!r}")
 
     # 聊天区底的**来源**(P3C-5): 那片像素现在是"透出来的中央渐变", 它的底由
     # #GlassScroll 契约给(从带样式表的祖先送到滚动区) —— 值对不对只是结果, 这里
@@ -478,6 +477,70 @@ def _assert_surfaces_match_theme(win, ctx):
     assert m and f"color: {tk['text_hint']}" in m.group(1), (
         f"{ctx}: 字数统计的文字色没跟着令牌刷新 —— 输入行容器的契约里没有"
         f" #GlassInputHint 的 text_hint={tk['text_hint']}: {m.group(1) if m else None!r}")
+
+
+# 构造器 `_create_persona_header` 往 self 上挂的那七个名字。它**不读** self 的
+# 这几个属性, 但会覆盖 —— 下面调它之前先存下来, 比完还原。
+_HEADER_ATTRS = ("_header_avatar", "_header_name", "_header_style_badge",
+                 "_header_desc", "_header_tagline", "_header_active_dot",
+                 "_header_deco")
+
+
+def test_persona_header_text_styles_come_from_one_source(main_window):
+    """头部三条文字只有**一个来源** —— 构造期与刷新型不许各写一份(P5-B2)
+
+    `_assert_surfaces_match_theme` 跑的是**刷新路径**(`_on_theme_switch` 之后),
+    构造期那条(`_create_persona_header`)它碰不到 —— 而那正是本缺陷的形态: 同一段
+    样式在这两处**逐字各写一份**, 改一处漏一处就是"切主题只换一半"(P3C-1e 给容器
+    `#personaHeader` 做过同样的收口, 文字这三条当时漏了)。
+
+    判据断的是"两条路径下发的是同一份", 不是"值等不等于某个色号" —— 后者两处都
+    写对也能过, 两处都写错也能过。期望值现算 `get_persona_header_text_styles()`。
+
+    变异: 把**任一条**路径的 setStyleSheet 换回内联字面量 → 本条红。
+    """
+    from src.gui import styles
+    from src.gui.styles import PERSONA_HEADER_TEXT, get_persona_header_text_styles
+
+    saved = {n: getattr(main_window, n, None) for n in _HEADER_ATTRS}
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            tok = styles.resolved_tokens()
+            assert tok["mode"] == mode, "前置: 模式没切过去"
+
+            # 真的构造器, 不是复制品。两点必须记着:
+            # ① 它把三条控件挂在 **self** 上(返回的是那个容器 QWidget), 所以构造期
+            #    那三条要从 main_window 上读;
+            # ② 那个容器**没有父件** —— 不持有返回值, 函数一返回它就被回收, 连带把
+            #    子件删掉(self._header_name 变成"已删除的包裹对象")。活窗口上它有
+            #    父件(init_ui 里 addWidget), 所以只有直接调构造器时才看得到这一层。
+            kept_alive = main_window._create_persona_header()
+            built = {role: getattr(main_window, f"_header_{role}").styleSheet()
+                     for role, _key, _extra in PERSONA_HEADER_TEXT}
+            assert kept_alive is not None      # 明确"持有"这件事, 别被优化掉
+            # 立刻还原: 不还原的话下一轮 _on_theme_switch 会把样式刷到**孤儿**上,
+            # 活着那三条读到的就还是上一档(断言会以"刷新型没跟上"的假象变红)
+            for n, w in saved.items():
+                setattr(main_window, n, w)
+
+            want = get_persona_header_text_styles()
+            for role, key, _extra in PERSONA_HEADER_TEXT:
+                got_live = getattr(main_window, f"_header_{role}").styleSheet()
+                assert built[role] == want[role], (
+                    f"{mode}: 构造期下发的 {role} 样式 {built[role]!r} != 单出口的 "
+                    f"{want[role]!r} —— 构造路径又自己写了一份字面量?")
+                assert got_live == want[role], (
+                    f"{mode}: 刷新型下发的 {role} 样式 {got_live!r} != 单出口的 "
+                    f"{want[role]!r} —— 刷新路径又自己写了一份字面量?")
+                assert tok[key] in built[role], (
+                    f"{mode}: {role} 样式里没有令牌层的 {key}={tok[key]} —— "
+                    f"{built[role]!r}")
+    finally:
+        for n, w in saved.items():
+            setattr(main_window, n, w)
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
 
 
 def test_chat_area_follows_theme_switch(main_window):
