@@ -35,7 +35,7 @@ from PyQt5.QtGui import (
     QRadialGradient, QLinearGradient, QBrush, QPainterPath,
 )
 
-from .styles import theme, color_alpha, px_mono_font, resolved_tokens, _try_mono_font
+from .styles import theme, color_alpha, px_mono_font, resolved_tokens, apply_px_font
 
 
 # ============================================================
@@ -361,8 +361,11 @@ class PixelButton(QPushButton):
         self._hover = False
         self.setCursor(Qt.PointingHandCursor)
         # 字号: 旧代码是 _try_mono_font(10) —— 第二个参数是 **pt**, 本机 120 DPI
-        # 下按 120/72 换算 ≈16.7px; 设计意图是 10px。改走 Task 2 的 px 出口。
-        self.setFont(px_mono_font(10))
+        # 下按 120/72 换算 ≈16.7px; 设计意图是 10px。P3C-7 换到 px 出口,
+        # **P6 补齐登记** —— 光换尺子不够: px_mono_font 在构造那一刻就把像素值
+        # 烘死了, 本件又不是消息那种"重渲一次就归位"的东西(它是常驻控件),
+        # 于是字号设置永远到不了它(实测 base 13/19/24 下都是 10px)。
+        apply_px_font(self, 10, "mono")
         self.setFixedHeight(30)
         self.setMinimumWidth(60)
 
@@ -427,7 +430,9 @@ class PixelLabel(QLabel):
         # 下按 120/72 换算(11pt ≈ 18.3px), 与 QSS 的 px 同屏并排就是一大一小。
         # 设计值保持原样(10/11 不在令牌三档 body/sub/hint 里, 硬套会顺手改观感 ——
         # 同径向菜单 16 档的裁定), 只换单位 ⇒ Task 2 的 px 出口。
-        self.setFont(px_mono_font(size))
+        # **P6 补齐登记**(理由同 PixelButton): 登记的 design 是**传进来的 size**,
+        # 所以两处调用点(#GlassCallStatus=10 / #GlassThinkingLabel=11)各按各的走。
+        apply_px_font(self, size, "mono")
 
 
 # ============================================================
@@ -504,7 +509,10 @@ class NeonBadge(QLabel):
         self._color = color
         self.setAlignment(Qt.AlignCenter)
         self.setFixedHeight(22)
-        self.setFont(_try_mono_font(9))
+        # "mono_legacy" 不是笔误 —— 本件原走 `_try_mono_font`, 候选表比 MONO_FAMILIES
+        # 少一个 "Cascadia Code" 且**从不缩放**。那个 ⚠️ 明写着别合并两端; P6 保留
+        # 候选表差异, 只把"从不缩放"(⇒ 任何字号设置都到不了它)这条病修掉。
+        apply_px_font(self, 9, "mono_legacy")
         self._update_style()
 
     def _update_style(self):

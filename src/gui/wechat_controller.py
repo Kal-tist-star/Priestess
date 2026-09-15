@@ -19,7 +19,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from .styles import resolved_tokens, mono_font, sans_font
+from .styles import resolved_tokens, apply_px_font
 
 
 class WeChatController:
@@ -164,7 +164,7 @@ class WeChatController:
 
         title = QLabel("请用微信扫描二维码登录")
         title.setObjectName("wxQrTitle")
-        title.setFont(mono_font(12))
+        apply_px_font(title, 12, "mono")
         # 改前这里是**整张表就是裸声明**的写法(`"color: X; font-weight: bold;"`),
         # 作用域同样是本控件 + 全部子孙; 认领名字之后跟另外两个标签一个口径。
         title.setStyleSheet(
@@ -173,7 +173,7 @@ class WeChatController:
 
         hint = QLabel("复制下方链接到微信中打开，或扫描二维码：")
         hint.setObjectName("wxQrHint")
-        hint.setFont(sans_font(11))
+        apply_px_font(hint, 11, "sans")
         hint.setWordWrap(True)
         hint.setStyleSheet(
             f'#wxQrHint {{ color: {tok["text_primary"]}; background: transparent; }}')
@@ -182,7 +182,7 @@ class WeChatController:
         link_label = QLabel(f'<a href="{qr_url}" style="color: {p};">{qr_url[:60]}...</a>')
         link_label.setObjectName("wxQrLink")
         link_label.setOpenExternalLinks(True)
-        link_label.setFont(mono_font(9))
+        apply_px_font(link_label, 9, "mono")
         link_label.setWordWrap(True)
         link_label.setStyleSheet(
             f'#wxQrLink {{ color: {tok["text_primary"]}; background: transparent; }}')

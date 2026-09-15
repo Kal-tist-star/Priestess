@@ -519,6 +519,8 @@ def test_chat_text_fonts_are_px_from_one_source(chat, qapp):
     根因(用户实测): 同屏三套尺子 —— 用户气泡 13px(QSS 常量)、AI 气泡 ≈24px
     (markdown HTML 的 font-size)、时间戳 ≈26px(QFont 的第二个参数是 **pt**,
     本机 120 DPI 下 13pt 实测 ≈21.7px)。"契约用 px + 旧代码用 pt"混用必然错位。
+    (P6 起 pt 那条路已**全仓删除** —— 上面这句是当时的历史: 本用例断的是
+    三处**同源**, 不是"pt 还在不在", 后者归 test_no_point_sized_fonts_anywhere。)
 
     本机离屏平台**没有字体**(QFontDatabase 家族数 0): 画不出字也量不到墨迹,
     所以断的是确定性的声明值 —— QSS 里的 font-size 字面量 / markdown HTML 的
@@ -829,115 +831,384 @@ def test_avatar_glyph_uses_px_exit(qapp):
             styles.set_base_font_size(13)
 
 
-# pt 口径白名单标记: 必须写在**调用所在行**上(用编辑器把某处改回 mono_font
-# 而没带标记 → 本门禁红)。
-_PT_ALLOW_MARK = "pt-ok:"
-
-# 扫描面: 聊天区的三个文件。chat_view = 流里的气泡/chrome/**输入行**;
-# chat_widgets = 头像字形(QPainter 自绘, 不经控件字体); radial_menu = ⋯ 菜单
-# (P3C-3 随输入行一起换掉 pt 口径, 加进扫描面 —— 照 P3C-2c 把门禁扩到
-# chat_widgets 的先例: 改过的文件必须被门禁覆盖)。
-_PT_SCAN_FILES = ("src/gui/chat_view.py", "src/gui/chat_widgets.py",
-                  "src/gui/radial_menu.py")
-
-# 本门禁**已知未覆盖**的聊天区 pt 文本(审查 I1 实测, 登记而不扩面):
-#   ~~sw_decor.PixelLabel 三处 —— 思考中 11pt(≈18.3px) / ■ STOP 10pt / 通话状态
-#     10pt~~ ✅ P3C-7 已清: 三件套改认领契约后, 字号由 setFont(px_mono_font(10/11))
-#     给(那些设计值不在令牌三档里, 只换单位不换观感), sw_decor 的这两处 pt 用法
-#     就此退场 —— 门禁扫的是文件(见 _PT_SCAN_FILES), 而 sw_decor 里仍有聊天区
-#     之外的 pt 用法(NeonBadge 等, P4/P5 范围), 故这一条登记保留。
-# (radial_menu.py:32 的 mono_font(16) 已由 P3C-3 换成 px_mono_font, 故它现在在
-#  扫描面内、不再是盲区。)
-# 两向检查挡不住它们: 被扫文件里确有 px 出口调用, 检查集非空。
+# ══════════════════════════════════════════════════════════
+#  P6-G1: 全仓只有**一把尺子** —— pt 口径字号在这个仓里不存在
+# ══════════════════════════════════════════════════════════
 #
-# ⚠️ **收窄到行(P3C-9)**: 原先只登记到**文件** —— 而 P3C-7 之后该文件里只剩 **1 处**
-# pt 用法(`NeonBadge.setFont(_try_mono_font(9))`, 聊天区之外; 该行 9pt 在本机 120 DPI
-# 下 ≈15px)。文件级登记会把"这个文件又长出一处 pt"也算进已知缺口, 太粗。
-# ⚠️ 注意 `_try_mono_font` **不在** `_PT_EXITS` 里(QFont 的第二个参数是 pt, 但出口名
-# 不带 `mono_font` 前缀就被扫不到) —— 这正是它需要登记的原因。
-# 行号会漂 ⇒ 下面的门禁自己核"登记不腐"两件事(见 test_... 里的 _KNOWN_GAPS 段):
-#   ① 该文件确实**不在**扫描面内(缺口 = "不在扫描面", 不是豁免);
-#   ② 那一行确实还有一个 pt 口径的调用(哪天迁成 px, 就必须删掉这条登记)。
-# ⚠️ 这张表按**行号**登记(P5-A 从 500 改到 509 —— NeonDivider 取色迁移在上面加了 9 行; P5-T3 又改到 508, P5-T5 再改到 507 —— 各有一行从**上方**被删掉: 前者是那条 `from .splash_screen import _try_mono_font`, 后者是组件清单 docstring 里的 `- ScanlineOverlay: 扫描线覆盖层`)。
-# 行号会随上方任何改动漂移, 但不会**静默**漂: 下面的"登记不腐"两核会在那一行找不到
-# pt 调用时直接报红并要求删/改这条登记 —— 真出现"旧号无调用、新号有调用"时,
-# 必须把号改到新位置(而不是删登记), 否则紧接着的扫描会把新号当未豁免面抓出来。
-_KNOWN_GAPS = ("src/gui/sw_decor.py:507",)
+# 判据走**关类不关档**。这个病叫"把字号钉成点值", 那三个函数只是它在本仓碰巧
+# 长成的**一个长相**。同一个病的别的长相:
+#   · `QFont("Consolas", 9)`  ← QFont 的构造签名里第二参就是 pt, 收到 2 个位置参
+#                               就是点值口径(scripts/ 里那三处原先是这个形状)
+#   · `f.setPointSize(12)`    ← 同一口径的另一个入口
+# 只扫那三个名字**不够**: 谁新写一句 `QFont("微软雅黑", 12)` 都能门禁全绿地把病
+# 种回去。P6 之前那 36 处也不叫别的名字 —— 它们是**扫描面没划到**(旧门禁
+# `_PT_SCAN_FILES` 只列三个文件, 而那三个文件里一处 pt 都没有)。
+#
+# 所以: 扫描面 = **全树每个 .py**(src + scripts + tests), 判据走 AST 不扫字符串。
+# 注释里提一句 `mono_font` 不该变红 —— 本仓的房屋风格就是爱在注记里留旧代码名
+# (旧门禁那句 `any(e + "(" in line ...)` 就被这个骗过: `"mono_font(" in
+# `"px_mono_font("` 为 True ⇒ 迁移完它还绿着声称一个不存在的缺口)。
+#
+# 没有豁免表: pt 在这个仓里**没有任何合法用途**。将来谁真需要(比如出打印稿),
+# 那时再带着理由和门禁来加 —— 现在留一张空表就是留一个死机制, 而空表还会让
+# "下一处 pt 该不该豁免"变成一道每次都要重新答的主观题。
 
-# 字号出口的两套口径。pt 那套要豁免, px 那套是目标。
-_PT_EXITS = ("mono_font", "sans_font")
-_PX_EXITS = ("px_font", "px_mono_font")
+# 三个 pt 出口已在 P6 删除。列在这里是**墓碑**: 它们必须继续不存在。
+_DEAD_PT_EXITS = ("mono_font", "sans_font", "_try_mono_font")
 
-# **空表**(P3C-3): 输入行三件套(char_count/image_btn/send_btn)原先靠它豁免,
-# 换皮后字号由契约给(#GlassInputHint / #GlassIconBtn / #GlassSendBtn),
-# 三个 setFont(mono_font(...)) 调用已删 —— 聊天区从此一处 pt 都没有。
-# 留着这个哑表是为了让下面的两向/计数检查继续成立(命中数必须 == 白名单数)。
-_PT_ALLOWED_SITES = ()
+# 点值口径的构造/方法形态(判据的**类**)
+_PT_CONSTRUCTOR = "QFont"
+_PT_METHODS = ("setPointSize", "setPointSizeF")
+
+# px 口径的全部出口。名字进这张表 = "这是下发字号的正规路子"。
+_PX_EXITS = ("px_font", "px_mono_font", "chat_font_px", "apply_px_font",
+             "px_font_of", "refresh_px_fonts")
+
+_SCAN_ROOTS = ("src", "scripts", "tests")
+
+# 两向检查的"非空"那一向。全树扫描下**不能**再要求"每个被扫文件都含出口调用" ——
+# 那会把 ~70 个零字体文件(src/core/api_client.py 之类)全打红。收成具名清单:
+# 迁移落地的六个文件 + 三处 QPainter 字体, 每个**至少**含一处 px 出口调用。
+# 它挡的是"某次改动把迁移整段悄悄回退"或"选择器坏了、扫不到东西却全绿"。
+_FONT_BEARING = (
+    "src/gui/main_window.py", "src/gui/settings_panel.py",
+    "src/gui/ui_enhancements.py", "src/gui/wechat_controller.py",
+    "src/gui/history_panel.py", "src/gui/sw_decor.py",
+    "src/gui/radial_menu.py",
+    "scripts/preview_chat.py", "scripts/probe_bar_surface.py",
+    "scripts/probe_wechat_states.py",
+)
 
 
-def test_no_unexempted_pt_fonts_in_chat_view_and_widgets():
-    """结构门禁(**仅限 _PT_SCAN_FILES 这三个文件**): 里面不得出现未豁免的
-    mono_font(/sans_font( 调用 —— 聊天区一律 px 口径(px_font / px_mono_font),
-    覆盖控件字体**与** QPainter 自绘的字形(头像)与 ⋯ 菜单项。
+def _read_ast(rel):
+    """读一个仓内文件的源码与 AST。utf-8-sig: main.py 带 BOM。"""
+    import ast      # 本模块只在 P6-G1 这一处用 ast, 不为此改文件头的 import 区
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, rel), encoding="utf-8-sig") as fh:
+        src = fh.read()
+    return src, ast.parse(src)
 
-    ⚠️ 范围就是这么窄, 别按名字外推: 它**不是**"聊天区全局门禁"。`_KNOWN_GAPS`
-    列的 sw_decor.PixelLabel 三处(思考中/■ STOP/通话状态)不在扫描面内 → Task 7。
 
-    白名单 P3C-3 起是**空表** —— 最后三处豁免(输入行三件套)已随换皮走契约给字号。
-    豁免仍必须带同行 `pt-ok:` 标记 + 写明理由 + 只认「文件:目标属性」这三重口径,
-    空表只是"当前没有豁免", 不是把机制删掉。
+def test_no_point_sized_fonts_anywhere():
+    """P6-G1(全树): 这个仓里不许再有 pt 口径的字号
 
-    两向都查, 防"检查集静默缩小": 每个被扫文件都必须真的含字体出口调用(px 或 pt),
-    否则说明选择器失效或文件被搬走 —— 那种情况下本门禁会全绿地失去意义。
-
-    只扫**调用形态**(AST), 不扫字符串: 注释里提一句 mono_font 不该变红
-    (P3B 的 display_stream 门禁踩过这个假阳性)。两种调用形态都收: `mono_font(9)`
-    (ast.Name)与 `styles.mono_font(9)`(ast.Attribute) —— 后者是最可能真实出现的写法。
-
-    已知盲区(审查登记 F1): 导入别名(`mono_font as _mf`)可绕过 —— 启发式而非证明,
-    收口时再扩(出口名悬挂已由 conftest 的 session 级检查兜住)。
+    三件事一起断:
+      ① 三个 pt 出口的名字**没有被重新定义**(墓碑);
+      ② 全树没有 `QFont(...)` 收 2+ 位置参、也没有 `setPointSize*` —— 这是**类**;
+      ③ 迁移落地的那些文件**仍然**在调 px 出口 —— 防整段悄悄回退。
     """
     import ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    # _KNOWN_GAPS 的"登记不腐"两核(定义处写了理由): 缺口=**不在扫描面内** + 那一行
-    # 确实还是 pt 口径。少任何一条, 这条登记要么过期、要么在骗人。
-    for gap in _KNOWN_GAPS:
-        rel, lineno = gap.rsplit(":", 1)
-        assert rel not in _PT_SCAN_FILES, (
-            f"{gap} 已在扫描面内(_PT_SCAN_FILES) —— 缺口与豁免是两件事, 请删掉这条登记")
-        gap_line = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
-        line = gap_line[int(lineno) - 1]
-        assert any(e + "(" in line for e in _PT_EXITS + ("_try_mono_font",)), (
-            f"{gap} 那一行已经没有 pt 口径的字体调用了(迁成 px 了?), "
-            f"请删掉这条登记: {line.strip()[:60]}")
+    files = []
+    for r in _SCAN_ROOTS:
+        for dirpath, _dirs, names in os.walk(os.path.join(root, r)):
+            for fn in names:
+                if fn.endswith(".py"):
+                    files.append(
+                        os.path.relpath(os.path.join(dirpath, fn), root)
+                        .replace("\\", "/"))
+    files.sort()
+    assert len(files) > 40, (
+        f"只扫到 {len(files)} 个文件 —— 扫描面塌了(路径错了/选择器坏了), "
+        f"这种状态下的全绿是假绿")
 
-    bad, scanned = [], []
-    for rel in _PT_SCAN_FILES:
-        lines = open(os.path.join(root, rel), encoding="utf-8").read().splitlines()
-        tree = ast.parse("\n".join(lines))
-        called = (ast.Name, ast.Attribute)
-        calls = [n for n in ast.walk(tree)
-                 if isinstance(n, ast.Call) and isinstance(n.func, called)
-                 and (getattr(n.func, "id", None) or getattr(n.func, "attr", None))
-                 in _PT_EXITS + _PX_EXITS]
-        assert calls, f"{rel} 里一个字体出口调用都没有 —— 选择器失效/文件搬走了"
-        for node in calls:
-            name = getattr(node.func, "id", None) or node.func.attr
-            if name in _PX_EXITS:
+    redefined, pt_sites, px_calls = [], [], {}
+    for rel in files:
+        src, tree = _read_ast(rel)
+        lines = src.splitlines()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and node.name in _DEAD_PT_EXITS:
+                redefined.append(f"{rel}:{node.lineno} def {node.name}")
+            if not isinstance(node, ast.Call):
                 continue
-            scanned.append(f"{rel}:{node.lineno}")
-            line = lines[node.lineno - 1]
-            if _PT_ALLOW_MARK not in line:
-                bad.append(f"{rel}:{node.lineno} 未豁免: {line.strip()[:60]}")
-            elif not any(s.split(":", 1)[1] in line for s in _PT_ALLOWED_SITES
-                         if s.startswith(rel + ":")):
-                bad.append(f"{rel}:{node.lineno} 白名单外的 pt-ok 标记: "
-                           f"{line.strip()[:60]}")
-    # (原先这里有一条 `len(scanned) == len(_PT_ALLOWED_SITES)`, P3C-3c 删掉了:
-    #  白名单归零后它恒真 —— 扫到任何未豁免的命中都会在上面的 bad 里先红; 而白名单
-    #  非空时它也被"每个命中点必须带同行标记且对上白名单"覆盖着, 留着只是假门禁。)
-    assert not bad, f"这些文件里仍有未豁免的 pt 口径字号(白名单: {_PT_ALLOWED_SITES}): {bad}"
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            here = lines[node.lineno - 1].strip()[:64]
+            if name == _PT_CONSTRUCTOR and len(node.args) >= 2:
+                pt_sites.append(
+                    f"{rel}:{node.lineno} QFont() 收了 {len(node.args)} 个位置参 "
+                    f"(第二参是 pt 口径): {here}")
+            elif name in _PT_METHODS:
+                pt_sites.append(f"{rel}:{node.lineno} {name}(): {here}")
+            elif name in _PX_EXITS:
+                px_calls[rel] = px_calls.get(rel, 0) + 1
+
+    assert not redefined, (
+        f"这三个 pt 出口已在 P6 删除, 不许重新定义 —— 它们收的是**点值**, 而全仓的"
+        f"尺子只有一把(apply_px_font / px_font / px_mono_font): {redefined}")
+    assert not pt_sites, (
+        f"这些地方还在把字号钉成**点值**(pt)。本机 logicalDotsPerInch=120 ⇒ pt 会被 "
+        f"×120/72 换算, 与 QSS 的 px 同屏并排差 67%(见 memory/qt-font-pt-vs-px-dpi); "
+        f"请改走 apply_px_font / px_font / px_mono_font: {pt_sites}")
+    empty = [f for f in _FONT_BEARING if not px_calls.get(f)]
+    assert not empty, (
+        f"这些文件里一处 px 字号出口调用都没有了 —— 迁移被整段回退, 或者选择器坏了"
+        f"(全绿是假绿): {empty}")
+
+
+# ══════════════════════════════════════════════════════════
+#  P6: 字号收口 —— 设置里那格字号必须到达**全界面**
+# ══════════════════════════════════════════════════════════
+
+def _assert_follows_base(widget, design_px: int, what: str = "该控件"):
+    """拨动 base, 断控件的**实际像素字号**每次都等于 scaled_px(design, base)
+
+    抽成助手是因为 P6 要按同一口径核 36 处 —— 逐处手写迟早漂成两种断法。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import scaled_px
+    try:
+        for base in (19, 10, 24, 13):
+            styles.apply_font_size(base)
+            want = scaled_px(design_px, base)
+            got = widget.font().pixelSize()
+            assert got == want, (
+                f"字号设置 {base} 时{what}渲成 {got}px, 应为 {want}px "
+                f"(设计值 {design_px}px) —— 设置没有到达它")
+    finally:
+        styles.apply_font_size(13)
+
+
+def test_font_size_setting_reaches_the_titlebar(main_window):
+    """**P6 的主判据**: 设置里那格字号必须到达标题栏 —— 迁移前它到不了。
+
+    今天是两条独立的毛病叠在一起:
+      · **尺子不同** —— 标题栏走 `mono_font()`(pt), 聊天区走 px 出口; 本机
+        logicalDotsPerInch=120 下 1pt 渲成 120/72≈1.667px, 同一个数字差 67%。
+      · **烘焙时机** —— `apply_theme()` 排在 `init_ui()` **之后**
+        (`main_window.py:124`), 而两条出口的缩放都是**读调用那一刻**的
+        `_base_font_size` ⇒ 构造期那批控件全烤死在 scale=1.0 上, 用户设置的 19
+        从来没到过它们。
+
+    所以光换尺子不够: `px_font()` **同样是烘焙式**的, 换完只是把"21.7px 纹丝不动"
+    变成"13px 纹丝不动" —— 净负。本条断的是**行为**(拨动 base, 实际字体跟不跟),
+    不是"有没有用某个出口": 本仓 ⑯ 的教训 —— 断取值来源、不断当前值, 一个恰好
+    相等的硬写能骗过任何值比对。
+    """
+    from PyQt5.QtWidgets import QLabel
+
+    logo = main_window.findChild(QLabel, "titleBarLogo")
+    assert logo is not None, \
+        "标题栏里找不到 #titleBarLogo —— 结构变了, 本门禁会静默变空跑, 请同步"
+    # 前置: 它必须已经在 **px 尺子**上。pt 口径的 QFont(pointSize=13) 读
+    # pixelSize() 得 -1 —— 这正是"两条尺子"在字体对象上的可见形态。
+    assert logo.font().pixelSize() > 0, (
+        f"标题栏 logo 的字体没有像素字号(pixelSize={logo.font().pixelSize()}, "
+        f"pointSize={logo.font().pointSize()}) —— 它还在 pt 尺子上")
+    _assert_follows_base(logo, 13, "标题栏 logo")
+
+
+def _registered_px_widgets(root):
+    """树里所有带 `_pxFontDesign` 的控件(登记式下发的全部成员)"""
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.styles import _PX_FONT_DESIGN
+    return [w for w in root.findChildren(QWidget) if w.property(_PX_FONT_DESIGN)]
+
+
+def test_every_registered_px_font_follows_the_setting(main_window):
+    """P6-G3(关类不关档): 树里**每一个**登记过的控件都跟着字号设置走
+
+    这条是 G2 的**泛化** —— G2 只钉标题栏 logo(证明机制通了), G3 遍历全树,
+    将来新写的控件只要走 apply_px_font 就**自动**被盖住, 不必回来加用例。
+
+    ⚠️ 只有"遍历已登记的"是不够的 —— 那是**自选择**: 只量化已登记的控件, 结构上
+    看不见"从没登记过"的控件, 而那正是本阶段要修的缺陷本身(烘焙式: 字号钉在
+    构造那一刻)。所以还有 `test_no_font_pinned_widget_outside_the_registry`
+    那一向。
+    """
+    from src.gui.design_tokens import scaled_px
+    from src.gui.styles import _PX_FONT_DESIGN, _PX_FONT_KIND
+
+    reg = _registered_px_widgets(main_window)
+    assert len(reg) >= 30, (
+        f"主窗里只找到 {len(reg)} 个登记过的控件 —— 迁移被回退, 或属性名改了")
+
+    for w in reg:
+        design = w.property(_PX_FONT_DESIGN)
+        kind = w.property(_PX_FONT_KIND)
+        assert kind in ("sans", "mono", "mono_legacy"), (
+            f"{w.objectName() or type(w).__name__} 的 kind={kind!r} 不在已知表里 —— "
+            f"refresh 会静默跳过它(字体定格在构造那一刻)")
+        _assert_follows_base(
+            w, int(design), f"{w.objectName() or type(w).__name__} ({kind})")
+
+
+# 已在 **px 尺子**上、但**故意**不登记字号的控件。每一条都要写明理由 ——
+# 这张表是"我知道它没走登记式下发"的**具名**清单, 不是"它不跟随字号设置"的豁免:
+# 往这里加一条 = 承认它由别的写入者驱动, 必须能说出是谁、以及为什么那样是对的。
+_PX_UNREGISTERED_OK = (
+    # 这三个由**契约 QSS** 驱动, 且实测**跟着走**: glass_qss() 里
+    # `font-size: {input_px}px`(输入行两处)/ `{hint_px}px`(hint 一处), 那三个值是
+    # `scaled_px(令牌, base)` **现算**的, 由 ChatView.refresh_theme() 在每次字号
+    # 变化时重出契约 ⇒ 实测 base 13/19/24 下渲成 13/19/24 与 11/16/20。
+    # 它们**不能**登记: 登记了 refresh 会 setFont, 而 QSS 会在 polish 时按"就近
+    # 级联覆盖"再压回去 —— 两个写入者抢同一个属性, 谁赢取决于时序(本仓已记:
+    # QSS 的 font-size 会在 polish 时覆写控件字体)。单写入者才是对的, 见 G4。
+    ("GlassInputHint", "契约 #GlassInputHint 的 font-size 下发(hint_px 现算)"),
+    ("GlassIconBtn", "契约 #GlassIconBtn 的 font-size 下发(input_px 现算)"),
+    ("GlassSendBtn", "契约 #GlassSendBtn 的 font-size 下发(input_px 现算)"),
+)
+
+
+def test_no_font_pinned_widget_outside_the_registry(main_window):
+    """P6-G3 的**覆盖方向**: 没有"字号被钉死"的控件逃在登记之外
+
+    反向查: 树里凡是 `font().pixelSize() > 0` 的控件(= 已经在 px 尺子上, 字号是
+    个死数), 要么带 `_pxFontDesign`(⇒ 会被 refresh 重发), 要么在
+    `_PX_UNREGISTERED_OK` 里具名登记。
+
+    ⚠️ 为什么必须有这一向: 前一条是**自选择**的 —— 它只遍历已登记的控件, 结构上
+    看不见"从没登记过"的那些。而"忘了登记"恰恰是缺陷本身, 不是它的例外。
+    同 `test_chat_glass` 里那条两向检查: 检查集静默缩小 = 门禁静默失效。
+
+    ⚠️ 判据是 `pixelSize() > 0` 而不是"有没有调过 setFont": 前者是**可观测状态**
+    (QSS polish 覆写出来的也算), 后者是"源码里长什么样" —— 本仓的规矩是断行为。
+    """
+    from PyQt5.QtWidgets import QLabel, QWidget
+    from src.gui.styles import _PX_FONT_DESIGN
+
+    allowed = {name for name, _why in _PX_UNREGISTERED_OK}
+    stray = []
+    for w in main_window.findChildren(QWidget):
+        if w.property(_PX_FONT_DESIGN):
+            continue
+        if w.font().pixelSize() <= 0:
+            continue        # 还在 pt 尺子上/没设过字号 ⇒ 属于 G1 的辖区
+        name = w.objectName() or type(w).__name__
+        if name in allowed:
+            continue
+        stray.append(f"{type(w).__name__}#{name}"
+                     f"(pixelSize={w.font().pixelSize()})")
+    assert not stray, (
+        f"这些控件的字号被钉死在构造那一刻, 改设置到不了它们 —— 请改走 "
+        f"apply_px_font(w, 设计值px, kind), 或(若确实不是本机制管的)在 "
+        f"_PX_UNREGISTERED_OK 里具名写明**谁在驱动它**、以及为什么那样是对的: "
+        f"{sorted(set(stray))}")
+
+
+def _qss_rules(text):
+    """把一段 QSS 拆成 (选择器, 声明块) 列表 —— 够本门禁用, 不追求完整 CSS 解析
+
+    先剥注释: 注释**不是样式**, 不该被当成声明扫(本仓付过学费: 几何门禁的正则
+    一路吞进注释里一句"…那 20 个像素…" ⇒ 对着注释报假红)。
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    rules = []
+    for chunk in text.split("}"):
+        sel, sep, decls = chunk.partition("{")
+        if sep:
+            rules.append((sel.strip(), decls))
+    return rules
+
+
+def test_qss_never_writes_a_registered_px_font(main_window):
+    """P6-G4(单写入者): 登记过的控件, 字号不许再有**第二个**写入者
+
+    契约或内联表里一条 `font-size:` / `font:` 只要选中了带 `_pxFontDesign` 的控件,
+    就会在 polish 时按"就近级联覆盖"把 refresh 重发的字体压回去 —— 那时字号的
+    实际值取决于**谁后跑**, 而 refresh 是同步的、polish 是排队的, 这种 bug 在单测
+    里常常看不出来(实测: 输入行那三处 `setFont(px_mono_font(...))` 在构造后被 QSS
+    覆盖, 是**死写入**; 它们跟着字号走其实是 QSS 的功劳)。
+
+    ⚠️ 为什么 G2/G3 不够: 它们断的是"**当前**这些控件跟不跟"。一条新加的 QSS 规则
+    只要算出来的值**恰好等于**登记值, 值比对就分辨不出"是谁写的"(见 P5 ⑯ 的教训:
+    竖直 180° 的换算结果与硬写的四个数逐字节相同 ⇒ 值比对断不出"读常量")。
+    本条断的是**结构**: 这两个属性在这些控件上根本不许出现。
+    """
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.styles import _PX_FONT_DESIGN
+
+    widgets = [main_window] + main_window.findChildren(QWidget)
+    owned = {w.objectName() for w in widgets
+             if w.property(_PX_FONT_DESIGN) and w.objectName()}
+    assert owned, ("树里一个带 objectName 的登记控件都没有 —— 本门禁会静默空跑, "
+                   "请同步(结构变了? apply_px_font 不再写属性了?)")
+
+    sheets = [(f"{type(w).__name__}#{w.objectName() or '?'}", w.styleSheet())
+              for w in widgets if w.styleSheet()]
+    assert any("#Glass" in s for _where, s in sheets), (
+        "树里一份 #Glass 契约 QSS 都没有 —— 聊天区还没建好, 或契约改名了; "
+        "本门禁会静默空跑")
+
+    bad = []
+    for where, text in sheets:
+        for sel, decls in _qss_rules(text):
+            if not any("#" + n in sel for n in owned):
+                continue
+            m = re.search(r"(?<![-\w])(font|font-size)\s*:", decls)
+            if m:
+                bad.append(f"{where} 的 `{sel[:46]}` 下发了 {m.group(1)}: "
+                           f"{decls.strip()[:60]}")
+    assert not bad, (
+        f"这些 QSS 给**已登记**的控件又写了一次字号 ⇒ 同一个属性有两个写入者: "
+        f"refresh 在改字号时 setFont、QSS 在 polish 时压回去, 谁赢看时序。"
+        f"二选一: 让契约当**唯一**写入者(把该控件加进 _PX_UNREGISTERED_OK 并写明"
+        f"理由), 或者删掉这条 QSS 规则: {bad}")
+
+
+def test_registered_bold_survives_a_font_refresh(main_window):
+    """P6: 登记里除了字号/家族, **字重也得跟着走** —— 否则一拨字号它就没了
+
+    refresh 是拿登记值**重建**一个 QFont 再 setFont, 不是"改一下字号"。所以凡是
+    影响字体而没进登记的东西, 都会在第一次拨字号时**静默消失** —— 这正是
+    apply_px_font 要有 bold 形参、而不是让调用方拿到 QFont 自己 setBold 的原因。
+
+    ⚠️ 这条门禁存在是因为 **G2/G3 看不见它**: 它俩断的是 pixelSize(), 粗体掉了
+    字号分毫不差。全仓唯一的粗体站点是设置页那颗 `◆ SETTINGS`。
+    """
+    from PyQt5.QtWidgets import QLabel
+    from src.gui import styles
+
+    plate = [w for w in main_window.settings_panel.findChildren(QLabel)
+             if w.objectName() == "GlassSectionTitle"
+             and w.property(styles._PX_FONT_BOLD)]
+    assert plate, (
+        "设置页里找不到带 _pxFontBold 的 #GlassSectionTitle —— 粗体站点没了/改名了/"
+        "bold 没进登记, 本门禁会静默空跑")
+    t = plate[0]
+    assert t.font().bold(), "前置: `◆ SETTINGS` 现在就不粗 —— 下面断不出东西"
+    try:
+        for base in (19, 24, 13):
+            styles.apply_font_size(base)
+            assert t.font().bold(), (
+                f"字号拨到 {base} 后 `◆ SETTINGS` 不粗了 —— bold 没进登记, "
+                f"refresh 重建字体时把它丢了")
+    finally:
+        styles.apply_font_size(13)
+
+
+def test_legacy_mono_keeps_its_own_family_table(qapp, monkeypatch):
+    """P6: `mono_legacy` 必须与 `mono` **不同表** —— 断行为, 不断常量
+
+    P5-T3 把 `_try_mono_font` 原样搬来时写明了「别顺手并进 mono_font, 两者不等价,
+    合了就是视觉变化」: 它的候选表**没有** "Cascadia Code"。P6 删三个 pt 出口时,
+    那份差异搬进了 `_PX_KINDS["mono_legacy"]` —— 一条只在装了 Cascadia 的机器上
+    才显形的差异, 没人钉住就等于已经丢了。
+
+    ⚠️ 断"常量等于那三个字符串"是**断字面量形式**(P5 ⑯ 的教训: 竖直 180° 的换算
+    结果与硬写的四个数逐字节相同 ⇒ 值比对分辨不出"读常量"与"硬写")。这里把可用
+    家族表换成"只有 Cascadia" ⇒ mono 该选它、mono_legacy 该落到 Courier New。
+    **同一份输入下两个 kind 选出不同家族**, 这才是"那两张表真的不同"的证据。
+    """
+    from src.gui import styles
+    from src.gui.sw_decor import NeonBadge
+
+    monkeypatch.setattr(styles, "_get_families",
+                        lambda: {"Cascadia Code", "Songti SC"})
+    mono = styles.px_font_of(9, "mono").family()
+    legacy = styles.px_font_of(9, "mono_legacy").family()
+    assert mono != legacy, (
+        f"mono 与 mono_legacy 在同一份可用家族下都选到了 {mono!r} —— 候选表被合并了。"
+        f"装了 Cascadia Code 的机器上, NeonBadge 会因此换字体(视觉变化)")
+    assert mono == "Cascadia Code", f"mono 该吃 Cascadia, 实得 {mono!r}"
+    assert legacy == "Courier New", f"mono_legacy 该落到兜底, 实得 {legacy!r}"
+
+    # 常量与它**唯一**的消费者接上: 断到控件身上, 不然这张表没人用也照样绿
+    badge = NeonBadge("x")
+    assert badge.property(styles._PX_FONT_KIND) == "mono_legacy", (
+        f"NeonBadge 登记的 kind 是 {badge.property(styles._PX_FONT_KIND)!r}, "
+        f"不是 mono_legacy —— 那张表成了零消费者的死机制")
 
 
 # ══════════════════════════════════════════════════════════

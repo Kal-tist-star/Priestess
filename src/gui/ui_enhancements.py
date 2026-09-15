@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint
 from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QFont
 
-from .styles import theme, mono_font, color_alpha
+from .styles import theme, apply_px_font, color_alpha
 from .toast import Toast
 
 
@@ -99,7 +99,7 @@ class ShortcutPanel(QDialog):
 
         # 标题
         title = QLabel("⌨ 快捷键参考")
-        title.setFont(mono_font(16))
+        apply_px_font(title, 16, "mono")
         title.setStyleSheet(f"color: {t.neon_cyan}; background: transparent; font-weight: bold;")
         layout.addWidget(title)
 
@@ -114,14 +114,14 @@ class ShortcutPanel(QDialog):
         for category, keys in SHORTCUTS.items():
             # 分类标题
             cat_label = QLabel(category)
-            cat_label.setFont(mono_font(12))
+            apply_px_font(cat_label, 12, "mono")
             cat_label.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border-bottom: 1px solid {t.border}; padding-bottom: 4px;")
             content_layout.addWidget(cat_label)
 
             for key, desc in keys:
                 row = QHBoxLayout()
                 key_label = QLabel(key)
-                key_label.setFont(mono_font(11))
+                apply_px_font(key_label, 11, "mono")
                 key_label.setStyleSheet(f"""
                     color: {t.neon_cyan}; background: {color_alpha(t.neon_cyan, 10)};
                     border: 1px solid {color_alpha(t.neon_cyan, 20)};
@@ -131,7 +131,7 @@ class ShortcutPanel(QDialog):
                 row.addWidget(key_label)
 
                 desc_label = QLabel(desc)
-                desc_label.setFont(mono_font(11))
+                apply_px_font(desc_label, 11, "mono")
                 desc_label.setStyleSheet(f"color: {t.text_primary}; background: transparent;")
                 row.addWidget(desc_label, 1)
                 content_layout.addLayout(row)
@@ -142,7 +142,7 @@ class ShortcutPanel(QDialog):
 
         # 关闭按钮
         close_btn = QPushButton("关闭 (Esc)")
-        close_btn.setFont(mono_font(11))
+        apply_px_font(close_btn, 11, "mono")
         close_btn.clicked.connect(self.close)
         close_btn.setStyleSheet(f"""
             QPushButton {{

@@ -13,7 +13,7 @@ from PyQt5.QtCore import Qt, QTimer, QSize
 from PyQt5.QtGui import QIcon
 # P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
 # 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
-from .styles import (mono_font, sans_font, color_alpha, get_menu_style,
+from .styles import (apply_px_font, color_alpha, get_menu_style,
                      resolved_tokens)
 from .icons import IconProvider
 from .toast import Toast
@@ -70,7 +70,7 @@ class HistoryPanelMixin:
         hlay.setContentsMargins(16, 0, 8, 0)
         title = QLabel("◆ HISTORY")
         title.setObjectName("GlassDrawerTitle")
-        title.setFont(mono_font(10))
+        apply_px_font(title, 10, "mono")
         title.setMinimumWidth(110)
         # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
         # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
@@ -110,7 +110,7 @@ class HistoryPanelMixin:
         # 关闭按钮
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(28, 28)
-        close_btn.setFont(sans_font(12))
+        apply_px_font(close_btn, 12, "sans")
         close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.setStyleSheet(f"""
             QPushButton {{

@@ -17,7 +17,7 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import (
     QPainter, QColor, QPen, QBrush, QPainterPath, QRadialGradient,
 )
-from .styles import resolved_tokens, px_mono_font, color_alpha
+from .styles import resolved_tokens, apply_px_font, color_alpha
 
 
 MENU_SIZE = 300       # 圆盘边长(px) —— setFixedSize / 展开中心 / 摆放三处同源
@@ -148,7 +148,10 @@ class RadialMenuItem(QPushButton):
         # 本机 120 DPI 下按 120/72 换算, 菜单项字形比正文还大。设计值 16 保持不动
         # (只换单位不换观感, 同 P3C-2b 裁定); 档位表 body/sub/hint 里没有 16 档,
         # 硬套会顺手改掉观感。
-        self.setFont(px_mono_font(16))
+        # **P6 补齐登记**: 菜单对象被**缓存**(`_show_tool_menu` 里只建一次),
+        # 而 popup() 只重出**内联样式表**、不重发字体 ⇒ 项的字形定格在"第一次
+        # 打开菜单那一刻"的 base 上, 之后改字号永远到不了它。
+        apply_px_font(self, 16, "mono")
         self.refresh_theme()
 
     def refresh_theme(self):

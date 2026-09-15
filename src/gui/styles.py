@@ -246,42 +246,20 @@ MONO_FAMILIES = ("JetBrains Mono", "Cascadia Code", "Consolas", "Courier New")
 SANS_FAMILIES = ("Microsoft YaHei", "Noto Sans SC", "SimHei")
 
 
-def mono_font(size: int = 12) -> QFont:
-    """等宽代码字体 — JetBrains Mono 优先"""
-    # 根据基础字体大小按比例缩放
-    scale = _base_font_size / _dt.DESIGN_BASE_PX
-    actual_size = max(8, int(size * scale))
-    families = _available_families()
-    for name in MONO_FAMILIES:
-        if name in families:
-            f = QFont(name, actual_size)
-            f.setStyleHint(QFont.Monospace)
-            return f
-    f = QFont("Courier New", actual_size)
-    f.setStyleHint(QFont.Monospace)
-    return f
+# ── 三个 pt 出口已在 P6 删除（`mono_font` / `sans_font` / `_try_mono_font`）──
+# 它们的第二个参数是 **pt**（`QFont(name, size)` 的构造口径），本机
+# logicalDotsPerInch=120 时按 120/72 换算 —— 与 QSS 的 px 同屏并排差 67%
+# （见 memory/qt-font-pt-vs-px-dpi）。现在全仓只有一把尺子。
+#
+# `_try_mono_font` 那份**不同的候选表**没有跟着消失：它搬去了
+# `_PX_KINDS["mono_legacy"]`（比 MONO_FAMILIES 少一个 "Cascadia Code"）。当年那条
+# ⚠️「别顺手把它并进 mono_font —— 两者不等价，合了就是视觉变化」**今天依然成立**，
+# 所以 P6 做的是**保留家族差异、只换尺子**，不是合并。由
+# tests/test_chat_glass.py::test_legacy_mono_keeps_its_own_family_table 钉住 ——
+# 这条差异肉眼看不出、只在一部分机器上才显形，没人钉住就等于已经丢了。
+_MONO_LEGACY_FAMILIES = ("JetBrains Mono", "Consolas", "Courier New")
 
 
-def sans_font(size: int = 12) -> QFont:
-    """无衬线中文字体"""
-    # 根据基础字体大小按比例缩放
-    scale = _base_font_size / _dt.DESIGN_BASE_PX
-    actual_size = max(8, int(size * scale))
-    families = _available_families()
-    for name in SANS_FAMILIES:
-        if name in families:
-            return QFont(name, actual_size)
-    return QFont("sans-serif", actual_size)
-
-
-# ── `_try_mono_font`（P5-T3 自 splash_screen.py 原样搬来） ──────────
-# ⚠️ **别**顺手把它并进上面的 `mono_font` —— 两者**不等价**, 合了就是视觉变化:
-#    · 候选表不同: 本函数是 ["JetBrains Mono","Consolas","Courier New"],
-#      而 `MONO_FAMILIES` 在中段多一个 "Cascadia Code";
-#    · 尺子不同: 本函数收 **pt** 直接进 QFont, `mono_font` 先按 `_base_font_size`
-#      缩放(见 P3C-2 那段注释)。
-#    合并会在装了 Cascadia / 改过字号缩放的机器上换掉字体。本轮的判据是 A 组
-#    「零视觉变化」, 所以**原样搬、一个字都不改**; 要统一家族是设计决定, 另开一轮。
 _FAMILIES = None
 
 
@@ -292,30 +270,21 @@ def _get_families():
     return _FAMILIES
 
 
-def _try_mono_font(size: int = 14) -> QFont:
-    families = _get_families()
-    for name in ["JetBrains Mono", "Consolas", "Courier New"]:
-        if name in families:
-            font = QFont(name, size)
-            font.setStyleHint(QFont.Monospace)
-            return font
-    font = QFont("Courier New", size)
-    font.setStyleHint(QFont.Monospace)
-    return font
-
-
 # ============================================================
-#  聊天区字号（P3C-2）—— px 口径, 一个出口
-#  ⚠️ 聊天区（气泡/时间戳/其 markdown 正文/分隔线/里程碑…）一律用这三个,
-#     不再用上面的 sans_font/mono_font: 那两个的第二个参数是 **pt**
-#     (QFont 的构造口径), 本机 logicalDotsPerInch=120 时 13pt 按 120/72 换算
-#     ≈21.7px, 与 QSS 的 13px 同屏并排就是一大一小。区外旧代码
-#     （main_window/settings_panel/memory_view 等, P4/P5 范围）继续用它们。
+#  字号出口（P3C-2 起 px 口径; **P6 起是全仓唯一的一把尺子**）
+#  ⚠️ 不再有 pt 出口: `sans_font` / `mono_font` / `_try_mono_font` 三个已在 P6
+#     删除。它们的第二个参数是 **pt**(QFont 的构造口径), 本机
+#     logicalDotsPerInch=120 时 13pt 按 120/72 换算 ≈21.7px, 与 QSS 的 13px
+#     同屏并排就是一大一小 —— 同一个数字差 67%(见 memory/qt-font-pt-vs-px-dpi)。
 #
 #  家族: px_font = 无衬线 / px_mono_font = 等宽。**家族跟随换皮前的选择**,
-#  本轮只换单位不换观感(P3C-2b 裁定): 气泡原本是 sans_font → px_font;
+#  只换单位不换观感(P3C-2b 裁定): 气泡原本是 sans_font → px_font;
 #  时间戳/分隔线/里程碑/加载更多原本是 mono_font → px_mono_font。
-#  将来设计要改家族是 Task 3/8 的事, 改调用点一行即可。
+#  特例 "mono_legacy" 是 _try_mono_font 原样的候选表 —— 理由见下面 _PX_KINDS。
+#
+#  ⚠️ 下发走 **apply_px_font(w, design_px, kind)**, 别直接 setFont(px_font(...)):
+#     后者是"烘焙式"的, 事后改字号设置**到不了**它。完整理由写在 apply_px_font
+#     上面那一段, 那是 P6 存在的原因。
 # ============================================================
 
 def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
@@ -332,7 +301,12 @@ def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
 def _px_font(families, fallback: str, design_px: int, style_hint=None) -> QFont:
     """像素字号 QFont 的共用实现: 家族按候选表取第一个可用的, 否则用兜底项"""
     size = chat_font_px(design_px)
-    available = _available_families()
+    # 走**缓存**(_get_families)而不是每次 _available_families(): 后者是一次
+    # QFontDatabase() 构造 + families() 枚举。P6 起 refresh_px_fonts() 会按控件
+    # 逐个重发字体, 字号 spinbox 每动一格就是几十次 —— 原来这行没有缓存, 是因为
+    # 缓存那份(_FAMILIES)当时只服务 _try_mono_font; P6 删掉它之后, 缓存并到这里,
+    # 两份实现合一(否则就是"留了一个死机制在旁边")。
+    available = _get_families()
     name = next((n for n in families if n in available), fallback)
     f = QFont(name)
     f.setPixelSize(size)
@@ -360,6 +334,103 @@ def px_mono_font(design_px: int) -> QFont:
     从 pt 变 px, 家族不变(P3C-2b 裁定: 用户报的是"太大", 不是"想换字体")。
     """
     return _px_font(MONO_FAMILIES, "Courier New", design_px, QFont.Monospace)
+
+
+# ============================================================
+#  P6: 字体的**登记式下发** —— 让"设置里那格字号"真的到达全界面
+# ============================================================
+# 为什么要有下面这两个函数, 而不是让每个调用点自己 setFont(px_font(...)):
+#
+#   `chat_font_px()` 是**烘焙式**的 —— 它读的是**调用那一刻**的 `_base_font_size`。
+#   `px_font(13)` 在 base=13 时烘成 13px, 事后把字号调到 19 它还是 13px。而
+#   `apply_theme()` 排在 `init_ui()` **之后**(main_window.py:124), 于是构造期那批
+#   控件全部烤死在 scale=1.0 上 —— 用户的字号设置**从来没到过**标题栏/设置页/
+#   角色头部。这就是 P6 之前"改了字号只有聊天区动"的成因。
+#
+#   所以光换单位不够: pt 换成 px 之后照样是烘焙值, 只是把"21.7px 纹丝不动"变成
+#   "13px 纹丝不动" —— **净负**。"能被设置改到"这件事必须有第二个机制。
+#
+# 设计值记在**控件自己**身上(Qt 动态属性), **不建旁挂注册表**:
+#   · 没有弱引用的生命周期问题 —— 控件死了属性跟着死, 表里不会留死壳;
+#   · 测试可以遍历控件树直接读, 不用去问某个全局表(门禁因此能做成"关类不关档");
+#   · **惰性构建**的控件(抽屉/卡片/弹窗)在构建时读当前 base 并登记, 之后 base 再
+#     变也跟着走 —— 不需要每个容器记得写一个 refresh_font()。
+#
+# 最后这条是关键: "靠每个新容器记得加"就是 P4-3 漏三件、P4 微信批次漏 connecting
+# 那个形状(见 memory: 「唯一出口类收口必须问'范围划全了吗'」)。属性 + 遍历是
+# **关"类"不关"档"** —— 将来新写的控件只要走 apply_px_font 就自动被盖住; 不走,
+# 则由 test_px_font_sites_are_all_registered 的**覆盖方向**抓出来。
+_PX_FONT_DESIGN = "_pxFontDesign"
+_PX_FONT_KIND = "_pxFontKind"
+_PX_FONT_BOLD = "_pxFontBold"
+
+# kind → (候选表, 兜底家族, 风格提示)
+#   "mono_legacy" 是 `_try_mono_font` 原样的候选表(没有 "Cascadia Code"), 定义在
+#   上面那条 P6 注记旁边。P6 **不推翻**当初「别合并」的裁定: 只换尺子、不合并家族。
+#   它原先还多背一条病 —— `_try_mono_font` 根本不缩放, 所以那个控件**任何**字号
+#   设置都到不了它; 那一条在本轮被修掉。
+_PX_KINDS = {
+    "sans": (SANS_FAMILIES, "sans-serif", None),
+    "mono": (MONO_FAMILIES, "Courier New", QFont.Monospace),
+    "mono_legacy": (_MONO_LEGACY_FAMILIES, "Courier New", QFont.Monospace),
+}
+
+
+def px_font_of(design_px: int, kind: str, bold: bool = False) -> QFont:
+    """按 kind 取 px 口径 QFont(不登记) —— apply_px_font 与 refresh 共用"""
+    if kind not in _PX_KINDS:
+        raise ValueError(
+            f"未知字体种类 {kind!r} —— 只有 {sorted(_PX_KINDS)}。"
+            f"漏传会**静默换掉家族而字号分毫不差**, 任何断字号的门禁都看不见它")
+    families, fallback, hint = _PX_KINDS[kind]
+    f = _px_font(families, fallback, design_px, hint)
+    if bold:
+        f.setBold(True)
+    return f
+
+
+def apply_px_font(widget, design_px: int, kind: str, bold: bool = False) -> None:
+    """下发 px 口径字体, 并把**设计值**记在控件自己身上(理由见上)
+
+    kind **必传、无默认值**: 全仓 36 处里 24 处等宽、12 处无衬线, 给个
+    kind="sans" 的默认值等于"忘传就悄悄换家族" —— 那是一种任何断字号的门禁
+    都看不见的错。
+
+    bold 同理**必须一起登记**: refresh 是拿登记值**重建**一个 QFont 再 setFont,
+    凡是影响字体而没进登记的东西都会在第一次拨字号时被静默抹掉。`setBold` 是
+    全仓唯一一处这类"字体上还有别的属性"的站点(`settings_panel.py` 的
+    `◆ SETTINGS`), 也是这条规则的活教材 —— 将来谁要加斜体/字距, 照 bold 办。
+    """
+    widget.setProperty(_PX_FONT_DESIGN, int(design_px))
+    widget.setProperty(_PX_FONT_KIND, kind)
+    widget.setProperty(_PX_FONT_BOLD, bool(bold))
+    widget.setFont(px_font_of(design_px, kind, bold))
+
+
+def refresh_px_fonts(root=None) -> None:
+    """按**当前** base 重发所有登记过的控件的字体
+
+    root=None ⇒ 遍历 `QApplication.allWidgets()`。**必须**是 allWidgets 而不是
+    主窗口的 findChildren: 设置页 / 历史抽屉 / QR 弹窗 / 桌宠都是**独立顶层窗口**,
+    挂在主窗口下的遍历够不到它们(桌宠批次已记过同一笔账: "无父顶层窗口,
+    findChildren 管不到它的定时器")。
+    root 给定则只走那棵子树 —— 测试用它, 免得量到别的用例漏下的控件。
+    """
+    from PyQt5.QtWidgets import QApplication, QWidget
+    if root is not None:
+        widgets = [root] + root.findChildren(QWidget)
+    else:
+        app = QApplication.instance()
+        if app is None:      # 没有 QApplication(纯 stdlib 单测) ⇒ 根本没有控件要刷
+            return
+        widgets = app.allWidgets()
+    for w in widgets:
+        design = w.property(_PX_FONT_DESIGN)
+        if design is None:
+            continue
+        kind = w.property(_PX_FONT_KIND) or "sans"
+        if kind in _PX_KINDS:
+            w.setFont(px_font_of(int(design), kind, bool(w.property(_PX_FONT_BOLD))))
 
 
 # ============================================================
@@ -858,9 +929,16 @@ _base_font_size = _dt.DESIGN_BASE_PX
 
 
 def set_base_font_size(size: int):
-    """设置基础字体大小（10-24px）"""
+    """设置基础字体大小（10-24px）—— **并重发全界面已登记的 px 字体**
+
+    ⚠️ 重发挂在这里, 不挂在 apply_font_size 上: 本函数才是真正的**状态变更点**,
+    apply_font_size 只是它的薄别名。实测有 6 处测试直接调本函数
+    (tests/test_chat_glass.py / test_toast_pet_surfaces.py / test_glass_decor.py),
+    挂在外层会让它们全部**静默脱钩** —— 字号变了而界面不动, 正是 P6 要修的病。
+    """
     global _base_font_size
     _base_font_size = max(10, min(24, size))
+    refresh_px_fonts()
 
 
 def get_base_font_size() -> int:

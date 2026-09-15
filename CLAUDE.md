@@ -63,6 +63,18 @@ scripts/                 # preview_*.py（预览）/ probe_*.py（现场探针�
   **禁止**新代码从旧 `Theme` 取色 —— 两套色板并存是过渡态，旧的那套正在退场。
 - **字号一律 px 口径**：`px_font / px_mono_font / chat_font_px`。
   用 pt 会在本机（logicalDotsPerInch=120）被 ×1.667 —— 同一个界面两种字号的经典来源。
+  **P6 起全仓只有这一把尺子**：`mono_font`/`sans_font`/`_try_mono_font` 已删除，
+  全树（含 `scripts/`）不许再出现 `QFont(name, size)` 两参形态或 `setPointSize`。
+- **控件字体走 `apply_px_font(widget, 设计值px, kind, bold=False)`，不要自己 `setFont(px_font(...))`**。
+  后者是**烘焙式**的（构造那一刻把像素值写死），事后改字号设置**到不了**它 —— 那正是
+  P6 修的缺陷。`apply_px_font` 会把设计值**登记在控件自己身上**，字号一变由
+  `refresh_px_fonts()` 按当前 base 重发全界面。**凡影响那个 QFont 的东西都要一起登记**
+  （字重就是靠 `bold=` 进登记的），否则第一次拨字号就被静默抹掉。
+  唯一例外：控件的字号若由**契约 QSS** 下发（如 `#GlassInputHint`），就**别**登记 ——
+  两个写入者会在 polish 时打架，谁赢看时序。门禁：`test_chat_glass.py` 的
+  `test_no_point_sized_fonts_anywhere` / `..._reaches_the_titlebar` /
+  `test_every_registered_px_font_follows_the_setting` /
+  `test_no_font_pinned_widget_outside_the_registry` / `test_qss_never_writes_a_registered_px_font`。
 - **玻璃契约**：控件在 `glass_decor.py` 认领 `objectName`，样式由 `glass_qss()` 从**祖先**下发。
   控件**不得**自带内联样式表：它落在更近的一层，声明的属性会以更高优先级压过契约
   （"就近级联覆盖"，不是"截断"）。

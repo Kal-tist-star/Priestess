@@ -148,9 +148,38 @@
 > ⚠️ **只走 px，不走 pt**：本机 125% 缩放时 `logicalDotsPerInch=120` ⇒ pt 会被
 > ×1.667（设计稿假设 ×1.333），而 QSS 的 px 不受影响 —— 两套尺子同屏必然错位
 > （P3C-2 实测三套：用户气泡 13px[QSS] / AI 气泡 ≈24px[markdown HTML 的 px] /
-> 时间戳 ≈26px[QFont 的 pt]）。pt 出口（`sans_font/mono_font`）如今只剩 `sw_decor.py`
-> 这个**文件级**缺口（聊天区扫描的 `_KNOWN_GAPS`）；聊天区自己的 pt 豁免表已是**空表**
-> （输入行三件套最后三处已随换皮走契约给字号）—— 新代码一律 px。
+> 时间戳 ≈26px[QFont 的 pt]）。
+>
+> **P6 收口（2026-09-15）**：pt 出口已**全仓清零** —— 上面那条"只剩 `sw_decor.py`
+> 一个文件级缺口"的说法随之作废（连同 `_KNOWN_GAPS` 这套按行登记的机制一起删了：
+> 扫描面已扩到**全树** `src/ scripts/ tests/`，结构上不再有"面外"可言）。
+> 三个出口 `sans_font`/`mono_font`/`_try_mono_font` 已删除，判据改走 **AST + 关类不关档**：
+> 不许出现 `QFont(name, size)` 两参形态或 `setPointSize*`（光扫那三个名字挡不住
+> 新写的 `QFont("Consolas", 9)`）。`_try_mono_font` 那份**不同的候选表**没跟着消失，
+> 搬进了 `_PX_KINDS["mono_legacy"]`（少一个 "Cascadia Code"）。
+>
+> **配套的机制**（否则"只换尺子"是净负）：`px_font` 与旧的 pt 出口**同样是烘焙式**的
+> —— 缩放读的是**调用那一刻**的 `_base_font_size`，而 `apply_theme()` 排在 `init_ui()`
+> 之后，于是构造期那批控件全烤死在 scale=1.0 上（设置里的 19 从来没到过标题栏）。
+> 现在控件字体走 `apply_px_font(w, 设计值, kind)` 把设计值**登记在控件自己身上**，
+> `set_base_font_size()` 里调 `refresh_px_fonts()` 按当前 base 重发全界面
+> （用 `QApplication.allWidgets()` —— 设置页/历史抽屉/QR 弹窗/桌宠是独立顶层窗口，
+> 挂在主窗口下的遍历够不到）。`config.py` 的默认 `font_size` 同时由 12 对齐到 13
+> （= `DESIGN_BASE_PX`）：原先默认值与基准不一致 ⇒ 全新安装一直渲成 92% 的设计稿。
+>
+> **两处已知未接**（故意，见 `memory/ui-redesign-state.md`）：桌宠名字牌
+> （`desktop_overlay`）与 Toast —— 它们的**宽高是从字体推出来的**
+> （`QFontMetrics(font).height()` / 按消息字体量宽），登记了就会在字号变化时
+> 字体换了而几何没换，**重现用户报过的截断/切字**。要接得各配一个重排钩子，另开一轮。
+>
+> **一处已接但几何是硬编码的**（潜伏，2026-09-15 实测登记，用户裁定不动）：
+> `NeonBadge`（`sw_decor.py:511`）的 `setFixedHeight(22)` 是常量，而它**改前从不缩放**
+> （`_try_mono_font` 没有缩放那一步），所以 22px 一直够用；P6 把它接进 px 尺子后字体
+> 开始随 base 长，base=24 下盒子已比自己的 `sizeHint` 矮 1px。**今天看不见**：字号
+> 17px、行高 20、留给文字 16px，而 `v4` 的墨迹只有 11px。真正的风险是**带降部的文字**
+> （g/y/p/q/j）—— 行高 20 在 16px 里居中会上下各裁 2px，降部会被切。修法要么动几何常量
+> （算设计面），要么给这一个控件单独加"几何跟字体"钩子（而上一条里我刚判定那套钩子
+> 会自己制造 bug），故留作待裁决。**往 badge 里放带降部的文案前先量一次。**
 
 ## 6. 实现架构
 

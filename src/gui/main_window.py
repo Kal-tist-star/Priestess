@@ -14,10 +14,10 @@ from PyQt5.QtWidgets import (
     QDialog, QDialogButtonBox, QGraphicsOpacityEffect, QScrollArea,
 )
 from PyQt5.QtCore import Qt, QTimer, QPoint, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QParallelAnimationGroup, QSequentialAnimationGroup
-from PyQt5.QtGui import QIcon, QFont, QPainter, QLinearGradient, QBrush, QRadialGradient, QPixmap, QPainterPath
+from PyQt5.QtGui import QIcon, QPainter, QLinearGradient, QBrush, QRadialGradient, QPixmap, QPainterPath
 
 from .styles import (
-    theme, mono_font, sans_font, set_theme, get_global_stylesheet, get_menu_style,
+    theme, apply_px_font, set_theme, get_global_stylesheet, get_menu_style,
     get_sidebar_nav_style, get_titlebar_style, get_persona_header_style, get_persona_header_text_styles,
     color_alpha, set_persona_accent,
     resolved_tokens,
@@ -332,14 +332,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 再挂内联表 —— 它离控件更近, 会压过条上那份(就近级联覆盖)。
         logo = QLabel("◆")
         logo.setObjectName("titleBarLogo")
-        logo.setFont(mono_font(13))
+        apply_px_font(logo, 13, "mono")
         layout.addWidget(logo)
 
         # 标题
         # P4-3: 色与字重/字距都由 get_titlebar_style() 的 #titleBarTitle 下发
         title = QLabel("PURESIS")
         title.setObjectName("titleBarTitle")
-        title.setFont(mono_font(12))
+        apply_px_font(title, 12, "mono")
         layout.addWidget(title)
 
         # 版本标签 —— 角色色徽记(P4-3 同 P4-2 的头部标签: 色走令牌层,
@@ -352,7 +352,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # P4-3: 色与 margin-left 由 get_titlebar_style() 的 #titleBarPersona 下发
         self._persona_label = QLabel("")
         self._persona_label.setObjectName("titleBarPersona")
-        self._persona_label.setFont(mono_font(9))
+        apply_px_font(self._persona_label, 9, "mono")
         layout.addWidget(self._persona_label)
 
         # 模型状态指示灯（标题栏内）
@@ -367,7 +367,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 那份已在 P4 微信批次收口, 见 wechat_controller.py 模块 docstring。)
         self._wechat_status = QLabel("")
         self._wechat_status.setObjectName("titleBarWechat")
-        self._wechat_status.setFont(mono_font(9))
+        apply_px_font(self._wechat_status, 9, "mono")
         layout.addWidget(self._wechat_status)
 
         layout.addStretch()
@@ -387,7 +387,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             btn = QPushButton(text)
             btn.setObjectName(obj_name)
             btn.setFixedSize(38, 30)
-            btn.setFont(mono_font(11))
+            apply_px_font(btn, 11, "mono")
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(slot)
             layout.addWidget(btn)
@@ -448,7 +448,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._rail_more.setCursor(Qt.PointingHandCursor)
         self._rail_more.setToolTip("更多")
         self._rail_more.setObjectName("GlassRailItem")
-        self._rail_more.setFont(sans_font(14))
+        apply_px_font(self._rail_more, 14, "sans")
         # 可勾选: 数据抽屉没有自己的按钮(在 ⋯ 菜单里), 不勾就没人提示"抽屉开着"
         # —— _reset_nav_except("data") 会勾上它。挂了 QMenu 的按钮点击不翻转
         # checked, 状态完全由 _reset_nav_except 决定。
@@ -515,7 +515,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
         self._header_name = QLabel("")
-        self._header_name.setFont(mono_font(13))
+        apply_px_font(self._header_name, 13, "mono")
         self._header_name.setStyleSheet(text_styles["name"])
         name_row.addWidget(self._header_name)
         # P4-2: 构造期缺省色也取令牌层(旧串 t.neon_cyan 是两套色板并存的残留)。
@@ -529,11 +529,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         desc_row = QHBoxLayout()
         desc_row.setSpacing(8)
         self._header_desc = QLabel("")
-        self._header_desc.setFont(mono_font(10))
+        apply_px_font(self._header_desc, 10, "mono")
         self._header_desc.setStyleSheet(text_styles["desc"])
         desc_row.addWidget(self._header_desc)
         self._header_tagline = QLabel("")
-        self._header_tagline.setFont(mono_font(9))
+        apply_px_font(self._header_tagline, 9, "mono")
         self._header_tagline.setStyleSheet(text_styles["tagline"])
         desc_row.addWidget(self._header_tagline)
         desc_row.addStretch()
@@ -969,7 +969,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 切换角色")
         title.setObjectName("GlassDrawerTitle")
-        title.setFont(sans_font(12))
+        apply_px_font(title, 12, "sans")
         # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
         # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
         title.setStyleSheet("background: transparent; font-weight: 700;")
@@ -1085,7 +1085,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 avatar.setPixmap(rp)
         if not avatar.pixmap() or avatar.pixmap().isNull():
             avatar.setText(persona_name[0])
-            avatar.setFont(sans_font(12))
+            apply_px_font(avatar, 12, "sans")
             avatar.setStyleSheet(f"color:{accent};background:{color_alpha(accent,15)};border-radius:22px;border:2px solid {color_alpha(accent,35)};")
         card_layout.addWidget(avatar)
 
@@ -1094,12 +1094,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         text.setSpacing(2)
 
         name_lbl = QLabel(persona_name)
-        name_lbl.setFont(sans_font(9))
+        apply_px_font(name_lbl, 9, "sans")
         name_lbl.setStyleSheet(f"color:{accent if is_active else tok['text_primary']};background:transparent;font-weight:700;")
         text.addWidget(name_lbl)
 
         role_lbl = QLabel(info.get('role', ''))
-        role_lbl.setFont(sans_font(7))
+        apply_px_font(role_lbl, 7, "sans")
         role_lbl.setStyleSheet(f"color:{tok['text_secondary']};background:transparent;")
         role_lbl.setWordWrap(True)
         text.addWidget(role_lbl)
@@ -1107,7 +1107,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         tagline = info.get("tagline", "")
         if tagline:
             tl = QLabel(tagline)
-            tl.setFont(sans_font(6))
+            apply_px_font(tl, 6, "sans")
             tl.setStyleSheet(f"color:{color_alpha(accent,80)};background:transparent;")
             tl.setWordWrap(True)
             text.addWidget(tl)
@@ -1399,7 +1399,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 数据仪表盘")
         title.setObjectName("GlassDrawerTitle")
-        title.setFont(sans_font(13))
+        apply_px_font(title, 13, "sans")
         # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
         # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
         title.setStyleSheet("background: transparent; font-weight: 700;")
@@ -1446,7 +1446,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
         if not persona:
             lbl = QLabel("请先选择一个人设")
-            lbl.setFont(sans_font(12))
+            apply_px_font(lbl, 12, "sans")
             lbl.setStyleSheet(f"color:{tok['text_hint']};background:transparent;")
             self._data_content_layout.addWidget(lbl)
             self._data_content_layout.addStretch()
@@ -1584,13 +1584,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.setSpacing(4)
 
         title_lbl = QLabel(title)
-        title_lbl.setFont(sans_font(8))
+        apply_px_font(title_lbl, 8, "sans")
         title_lbl.setStyleSheet(f"color:{accent};background:transparent;font-weight:700;")
         layout.addWidget(title_lbl)
 
         for line in items:
             item_lbl = QLabel(line)
-            item_lbl.setFont(sans_font(7))
+            apply_px_font(item_lbl, 7, "sans")
             item_lbl.setStyleSheet(f"color:{tok['text_primary']};background:transparent;")
             item_lbl.setWordWrap(True)
             layout.addWidget(item_lbl)

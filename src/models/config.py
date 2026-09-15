@@ -106,7 +106,10 @@ class AppConfig:
 
     # UI配置
     theme: str = "dark"
-    font_size: int = 12
+    # 13 = DESIGN_BASE_PX(设计稿基准)。**不是随手取的一个数**: 字号出口按
+    # base/DESIGN_BASE_PX 缩放, 默认值与基准不一致 ⇒ 全新安装一直渲成 12/13=92%
+    # 的设计稿, 而界面上没有任何地方看得出这件事。P6 收口时对齐。
+    font_size: int = 13
     window_width: int = 1200
     window_height: int = 800
     language: str = "zh-CN"
@@ -233,7 +236,10 @@ class AppConfig:
 
             # UI配置
             theme=ui.get("theme", "dark"),
-            font_size=ui.get("font_size", 12),
+            # 默认值必须与 UIConfig.font_size 的默认值同源(13) —— 两处各写一个数
+            # 就是"改了上面漏了下面", 而症状只在**全新安装**上出现(有 settings.json
+            # 的老机器读的是盘上那个值, 一辈子碰不到这条)。
+            font_size=ui.get("font_size", 13),
             window_width=ui.get("window_width", 1200),
             window_height=ui.get("window_height", 800),
             language=ui.get("language", "zh-CN"),

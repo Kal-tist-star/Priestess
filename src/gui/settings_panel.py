@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
 from PyQt5.QtGui import QFont, QColor, QPainter, QPen, QPainterPath, QBrush
 
-from .styles import mono_font, resolved_tokens, _try_mono_font
+from .styles import apply_px_font, resolved_tokens
 
 
 class SettingsPanel(QWidget):
@@ -69,15 +69,15 @@ class SettingsPanel(QWidget):
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(14, 0, 8, 0)
         title = QLabel("◆ SETTINGS")
-        title_font = mono_font(12)
-        title_font.setBold(True)
-        title.setFont(title_font)
+        # bold 走 apply_px_font 的登记位, 不是拿到 QFont 自己 setBold ——
+        # 后者会在 refresh 重建字体时被静默抹掉(见 styles.apply_px_font)
+        apply_px_font(title, 12, "mono", bold=True)
         title.setObjectName("GlassSectionTitle")
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(26, 26)
-        close_btn.setFont(mono_font(10))
+        apply_px_font(close_btn, 10, "mono")
         close_btn.setObjectName("GlassSecondaryBtn")
         close_btn.setStyleSheet("padding: 0;")
         close_btn.setCursor(Qt.PointingHandCursor)
@@ -232,7 +232,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("本地模型")
-        t.setFont(mono_font(14))
+        apply_px_font(t, 14, "mono")
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -285,7 +285,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(10)
 
         t = QLabel("角色管理")
-        t.setFont(mono_font(14))
+        apply_px_font(t, 14, "mono")
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -331,7 +331,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(12)
 
         t = QLabel("语音设置")
-        t.setFont(mono_font(14))
+        apply_px_font(t, 14, "mono")
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -359,7 +359,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("外观设置")
-        t.setFont(mono_font(14))
+        apply_px_font(t, 14, "mono")
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -393,7 +393,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("云端 API")
-        t.setFont(mono_font(14))
+        apply_px_font(t, 14, "mono")
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)

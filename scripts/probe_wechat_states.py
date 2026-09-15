@@ -171,8 +171,10 @@ def run_mode(app, persona_key, mode, tmp):
     base = QColor(styles.resolved_tokens()["bg_start"])
     p = QPainter(strip)
     p.fillRect(strip.rect(), base)
-    f = QFont("Consolas", 9)
-    p.setFont(f)
+    # px 口径, 与全仓同一把尺子(P6 收口): 这是**画在 QPixmap 上的 QPainter 字体**,
+    # 没有控件可登记、也就无所谓"跟不跟字号设置", 但裸 QFont(家族, pt) 是那种
+    # 最容易被复制进真实 UI 代码的形状 —— scripts/ 也在 G1 的扫描面里。
+    p.setFont(styles.px_mono_font(9))
     p.setPen(QColor("#ffffff") if mode == "dark" else QColor("#111111"))
     for i, (state, pix) in enumerate(rows):
         p.drawPixmap(pad, i * h, pix)

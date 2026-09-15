@@ -169,7 +169,7 @@ def _make_sticker(path: Path) -> Path:
     p.setBrush(QColor("#ff2d78"))
     p.setPen(QColor("#ffffff"))
     p.drawRoundedRect(4, 4, 152, 152, 24, 24)
-    f = QFont("Microsoft YaHei", 20)
+    f = styles.px_font(20)      # px 口径(P6 收口); 家族由候选表选, 本机仍是雅黑
     f.setBold(True)
     p.setFont(f)
     p.setPen(QColor("#ffffff"))
