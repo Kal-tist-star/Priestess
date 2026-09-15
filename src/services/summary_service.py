@@ -7,10 +7,8 @@
   - 摘要存储在 session 的 metadata 中，重启后不丢失
 """
 
-import asyncio
 import copy
-from typing import List, Optional
-from ..models.chat_message import ChatMessage
+from typing import List
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)

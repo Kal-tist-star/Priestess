@@ -16,8 +16,6 @@ AI不是永远"心情好"的。角色有自己的心情，会随时间和互动�
 
 import json
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Optional
 from ..models.emotion_state import EmotionState, clamp
 from ..utils.path_utils import project_root
 

@@ -9,14 +9,12 @@
 """
 
 import math
-from PyQt5.QtWidgets import QWidget, QPushButton, QGraphicsOpacityEffect, QApplication
+from PyQt5.QtWidgets import QWidget, QPushButton, QApplication
 from PyQt5.QtCore import (
-    Qt, QPoint, QSize, QRect, QTimer, QPropertyAnimation, QEasingCurve,
-    QParallelAnimationGroup, pyqtProperty,
+    Qt, QPoint, QSize, QRect, QPropertyAnimation, QEasingCurve,
+    QParallelAnimationGroup,
 )
-from PyQt5.QtGui import (
-    QPainter, QColor, QPen, QBrush, QPainterPath, QRadialGradient,
-)
+from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QRadialGradient
 from .styles import resolved_tokens, apply_px_font, color_alpha
 
 

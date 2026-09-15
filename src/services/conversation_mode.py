@@ -16,7 +16,6 @@ DEEP模式（深入对话）:
 
 from enum import Enum
 from datetime import datetime
-from typing import Optional
 
 
 class ConversationMode(Enum):

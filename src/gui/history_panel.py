@@ -1,16 +1,12 @@
 """主窗口 — 历史会话面板 mixin（从 main_window 拆分）"""
 
-import os
 import json
-from datetime import datetime
 
 from PyQt5.QtWidgets import (
-    QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
-    QListWidget, QListWidgetItem, QMenu, QMessageBox, QFrame,
-    QDialog, QDialogButtonBox,
+    QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QFrame,
 )
 from PyQt5.QtCore import Qt, QTimer, QSize
-from PyQt5.QtGui import QIcon
 # P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
 # 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
 from .styles import (apply_px_font, chat_font_px, color_alpha,

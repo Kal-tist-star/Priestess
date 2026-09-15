@@ -16,8 +16,6 @@
 
 import json
 from datetime import datetime
-from typing import Dict, Optional
-from pathlib import Path
 from ..utils.path_utils import project_root
 
 

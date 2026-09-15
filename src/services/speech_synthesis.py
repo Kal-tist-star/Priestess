@@ -3,9 +3,7 @@
 import os
 import sys
 import time
-import tempfile
 import asyncio
-import json
 import queue
 import threading
 import subprocess

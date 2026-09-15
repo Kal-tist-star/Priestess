@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import base64
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from dataclasses import dataclass, field
 
 # API 密钥加密（Windows 用 DPAPI，绑定当前用户账户，无明文密钥文件）

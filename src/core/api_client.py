@@ -2,7 +2,7 @@
 
 import asyncio
 import random
-from typing import Dict, List, Optional, Any
+from typing import List
 from enum import Enum
 import anthropic
 import openai

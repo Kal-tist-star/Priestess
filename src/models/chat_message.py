@@ -2,8 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, Any, Optional
-import json
+from typing import Dict, Any
 
 
 @dataclass

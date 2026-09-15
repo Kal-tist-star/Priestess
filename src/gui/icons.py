@@ -6,11 +6,8 @@
 
 import math
 
-from PyQt5.QtWidgets import QWidget
 from PyQt5.QtCore import Qt, QRectF, QPointF
-from PyQt5.QtGui import (
-    QPainter, QPen, QColor, QPainterPath, QBrush, QFont, QPixmap, QIcon
-)
+from PyQt5.QtGui import QPainter, QPen, QColor, QPainterPath, QPixmap, QIcon
 from .styles import resolved_tokens
 
 
@@ -363,61 +360,3 @@ class IconProvider:
     def plus(self):                     return self._get("plus")
 
 
-# ═══════════════════════════════════════════
-#  IconWidget — 可直接放入布局的图标组件
-# ═══════════════════════════════════════════
-
-class IconWidget(QWidget):
-    """单个图标控件，支持 hover/active 状态切换"""
-
-    def __init__(self, icon_key, size=24, parent=None):
-        super().__init__(parent)
-        self._key = icon_key
-        self._active = False
-        self._hover = False
-        self.setFixedSize(size + 8, size + 8)
-        self.setMouseTracking(True)
-
-    def set_active(self, active: bool):
-        self._active = active
-        self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(4, 4, self.width() - 8, self.height() - 8)
-
-        paint_map = {
-            "chat": (_paint_chat, _paint_chat_active),
-            "history": (_paint_history, _paint_history_active),
-            "persona": (_paint_persona, _paint_persona_active),
-            "data": (_paint_data, _paint_data_active),
-            "memory": (_paint_memory, _paint_memory_active),
-            "settings": (_paint_settings, _paint_settings_active),
-            "plus": (_paint_plus, _paint_plus),
-        }
-        fn = paint_map[self._key][1] if self._active else paint_map[self._key][0]
-
-        if self._hover and not self._active:
-            t = resolved_tokens()
-            pen = QPen(QColor(t["text_secondary"]), 2)
-            pen.setCapStyle(Qt.RoundCap)
-            pen.setJoinStyle(Qt.RoundJoin)
-        else:
-            pen = None  # 用各自函数内部的 pen
-
-        if pen:
-            # 临时覆盖颜色——简单做法：先画透明，再画颜色
-            # 这里直接传参让绘制函数处理
-            pass
-
-        fn(p, r)
-        p.end()
-
-    def enterEvent(self, event):
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, event):
-        self._hover = False
-        self.update()

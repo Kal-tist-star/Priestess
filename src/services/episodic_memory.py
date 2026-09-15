@@ -13,9 +13,8 @@ import math
 import random
 import re
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta
-from pathlib import Path
-from typing import List, Optional, Dict
+from datetime import datetime
+from typing import List, Optional
 from ..models.emotion_state import EmotionState
 from ..utils.path_utils import project_root
 

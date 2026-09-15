@@ -6,8 +6,6 @@ from .speech_synthesis import SpeechSynthesisMixin
 logger = get_logger(__name__)
 import sys
 import time
-import tempfile
-import asyncio
 import json
 import threading
 from pathlib import Path
@@ -35,7 +33,6 @@ def _set_shared_vosk_model(model):
     with _shared_vosk_lock:
         _shared_vosk_model = model
 import numpy as np
-import uuid as _uuid
 from PyQt5.QtCore import QObject, pyqtSignal
 from .audio_player import AudioPlayer
 from ..utils.path_utils import project_root
@@ -869,7 +866,6 @@ class VoiceService(SpeechSynthesisMixin, QObject):
         """录音与识别（后台线程）
         call_mode=True: 逐句识别后立即返回（通话模式）
         """
-        import traceback as _tb
 
         # 提前导入避免 except 块中 NameError
         try:

@@ -16,11 +16,9 @@ AI不是永远等待用户输入的应答机器。它有自己的内在驱动力
 """
 
 import json
-import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Dict, List
 from ..models.emotion_state import EmotionState, clamp
 from ..utils.path_utils import project_root
 

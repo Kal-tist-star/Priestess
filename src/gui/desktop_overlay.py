@@ -21,10 +21,10 @@ import os
 import random
 import time
 from PyQt5.QtWidgets import (
-    QWidget, QLabel, QMenu, QAction, QVBoxLayout, QGraphicsDropShadowEffect,
+    QWidget, QLabel, QMenu, QVBoxLayout, QGraphicsDropShadowEffect,
 )
 from PyQt5.QtCore import Qt, QPoint, QTimer, pyqtSignal
-from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QFontMetrics
+from PyQt5.QtGui import QPixmap, QColor, QFontMetrics
 
 from ..utils.path_utils import project_root
 from .chibi_pet import _AVATAR_FILES          # 头像文件名只存一份, 别在这里再抄一遍

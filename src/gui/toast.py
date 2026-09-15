@@ -8,9 +8,9 @@
     Toast.error(parent, "API 连接失败")
 """
 
-from PyQt5.QtWidgets import QWidget, QLabel, QHBoxLayout, QGraphicsOpacityEffect
-from PyQt5.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint, pyqtProperty
-from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QFontMetrics
+from PyQt5.QtWidgets import QWidget, QLabel, QHBoxLayout
+from PyQt5.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint
+from PyQt5.QtGui import QPainter, QColor, QPen, QFontMetrics
 
 from .design_tokens import FONT_SIZES
 from .styles import px_mono_font, resolved_tokens

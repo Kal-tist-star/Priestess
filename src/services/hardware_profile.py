@@ -1,9 +1,7 @@
 """硬件检测模块 - 自动检测 GPU/CPU/RAM 并推荐推理参数"""
 
 import os
-import sys
 from dataclasses import dataclass
-from typing import Optional
 
 @dataclass
 class HardwareInfo:

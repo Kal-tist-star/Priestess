@@ -10,7 +10,6 @@ from enum import Enum
 
 from PyQt5.QtCore import QObject, pyqtSignal, QTimer
 from PyQt5.QtWidgets import QSystemTrayIcon
-from PyQt5.QtGui import QIcon
 
 
 class NotificationType(Enum):
@@ -76,7 +75,6 @@ class NotificationService(QObject):
         self.config_manager = config_manager
         self.notifications: List[Notification] = []
         self.tray_icon: Optional[QSystemTrayIcon] = None
-        from pathlib import Path
         from ..utils.path_utils import project_root
         self.storage_path = str(project_root() / "data" / "notifications.json")
 

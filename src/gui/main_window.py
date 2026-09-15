@@ -4,17 +4,15 @@
 特效：粒子背景 + 霓虹呼吸边框 + 六边形底纹
 """
 
-import sys
 import os
 import math
 from PyQt5.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QApplication, QSystemTrayIcon, QMenu, QAction, QMessageBox,
-    QShortcut, QListWidget, QListWidgetItem, QFrame, QSizePolicy,
-    QDialog, QDialogButtonBox, QGraphicsOpacityEffect, QScrollArea,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QApplication,
+    QSystemTrayIcon, QMenu, QMessageBox, QShortcut, QFrame, QGraphicsOpacityEffect,
+    QScrollArea,
 )
-from PyQt5.QtCore import Qt, QTimer, QPoint, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QParallelAnimationGroup, QSequentialAnimationGroup
-from PyQt5.QtGui import QIcon, QPainter, QLinearGradient, QBrush, QRadialGradient, QPixmap, QPainterPath
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize
+from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath
 
 from .styles import (
     theme, apply_px_font, set_theme, get_menu_style,
@@ -30,7 +28,7 @@ from .chat_view import ChatView, CallState
 from .settings_panel import SettingsPanel
 from ..models.config import ConfigManager
 from ..models.persona import PersonaManager
-from ..core.api_client import APIClient, APIProvider
+from ..core.api_client import APIClient
 from ..core.chat_manager import ChatManager
 from ..services.notification_service import NotificationService
 from ..utils.path_utils import project_root
@@ -1794,7 +1792,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 except Exception:
                     pass
 
-            from datetime import datetime, timedelta
+            from datetime import datetime
             needs_vacuum = True
             if last_vacuum:
                 try:

@@ -1627,8 +1627,6 @@ _GEOM_ANIM_SITES = {
     ("src/gui/glass_drawer.py", "GlassDrawer", "pos"): 1,
     # 环形菜单里**子按钮** item(RadialMenuItem)的弹出; 菜单本体才顶层, 且只 move 不动画。
     ("src/gui/radial_menu.py", "RadialMenu", "pos"): 1,
-    # 形参 widget, 全仓零调用者(死的) ⇒ 顶层与否判不了, 但今天不存在实例。
-    ("src/gui/ui_enhancements.py", "", "pos"): 1,
 }
 
 

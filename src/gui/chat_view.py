@@ -4,23 +4,16 @@
 参考：Project N.E.K.O. 的 Steam UI 设计
 """
 
-import asyncio
 import os
-import math
 from datetime import datetime
 from enum import Enum
-from typing import Optional
 
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton,
-    QScrollArea, QFrame, QLabel, QSizePolicy, QGraphicsDropShadowEffect,
-    QMenu, QWidgetAction,
+    QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QScrollArea, QFrame,
+    QLabel, QSizePolicy, QGraphicsDropShadowEffect, QMenu,
 )
-from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve, QEvent
-from PyQt5.QtGui import (
-    QFont, QColor, QPainter, QPainterPath, QPixmap,
-    QLinearGradient, QBrush, QPen, QRadialGradient,
-)
+from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QEvent
+from PyQt5.QtGui import QColor, QPixmap
 
 from .styles import (
     resolved_tokens, px_font, px_mono_font, get_menu_style,
@@ -29,12 +22,11 @@ from .styles import (
 from .layout_breakpoints import visible_input_tools, CHAT_MAX_WIDTH
 from .design_tokens import FONT_SIZES
 from .glass_decor import apply_glass
-from .sw_decor import PixelLabel, PixelButton, StatusDot, NeonDivider, NeonRing
+from .sw_decor import PixelLabel, PixelButton, NeonRing
 from .bg_grid import BackgroundGrid
 from .chat_widgets import AvatarLabel, AiBubble, WaveformWidget
 from .chibi_pet import ChibiPet
 from .radial_menu import RadialMenu
-from ..utils.path_utils import project_root
 
 
 class CallState(Enum):
@@ -801,7 +793,7 @@ class ChatView(QWidget):
         单次 load 会画出 **3 条**('昨天 22:30' / '今天 01:30' / '今天 01:30') ——
         用户报的"两条一模一样的「今天 00:30」"就是这个形态。
         """
-        from datetime import datetime, timedelta
+        from datetime import datetime
         tok = resolved_tokens()
         now = datetime.now()
         delta = now - msg_time

@@ -12,9 +12,8 @@
 
 import json
 import random
-from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Optional, List
+from datetime import datetime
+from typing import Optional
 from ..utils.path_utils import project_root
 
 

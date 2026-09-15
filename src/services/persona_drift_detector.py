@@ -16,7 +16,7 @@ PCL启发式（Persona Consistency Learning）：
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 
 @dataclass

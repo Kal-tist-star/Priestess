@@ -12,8 +12,7 @@
 失败时优雅降级（返回None，不影响主流程）。
 """
 
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass
 
 
 @dataclass

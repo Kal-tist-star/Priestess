@@ -9,12 +9,8 @@
 5. 清理60天以上且 significance<0.2 的记忆
 """
 
-import json
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import List, Dict, Optional
 from ..utils.logger import get_logger
-from ..utils.path_utils import project_root
 
 logger = get_logger(__name__)
 

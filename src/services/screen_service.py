@@ -7,11 +7,8 @@
 import os
 from ..utils.logger import get_logger
 logger = get_logger(__name__)
-import sys
 import time
 import threading
-import numpy as np
-from pathlib import Path
 
 # 配置 pytesseract 优先使用项目目录下的 Tesseract
 def _configure_tesseract():

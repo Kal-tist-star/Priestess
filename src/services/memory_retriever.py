@@ -12,7 +12,7 @@
 
 import math
 from datetime import datetime
-from typing import List, Dict, Optional
+from typing import List
 
 
 TIME_DECAY_LAMBDA = 0.05  # 半衰期约14天

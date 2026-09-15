@@ -7,8 +7,7 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime
 from ..utils.text_cleaner import strip_actions
 from ..models.chat_message import ChatMessage, ChatSession
-from ..models.persona import Persona
-from .api_client import APIClient, APIProvider
+from .api_client import APIClient
 from ..services.storage_service import StorageService
 from ..services.summary_service import SummaryService
 from ..utils.logger import get_logger

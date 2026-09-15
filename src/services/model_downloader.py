@@ -1,11 +1,8 @@
 """模型下载器 - ModelScope 优先，HuggingFace 备用，支持断点续传"""
 
-import os
 from ..utils.logger import get_logger
 logger = get_logger(__name__)
-import hashlib
 import time
-from pathlib import Path
 from typing import Callable, Optional
 from dataclasses import dataclass
 from ..utils.path_utils import project_root

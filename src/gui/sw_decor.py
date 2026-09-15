@@ -31,11 +31,11 @@ import random
 from PyQt5.QtWidgets import QWidget, QLabel, QPushButton, QFrame
 from PyQt5.QtCore import Qt, QTimer, QPointF, QRectF
 from PyQt5.QtGui import (
-    QPainter, QColor, QPen, QFont, QPolygonF, QPalette,
-    QRadialGradient, QLinearGradient, QBrush, QPainterPath,
+    QPainter, QColor, QPen, QPolygonF, QPalette, QRadialGradient, QLinearGradient,
+    QBrush, QPainterPath,
 )
 
-from .styles import theme, color_alpha, px_mono_font, resolved_tokens, apply_px_font
+from .styles import theme, color_alpha, resolved_tokens, apply_px_font
 
 
 # ============================================================

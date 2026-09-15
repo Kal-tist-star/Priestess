@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import (
     QSizePolicy, QScrollArea,
 )
 from PyQt5.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
-from PyQt5.QtGui import QFont, QColor, QPainter, QPen, QPainterPath, QBrush
+from PyQt5.QtGui import QColor, QPainter, QPen, QPainterPath
 
 from .styles import apply_px_font, resolved_tokens
 
