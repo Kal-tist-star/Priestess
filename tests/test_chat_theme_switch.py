@@ -439,6 +439,54 @@ def _covered_by_bubble(widget, win):
     return False
 
 
+def _pet_is_drawing(eff):
+    """桌宠此刻**画不画** —— 淡出收尾停在 0 而**不** hide()(见 chibi_pet._fade_out),
+    矩形那时还在、但一个像素都不画; 那时判"压住了采样点"就是**假红**。
+    没有效果器 = 淡入收尾把它摘掉了 = 全亮(不是"没量到")。"""
+    if eff is None:
+        return True
+    return eff.opacity() > 0.01
+
+
+def _pet_rect(win):
+    """输入行桌宠在**窗口坐标**里的矩形 (x, y, w, h) —— 没在画东西时 None
+
+    为什么不靠 childAt: `ChibiPet` 设了 `WA_TransparentForMouseEvents`(鼠标穿透),
+    `childAt()` 会**跳过**它 ⇒ 采样点落在桌宠身上时, 那条"点必须落在目标控件上"的
+    护栏看到的仍是它身后的容器, 照样通过 —— 桌宠是那条护栏**结构性**的盲区。
+    2026-09-16 那条间歇红的证据正是这一幕: 失败帧里桌宠左移了约 8px 压住
+    CONTAINER_PT, 症状却长成"颜色莫名其妙不对"。
+    """
+    from PyQt5.QtCore import QPoint
+    pet = getattr(getattr(win, "chat_view", None), "chibi_label", None)
+    if pet is None or not pet.isVisible():
+        return None
+    if not _pet_is_drawing(pet.graphicsEffect()):
+        return None
+    tl = pet.mapTo(win, QPoint(0, 0))
+    return (tl.x(), tl.y(), pet.width(), pet.height())
+
+
+def _point_on_the_pet(x, y, rect):
+    """点是否落在桌宠矩形里(半开区间, 与 QRect.contains 同口径)"""
+    if rect is None:
+        return False
+    rx, ry, rw, rh = rect
+    return rx <= x < rx + rw and ry <= y < ry + rh
+
+
+def _assert_points_clear_of_the_pet(ctx, pts, rect):
+    """采样点逐个过"有没有压在桌宠上" —— 抽成函数是为了能用**植入点**自检
+    (见 test_the_sample_points_stay_clear_of_the_input_row_chibi 的正控)
+    """
+    for name, (x, y) in pts:
+        assert not _point_on_the_pet(x, y, rect), (
+            f"{ctx}: {name} 采样点 {x},{y} 落在**桌宠**上 {rect} —— 量到的是桌宠自己"
+            f"画出来的像素, 不是它身后的底。桌宠设了 WA_TransparentForMouseEvents, "
+            f"childAt() 看不见它, 所以上面那条护栏拦不住这一幕。要么采样点该挪开, "
+            f"要么桌宠真的漂了(2026-09-16 那次间歇红就是这么来的: 桌宠左移约 8px)。")
+
+
 def _sample_all(win):
     """所有采样点的像素快照 —— 启动值 vs 参照值的比对单元"""
     return tuple(_px(win, x, y) for _, (x, y), _, _, _ in _surfaces(win))
@@ -462,7 +510,11 @@ def _assert_surfaces_match_theme(win, ctx):
     """
     from src.gui import styles
     tk = styles.resolved_tokens()
-    for name, (x, y), expect, widget, tol in _surfaces(win):
+    surfaces = _surfaces(win)       # 只算一次: 它内部要 grab() 整窗, 而且两次调用取的
+                                    # 是两帧 —— 采样点必须来自同一帧
+    _assert_points_clear_of_the_pet(
+        ctx, [(n, pt) for n, pt, _, _, _ in surfaces], _pet_rect(win))
+    for name, (x, y), expect, widget, tol in surfaces:
         under = win.childAt(x, y)
         assert under is not None and (under is widget or widget.isAncestorOf(under)), \
             f"{ctx}: {name} 采样点 {x},{y} 没落在目标控件上(其上是 {under})"
@@ -1776,6 +1828,68 @@ def test_pet_overlay_follows_the_theme_and_persona(main_window):
     assert tok_light["overlay_bg"] in ov._menu.styleSheet(),         "切主题后菜单底没跟着令牌走(顶层弹窗要 overlay_bg, 不是那层纱)"
 
     main_window._update_persona_ui("银狼")        # 归位(与本文件其它用例同一习惯)
+    _pump(main_window)
+
+
+class _StubEff:
+    """只为 _pet_is_drawing 造一个数字 —— Qt 对象一个都不碰"""
+
+    def __init__(self, op):
+        self._op = op
+
+    def opacity(self):
+        return self._op
+
+
+def test_the_sample_points_stay_clear_of_the_input_row_chibi(main_window):
+    """采样点不得落在**桌宠**身上 —— 正控 + 负控 + 活矩形自检(D6 加固, 2026-09-16)
+
+    那条间歇红(9 跑红 2 次、44 连跑不复现)的证据指向: 失败帧里桌宠左移了约 8px,
+    正好压住 CONTAINER_PT ⇒ 量到的是桌宠的抗锯齿边缘(#3f2a63 vs 期望 #201a37)。
+    桌宠鼠标穿透 ⇒ childAt() 看不见它 ⇒ 那条护栏拦不住, 症状长成"颜色莫名其妙不对"。
+
+    本条**不消除**那条间歇红(它是环境/时序敏感的, 我复现不出来), 只把下一次出现时
+    的那句话从"颜色不对"换成"你量到桌宠了"。**采样点今天一个都不在桌宠上**也是判据
+    —— 否则这条护栏自己会变成假红制造机。
+    """
+    from PyQt5.QtCore import QPoint
+
+    main_window._update_persona_ui("银狼")
+    _pump(main_window)
+    pet = main_window.chat_view.chibi_label
+    rect = _pet_rect(main_window)
+    assert rect is not None, (
+        "前提变了: 此刻量不到桌宠矩形(不可见/全透明) —— 那条护栏正在**静默空跑**")
+
+    # 活矩形自检: 换一种算法(全局坐标相减)再算一遍, 两种算法必须一致,
+    # 否则下面那几条正控验的是一块**想象中**的矩形
+    tl = pet.mapToGlobal(QPoint(0, 0))
+    org = main_window.mapToGlobal(QPoint(0, 0))
+    assert rect == (tl.x() - org.x(), tl.y() - org.y(), pet.width(), pet.height()), (
+        f"mapTo(win) 与全局坐标相减对不上: {rect} vs "
+        f"{(tl.x() - org.x(), tl.y() - org.y(), pet.width(), pet.height())}")
+
+    cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+    # ① 判据会响: 桌宠正中那个点必须当场判"压在桌宠上"
+    with pytest.raises(AssertionError, match="桌宠"):
+        _assert_points_clear_of_the_pet("planted", [("植入点", (cx, cy))], rect)
+    # ② 判据不空响: 同一批点, 没有桌宠(rect=None)时必须过
+    _assert_points_clear_of_the_pet("planted", [("植入点", (cx, cy))], None)
+    # ③ 边界是半开区间: 左边界外 1px / 下边界外 1px 都不算压住
+    _assert_points_clear_of_the_pet(
+        "planted", [("左外", (rect[0] - 1, cy)), ("下外", (cx, rect[1] + rect[3]))],
+        rect)
+    # ④ "画不画"那一条(淡出停在 0 **不** hide() ⇒ 矩形还在但不画): 判据必须跟着哑,
+    #    而"没有效果器"是**全亮**(不是"没量到"), 必须算在画
+    assert not _pet_is_drawing(_StubEff(0.0)), "全透明时还判在画 ⇒ 会给主用例制造假红"
+    assert _pet_is_drawing(None), "没有效果器 = 全亮, 必须算在画"
+    assert _pet_is_drawing(_StubEff(0.3)), "淡入途中(0.3)是在画的, 不能当成透明"
+    # ⑤ 今天这张采样点表**一个都不在桌宠上** —— 上面几条只证明判据会响, 这条证明它
+    #    今天是哑的
+    _assert_points_clear_of_the_pet(
+        "今天", [(n, pt) for n, pt, _, _, _ in _surfaces(main_window)], rect)
+
+    main_window._update_persona_ui("银狼")       # 归位(与本文件其它用例同一习惯)
     _pump(main_window)
 
 
