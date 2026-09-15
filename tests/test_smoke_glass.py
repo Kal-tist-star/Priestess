@@ -1479,6 +1479,180 @@ def test_persona_card_click_switches_persona(main_window, qapp):
         "淡入结束后没摘掉 opacity effect —— 动画没跑完"
 
 
+# ── §8.1 那条"250ms"的落地门禁 ────────────────────────────────
+# spec §8.1 原文写"250ms 内完成", 而代码从落地第一天起就是 100 + 180 = 280。
+# 2026-09-15 用户裁定: **改规格承认 280 + 补门禁**(不是把代码改成 250 —— 280 是
+# 实测, 250 是当初拍脑袋写的)。
+#
+# 下面两条门禁防的都**不是** 250 vs 280 这个数字, 而是以后有人动这条路径:
+#   · 把时长写回字面量(值与常量逐字节相同 ⇒ 比对分辨不出来, 只能拨常量看跟不跟);
+#   · 往这条路径上再加第三段(段之和会越过预算)。
+
+
+def _spy_animation_starts(monkeypatch):
+    """把 `QPropertyAnimation.start` 换成记账器, 返回记账表(每条 = (目标, 时长))
+
+    **必须按目标分组看**: 同一次 `_pump` 里别的动画也会 start —— 切完角色
+    `Toast.info` 就带一条 200ms 的滑入(`toast._slide_anim`), 不分组就会把它
+    算进"切换路径"里, 门禁从此常年假红。
+    """
+    from PyQt5.QtCore import QPropertyAnimation
+    started = []
+    real_start = QPropertyAnimation.start
+
+    def _record(anim):
+        started.append((anim.targetObject(), anim.duration()))
+        return real_start(anim)
+
+    monkeypatch.setattr(QPropertyAnimation, "start", _record)
+    return started
+
+
+def _other_persona(main_window):
+    cm = main_window.chat_manager
+    current = cm.current_session.persona_id
+    others = [p.name for p in main_window.persona_manager.get_all_personas()
+              if p.name != current]
+    assert others, "前置: 至少要有第二个角色"
+    return others[0]
+
+
+def _persona_fade_segments(main_window, qapp, monkeypatch, target):
+    """点一次角色卡片, 返回 (头部那只 opacity effect, 作用在它上面的各段时长)
+
+    切换是**同步建动画、异步走完**: 调用一返回, `_persona_header` 上就已经挂着
+    这次新建的 effect、两段动画也建好了 —— 所以在 pump 之前抓得住它; 等 pump 完
+    `on_fade_in_done` 已经 `setGraphicsEffect(None)` 把引用摘掉了。
+    """
+    from src.gui import main_window as mw
+    started = _spy_animation_starts(monkeypatch)
+    main_window._on_persona_card_clicked(target)
+    effect = main_window._persona_header.graphicsEffect()
+    assert effect is not None, "前置: 点卡片那一下没有同步挂上 opacity effect"
+    _pump(qapp, mw.PERSONA_FADE_BUDGET_MS + 500)
+    return effect, [ms for obj, ms in started if obj is effect]
+
+
+def test_persona_fade_durations_come_from_the_named_constants(main_window, qapp, monkeypatch):
+    """拨常量, 两段的 duration() 必须跟着走 —— 断取值来源, 不断字面量形式
+
+    把 `setDuration(100)` 写回去, 值比对看不出来(常量就是 100)。拨到 137/211
+    再断实际 start 出去的值, 写死字面量的实现当场红。
+    """
+    from src.gui import main_window as mw
+    monkeypatch.setattr(mw, "PERSONA_FADE_OUT_MS", 137)
+    monkeypatch.setattr(mw, "PERSONA_FADE_IN_MS", 211)
+    _, segs = _persona_fade_segments(main_window, qapp, monkeypatch, _other_persona(main_window))
+    assert sorted(segs) == [137, 211], \
+        f"两段的时长没跟着常量走(期望 [137, 211], got {sorted(segs)})"
+
+
+def test_persona_switch_animation_stays_within_budget(main_window, qapp, monkeypatch):
+    """切角色路径上, 作用在头部那只 effect 上的段之和 ≤ spec §8.1 的预算
+
+    ⚠️ 本门禁的**面**: 只数"作用在 `_persona_header` 那只 effect 上的段"。第三段
+    若被打在别的目标上(比如让头部整体位移), 这里数不到 —— 那条归 §8.4 的
+    top-level 几何禁令管。另: 若有人同时改长某一段并把 `PERSONA_FADE_BUDGET_MS`
+    一起抬高, 本门禁跟着走 —— 那是一次要同步改 spec §8.1 的可见设计变更,
+    不归它拦(它拦的是"悄悄多一段")。
+    """
+    from src.gui import main_window as mw
+    _, segs = _persona_fade_segments(main_window, qapp, monkeypatch, _other_persona(main_window))
+    assert len(segs) >= 2, \
+        f"区分度自检失败: 只记到 {len(segs)} 段, 那这个'和 ≤ 预算'是空断言"
+    assert sum(segs) <= mw.PERSONA_FADE_BUDGET_MS, \
+        f"切角色路径上动画段之和 {sum(segs)}ms 超了预算 {mw.PERSONA_FADE_BUDGET_MS}ms"
+
+
+def test_persona_fade_parts_add_up_to_the_recorded_budget():
+    """两段之和就是那个预算值 —— 不让 280 漂成一个与代码无关的数字(纯常量, 不开 Qt)"""
+    from src.gui import main_window as mw
+    assert mw.PERSONA_FADE_OUT_MS + mw.PERSONA_FADE_IN_MS == mw.PERSONA_FADE_BUDGET_MS, \
+        "两段之和对不上总预算 —— 要么改了段长没改预算, 要么改了预算没改段长"
+
+
+# ── §8.4「顶层窗口几何不做动画」的落地门禁 ──────────────────────
+# spec §8.4 的括号写的是"新代码禁用 QPropertyAnimation 于 top-level 窗口几何", 而
+# 全仓**一条门禁都没断过这件事**(2026-09-15 收尾对账查出)。这条把它关成**类**:
+# 凡"几何属性"的 QPropertyAnimation, 全仓**逐处登记**, 处数对不上就红 ——
+# 新增一处红, 删掉一处也红(逼着人来改这张表; 登记 ≠ 无罪)。
+#
+# 判据的**面**: 只数几何属性(pos/geometry/size/…)。opacity 那类不在此列 ——
+# main_window 的角色淡入淡出打在 QGraphicsOpacityEffect 上, 与窗口几何无关。
+_GEOM_ANIM_PROPS = {"pos", "geometry", "size", "frameGeometry",
+                    "x", "y", "width", "height"}
+
+
+def _geom_animation_sites():
+    """扫 src/ 全树, 返回 Counter{(相对路径, 所在类名或"", 几何属性): 处数}"""
+    import ast as _ast
+    from collections import Counter
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    found = Counter()
+
+    def scan(node, cls):
+        for child in _ast.iter_child_nodes(node):
+            name = child.name if isinstance(child, _ast.ClassDef) else cls
+            if isinstance(child, _ast.Call) and len(child.args) >= 2:
+                fn = child.func
+                called = (getattr(fn, "id", None) or getattr(fn, "attr", None))
+                prop = child.args[1]
+                if called == "QPropertyAnimation" and isinstance(prop, _ast.Bytes) \
+                        and prop.s.decode() in _GEOM_ANIM_PROPS:
+                    found[(rel, name, prop.s.decode())] += 1
+            scan(child, name)
+
+    for dirpath, _dirs, files in os.walk(os.path.join(root, "src")):
+        for fname in files:
+            if not fname.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, fname)
+            rel = os.path.relpath(path, root).replace("\\", "/")
+            with open(path, encoding="utf-8-sig") as fh:
+                scan(_ast.parse(fh.read()), "")
+    return found
+
+
+# 每一处几何动画**逐条裁决**。改这张表 = 改口径, 不是改个数字。
+_GEOM_ANIM_SITES = {
+    # ⚠️ 唯一的真·顶层窗口: toast 是 `FramelessWindowHint | Qt.Tool | WindowStaysOnTopHint`
+    #    (toast.py:53, Qt.Tool 本身就是 WindowType) ⇒ 这条**违反**字面条款。
+    #    放行的唯一理由是"新代码禁用"——它是首提交 `7752165` 的旧代码。
+    #    要清它得把滑入载体换成 toast 的内部子控件(有设计面, 未裁决)。
+    ("src/gui/toast.py", "ToastWidget", "pos"): 1,
+    # 子控件滑入(两处: 滑出/滑回)。app 里 parent=MainWindow(main_window.py:245)。
+    ("src/gui/settings_panel.py", "SettingsPanel", "pos"): 2,
+    # 抽屉 content 的位移; GlassDrawer 是 QObject, _content 由调用方给
+    # (main_window.py:866 传的是 MainWindow 的子控件)。
+    ("src/gui/glass_drawer.py", "GlassDrawer", "pos"): 1,
+    # 环形菜单里**子按钮** item(RadialMenuItem)的弹出; 菜单本体才顶层, 且只 move 不动画。
+    ("src/gui/radial_menu.py", "RadialMenu", "pos"): 1,
+    # 形参 widget, 全仓零调用者(死的) ⇒ 顶层与否判不了, 但今天不存在实例。
+    ("src/gui/ui_enhancements.py", "", "pos"): 1,
+}
+
+
+def test_no_new_geometry_animation_goes_unregistered():
+    """§8.4: 几何动画全仓逐处登记 —— 新增一处就红(关类不关档)
+
+    ⚠️ 本门禁**不判**"这一处打的是不是顶层窗口" —— 那要运行时才知道(同一个
+    `SettingsPanel` 在 app 里是子控件、在测试里无父时是顶层)。它判的是"每一处都
+    被人**明确裁决过**": 新出现一处 ⇒ 红, 逼着裁决者去看它打在哪、并把理由写进表。
+    """
+    from collections import Counter
+    found = _geom_animation_sites()
+    expected = Counter(_GEOM_ANIM_SITES)
+    extra = sorted((found - expected).elements())
+    missing = sorted((expected - found).elements())
+    assert found == expected, (
+        "几何动画的登记表对不上了(spec §8.4 要求逐处裁决):\n"
+        f"  代码里有、表里没有(新出现或多了几处): {extra}\n"
+        f"  表里有、代码里没有(被删了或少了): {missing}\n"
+        "  新增的: 先看它打的是不是顶层窗口几何 —— 是就别这么写(改内部子控件载体); "
+        "不是就把理由写进 _GEOM_ANIM_SITES。"
+    )
+
+
 # ══════════════════════════════════════════════════════════════
 #  设置面板「角色管理」页(P4 登记项) —— 那一页从前是只空框
 # ══════════════════════════════════════════════════════════════

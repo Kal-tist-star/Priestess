@@ -49,6 +49,14 @@ from .history_panel import HistoryPanelMixin
 # 且各处图标按钮都必须与自己那次 instance() 的尺寸同源(测试用 availableSizes() 钉住)。
 RAIL_ICON_PX = 20
 
+# 角色切换过渡的两段(spec §8.1)。提成具名常量不为别的, 只为门禁能"拨动常量看消费方
+# 跟不跟" —— 仓规不许断字面量形式: 值与硬写逐字节相同时, 比对分辨不出来。
+PERSONA_FADE_OUT_MS = 100
+PERSONA_FADE_IN_MS = 180
+# spec §8.1 记录的**总预算**。故意不写成上面两项之和 —— 那样它只能跟着一起漂,
+# 拦不住"往这条路径上再加第三段"(门禁 test_persona_switch_animation_stays_within_budget)。
+PERSONA_FADE_BUDGET_MS = 280
+
 
 def _resolve_persona_accent(persona_name: str, mode: str) -> str:
     """**指定角色**的主色(按模式折叠) —— 卡片这类"每个角色各一张"的地方用它
@@ -1202,6 +1210,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def _animate_persona_transition(self, persona_name: str):
         """角色切换过渡动画：头部淡出 → 切换数据 → 头部淡入
 
+        两段时长见 `PERSONA_FADE_OUT_MS` / `PERSONA_FADE_IN_MS`(合计即
+        `PERSONA_FADE_BUDGET_MS`, spec §8.1 记的那个数)。
+
         两只动画必须挂到 self 上保引用: QPropertyAnimation(target, b"prop") 的
         target 是 **动画的目标不是父对象**, 它没有 C++ 父 —— 局部变量一出栈就被
         GC 连 C++ 对象一起销毁, finished 永不触发, 于是角色永远切不过去
@@ -1211,13 +1222,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._persona_header.setGraphicsEffect(effect)
 
         fade_out = QPropertyAnimation(effect, b"opacity")
-        fade_out.setDuration(100)
+        fade_out.setDuration(PERSONA_FADE_OUT_MS)
         fade_out.setStartValue(1.0)
         fade_out.setEndValue(0.0)
         fade_out.setEasingCurve(QEasingCurve.OutCubic)
 
         fade_in = QPropertyAnimation(effect, b"opacity")
-        fade_in.setDuration(180)
+        fade_in.setDuration(PERSONA_FADE_IN_MS)
         fade_in.setStartValue(0.0)
         fade_in.setEndValue(1.0)
         fade_in.setEasingCurve(QEasingCurve.OutCubic)
