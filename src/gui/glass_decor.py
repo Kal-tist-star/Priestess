@@ -449,7 +449,8 @@ QWidget#settingsPanel {{
 }}
 /* B4: 悬停反馈。这三条 `#GlassScroll` 规则此前**一条 :hover 都没有** —— 旧 Theme 层
    那条 `QScrollBar::handle:vertical:hover {{ background: primary }}` 一直活着
-   (在 `get_global_stylesheet()` 里), 只是按"就近级联覆盖"被上面这条**更近**的契约
+   (在旧的全量样式表 `get_global_stylesheet()` 里 —— 该函数与同批 13 个零调用的旧
+   皮肤构建器已在 P7 一并删除), 只是按"就近级联覆盖"被上面这条**更近**的契约
    规则压住了 ⇒ 玻璃滚动条拖起来没有任何反馈。这里把同一口径搬进契约层, 值不变
    (角色色 = 交互色, 与 `#GlassRailItem:checked`、`#GlassNav::item:selected` 同源)。
    ⚠️ 这条**进不了像素门禁**, 实测记录在案: `grab()` 自建一个 `State_None` 的

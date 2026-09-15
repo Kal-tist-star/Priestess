@@ -19,7 +19,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from .styles import resolved_tokens, apply_px_font
+from .styles import resolved_tokens, apply_px_font, chat_font_px
 
 
 class WeChatController:
@@ -201,7 +201,7 @@ class WeChatController:
                 border: 1px solid {tok["border"]};
                 border-radius: {r}px;
                 padding: 6px 16px;
-                font-size: 12px;
+                font-size: {chat_font_px(12)}px;
             }}
             QPushButton#wxQrCopy:hover {{
                 border-color: {p};
@@ -220,7 +220,7 @@ class WeChatController:
                 border: 1px solid {tok["border"]};
                 border-radius: {r}px;
                 padding: 6px 16px;
-                font-size: 12px;
+                font-size: {chat_font_px(12)}px;
             }}
             QPushButton#wxQrClose:hover {{
                 border-color: {e};

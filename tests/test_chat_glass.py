@@ -1178,6 +1178,208 @@ def test_registered_bold_survives_a_font_refresh(main_window):
         styles.apply_font_size(13)
 
 
+# ══════════════════════════════════════════════════════════
+#  P7-G3: Qt QSS 里的字面量字号 —— 关类不关档
+# ══════════════════════════════════════════════════════════
+#  P6 管住了 QFont 那条出口(apply_px_font 登记 + refresh_px_fonts 重发), 但
+#  `setStyleSheet("font-size: 12px")` **绕过了整条链**: 它不进 QFont、不进登记,
+#  refresh 遍历 allApplicationWidgets 时根本看不见它 —— 写死几号就是几号。
+_QSS_LITERAL_PX = re.compile(r"font-size\s*:\s*\d+px")
+
+
+def _literal_px_font_sites(root):
+    """AST 扫一棵源树, 找**字符串常量**里写死的 `font-size: Npx`
+
+    返回 [(路径, 行号, 匹配文本)]。三个口径, 每个都有来由:
+
+    - **走 AST 不走正则**: `# 这里 font-size: 12px 是有意的` 这类**注释**天然免疫
+      (仓规: 门禁扫正文前先剥注释 —— 几何正则把注释读成声明, 对着注释报过假红)。
+    - **剥 docstring**: 口径是"下发给 Qt 的样式", 不是"文件里出现过什么字"。文档里
+      引用一句 `font-size: 13px` 作说明不该算数。
+    - **f-string 的常量段照算**: `f"font-size: {n}px"` 里没有字面量(值是现算的),
+      但 `f"color: {c}; font-size: 12px;"` 里有 —— 两者都是 JoinedStr 的 Constant
+      段, 靠正则本身区分, 不靠节点类型。
+
+    行号精确到行: `n.lineno` 是该常量段起点, 加上段内换行数即匹配所在行。
+    """
+    import ast
+    from pathlib import Path
+
+    out = []
+    for p in sorted(Path(root).rglob("*.py")):
+        src = p.read_text(encoding="utf-8-sig")
+        tree = ast.parse(src)
+        docs = set()
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                              ast.AsyncFunctionDef)):
+                body = getattr(n, "body", None)
+                if (body and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant)
+                        and isinstance(body[0].value.value, str)):
+                    docs.add(id(body[0].value))
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Constant) or not isinstance(n.value, str):
+                continue
+            if id(n) in docs:
+                continue
+            for m in _QSS_LITERAL_PX.finditer(n.value):
+                ln = n.lineno + n.value[:m.start()].count("\n")
+                out.append((p.as_posix(), ln, m.group(0)))
+    return out
+
+
+def test_no_literal_px_font_size_in_qt_qss():
+    """P7-G3: 界面层不许再把字号**写死成 px**
+
+    这是 P6 修的"烘焙式"的**字符串版**。P6 的教训是: `QFont` 在调用那一刻把像素值
+    写死 ⇒ 事后改字号到不了它。`setStyleSheet("font-size: 12px")` 是一样的病, 而且
+    更隐蔽 —— 它连 QFont 都不经过, `font().pixelSize()` 读不到, 登记表里也没有它,
+    所以 G2/G3/G4(P6 那三条)全都看不见。
+
+    ⚠️ **范围只到 `src/gui/`(界面层), 这是判据的自然边界, 不是豁免表**:
+    `src/services/storage_service.py` 的导出 HTML 模板里也有 `font-size: Npx`, 那是
+    **浏览器渲染的 CSS**, 跟 Qt 的字号设置本就无关, 不该跟、也不该被这条管。
+    (P6 的 `_KNOWN_GAPS` 就是死在豁免表上的 —— 登记一条缺口, 就少一块扫描面。)
+
+    ⚠️ 合法写法是**现算**: `{chat_font_px(12)}` / `{scaled_px(12, base)}`。本判据只认
+    字面量数字, 不会误伤它们 —— 见 `test_literal_px_font_size_scan_has_teeth`。
+
+    变异: 把任一处 `{chat_font_px(12)}` 写回字面量 `12` ⇒ 本条红。
+    """
+    import os as _os
+
+    gui = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                        "src", "gui")
+    sites = _literal_px_font_sites(gui)
+    shown = " · ".join(f"{p}:{ln} `{t}`" for p, ln, t in sites[:12])
+    assert not sites, (
+        f"{len(sites)} 处 QSS 把字号写死成了像素值 ⇒ 设置里那格字号永远到不了它们。"
+        f"改成现算(`{{chat_font_px(设计值)}}`)或走 `apply_px_font` 登记: {shown}"
+        + (f" …共 {len(sites)} 处" if len(sites) > 12 else ""))
+
+
+def test_literal_px_font_size_scan_has_teeth(tmp_path):
+    """P7-G5: G3 的扫描必须对**人为埋入**的字面量报警(区分度自检)
+
+    变异夹具的教训: 判据自己也会空跑 —— 扫描面写错、正则写错、docstring 剥多了,
+    都会给出一个"0 处"的、看起来最舒服的假绿。收完这批之后真树就是 0 处了, 那时
+    本条是**唯一**还在证明"G3 不是永远绿"的东西。所以两个方向都断:
+
+    - 过松: `a.py` 里有一条字面量 ⇒ 必须逮到
+    - 过严: docstring 里的、注释里的、`{现算}` 的 ⇒ 一个都不许算
+    """
+    (tmp_path / "a.py").write_text(
+        'def f(w, px):\n'
+        '    w.setStyleSheet("font-size: 12px;")\n',
+        encoding="utf-8")
+    (tmp_path / "b.py").write_text(
+        'def g(w, px):\n'
+        '    """文档: 我们以前写 font-size: 13px, 现在不写了。"""\n'
+        '    # 注释里的 font-size: 14px 也不算\n'
+        '    w.setStyleSheet(f"color: {px}; font-size: {px}px;")\n',
+        encoding="utf-8")
+
+    found = [(p.split("/")[-1], ln, t) for p, ln, t in _literal_px_font_sites(tmp_path)]
+    assert found == [("a.py", 2, "font-size: 12px")], (
+        f"扫描该只逮住 a.py:2 那一条, 实得 {found} —— 要么漏(判据空跑, 最坏情况是"
+        f"它声称的'全绿'其实什么都没查), 要么把 docstring/注释/现算的都算进来了"
+        f"(过严, 会逼着人写豁免表)")
+
+
+def test_qss_font_sites_follow_the_base_font_size(main_window, qapp, monkeypatch):
+    """P7-G4: ② 那 13 处改现算之后, 字号**来源**跟着 base 走
+
+    断的是**取值来源**, 不是字面量形式 —— 仓里那条老账: 竖直 180° 的换算结果与硬写的
+    四个数**逐字节相同**, 于是值比对分辨不出"读常量"与"硬写"。做法是**拨 base 再让
+    消费方重新构造**, 看产出的数字跟不跟: 硬写整数的话两个 base 会给出同一批数字。
+
+    三组宿主都是"**构造期读当前 base**"的口径, 所以拨完 base 必须重建才看得见:
+      · `QListWidget#historyList` —— 抽屉内容每次打开都重建(`_show_history`)
+      · 三个 `QMessageBox`(删除 / 新建 / 清空) —— 每次操作新建实例
+      · QR 弹窗的两只按钮 —— 每次扫码新建
+
+    `memory_view` 那 4 处**不在这里**: 它们走的是登记式(`apply_px_font`), 由 P6 的
+    `test_every_registered_px_font_follows_the_setting` 管; 本条只管 QSS 那一支。
+
+    ⚠️ 拨完 base **必须归位**(finally, 且重建一遍让活控件也回到 13 档), 否则污染
+    同会话里别的运行期门禁。断的是"产出的数字 ∈ 该档算值集合", 不点名每个对话框 ——
+    点名就得维护一张"哪个框用哪一档"的表, 加一处字号忘改表就静默漏测。
+    """
+    import re
+    from PyQt5.QtWidgets import QDialog, QListWidget, QMessageBox, QPushButton
+    from src.gui import styles
+    from src.gui.design_tokens import scaled_px
+
+    def _scan(base):
+        """在 base 档下重建三组宿主, 取回所有下发的 px 字号"""
+        styles.set_base_font_size(base)
+
+        main_window._show_history()
+        # 从 `drawer.content` 找而不是从 `_history_drawer` 找: GlassDrawer 是
+        # **QObject 不是 QWidget**, 内容控件挂在 host(主窗口) 下而非抽屉对象下,
+        # 从抽屉 findChild 恒为 None。
+        lst = main_window._history_drawer.content.findChild(QListWidget, "historyList")
+        assert lst is not None, "历史抽屉内容面里没有 historyList —— 前提变了"
+        item_rule = re.search(r"QListWidget::item\s*\{[^}]*?font-size:\s*(\d+)px",
+                              lst.styleSheet())
+        assert item_rule, ("historyList 的 item 规则里没有 px 字号 —— 要么它被挪走了, "
+                           f"要么 `_show_history` 没重建: {lst.styleSheet()[:120]!r}")
+        nums = [("historyList", int(item_rule.group(1)))]
+
+        sheets = []
+
+        def _spy(self):
+            sheets.append(self.styleSheet())
+            return QMessageBox.No              # 三个都不真执行
+
+        monkeypatch.setattr(QMessageBox, "exec_", _spy)
+        main_window._delete_session("no-such-session", None)
+        main_window._confirm_new_session()
+        main_window._clear_all_messages()
+        assert len(sheets) == 3, (
+            f"三个确认框只弹了 {len(sheets)} 个 —— 有路径在半路抛异常, 与迁移残留同一"
+            f"签名(弹不出来的那个框, 它的字号永远测不到)")
+        for i, qss in enumerate(sheets):
+            got = re.findall(r"font-size:\s*(\d+)px", qss)
+            assert got, f"第 {i+1} 个确认框一条 px 字号都没有: {qss[:120]!r}"
+            nums += [(f"msgbox{i+1}", int(v)) for v in got]
+
+        monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+        main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr")
+        dlg = [d for d in main_window.findChildren(QDialog)
+               if d.windowTitle() == "微信扫码登录"][-1]
+        for name in ("wxQrCopy", "wxQrClose"):
+            btn = dlg.findChild(QPushButton, name)
+            assert btn is not None, f"QR 弹窗里没有 #{name} —— 前提变了"
+            got = re.findall(r"font-size:\s*(\d+)px", btn.styleSheet())
+            assert got, f"#{name} 没有 px 字号: {btn.styleSheet()[:120]!r}"
+            nums += [(name, int(v)) for v in got]
+        dlg.close()
+        return nums
+
+    try:
+        a, b = _scan(13), _scan(19)
+    finally:
+        styles.set_base_font_size(13)
+        main_window._show_history()            # 让活控件也回到 13 档
+        main_window._history_drawer.close()
+
+    ok = lambda base, d: scaled_px(d, base)
+    bad = [(who, v) for who, v in a
+           if v not in (ok(13, 12), ok(13, 13), ok(13, 14))]
+    bad += [(who, v) for who, v in b
+            if v not in (ok(19, 12), ok(19, 13), ok(19, 14))]
+    assert not bad, (
+        f"这些站点下发的 px 字号不在该档算值里: {bad} —— 要么某处改回了写死整数"
+        f"(硬写的值两个 base 都一样), 要么它读的不是当前 base。13 档实得 {a}, "
+        f"19 档实得 {b}")
+
+    # 区分度: 两档算值必须**不同**, 否则上面那两条断言在"两个 base 一批数字"时也会绿
+    assert {v for _, v in a} != {v for _, v in b}, (
+        f"13 档与 19 档下发的是同一批数字 {a} —— 判据没有区分度, 硬写的值照样能过")
+
+
 def test_legacy_mono_keeps_its_own_family_table(qapp, monkeypatch):
     """P6: `mono_legacy` 必须与 `mono` **不同表** —— 断行为, 不断常量
 

@@ -13,8 +13,8 @@ from PyQt5.QtCore import Qt, QTimer, QSize
 from PyQt5.QtGui import QIcon
 # P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
 # 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
-from .styles import (apply_px_font, color_alpha, get_menu_style,
-                     resolved_tokens)
+from .styles import (apply_px_font, chat_font_px, color_alpha,
+                     get_menu_style, resolved_tokens)
 from .icons import IconProvider
 from .toast import Toast
 from ..utils.logger import get_logger
@@ -70,11 +70,12 @@ class HistoryPanelMixin:
         hlay.setContentsMargins(16, 0, 8, 0)
         title = QLabel("◆ HISTORY")
         title.setObjectName("GlassDrawerTitle")
-        apply_px_font(title, 10, "mono")
+        # 字重走 bold= 进登记, 不写内联表: 契约件自带表会以更近的级联压过契约(P7-G1),
+        # 且 refresh 重建字体时 QSS 的字重会跟登记的那份打架(两个写入者)。
+        # 色与底都来自契约 #GlassDrawerTitle(令牌 primary + background: transparent),
+        # 所以这里一个字都不写 —— 旧内联里的 border/padding 对 QLabel 本来就是 no-op。
+        apply_px_font(title, 10, "mono", bold=True)
         title.setMinimumWidth(110)
-        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
-        # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
-        title.setStyleSheet("background: transparent; border: none; font-weight: 700; padding: 0px;")
         hlay.addWidget(title)
         hlay.addStretch()
 
@@ -139,7 +140,7 @@ class HistoryPanelMixin:
             QListWidget::item {{
                 color: {t['text_primary']}; padding: 10px 12px; margin: 2px 4px;
                 border-radius: 8px; background: transparent; border: none;
-                font-size: 12px;
+                font-size: {chat_font_px(12)}px;
             }}
             QListWidget::item:selected {{
                 background: {color_alpha(p, 18)}; color: {p};
@@ -242,7 +243,7 @@ class HistoryPanelMixin:
             QMessageBox QLabel {{
                 color: {t['text_primary']};
                 background: transparent;
-                font-size: 13px;
+                font-size: {chat_font_px(13)}px;
             }}
             QMessageBox QPushButton {{
                 background: {t['bg_hover']};
@@ -251,7 +252,7 @@ class HistoryPanelMixin:
                 border-radius: 8px;
                 padding: 8px 20px;
                 min-width: 90px;
-                font-size: 13px;
+                font-size: {chat_font_px(13)}px;
             }}
             QMessageBox QPushButton:hover {{
                 border-color: {t['error']};
@@ -321,7 +322,7 @@ class HistoryPanelMixin:
             QMessageBox QLabel {{
                 color: {t['text_primary']};
                 background: transparent;
-                font-size: 13px;
+                font-size: {chat_font_px(13)}px;
             }}
             QMessageBox QPushButton {{
                 background: {t['bg_hover']};
@@ -330,7 +331,7 @@ class HistoryPanelMixin:
                 border-radius: 8px;
                 padding: 8px 20px;
                 min-width: 90px;
-                font-size: 13px;
+                font-size: {chat_font_px(13)}px;
             }}
             QMessageBox QPushButton:hover {{
                 border-color: {p};
@@ -410,7 +411,7 @@ class HistoryPanelMixin:
             QMessageBox QLabel {{
                 color: {t['text_primary']};
                 background: transparent;
-                font-size: 13px;
+                font-size: {chat_font_px(13)}px;
             }}
             QMessageBox QPushButton {{
                 background: {t['bg_hover']};
@@ -419,7 +420,7 @@ class HistoryPanelMixin:
                 border-radius: 8px;
                 padding: 8px 20px;
                 min-width: 90px;
-                font-size: 13px;
+                font-size: {chat_font_px(13)}px;
             }}
             QMessageBox QPushButton:hover {{
                 border-color: {t['error']};

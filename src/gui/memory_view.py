@@ -5,6 +5,12 @@
 glass_decor.glass_qss 里, 由抽屉内容面的 apply_glass() 下发(本视图不自带玻璃样式,
 它只负责认领 objectName)。P3A-5 之前本文件用的是旧 COLORS 色板 + 硬编码 #5A5753,
 且全仓从未被实例化过 —— 接进图标栏时一并换了皮。
+
+字号**不走内联表**(P7): QSS 里的 `font-size` 会 polish 进 `font().pixelSize()`, 那是个
+**死数** —— 字号设置永远到不了它(实测: 内联写 23px ⇒ 该控件 pixelSize == 23)。四条
+正文标签一律 `apply_px_font(...)` 登记, 内联表只留色与底, 保持字号**单写入者**。
+顺带把家族拉回无衬线栈: 改前这四条继承的是 Qt 平台默认(本机=宋体), 与同一张卡里
+已经是 sans 的标题**混族**; 现在同卡同族。家族这一处是**有意的观感变化**。
 """
 
 from PyQt5.QtWidgets import (
@@ -13,7 +19,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt
 
 from ..services.memory_service import MemoryService
-from .styles import resolved_tokens
+from .styles import apply_px_font, resolved_tokens
 
 
 class MemoryView(QWidget):
@@ -46,7 +52,7 @@ class MemoryView(QWidget):
         # #GlassSectionTitle(色 = text_primary), 切角色时不跟着走
         title = QLabel(f"「{self.persona_name}」对你的了解")
         title.setObjectName("GlassDrawerTitle")
-        title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        apply_px_font(title, 14, "sans", bold=True)
         layout.addWidget(title)
 
         # 滚动区域 —— 认领 #GlassScroll: 底透明(露出抽屉内容面的玻璃底),
@@ -71,8 +77,9 @@ class MemoryView(QWidget):
         bond_card = self._card("亲密度", f"{bond:.0f}/100 · 对话{exchanges}轮")
         rel = self._relationship(bond)
         rel_label = QLabel(rel)
+        apply_px_font(rel_label, 12, "sans")
         rel_label.setStyleSheet(
-            f"font-size: 12px; color: {tokens['primary']}; background: transparent;")
+            f"color: {tokens['primary']}; background: transparent;")
         bond_card.layout().addWidget(rel_label)
         bar = QProgressBar()
         bar.setObjectName("GlassProgress")
@@ -97,8 +104,9 @@ class MemoryView(QWidget):
             milestone = "——等待第一次对话——"
         ms_label = QLabel(milestone)
         ms_label.setWordWrap(True)
+        apply_px_font(ms_label, 12, "sans")
         ms_label.setStyleSheet(
-            f"font-size: 12px; color: {tokens['primary']};"
+            f"color: {tokens['primary']};"
             " background: transparent; padding: 6px 0;")
         scroll_layout.addWidget(ms_label)
 
@@ -152,8 +160,9 @@ class MemoryView(QWidget):
         if exchanges == 0:
             hint = QLabel("开始聊天吧！AI会逐渐了解你，记住你说过的话、你的喜好和习惯。")
             hint.setWordWrap(True)
+            apply_px_font(hint, 13, "sans")
             hint.setStyleSheet(
-                f"font-size: 13px; color: {tokens['text_hint']};"
+                f"color: {tokens['text_hint']};"
                 " background: transparent; padding: 20px 0;")
             scroll_layout.addWidget(hint)
 
@@ -172,14 +181,16 @@ class MemoryView(QWidget):
 
         title_label = QLabel(title)
         title_label.setObjectName("GlassSectionTitle")
-        title_label.setStyleSheet("font-size: 12px; font-weight: 600;")
+        # 契约原来在这写 `font-weight: 600`; 挪进登记只能给 bool ⇒ 落到 700。
+        # 是**有意的观感微变**(半粗→粗), 换掉的是"契约件自带内联表"这个结构问题。
+        apply_px_font(title_label, 12, "sans", bold=True)
         layout.addWidget(title_label)
 
         content_label = QLabel(content)
         content_label.setWordWrap(True)
+        apply_px_font(content_label, 13, "sans")
         content_label.setStyleSheet(
-            f"font-size: 13px; color: {resolved_tokens()['text_primary']};"
-            " background: transparent;")
+            f"color: {resolved_tokens()['text_primary']}; background: transparent;")
         layout.addWidget(content_label)
 
         card.setLayout(layout)

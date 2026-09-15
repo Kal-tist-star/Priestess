@@ -125,6 +125,189 @@ def test_panel_claims_every_contract(panel):
 
 
 # ══════════════════════════════════════════════════════════
+#  P7-G1: 契约件不得自带内联表(CLAUDE.md:「契约件禁止内联表」)
+# ══════════════════════════════════════════════════════════
+def _contract_widgets_owning_a_sheet(root):
+    """AST 扫一棵源树, 找「认领了契约名、又给自己 setStyleSheet」的**同一个变量**
+
+    返回 [(路径, 变量, 契约名, 行号)]。三个口径:
+
+    - **按函数作用域配对, 不按文件**: 文件级匹配会串台 —— `title` 在这个函数里
+      认领契约、在另一个函数里被上样式表, 会被拼成一对假阳性(实测给出 8 处含
+      行号倒挂的)。
+    - **不下潜嵌套函数**: 内层是一个独立作用域, 它的 `container` 不是外层的那个。
+    - **键取自表达式**: `close_btn` 与 `self.close_btn` 是两把不同的键, 但同一把键
+      在 `_build_ui` 里前后出现两次就是同一个控件。
+
+    误报口径: `apply_glass(w)` 内部的 `setStyleSheet` 是**契约下发**本身, 不算自带
+    (它不在本函数作用域里); 认领契约 + `apply_glass` 的组合因此不会误伤。
+    """
+    import ast
+    from pathlib import Path
+    from src.gui.glass_decor import OBJECT_NAMES
+
+    def _key(node):
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            base = _key(node.value)
+            return None if base is None else f"{base}.{node.attr}"
+        return None
+
+    def _own_scope(fn):
+        """fn 自身作用域内的节点(遇到嵌套函数/类就停, 那是别人的作用域)"""
+        stack = list(fn.body)
+        while stack:
+            n = stack.pop()
+            yield n
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            stack.extend(ast.iter_child_nodes(n))
+
+    names = set(OBJECT_NAMES)
+    hits = []
+    for p in sorted(Path(root).rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8-sig"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            claimed, sheets = {}, {}
+            for node in _own_scope(fn):
+                if not isinstance(node, ast.Call) or not node.args:
+                    continue
+                f = node.func
+                if not isinstance(f, ast.Attribute):
+                    continue
+                k = _key(f.value)
+                if k is None:
+                    continue
+                a0 = node.args[0]
+                if (f.attr == "setObjectName" and isinstance(a0, ast.Constant)
+                        and a0.value in names):
+                    claimed.setdefault(k, (a0.value, node.lineno))
+                elif f.attr == "setStyleSheet":
+                    sheets.setdefault(k, node.lineno)
+            for k, (nm, _ln) in claimed.items():
+                if k in sheets:
+                    hits.append((p.as_posix(), k, nm, sheets[k]))
+    return hits
+
+
+def test_contract_widgets_carry_no_inline_sheet():
+    """P7-G1: 认领了契约名的控件, 不许再给自己挂一份样式表
+
+    CLAUDE.md 的原文规则。机制是**就近级联覆盖**: 控件自己那份表在级联里是最内的
+    一层, 它声明的属性会压过契约 —— 哪怕契约的选择器更具体、地位更高。而裸声明
+    (没有选择器, 如 `padding: 8px;`) 在本控件子树内等价 `*{...}`, 会连**子孙**一起
+    匹配: 设置页 `_add_form_row` 的那一条就把整行子树从契约手里夺走了(P3C 计划的
+    B5)。所以本条断的是**结构**("这个控件有没有自己那份表"), 不是"表里写了什么" ——
+    后者分辨不出"故意覆盖"与"顺手加的", 也挡不住下一个新写的属性。
+
+    ⚠️ 合法写法: 要覆盖契约, 就在**契约里**加一条变体(先例 `#GlassInputHint
+    [over="true"]`), 而不是在控件上就地压。
+
+    变异: 给任一契约件加回 `setStyleSheet(...)` ⇒ 本条红。
+    """
+    hits = _contract_widgets_owning_a_sheet(
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     "src"))
+    shown = " · ".join(f"{p.split('/')[-1]}:{ln} `{k}` 认领 {n}"
+                       for p, k, n, ln in hits)
+    assert not hits, (
+        f"{len(hits)} 处契约件自带了内联样式表 ⇒ 它声明的属性会压过契约, 裸声明还会"
+        f"连子孙一起夺走。要在契约里加变体, 不要在控件上压: {shown}")
+
+
+def test_contract_inline_sheet_scan_has_teeth(tmp_path):
+    """P7-G1 的区分度自检: 扫描必须逮住真违规, 且不许误伤三种合法写法
+
+    - 过松: 同作用域认领 + 上表 ⇒ 必须逮到
+    - 过严: `apply_glass` 式下发 / 跨作用域(不同函数里的同名变量) / 只认领不上表
+      ⇒ 一个都不许算
+    """
+    (tmp_path / "a.py").write_text(
+        'def build(self):\n'
+        '    w = QWidget()\n'
+        '    w.setObjectName("GlassCard")\n'
+        '    w.setStyleSheet("padding: 8px;")\n'
+        '    self._x = w\n', encoding="utf-8")
+    (tmp_path / "b.py").write_text(
+        'def build(self):\n'
+        '    w = QWidget()\n'
+        '    w.setObjectName("GlassCard")\n'
+        '    apply_glass(w)\n'          # 契约下发, 合法
+        '    self._x.setStyleSheet(x)\n'  # 键不同(self._x ≠ w), 不算
+        '    v = QWidget()\n'
+        '    v.setObjectName("GlassNav")\n', encoding="utf-8")  # 只认领, 合法
+
+    found = [(p.split("/")[-1], k, n) for p, k, n, _ln in
+             _contract_widgets_owning_a_sheet(tmp_path)]
+    assert found == [("a.py", "w", "GlassCard")], (
+        f"该只逮住 a.py 的 w/GlassCard, 实得 {found} —— 要么漏(判据空跑), 要么把"
+        f"契约下发/跨作用域同名变量/只认领没上表都算进来了(过严)")
+
+
+def test_settings_form_rows_are_not_cards(panel):
+    """P7-G2: B5 的**行为**判据 —— 表单行不再是卡片, 整行子树收得到契约
+
+    B5 的登记原文有两半(P3C 计划 :528), 一条门禁要把两半都断住:
+
+    1. 「容器挂内联 `padding: 8px` → 整行子树收不到契约」—— 裸声明在本控件子树内
+       等价 `*{...}`, 把标签的 `2px 0`、输入框的 `7px 10px` 全夺成 8px。
+       这里断**行为**: 行内标签的 sizeHint 里带的 padding 必须等于**契约里写的**
+       那个数(从 `glass_qss` 现读, 不写死), 被夺走时它会是 8px×2。
+    2. 「每行一个 `GlassCard` 边框, 标签看着像输入框」—— 断**结构**: 每页的
+       GlassCard 数远小于该页表单行数。
+
+    变异: `_add_form_row` 里加回 `setObjectName("GlassCard")` ⇒ 第 1 段红;
+    加回 `setStyleSheet("padding: 8px;")` ⇒ 第 2 段红。
+    """
+    from PyQt5.QtWidgets import QLabel, QWidget
+    from src.gui.glass_decor import OBJECT_NAMES, glass_qss
+    from src.gui.styles import resolved_tokens
+
+    stack = panel._stack
+
+    # ── 结构: 每页一张分组卡(角色页是滚动列表, 没有表单行) ──
+    counts = [len(stack.widget(i).findChildren(QWidget, "GlassCard"))
+              for i in range(stack.count())]
+    assert counts == [1, 0, 1, 1, 1], (
+        f"每页的 GlassCard 数 = {counts}(模型/角色/语音/外观/云端), 期望 [1,0,1,1,1]。"
+        f"某页卡数 == 该页表单行数, 就是 B5 的'每行一个卡片边框'回来了")
+
+    # ── 结构: 契约件零内联表(与 G1 的静态判据同口径, 这里落到真控件上) ──
+    owned = [f"{type(w).__name__}#{w.objectName()}"
+             for w in [panel] + panel.findChildren(QWidget)
+             if w.objectName() in OBJECT_NAMES and w.styleSheet()]
+    assert not owned, (
+        f"设置页里这些契约件自带了内联表 ⇒ 以更近的级联压过契约: {owned}")
+
+    # ── 行为: 行内标签收到的 padding == 契约声明的那个数 ──
+    card = stack.widget(0).findChild(QWidget, "GlassCard")
+    assert card is not None, "模型页没有分组卡 —— 判据的前提不成立了"
+    labels = [c for c in card.findChildren(QLabel)
+              if c.objectName() == "GlassSectionTitle"]
+    assert labels, "分组卡里没有 #GlassSectionTitle 标签 —— 判据的前提不成立了"
+    lab = labels[0]
+
+    m = re.search(r"#GlassSectionTitle\s*\{[^}]*?padding:\s*([^;}]+)",
+                  glass_qss(resolved_tokens()))
+    assert m, "契约里 #GlassSectionTitle 没有 `padding:` —— 判据的前提变了"
+    # 竖直分量 = 第一个值; 契约写的是 `2px 0`(第二项无单位), 所以按分量取而不是
+    # 硬套 `(\d+)px\s+(\d+)px` —— 后者匹配不上, 会把前提误判成"变了"
+    pad_v = int(m.group(1).split()[0].rstrip("px"))
+
+    # 基线: 同字体、无契约祖先的同文本 QLabel ⇒ 两者 sizeHint 之差就是 padding
+    base = QLabel(lab.text())
+    base.setFont(lab.font())
+    delta = lab.sizeHint().height() - base.sizeHint().height()
+    assert delta == 2 * pad_v, (
+        f"行内标签的上下 padding 合计 {delta}px, 契约写的是 {2 * pad_v}px "
+        f"(padding: {pad_v}px ...) —— 整行子树又被内联的裸声明夺走了"
+        f"(旧写法 `padding: 8px` 会让它是 16px)")
+
+
+# ══════════════════════════════════════════════════════════
 #  契约**生产者的可达性**(P3C-9): 把注释里的结论变成可跟踪的数字
 # ══════════════════════════════════════════════════════════
 # 生产者 = 真的去认领这个 objectName 的地方(`setObjectName("<契约名>")`, 只认字面量

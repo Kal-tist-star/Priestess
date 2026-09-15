@@ -17,8 +17,8 @@ from PyQt5.QtCore import Qt, QTimer, QPoint, pyqtSignal, QPropertyAnimation, QEa
 from PyQt5.QtGui import QIcon, QPainter, QLinearGradient, QBrush, QRadialGradient, QPixmap, QPainterPath
 
 from .styles import (
-    theme, apply_px_font, set_theme, get_global_stylesheet, get_menu_style,
-    get_sidebar_nav_style, get_titlebar_style, get_persona_header_style, get_persona_header_text_styles,
+    theme, apply_px_font, set_theme, get_menu_style,
+    get_titlebar_style, get_persona_header_style, get_persona_header_text_styles,
     color_alpha, set_persona_accent,
     resolved_tokens,
 )
@@ -969,10 +969,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 切换角色")
         title.setObjectName("GlassDrawerTitle")
-        apply_px_font(title, 12, "sans")
-        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
-        # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
-        title.setStyleSheet("background: transparent; font-weight: 700;")
+        # 字重走 bold= 进登记, 不写内联表 —— 契约件自带表会以更近的级联压过契约(P7-G1)
+        apply_px_font(title, 12, "sans", bold=True)
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
@@ -1399,10 +1397,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 数据仪表盘")
         title.setObjectName("GlassDrawerTitle")
-        apply_px_font(title, 13, "sans")
-        # 色由 #GlassDrawerTitle 契约给(令牌 primary) —— 所以这行内联里**不写** color:
-        # 认领控件自己那份样式表在就近级联里是最内的一层, 它声明的属性会压过契约
-        title.setStyleSheet("background: transparent; font-weight: 700;")
+        # 字重走 bold= 进登记, 不写内联表 —— 契约件自带表会以更近的级联压过契约(P7-G1)
+        apply_px_font(title, 13, "sans", bold=True)
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")

@@ -1,9 +1,10 @@
-"""浮动设置面板 V7 — 修复文字遮挡问题
+"""浮动设置面板 — 左侧导航 + 右侧页面栈
 
-关键修复：
-- 每个表单行用独立容器包裹，防止控件遮挡提示文字
-- 移除 setFixedHeight 与 stylesheet padding 冲突
-- 提示文字使用独立 objectName 以便单独设置样式
+排版口径（P7 起）：
+- **卡片在分组层，不在行上**：每页一张 `#GlassCard` 装该页全部表单行；行容器是
+  纯几何件（零 objectName、零样式表）。旧写法每行一张卡 + 内联 `padding: 8px`，
+  既让标签看着像输入框，又用裸声明把整行子树的契约 padding 夺走了。
+- 提示文字（`settingHint`）用独立 objectName，由 `apply_theme()` 逐只上色。
 """
 
 import math
@@ -79,7 +80,10 @@ class SettingsPanel(QWidget):
         close_btn.setFixedSize(26, 26)
         apply_px_font(close_btn, 10, "mono")
         close_btn.setObjectName("GlassSecondaryBtn")
-        close_btn.setStyleSheet("padding: 0;")
+        # 曾经这里有 `setStyleSheet("padding: 0;")`, 为了压掉契约的 `7px 16px`
+        # (26px 宽的键减去 32px 内容区就没了)。P7 实测: 这条**是 no-op** ——
+        # padding 之和超出控件尺寸时 Qt 直接忽略整条, 与显式写 0 逐像素相同
+        # (26×26 与 100×60 上 ✕ 的墨迹都是 24px/8×7)。删掉, 零观感变化。
         close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.clicked.connect(self.close_requested.emit)
         hlay.addWidget(close_btn)
@@ -190,13 +194,40 @@ class SettingsPanel(QWidget):
         self._theme_combo.blockSignals(False)
 
     # ══════════════════════════════════════════════════════
-    #  辅助：表单行（标签在上，控件在下，提示在最下）
+    #  辅助：分组卡 / 表单行（标签在上，控件在下，提示在最下）
     # ══════════════════════════════════════════════════════
+    def _add_group_card(self, parent_layout):
+        """在页里放一张**分组**卡，返回它的内层布局 —— 表单行装进卡里，不各自成卡
+
+        底/边框/圆角由 `#GlassCard` 契约给，**内距走布局** —— 与
+        `memory_view._card` 是同一个写法，也是全仓唯一既定的正确写法。
+        卡片自己零内联表：契约件自带表会以更近的级联压过契约（G1 判据）。
+
+        ⚠️ 别把内距加进 `#GlassCard` 契约：`memory_view._card` 已经在布局层
+        给了 (14, 10, 14, 10)，契约再给一份会**叠加**；而 `padding` 的几何
+        白名单里恰好有 8px，加进去不会变红 —— 是个静默回归陷阱。
+        """
+        card = QFrame()
+        card.setObjectName("GlassCard")
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(14, 12, 14, 12)
+        card_lay.setSpacing(14)
+        parent_layout.addWidget(card)
+        return card_lay
+
     def _add_form_row(self, parent_layout, label_text, widget, hint=""):
-        """添加一个表单行：标签 → 控件 → 提示，用独立容器包裹防止遮挡"""
+        """添加一个表单行：标签 → 控件 → 提示，用独立容器包裹防止遮挡
+
+        容器是**纯几何件**：零 objectName、零样式表（P7 起）。旧写法给它挂了
+        `#GlassCard` + 内联 `padding: 8px`，后果有两层 ——
+
+        1. 每行都长出一个卡片边框，标签看着像输入框（"框套框"）
+        2. 那条**裸声明**在本控件子树内等价 `*{...}`，把标签的 `2px 0` 与输入框的
+           `7px 10px` 一并夺成 8px
+
+        卡片归**分组**层，见 `_add_group_card`；行只需要摆位置。
+        """
         container = QWidget()
-        container.setObjectName("GlassCard")
-        container.setStyleSheet("padding: 8px;")
         row_lay = QVBoxLayout(container)
         row_lay.setContentsMargins(0, 0, 0, 0)
         row_lay.setSpacing(4)
@@ -242,6 +273,8 @@ class SettingsPanel(QWidget):
         self._model_label.setWordWrap(True)
         lay.addWidget(self._model_label)
 
+        card_lay = self._add_group_card(lay)
+
         # GPU Layers — 标签 + 滑块行
         self._gpu_slider = QSlider(Qt.Horizontal)
         self._gpu_slider.setRange(0, 50)
@@ -261,7 +294,7 @@ class SettingsPanel(QWidget):
         gpu_w = QWidget()
         gpu_w.setStyleSheet("background: transparent;")
         gpu_w.setLayout(gpu_row)
-        self._add_form_row(lay, "GPU Layers:", gpu_w)
+        self._add_form_row(card_lay, "GPU Layers:", gpu_w)
 
         # Temperature
         self._temp_spin = QDoubleSpinBox()
@@ -269,7 +302,7 @@ class SettingsPanel(QWidget):
         self._temp_spin.setSingleStep(0.1)
         self._temp_spin.setValue(0.7)
         self._temp_spin.setObjectName("GlassInput")
-        self._add_form_row(lay, "Temperature:", self._temp_spin,
+        self._add_form_row(card_lay, "Temperature:", self._temp_spin,
                            "值越高回复越随机，值越低回复越确定")
 
         lay.addStretch(1)
@@ -336,14 +369,16 @@ class SettingsPanel(QWidget):
         t.setWordWrap(True)
         lay.addWidget(t)
 
+        card_lay = self._add_group_card(lay)
+
         self._tts_check = QCheckBox("启用 TTS")
         self._tts_check.setObjectName("GlassSwitch")
-        self._add_form_row(lay, "", self._tts_check,
+        self._add_form_row(card_lay, "", self._tts_check,
                            "使用系统TTS引擎将文字转为语音输出")
 
         self._gptsovits_check = QCheckBox("启用 GPT-SoVITS")
         self._gptsovits_check.setObjectName("GlassSwitch")
-        self._add_form_row(lay, "", self._gptsovits_check,
+        self._add_form_row(card_lay, "", self._gptsovits_check,
                            "使用GPT-SoVITS模型进行高质量语音克隆")
 
         lay.addStretch(1)
@@ -364,11 +399,13 @@ class SettingsPanel(QWidget):
         t.setWordWrap(True)
         lay.addWidget(t)
 
+        card_lay = self._add_group_card(lay)
+
         self._theme_combo = QComboBox()
         self._theme_combo.addItems(["霓虹黑夜", "浅紫白天"])
         self._theme_combo.setObjectName("GlassInput")
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
-        self._add_form_row(lay, "主题风格:", self._theme_combo,
+        self._add_form_row(card_lay, "主题风格:", self._theme_combo,
                            "按 Ctrl+T 可快速切换")
 
         self._font_spin = QSpinBox()
@@ -377,7 +414,7 @@ class SettingsPanel(QWidget):
         self._font_spin.setValue(13)
         self._font_spin.setSuffix(" px")
         self._font_spin.setObjectName("GlassInput")
-        self._add_form_row(lay, "字体大小:", self._font_spin,
+        self._add_form_row(card_lay, "字体大小:", self._font_spin,
                            "10-24px | 默认13px")
 
         lay.addStretch(1)
@@ -398,29 +435,31 @@ class SettingsPanel(QWidget):
         t.setWordWrap(True)
         lay.addWidget(t)
 
+        card_lay = self._add_group_card(lay)
+
         self._provider_combo = QComboBox()
         self._provider_combo.addItems(["LOCAL", "CLAUDE", "OPENAI", "DEEPSEEK"])
         self._provider_combo.setObjectName("GlassInput")
-        self._add_form_row(lay, "API 提供商:", self._provider_combo,
+        self._add_form_row(card_lay, "API 提供商:", self._provider_combo,
                            "LOCAL为本地模型，其他为云端API")
 
         self._claude_key = QLineEdit()
         self._claude_key.setEchoMode(QLineEdit.Password)
         self._claude_key.setPlaceholderText("sk-ant-api03-...")
         self._claude_key.setObjectName("GlassInput")
-        self._add_form_row(lay, "Claude API Key:", self._claude_key)
+        self._add_form_row(card_lay, "Claude API Key:", self._claude_key)
 
         self._openai_key = QLineEdit()
         self._openai_key.setEchoMode(QLineEdit.Password)
         self._openai_key.setPlaceholderText("sk-proj-...")
         self._openai_key.setObjectName("GlassInput")
-        self._add_form_row(lay, "OpenAI API Key:", self._openai_key)
+        self._add_form_row(card_lay, "OpenAI API Key:", self._openai_key)
 
         self._deepseek_key = QLineEdit()
         self._deepseek_key.setEchoMode(QLineEdit.Password)
         self._deepseek_key.setPlaceholderText("sk-...")
         self._deepseek_key.setObjectName("GlassInput")
-        self._add_form_row(lay, "DeepSeek API Key:", self._deepseek_key)
+        self._add_form_row(card_lay, "DeepSeek API Key:", self._deepseek_key)
 
         lay.addStretch(1)
         return page
