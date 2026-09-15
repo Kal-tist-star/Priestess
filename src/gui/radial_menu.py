@@ -21,6 +21,18 @@ from .styles import resolved_tokens, apply_px_font, color_alpha
 MENU_SIZE = 300       # 圆盘边长(px) —— setFixedSize / 展开中心 / 摆放三处同源
 _ANCHOR_GAP = 8       # 翻到锚点另一侧时, 盘边与锚点之间留的空隙(px)
 
+# ── 展开的逐项错落(级联)时长 ───────────────────────────────────
+# spec §3.5 的「位置滑入 ≤250ms」管的是**一次**位置滑入; 本菜单按序号逐个弹, 是
+# 有意的错落观感, 压平会丢掉它 ⇒ 走**有界例外**(登记在 tests/test_smoke_glass.py
+# 的 _CASCADE_SITES)。级联上界必须比"基准 + 步进 × 项数"更硬:
+#   · CASCADE_BASE_MS —— 第 0 项那一次**本身就是一次位置滑入**, 故仍取 250;
+#   · CASCADE_MAX_MS  —— **真夹住**(下面 setDuration 里的 min), 项数由调用方
+#     add_item 决定、本模块不假定个数(见 set_persona 那段说明), 没有这个夹子
+#     级联就是**无界**的 —— 调用方多塞几项, 最后一项能飘到秒级。
+CASCADE_BASE_MS = 250
+CASCADE_STEP_MS = 50
+CASCADE_MAX_MS = 400
+
 
 def available_geometry(anchor: QPoint) -> QRect:
     """锚点所在屏幕的**可用区**(全局坐标) —— 取不到屏幕时退回主屏/虚拟桌面
@@ -246,7 +258,8 @@ class RadialMenu(QWidget):
 
             # 位置动画
             pos_anim = QPropertyAnimation(item, b"pos")
-            pos_anim.setDuration(250 + i * 50)
+            pos_anim.setDuration(min(CASCADE_BASE_MS + i * CASCADE_STEP_MS,
+                                     CASCADE_MAX_MS))
             pos_anim.setStartValue(QPoint(cx - 24, cy - 24))
             pos_anim.setEndValue(QPoint(target_x, target_y))
             pos_anim.setEasingCurve(QEasingCurve.OutBack)

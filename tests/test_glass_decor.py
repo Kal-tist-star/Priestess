@@ -396,47 +396,39 @@ def test_primary_button_readable_in_light_mode():
     assert dt.ACCENTS["silver_wolf"].primary_glow in dark_qss
 
 
-def test_send_button_ink_readable_in_light_mode_token_arithmetic():
-    """浅色档: 发送键墨色(emphasis_text)对**点缀色实心底** >= 3.0(四角色全过)
+def test_send_button_resting_ink_readable_in_both_themes_token_arithmetic():
+    """两档: 发送键**常态**墨色(emphasis_text)对**点缀色实心底** >= 3.0(四角色全过)
 
     ⚠️ **同名异实**(P3C-9 改名区分): 另有一条名字极像的渲染级用例
-    `tests/test_chat_glass.py::test_send_button_ink_is_readable_in_light_mode_rendered`
+    `tests/test_chat_glass.py::test_send_button_resting_ink_is_readable_in_both_themes`
     —— 那条在**真实控件上量像素**(契约声明值 + 抓帧底色), 本条是**纯令牌算术**
-    (resolve + glass_qss, 无 Qt、无渲染)。两条都要有: 这条管"配色表本身达标",
+    (resolve, 无 Qt、无渲染)。两条都要有: 这条管"配色表本身达标",
     那条管"真的画出来了 && 画出来的就是这个色"。
 
     spec §4.1「发送按钮 = 点缀色实心」: 底是角色主色**本身**(不是光斑), 所以直接
-    拿两个令牌算, 不必像主按钮那条先按 alpha 合成。实测四角色浅色档:
+    拿两个令牌算, 不必像主按钮那条先按 alpha 合成。浅色档四角色实测
     银狼 3.49 / 流萤 5.18 / 凯尔希 5.18 / 普瑞赛斯 3.09 —— 普瑞赛斯是紧的那档,
     它若被"墨色改成 #ffffff 之类"顶掉, 这条立刻变红(白字对 #6a48c8 只有 ≈1.9)。
 
-    hover 态(光斑底 + 角色色墨)按主按钮那条的同一算法口径一并把关: 光斑按 alpha
-    压到输入行的底(bg_container)上, 再算角色色对它的对比度。
+    hover 态(光斑底 + 角色色墨)**不在这条的判据内** —— 2026-09-15 的裁决是
+    「3:1 只管**常态**」: hover 沿用 `#GlassPrimaryBtn` 的既有配方, 要动它得连
+    主按钮一起动, 属设计口径变更。它现在关在
+    `tests/test_chat_glass.py::test_send_button_hover_contrast_shortfall_is_registered`
+    (登记表**双向**比对) 与 `...::test_send_button_hover_uses_the_primary_recipe`
+    (配方像素级) 两条里。
     """
-    import re
     from src.gui import design_tokens as dt
-    from src.gui.glass_decor import glass_qss
 
-    def _blend_over(css_rgba: str, bg_hex: str):
-        m = re.fullmatch(r"rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", css_rgba)
-        assert m, css_rgba
-        r, g, b = (int(m.group(i)) for i in (1, 2, 3))
-        a = float(m.group(4))
-        br, bg_, bb = (int(bg_hex[i:i + 2], 16) for i in (1, 3, 5))
-        mix = lambda c, bgc: round(a * c + (1 - a) * bgc)
-        return "#%02x%02x%02x" % (mix(r, br), mix(g, bg_), mix(b, bb))
-
-    for key in dt.ACCENTS:
-        t = dt.resolve(key, "light")
-        ratio = dt.contrast_ratio(t["emphasis_text"], t["primary"])
-        assert ratio >= 3.0, (
-            f"{key} light 发送键墨色对实心底对比不足: {ratio:.2f} "
-            f"(墨 {t['emphasis_text']} / 底 {t['primary']})")
-        qss = glass_qss(t)
-        glow = re.search(r"#GlassSendBtn:hover \{\s*background: (rgba?\([^)]+\))", qss)
-        assert glow, key
-        hover_bg = _blend_over(glow.group(1), t["bg_container"])
-        hover_ratio = dt.contrast_ratio(t["primary"], hover_bg)
-        assert hover_ratio >= 3.0, (
-            f"{key} light 发送键 hover 墨色对比不足: {hover_ratio:.2f} "
-            f"(bg {hover_bg})")
+    visited = set()
+    for mode in ("dark", "light"):
+        for key in dt.ACCENTS:
+            t = dt.resolve(key, mode)
+            ratio = dt.contrast_ratio(t["emphasis_text"], t["primary"])
+            assert ratio >= 3.0, (
+                f"{key} {mode} 发送键常态墨色对实心底对比不足: {ratio:.2f} "
+                f"(墨 {t['emphasis_text']} / 底 {t['primary']})")
+            visited.add((mode, key))
+    # 覆盖面的哨: 把循环收窄回浅色档(旧版就是这样)**不会有任何断言变红** ——
+    # 变了红的只有"看不见的那一档"。所以这里显式钉住"两档 × 全角色"都跑过了。
+    assert visited == {(m, k) for m in ("dark", "light") for k in dt.ACCENTS}, (
+        f"跑过的档位不全: {sorted(visited)} —— 判据是**关类**的, 收窄循环等于偷偷放行")

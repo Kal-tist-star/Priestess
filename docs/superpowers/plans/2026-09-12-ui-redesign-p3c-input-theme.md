@@ -288,7 +288,7 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 >
 > **口径落定**：① `refresh_theme()` 的**准入线** = 只允许 `apply_glass(玻璃根)` 与"非样式来源的可见状态重算"（当前唯一例子 `_update_char_count`）—— Task 5 把滚动区改成认领 `#GlassScroll` 时应走同一形状，别再添内联；② **被缓存且带样式的浮层必须在每次显示时按当前令牌重出**（径向菜单即此形状）；③ 口径纠正：`get_neon_button_style` **没有**退场（`persona_view.py` 三处仍在用），`get_input_area_style` 已删。
 >
-> **登记**：`⋯` 是否也统一成等宽（**观感变更**、非回归）→ T4/T8 设计决策；深色档发送键 hover 墨色对比 ≈2.98（银狼）—— 沿用先于本轮的主按钮配方，动它会牵动主按钮/Nav/Rail 选中态 → P5 或独立设计决策；渲染级门禁扩到 `sw_decor`/`WaveformWidget` 等自绘件 → T7；**无致命钩子时某些用例的异常会 abort 整个 pytest**（`exit=139`、无 summary）—— 排查此类"静默死亡"时的已知现象。
+> **登记**：`⋯` 是否也统一成等宽（**观感变更**、非回归）→ T4/T8 设计决策；深色档发送键 hover 墨色对比 ≈2.98（银狼）—— 沿用先于本轮的主按钮配方，动它会牵动主按钮/Nav/Rail 选中态 → ~~P5 或独立设计决策~~ **[2026-09-15 注：此处原指向的 P5 不是这件事的落点，悬空，作废。实际落点是 spec `2026-09-10-ui-redesign-design.md` §8.2：口径拆成「3:1 只管**常态**」（两档 × 四角色，渲染级 + 算术级各一条门禁）与「hover **逐档登记 + 双向比对**」（`test_chat_glass.py::_SEND_HOVER_BELOW_3`），配方本身由 `test_send_button_hover_uses_the_primary_recipe` 逐像素钉住。]**；渲染级门禁扩到 `sw_decor`/`WaveformWidget` 等自绘件 → T7；**无致命钩子时某些用例的异常会 abort 整个 pytest**（`exit=139`、无 summary）—— 排查此类"静默死亡"时的已知现象。
 
 
 
@@ -307,7 +307,7 @@ def test_bubble_and_timestamp_font_sizes_are_consistent(chat):
 
 - [ ] **Step 1: 新增契约** —— `GlassIconBtn`（输入行圆形工具键：⋯ / ◇ / 麦克风 / 通话 / 游戏 / 宠物）、`GlassSendBtn`（角色色实心 + `emphasis_text` 墨色）。`GlassInput` 复用给输入框（`QTextEdit` 也吃 `#GlassInput`，`:focus` 边框取角色色）。
 - [ ] **Step 2: 顶掉内联样式** —— 四处 `setStyleSheet` 删掉，改 `setObjectName(...)`；**前提**是 T1 的 `refresh_theme()` 已落地（否则删了就不刷新了，两个 bug 叠一起）。
-- [ ] **Step 3: 像素门禁** —— 发送键底 = 当前角色色（四角色各跑一遍，与 `resolved_tokens()['primary']` 比色，容差 ≤ 2/通道）；浅色档下发送键墨色对比度 ≥ 3.0（照 `test_primary_button_readable_in_light_mode` 的算法）。
+- [ ] **Step 3: 像素门禁** —— 发送键底 = 当前角色色（四角色各跑一遍，与 `resolved_tokens()['primary']` 比色，容差 ≤ 2/通道）；浅色档下发送键墨色对比度 ≥ 3.0（照 `test_primary_button_readable_in_light_mode` 的算法）。**[2026-09-15 注：只跑浅色档是当时的写法 —— 深色档常态因此从来没被看过。已由 spec §8.2 裁决扩成「两档 × 四角色」，门禁实名 `test_chat_glass.py::test_send_button_resting_ink_is_readable_in_both_themes` + 算术级 `test_glass_decor.py::test_send_button_resting_ink_readable_in_both_themes_token_arithmetic`。本条留作历史记录，口径以 spec 为准。]**
 - [ ] **Step 4: 结构门禁（AST/正则）** —— `chat_view.py` 输入行区段内 `setStyleSheet` 计数为 0；全文件不得出现 `#00e5ff`/`#ff2d78`/`neon_` 取色。
 
 ---

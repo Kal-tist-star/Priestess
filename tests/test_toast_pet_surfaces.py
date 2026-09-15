@@ -583,6 +583,285 @@ def test_chibi_persona_switch_swaps_the_image(qapp):
         _dispose(pet, qapp)
 
 
+def test_pet_fade_actually_renders_and_holds_invisible(qapp):
+    """淡入淡出**必须真渲染**, 且淡出后**保持**不可见 —— 两条都是像素判据
+
+    旧写法两处静默失效: 属性全对, 屏幕全错。
+      · `QPropertyAnimation(self, b"windowOpacity")` —— 桌宠是输入行里的**子控件**,
+        Qt 对非顶层直接忽略 setWindowOpacity: 写完 `windowOpacity()` 读回仍是 1.0,
+        抓父控件渲染的像素**逐字节不变**;
+      · 动画存的是**局部变量** —— `QPropertyAnimation(target, prop)` 第一参是
+        **target 不是 parent**, 出函数即被 GC, `finished` 永不触发(旧代码在那儿
+        连 `hide()` 都没跑过)。
+    所以判据不能读 `windowOpacity()`(它本来就读得出来), 必须量**画出来了什么**:
+    桌宠矩形内的墨迹(与背景的最大 RGB 差)要和效果器 opacity **成比例**。
+
+    淡出收尾还有第三条: 效果器**不能摘** —— 摘掉等于把不透明度重置回 1, 桌宠当场
+    弹回全亮; 而它又不 `hide()`(理由见 `chibi_pet._hide_timer` 那段: hide() 会让
+    输入行的 input_field 由 x=68/w=477 跳到 x=12/w=533)。
+
+    变异(逐条必须变红): 换回 windowOpacity / 动画不挂 self / 淡出也
+    `setGraphicsEffect(None)` / 淡出收尾改回 `hide()`。
+    """
+    from PyQt5.QtWidgets import QWidget, QGraphicsOpacityEffect
+    from PyQt5.QtCore import QEventLoop, QTimer
+    from src.gui import chibi_pet as cp
+    from src.gui.chibi_pet import ChibiPet
+
+    host = QWidget()
+    host.resize(300, 300)
+    host.show()
+    pet = ChibiPet(size=100)
+    pet.setParent(host)
+    pet.move(20, 20)
+    pet.show()
+    pet.set_persona("凯尔希")           # 头像档: 图大、好量
+    assert pet._pixmaps, "凯尔希素材没加载 —— 本用例的前提没了"
+
+    def pump(ms):
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec_()
+
+    def ink():
+        """父控件渲染图上, 桌宠矩形内的最大墨迹 —— 合成是**线性**的
+
+        **不能量 alpha**: grab() 出来的图在控件矩形内 alpha 恒 255(实测)。
+        """
+        img = host.grab().toImage()
+        bg = img.pixelColor(280, 280)
+        best = 0
+        for y in range(2, pet.height(), 3):
+            for x in range(2, pet.width(), 3):
+                c = img.pixelColor(pet.x() + x, pet.y() + y)
+                best = max(best, max(abs(c.red() - bg.red()),
+                                     abs(c.green() - bg.green()),
+                                     abs(c.blue() - bg.blue())))
+        return best
+
+    def opacity():
+        eff = pet.graphicsEffect()
+        return eff.opacity() if isinstance(eff, QGraphicsOpacityEffect) else None
+
+    try:
+        # ── 淡入: 起步半透明, 收尾全亮且不再挂效果器 ──
+        pet._fade_in()
+        assert opacity() == cp.FADE_IN_FROM, \
+            f"淡入没从 FADE_IN_FROM 起(读到 {opacity()}) —— 是全亮起步?"
+        start_ink = ink()
+        pump(cp.FADE_IN_MS + 150)
+        full_ink = ink()
+        assert opacity() is None, "淡入收尾没摘掉效果器 —— 白白多一趟离屏合成"
+        assert start_ink < full_ink * 0.6, (
+            f"起步那帧的墨迹 {start_ink} 没比全亮 {full_ink} 暗 —— 不透明度没进渲染"
+            "(载体换成了不渲染的那种, 如 windowOpacity)")
+
+        # ── 淡出: 半程在中间, 收尾**保持**不可见 ──
+        pet._fade_out()
+        pump(cp.FADE_OUT_MS // 2)
+        assert 0.0 < opacity() < 1.0, "淡出半程不透明度没在中间 —— 动画没在跑?"
+        mid_ink = ink()
+        assert 0 < mid_ink < full_ink, (
+            f"淡出半程墨迹 {mid_ink} 不在 (0, {full_ink}) —— 不透明度没进渲染")
+        pump(cp.FADE_OUT_MS // 2 + 200)
+        assert ink() <= 2, \
+            "淡出收尾还看得见 —— 摘了效果器就是把不透明度重置回 1, 桌宠当场弹回来"
+        assert opacity() is not None, "淡出收尾不该摘效果器"
+        assert pet.isVisible(), (
+            "淡出把桌宠 hide() 了 —— 那会让输入行的 input_field 窜 56px"
+            "(见 chibi_pet._hide_timer 那段实测)")
+
+        # ── 淡入回来 ──
+        pet._fade_in()
+        pump(cp.FADE_IN_MS + 150)
+        assert ink() >= full_ink - 2, "淡出之后就淡不回来了"
+    finally:
+        _dispose(pet, qapp)
+        _dispose(host, qapp)
+
+
+def _pet_on_a_host(qapp):
+    """起一只真·进布局的桌宠(父控件已 show) —— 两个淡出用例共用的架子"""
+    from PyQt5.QtWidgets import QWidget
+    from src.gui.chibi_pet import ChibiPet
+    host = QWidget()
+    host.resize(300, 300)
+    host.show()
+    pet = ChibiPet(size=100)
+    pet.setParent(host)
+    pet.move(20, 20)
+    pet.show()
+    return host, pet
+
+
+def _pump(ms):
+    from PyQt5.QtCore import QEventLoop, QTimer
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec_()
+
+
+def test_pet_comes_back_after_fading_out(qapp):
+    """淡出之后**必须能回来** —— 判据走 `react_to_text`, 不走 `_fade_in` 本体
+
+    上面那条证的是"载体换对了、动画真进渲染"; 它证明不了"**什么时候**会去调
+    `_fade_in`"。那是另一个面, 而本仓在这里真漏过:
+
+      `set_emotion` 的守卫是 `emotion != self._current_emotion`, 而淡出的收尾是
+      "停在 0 不透明度、**不** hide()"(理由见 `chibi_pet._hide_timer` 那段) ⇒
+      `isVisible()` 恒为 True。两者一叠: 淡出之后**再说同一种情绪**会走早退,
+      桌宠就一路隐形下去 —— 而且从界面状态上看不出来(控件还在、槽位还占着)。
+
+    复现(实测, 离屏, 2026-09-15): 银狼 说过一句带"(开心)"的话 → 5s 后淡没 →
+    再连说三句"(开心)" → 始终 `opacity == 0.0`。
+
+    变异(逐条必须变红): 删掉 `_is_dimmed()` 那一支 / 把那一支改成无条件
+    `_fade_in()`(后者由本用例最后一段守: 每来一条同情绪消息就闪一下)。
+    """
+    from PyQt5.QtWidgets import QGraphicsOpacityEffect
+    from src.gui import chibi_pet as cp
+
+    _host, pet = _pet_on_a_host(qapp)
+    pet.set_persona("银狼")                 # 贴纸档: 才有"按情绪换图"这条路
+    assert pet._pixmaps and not pet._is_avatar_mode, \
+        "银狼素材没加载 —— 本用例的前提没了"
+
+    def opacity():
+        eff = pet.graphicsEffect()
+        return eff.opacity() if isinstance(eff, QGraphicsOpacityEffect) else None
+
+    try:
+        # ① 一句带情绪的话 ⇒ 起倒计时, 且是亮着的
+        pet.react_to_text("今天好开心(开心)")
+        assert pet._hide_timer.isActive(), "带情绪的话没起倒计时 —— 前提没了"
+        _pump(cp.FADE_IN_MS + 150)
+        assert opacity() is None, f"情绪反应之后桌宠没回到全亮(读到 {opacity()})"
+
+        # ② 倒计时到点 ⇒ 淡没(停在 0, 但**不** hide) —— 用真信号, 不用 5 秒真等
+        pet._hide_timer.timeout.emit()
+        _pump(cp.FADE_OUT_MS + 200)
+        assert pet._is_dimmed(), "倒计时到点没把桌宠淡没"
+        assert pet.isVisible(), "淡出把桌宠 hide() 了 —— 那会让输入框窜 56px"
+
+        # ③ **同一种情绪**再说一句 ⇒ 必须回来(旧实现在这里早退, 一路隐形到底)
+        pet.react_to_text("还是好开心(开心)")
+        _pump(cp.FADE_IN_MS + 150)
+        assert not pet._is_dimmed(), (
+            "同一种情绪的后续消息没能让桌宠回来 —— 它会一直隐形到用户换一句别的"
+            "话为止, 而 isVisible() 还是 True, 从界面状态上看不出来")
+
+        # ④ 已经亮着时再来同情绪消息: 不该重新淡一次(那会看见它闪一下)
+        assert pet.graphicsEffect() is None, "前提没成立: 上一支淡入没收干净"
+        pet.react_to_text("又一次(开心)")
+        assert pet.graphicsEffect() is None, (
+            "亮着的时候又被重新淡了一次 —— 每来一条同情绪的消息桌宠就闪一下")
+    finally:
+        _dispose(pet, qapp)
+        _dispose(_host, qapp)
+
+
+def test_pet_switch_persona_cancels_the_pending_fade_out(qapp):
+    """切角色要**取消**上一角色排的那次淡出 —— 头像档挨一下就无出路
+
+    倒计时是 `react_to_text` 起的("这次情绪反应之后再留 5 秒"), 但它**跨角色**活着:
+    银狼 面板上的一句话起表 → 用户切到凯尔希 → 表到点仍会打在新角色身上。
+
+    头像档(凯尔希/普瑞赛斯)挨这一下就**再没有一条路能把它弄亮** ——
+    `react_to_text` 与 `set_emotion` 都在首行因 `_is_avatar_mode` 早退,
+    `set_persona` 同名又早退(所以"再点一次凯尔希"也没用); 实测 opacity 恒 0.0。
+
+    断 `isActive()` 不是"实现细节"式断言: 那是**唯一**会调 `_fade_out` 的信号源还会
+    不会响。这里不真等 5 秒 —— 全量测试里每多 5 秒都是税, 而"停表"这件事本身就是
+    那个信号源被拆掉的可观测后果。
+    """
+    from PyQt5.QtWidgets import QGraphicsOpacityEffect
+    from src.gui import chibi_pet as cp
+
+    _host, pet = _pet_on_a_host(qapp)
+    pet.set_persona("银狼")
+    assert pet._pixmaps and not pet._is_avatar_mode, \
+        "银狼素材没加载 —— 本用例的前提没了"
+
+    def opacity():
+        eff = pet.graphicsEffect()
+        return eff.opacity() if isinstance(eff, QGraphicsOpacityEffect) else None
+
+    try:
+        pet.react_to_text("今天好开心(开心)")
+        assert pet._hide_timer.isActive(), "带情绪的话没起倒计时 —— 前提没了"
+
+        pet.set_persona("凯尔希")           # 头像档
+        assert pet._is_avatar_mode and pet._pixmaps, \
+            "凯尔希素材没加载 —— 本用例的前提没了"
+        assert not pet._hide_timer.isActive(), (
+            "切角色没停掉上一角色排的倒计时 ⇒ 到点会把**新角色**淡没, 而头像档 "
+            "react_to_text / set_emotion / set_persona(同名) 三条路全早退, "
+            "淡没之后就再没有一条路能把它弄亮")
+
+        _pump(cp.FADE_IN_MS + 200)
+        assert not pet._is_dimmed(), f"切到头像档之后还是暗的(读到 {opacity()})"
+        assert pet.isVisible(), "头像档没显示出来"
+    finally:
+        _dispose(pet, qapp)
+        _dispose(_host, qapp)
+
+
+def test_fading_does_not_leak_animations_on_the_pet(qapp):
+    """每淡一次不能**积**一支 QPropertyAnimation 在桌宠名下
+
+    `_start_fade` 把动画写成 `QPropertyAnimation(eff, b"opacity", self)` —— 第三参
+    `parent=self` 是为了**保活**(第一参是 **target** 不是 parent, 写成局部变量则出
+    函数即被 GC、`finished` 永不触发, 见那个函数的 docstring)。保活的反面是: 不显式
+    回收就**一直挂在 self 名下**。桌宠是常驻件、一天下来淡的次数不封顶, 而每支
+    `QPropertyAnimation` 都连着一个 C++ 对象和一条属性轨道。
+
+    两处回收各管一条路, 少一条就漏:
+      · `_start_fade` 开头 `prev.deleteLater()` —— 被下一支**顶掉**的那支
+        (高频触发: 淡入途中又来一条消息 ⇒ 立刻转淡出);
+      · `_done` 里 `anim.deleteLater()` —— **自然收尾**的那支(届时已没人引用它)。
+
+    实测(离屏, 2026-09-15, 未修前): 淡 4 轮 ⇒ 名下读到 4 支。
+
+    为什么用 `findChildren` 而不是读 `self._fade_anim`: 那个属性只指"当前这一支",
+    漏掉的正是不再被它指着、却还挂在 Qt 父子树上的那些 —— 而 Qt 的父子树才是
+    "活着的对象"的定义。
+
+    变异(必须变红): 删掉任一处 `deleteLater()`。
+    """
+    from PyQt5.QtCore import QPropertyAnimation
+    from src.gui import chibi_pet as cp
+
+    _host, pet = _pet_on_a_host(qapp)
+    pet.set_persona("银狼")
+    assert pet._pixmaps and not pet._is_avatar_mode, \
+        "银狼素材没加载 —— 本用例的前提没了"
+
+    try:
+        # `set_persona` 自己就会起一次淡入(贴纸档的"默认"表情浮现) —— 先让它自然收尾
+        # 再从头数。这一行顺带就是**自然收尾**那条路的第一次检查。
+        _pump(cp.FADE_IN_MS + 200)
+        assert not pet.findChildren(QPropertyAnimation), \
+            "第一次淡入自然收尾没把动画回收 —— 前提没了"
+
+        for i in range(4):
+            pet.react_to_text(f"第{i}次好开心(开心)")   # 淡入
+            # 不等它淡完就打倒计时 ⇒ 顶掉上一支(回收路径 ①)
+            pet._hide_timer.timeout.emit()
+            _pump(cp.FADE_OUT_MS + 200)                 # 淡出自然收尾(回收路径 ②)
+            pet.react_to_text("还是好开心(开心)")        # 淡出之后从 0 再淡回来
+            _pump(cp.FADE_IN_MS + 150)
+
+        _pump(50)       # deleteLater 要过一趟事件循环才真删, 数之前先让它落地
+        left = pet.findChildren(QPropertyAnimation)
+        assert not left, (
+            f"淡了 4 轮之后桌宠名下还挂着 {len(left)} 支 QPropertyAnimation —— "
+            "每淡一次积一个, 直到进程结束。两处 deleteLater() 各管一条路"
+            "(_start_fade 顶掉的那支 / _done 自然收尾的那支), 少一条就漏")
+    finally:
+        _dispose(pet, qapp)
+        _dispose(_host, qapp)
+
+
 # ══════════════════════════════════════════════════════════
 #  ③ 桌宠浮层
 # ══════════════════════════════════════════════════════════

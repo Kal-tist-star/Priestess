@@ -7,6 +7,7 @@ P2-3c 的抽屉透明缺陷正是字符串层面全绿、渲染层面全错的�
 需要 QApplication; 用 offscreen 平台, 无需显示器(本机 offscreen 无字体渲染,
 但本文件只断言像素色, 不依赖文字)。
 """
+import ast
 import os
 import re
 import sys
@@ -1649,6 +1650,628 @@ def test_no_new_geometry_animation_goes_unregistered():
         "  新增的: 先看它打的是不是顶层窗口几何 —— 是就别这么写(改内部子控件载体); "
         "不是就把理由写进 _GEOM_ANIM_SITES。"
     )
+
+
+# ══════════════════════════════════════════════════════════════
+#  动画的**时长**与**载体**（2026-09-15 补的两条关类门禁）
+# ══════════════════════════════════════════════════════════════
+#  上面那条管的是"每一处几何动画**被人裁决过**", 不管时长。于是仓里躺着两处超时的
+#  位置动画而没有任何东西看着(spec §3.5 是**硬约束**: 位置滑入 ≤250ms)。
+#  同批还挖出桌宠的淡入淡出是**静默空转** —— 载体选错了, 见下面那条。
+
+_MOTION_MAX_MS = 250
+
+# 有界级联: 逐项递增的错落弹出 —— spec §3.5 的**有界例外**。
+# 值 = (级联整体上界ms, **基准段常量名**, 理由)。改这张表 = 改口径, 不是改个数字。
+# 基准段为什么要单独点名: 第 0 项那一次**本身就是一次位置滑入**, 仍受 ≤250ms 约束,
+# 而"整体上界"那条盖不住它(上界 400 比 250 宽, 把基准抬到 400 也照样绿)。
+# 名字写在表里而不是硬写进断言: 常量一旦改名, 门禁当场红, 不会静默失效。
+_CASCADE_SITES = {
+    ("src/gui/radial_menu.py", "RadialMenu"): (
+        400, "CASCADE_BASE_MS",
+        "环形菜单的**逐项错落弹出**(基准 + 步进 × 序号)。压平会丢掉错落观感, 故按 "
+        "有界例外处理。上界**不是纸面约定**: 源码 `setDuration(min(...))` 真夹住它, "
+        "项数再多也越不过 400ms —— 而本模块不假定项数(由调用方 add_item 决定)。"
+        "夹子的代价要知道: 基准 250 + 步进 50 ⇒ **第 4 项起全落在 400ms**, 尾部几项"
+        "会同时到位(错落感递减到无)。今天调用方只添加 2 项(chat_view.py:544-545), "
+        "所以看不到; 真加到 5 项以上就该重新裁决步进 —— 那时不是门禁的事, 是观感的事。"),
+}
+
+
+def _int_consts(tree):
+    """模块级 **int 常量**表 —— 字面量时长与 `_CASCADE_SITES` 点名的基准段都查它
+
+    模块级函数, 用的是模块顶上的 `import ast`(各测试里那些 `import ast as _ast`
+    是**局部**名, 这里看不见)。
+    """
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name) \
+                and isinstance(node.value, ast.Constant) \
+                and isinstance(node.value.value, int) \
+                and not isinstance(node.value.value, bool):
+            out[node.targets[0].id] = node.value.value
+    return out
+
+
+def _motion_duration_sites(root=None):
+    """扫 src/ 全树 → {(相对路径, 类名, 函数名, 变量名): 一处几何动画}
+
+    一处 = `{"prop": 几何属性名, "ms": 时长或 None, "names": 时长表达式里的名字,
+    "note": 非 None ⇒ 这个构造点**静态看不见**, 直接红}`
+
+    ★ 键里必须带 **变量名**。只按 (文件, 类, 函数) 记账的话, 同一个函数里的两支
+      动画会互相顶掉(后写的赢) —— 前一支连同它的 `setDuration` 一起从结果里消失,
+      于是"越界的那一支"可以安静地溜过去。同名变量在一个函数里构造两次会带 `#2`
+      后缀, 各自成一条。
+
+    ★ **算不出时长 ≠ 看不见构造点**。下面两种形态连"这里有个几何动画"都读不出来,
+      它们不是"算不出", 是门禁**以为自己守着、其实什么都没看见** ⇒ 直接红:
+        · 构造点归属不到变量(解包 `a, = (QPA(...),)` / 当实参 / 直接 return);
+        · 属性名不是 `bytes` 字面量(走变量、形参、工厂)。
+      只认直接写法的实现, 会被一层 helper 整片绕开。
+
+    认法: **同一个函数作用域**里 `x = QPropertyAnimation(t, b"<几何属性>")` 配
+    `x.setDuration(<expr>)`(注解赋值 `x: QPropertyAnimation = ...` 同样认), 变量名
+    归一(`self._anim` 与 `_anim` 同名)。时长**算不出来**的(如 `250 + i * 50` 这种带
+    循环变量的)返回 None ⇒ 必须登记。只认 `_GEOM_ANIM_PROPS` 那批属性 —— 与上面那条
+    门禁同一个面。
+
+    时长有**两级来源, 都要跟到底**(只认字面量的实现会被第二级绕过去):
+      · 模块常量 —— `setDuration(SLIDE_IN_MS)`;
+      · **转发形参** —— `_animate(..., ms, ...)` 里 `setDuration(ms)`, 去**调用点**取实参
+        (`glass_drawer._animate` 就是这种; 多个调用点取**最大**那个, 任一算不出即 None)。
+    """
+    import ast as _ast
+    from collections import Counter
+    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = {}
+
+    def norm(node):
+        """变量名归一: `Name` → id, `self._x` → `_x`"""
+        if isinstance(node, _ast.Name):
+            return node.id
+        if isinstance(node, _ast.Attribute):
+            return node.attr
+        return None
+
+    def is_qpa(node):
+        """这一处是不是 `QPropertyAnimation(...)` 构造点"""
+        return isinstance(node, _ast.Call) and (
+            getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+        ) == "QPropertyAnimation"
+
+    def prop_of(node):
+        """构造点的第二个实参: bytes 字面量给出属性名, 不是字面量则回 None(读不出来)
+
+        ⚠️ "读不出来"与"属性名是 bytes 但**不是几何属性**"是两回事: 后者读得出来、
+        只是不在本门禁的面上(main_window 的角色淡入淡出打的是 `b"opacity"`)。两者
+        混为一谈会平白多出一堆假红。
+        """
+        if not (is_qpa(node) and len(node.args) >= 2):
+            return None
+        p = node.args[1]
+        return p.s.decode() if isinstance(p, _ast.Bytes) else None
+
+    def names_in(expr):
+        """时长表达式里引用到的名字 —— 核级联基准段常量时要用(见门禁那段)"""
+        if expr is None:
+            return frozenset()
+        return frozenset(n.id for n in _ast.walk(expr) if isinstance(n, _ast.Name))
+
+    _locals_cache = {}
+
+    def locals_of(fn):
+        """本函数**自己绑定**的名字(含形参) —— 用来判"同名遮蔽了模块常量"
+
+        只算这一层(不进嵌套 def/class: 那是另一个作用域), 覆盖全部 `Store` 形态
+        (赋值 / 注解赋值 / 自增 / for 目标 / with as / 推导式)。口径是**保守**的:
+        名字在这儿被绑过, 就不再敢把它当模块常量 —— 宁可"算不出来"逼登记, 也不拿
+        一个别人的值当真值(实测: 局部 `SLIDE_IN_MS = 600` 会被老实读成 250)。
+        """
+        key = id(fn)
+        if key not in _locals_cache:
+            names = {a.arg for a in fn.args.args}
+            stack = [fn]
+            while stack:
+                for sub in _ast.iter_child_nodes(stack.pop()):
+                    if isinstance(sub, (_ast.FunctionDef, _ast.AsyncFunctionDef,
+                                        _ast.ClassDef)):
+                        continue
+                    if isinstance(sub, _ast.Name) and isinstance(sub.ctx, _ast.Store):
+                        names.add(sub.id)
+                    stack.append(sub)
+            _locals_cache[key] = names
+        return _locals_cache[key]
+
+    def walk(node, rel, cls, func, consts):
+        for child in _ast.iter_child_nodes(node):
+            if isinstance(child, _ast.ClassDef):
+                walk(child, rel, child.name, "", consts)
+            elif isinstance(child, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                builds, durs, opaque = [], {}, []
+                built_vars, consumed = set(), set()
+
+                def collect(n):            # 不进嵌套 def/class —— 它们各自记账
+                    for sub in _ast.iter_child_nodes(n):
+                        if isinstance(sub, (_ast.FunctionDef, _ast.AsyncFunctionDef,
+                                            _ast.ClassDef)):
+                            continue
+                        target = value = None
+                        if isinstance(sub, _ast.Assign) and len(sub.targets) == 1:
+                            target, value = sub.targets[0], sub.value
+                        elif isinstance(sub, _ast.AnnAssign):
+                            # 注解赋值也是顺手就会写的形态 —— 只认 `Assign` 会把它
+                            # 整条漏掉(连"这里有个几何动画"都读不出来)
+                            target, value = sub.target, sub.value
+                        var = norm(target) if target is not None else None
+                        if var and value is not None and is_qpa(value):
+                            consumed.add(id(value))
+                            built_vars.add(var)
+                            prop = prop_of(value)
+                            if prop is None:
+                                opaque.append((sub.lineno,
+                                               f"{var} 的属性名不是 bytes 字面量(走变量/"
+                                               f"形参/工厂) —— 静态读不出它是什么动画"))
+                            elif prop in _GEOM_ANIM_PROPS:
+                                builds.append((sub.lineno, var, prop))
+                        # 归属不到变量的构造点: 解包 / 当实参 / 直接 return。它连
+                        # setDuration 都跟着一起看不见 ⇒ 必须写成一个变量名
+                        if is_qpa(sub) and id(sub) not in consumed:
+                            opaque.append((sub.lineno,
+                                           "QPropertyAnimation 没落在变量上(解包 / 当"
+                                           "实参 / 直接 return) —— 它的 setDuration 一样"
+                                           "看不见"))
+                        # `x.setDuration(N)` 是 **Expr 不是 Assign** —— 早先按 Assign 找,
+                        # 于是三条时长一条都没记下(自检门禁抓出来的, 正是它该干的事)
+                        if isinstance(sub, _ast.Expr) and isinstance(sub.value, _ast.Call):
+                            call = sub.value
+                            if getattr(call.func, "attr", None) == "setDuration" and call.args:
+                                var = norm(call.func.value)
+                                if var:
+                                    durs.setdefault(var, []).append((sub.lineno, call.args[0]))
+                        collect(sub)
+
+                collect(child)
+                # 没看见构造点、却对着某个变量 setDuration —— 那支动画来自本扫描器
+                # 之外(另一个函数/工厂), 它的属性名和载体都没被看过
+                for var in sorted(durs):
+                    if var not in built_vars:
+                        opaque.append((durs[var][0][0],
+                                       f"{var}.setDuration(...) 这一处没看见构造点 —— "
+                                       f"动画是从别处拿来的?"))
+                # 同一个变量在一个函数里被构造两次(复用)也要各自成条, 否则后一处
+                # 会把前一处连同时长一起顶掉 —— 那正是"越界的那支安静消失"的成因
+                counts = Counter(v for _ln, v, _p in builds)
+                seen = Counter()
+                for ln, var, prop in builds:
+                    seen[var] += 1
+                    key = var if counts[var] == 1 else f"{var}#{seen[var]}"
+                    after = [e for lno, e in durs.get(var, []) if lno > ln]
+                    expr = after[0] if after else None
+                    out[(rel, cls, child.name, key)] = {
+                        "prop": prop,
+                        "ms": resolve_dur(expr, child, consts),
+                        "names": names_in(expr),
+                        "note": None,
+                    }
+                for i, (ln, why) in enumerate(opaque):
+                    out[(rel, cls, child.name, f"<构造点#{i + 1}>")] = {
+                        "prop": None, "ms": None, "names": frozenset(),
+                        "note": f"L{ln}: {why}"}
+                walk(child, rel, cls, child.name, consts)
+            else:
+                walk(child, rel, cls, func, consts)
+
+    def resolve(expr, consts, fn=None):
+        """时长表达式 → int; 算不出来回 None
+
+        认三种形: 字面量 / 模块常量 / **`min(任意, 常量)`**。第三种是**上界**语义 ——
+        级联那种"基准 + 步进 × 序号"算不出定值, 但源码拿 `min(..., CASCADE_MAX_MS)`
+        真夹住了, 于是它的时长必然 ≤ 那个常量: 这正是门禁要的那个数(夹不住则回 None,
+        逼登记, 不给"猜一个"的机会)。
+
+        `fn` 非空时先过一遍**本函数的绑定**(见 locals_of): 形参和局部量都常与模块
+        常量同名, 那时常量值**不是**它的值 —— 只按"名字 → 模块常量"查表的话, 一个
+        局部 `CAP = 900` 就足以让夹子被读成 400。
+        """
+        if isinstance(expr, _ast.Constant) and isinstance(expr.value, int) \
+                and not isinstance(expr.value, bool):
+            return expr.value
+        if isinstance(expr, _ast.Name):
+            if fn is not None and expr.id in locals_of(fn):
+                return None
+            return consts.get(expr.id)
+        if isinstance(expr, _ast.Call) and getattr(expr.func, "id", None) == "min" \
+                and len(expr.args) == 2:
+            cap = resolve(expr.args[1], consts, fn)
+            if cap is None:
+                return None                 # 夹子本身算不出来 ⇒ 上界未知
+            lo = resolve(expr.args[0], consts, fn)
+            return cap if lo is None else min(lo, cap)
+        return None
+
+    def resolve_dur(expr, fn, consts):
+        """先当常量解; 解不出再看它是不是**本函数的形参** —— 是就去调用点取实参"""
+        val = resolve(expr, consts, fn)
+        if val is not None:
+            return val
+        if isinstance(expr, _ast.Name):
+            params = [a.arg for a in fn.args.args if a.arg != "self"]
+            if expr.id in params:
+                return via_callers(fn.name, params.index(expr.id), expr.id)
+        return None
+
+    def via_callers(method, idx, pname):
+        """转发形参: 去调用点取第 idx 个实参(或同名关键字)
+
+        多个调用点取**最大**的 —— 一条路径超时也是超时;
+        任一处算不出就整体回 None(逼登记, 不给"猜一个"的机会)。
+
+        ⚠️ 调用点索引**按方法名**建, 不按类: 同名方法在不同类里会互相串台(实测
+        夹具里 `_animate` 两处并存时, 一处的不可解实参把另一处也拖成 None)。
+        这是**有意的宽松**, 且偏向严的一侧 —— 只会误红(逼人去看), 不会误绿。
+        本仓今天只有 `glass_drawer._animate` 一处走这条路。
+        """
+        vals = []
+        for c, call in calls.get(method, []):
+            if len(call.args) > idx:
+                vals.append(resolve(call.args[idx], c))
+            else:
+                vals.extend(resolve(kw.value, c)
+                            for kw in call.keywords if kw.arg == pname)
+        if not vals or any(v is None for v in vals):
+            return None
+        return max(vals)
+
+    trees = []
+    for dirpath, _dirs, files in os.walk(os.path.join(root, "src")):
+        for fname in sorted(files):
+            if not fname.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, fname)
+            rel = os.path.relpath(path, root).replace("\\", "/")
+            with open(path, encoding="utf-8-sig") as fh:
+                tree = _ast.parse(fh.read())
+            trees.append((rel, tree, _int_consts(tree)))
+
+    # 调用点索引**必须先建全**: 转发形参要跨过当前文件去别处找实参
+    calls = {}
+    for rel, tree, consts in trees:
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Call):
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name:
+                    calls.setdefault(name, []).append((consts, node))
+
+    for rel, tree, consts in trees:
+        walk(tree, rel, "", "", consts)
+    return out
+
+
+def test_position_animation_duration_respects_the_motion_bound():
+    """spec §3.5 硬约束: 位置滑入 ≤ 250ms —— 全仓逐处, **关类**
+
+    新增一处位置动画而时长超限(或算不出来) ⇒ 红。不靠人记得去改某个常量:
+    判据是"**这个类**不许有越界的时长", 不是"那个 300 要改成 250"。
+
+    有界级联走 `_CASCADE_SITES` 逐条登记, 上界写在表里。登记只买一条通道, 不买
+    免检: 表里还要点名**基准段常量**, 而且那个常量得**真出现在这一处的时长表达式
+    里** —— 只核"表里那个名字存在且 ≤250"的话, 把它写成同文件的另一个常量就能让
+    核对恒过, 而真正用的基准段被抬到 400 时整体仍然绿(第 0 项那一次本身就是一次
+    位置滑入)。
+    """
+    problems = []
+    cascade_bounds = {}
+    for (rel, _cls), (bound, base_const, _why) in sorted(_CASCADE_SITES.items()):
+        cascade_bounds[(rel, _cls)] = (bound, base_const)
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            rel.replace("/", os.sep))
+        with open(path, encoding="utf-8-sig") as fh:
+            consts = _int_consts(ast.parse(fh.read()))
+        if base_const not in consts:
+            problems.append(
+                f"{rel} 的级联登记点名了基准段常量 {base_const}, 但源码里没有它"
+                f"(改名了? 那这条核对已经失效, 别让它静默变绿)")
+        elif consts[base_const] > _MOTION_MAX_MS:
+            problems.append(
+                f"{rel} 的级联基准段 {base_const}={consts[base_const]}ms > "
+                f"{_MOTION_MAX_MS}ms —— 登记成级联只豁免**整体上界**, 豁免不了"
+                f"第 0 项那一次位置滑入")
+
+    for (rel, cls, func, var), site in sorted(_motion_duration_sites().items()):
+        where = f"{rel}:{func}:{var}"
+        if site["note"]:
+            problems.append(f"{where} —— {site['note']}")
+            continue
+        cascade = cascade_bounds.get((rel, cls))
+        if cascade is not None:
+            bound, base_const = cascade
+            # 光核"表里点名的那个常量存在且 ≤250"是不够的: 把名字换成同文件的另一个
+            # 常量(如 CASCADE_STEP_MS=50)就能让那条核对恒过, 而真正用的基准段被抬到
+            # 400 时整体仍然绿 —— 所以这里必须核"那个名字**真出现在这一处的时长
+            # 表达式里**", 断取值来源而不是断表里写了什么
+            if base_const not in site["names"]:
+                problems.append(
+                    f"{where} 登记成级联, 但它的时长表达式里**没有** {base_const}"
+                    f"(引用到的是 {sorted(site['names']) or '空'}) ⇒ 基准段那条核对"
+                    f"核的是别人, 恒过")
+            elif site["ms"] is None:
+                problems.append(f"{where} 登记为级联, 但时长算不出来(拿不到上界)")
+            elif site["ms"] > bound:
+                problems.append(f"{where} 级联时长 {site['ms']}ms > 登记上界 {bound}ms")
+            continue
+        if site["ms"] is None:
+            problems.append(
+                f"{where} 的 {site['prop']} 动画时长算不出来(非常量) —— "
+                f"要么写成模块常量, 要么登记进 _CASCADE_SITES 并写上界与理由")
+        elif site["ms"] > _MOTION_MAX_MS:
+            problems.append(
+                f"{where} 的 {site['prop']} 动画 {site['ms']}ms > "
+                f"{_MOTION_MAX_MS}ms(spec §3.5 硬约束)")
+    assert not problems, (
+        "位置/几何动画的时长越界(spec §3.5 是**硬约束**: 位置滑入 ≤250ms):\n  "
+        + "\n  ".join(problems) +
+        "\n(级联类走 _CASCADE_SITES 登记; 别的类不该存在 —— 要么调回来, 要么先裁决。)")
+
+
+def test_motion_duration_scanner_has_discrimination(tmp_path):
+    """门禁自身的哨: 扫描器对**人为埋入**的越界/非常量必须报警
+
+    没有这条, 扫描器哪天因为 AST 写法变了而失明, 上面那条会静默变绿
+    (仓里已有先例: `test_no_shadowed_methods.py` 的同类哨)。
+
+    A–F 防"只看字面量/只看直接写法"的半吊子实现:
+      · 越界**字面量**; · **非常量**表达式(该逼登记); · 越界**模块常量**(间接一层就绕过);
+      · **`min(任意, 常量)`** —— 级联上界靠它才算得出来, 夹子读不出来就等于没夹;
+      · **转发形参** —— `setDuration(ms)` 的实参在**调用点**, 不跟过去就绕过去了
+        (而且多个调用点必须取**最大**那个: 一条路径超时也是超时)。
+
+    G–M 是**审出来的六个洞**各钉一颗钉子(每一个都曾能让越界的那支安静溜过去):
+      · G 同函数**两支**动画 —— 只按 (文件,类,函数) 记账会让后一支顶掉前一支;
+      · H **注解赋值** `h: QPropertyAnimation = QPropertyAnimation(...)` —— 只认 Assign 读不出来;
+      · I **归属不到变量**(解包 `x, = (QPA(...),)`)与"没看见构造点的 setDuration" ——
+        两种都直接红, 而不是安静地少一条;
+      · J **属性名走形参** `QPropertyAnimation(self, prop)` —— 一层 helper 就能整片绕开;
+      · K/L **同名遮蔽**(局部 `BASE = 800` / 局部 `CAP = 900`) —— 只按"名字 → 模块
+        常量"查表会把 800 读成 100、把 900 的夹子读成 400;
+      · M **同一个变量构造两次** —— 各自成条(`m#1` / `m#2`), 否则前一次连时长一起没。
+    """
+    pkg = tmp_path / "src" / "gui"
+    pkg.mkdir(parents=True)
+    (pkg / "planted.py").write_text(
+        "from PyQt5.QtCore import QPropertyAnimation\n"
+        "BAD_LITERAL = 999\n"
+        "CAP = 400\n"
+        "BASE = 100\n"
+        "STEP = 50\n"
+        "\n"
+        "\n"
+        "class A:\n"
+        "    def go(self):\n"
+        "        a = QPropertyAnimation(self, b'pos')\n"
+        "        a.setDuration(300)\n"
+        "\n"
+        "\n"
+        "class B:\n"
+        "    def go(self, i):\n"
+        "        b = QPropertyAnimation(self, b'pos')\n"
+        "        b.setDuration(250 + i * 50)\n"
+        "\n"
+        "\n"
+        "class C:\n"
+        "    def go(self):\n"
+        "        c = QPropertyAnimation(self, b'pos')\n"
+        "        c.setDuration(BAD_LITERAL)\n"
+        "\n"
+        "\n"
+        "class D:\n"
+        "    def go(self, i):\n"
+        "        d = QPropertyAnimation(self, b'pos')\n"
+        "        d.setDuration(min(BASE + i * STEP, CAP))\n"
+        "\n"
+        "\n"
+        "class E:\n"
+        "    def _animate(self, ms):\n"
+        "        e = QPropertyAnimation(self, b'pos')\n"
+        "        e.setDuration(ms)\n"
+        "\n"
+        "    def go(self):\n"
+        "        self._animate(400)\n"
+        "        self._animate(120)\n"
+        "\n"
+        "\n"
+        "class F:\n"
+        "    def _slide(self, ms):\n"
+        "        f = QPropertyAnimation(self, b'pos')\n"
+        "        f.setDuration(ms)\n"
+        "\n"
+        "    def go(self, k):\n"
+        "        self._slide(k * 3)\n"
+        "\n"
+        "\n"
+        "class G:\n"
+        "    def go(self):\n"
+        "        g1 = QPropertyAnimation(self, b'pos')\n"
+        "        g1.setDuration(600)\n"
+        "        g2 = QPropertyAnimation(self, b'geometry')\n"
+        "        g2.setDuration(120)\n"
+        "\n"
+        "\n"
+        "class H:\n"
+        "    def go(self):\n"
+        "        h: QPropertyAnimation = QPropertyAnimation(self, b'pos')\n"
+        "        h.setDuration(600)\n"
+        "\n"
+        "\n"
+        "class I:\n"
+        "    def go(self):\n"
+        "        x, = (QPropertyAnimation(self, b'pos'),)\n"
+        "        x.setDuration(600)\n"
+        "\n"
+        "\n"
+        "class J:\n"
+        "    def go(self, prop):\n"
+        "        j = QPropertyAnimation(self, prop)\n"
+        "        j.setDuration(600)\n"
+        "\n"
+        "\n"
+        "class K:\n"
+        "    def go(self):\n"
+        "        BASE = 800\n"
+        "        k = QPropertyAnimation(self, b'pos')\n"
+        "        k.setDuration(BASE)\n"
+        "\n"
+        "\n"
+        "class L:\n"
+        "    def go(self, i):\n"
+        "        CAP = 900\n"
+        "        l = QPropertyAnimation(self, b'pos')\n"
+        "        l.setDuration(min(BASE + i * STEP, CAP))\n"
+        "\n"
+        "\n"
+        "class M:\n"
+        "    def go(self):\n"
+        "        m = QPropertyAnimation(self, b'pos')\n"
+        "        m.setDuration(600)\n"
+        "        m = QPropertyAnimation(self, b'pos')\n"
+        "        m.setDuration(120)\n",
+        encoding="utf-8")
+    P = "src/gui/planted.py"
+    expect = {
+        (P, "A", "go", "a"): ("pos", 300, False),
+        (P, "B", "go", "b"): ("pos", None, False),
+        (P, "C", "go", "c"): ("pos", 999, False),
+        (P, "D", "go", "d"): ("pos", 400, False),        # min 的夹子 = 上界
+        (P, "E", "_animate", "e"): ("pos", 400, False),  # 调用点取最大
+        (P, "F", "_slide", "f"): ("pos", None, False),   # 任一算不出即 None
+        (P, "G", "go", "g1"): ("pos", 600, False),       # 同函数两支: 都要在
+        (P, "G", "go", "g2"): ("geometry", 120, False),
+        (P, "H", "go", "h"): ("pos", 600, False),        # 注解赋值同样认
+        (P, "I", "go", "<构造点#1>"): (None, None, True),  # 解包 ⇒ 归属不到变量
+        (P, "I", "go", "<构造点#2>"): (None, None, True),  # 没看见构造点的 setDuration
+        (P, "J", "go", "<构造点#1>"): (None, None, True),  # 属性名走形参
+        (P, "K", "go", "k"): ("pos", None, False),       # 局部遮蔽模块常量
+        (P, "L", "go", "l"): ("pos", None, False),       # 夹子被局部遮蔽
+        (P, "M", "go", "m#1"): ("pos", 600, False),      # 同名变量构造两次
+        (P, "M", "go", "m#2"): ("pos", 120, False),
+    }
+    raw = _motion_duration_sites(str(tmp_path))
+    got = {k: (v["prop"], v["ms"], v["note"] is not None) for k, v in raw.items()}
+    assert got == expect, f"扫描器读到的不是这十六种: {got}"
+    # 级联基准段那条核对要用的 names 也得真取到(断的是"表达式里引用了谁")
+    assert "CAP" in raw[(P, "D", "go", "d")]["names"], \
+        "时长表达式引用的名字没被记下来 —— 级联基准段的核对会变成自证"
+
+
+# 子控件上的 `windowOpacity` 动画是**静默空转**。实测(离屏, 2026-09-15):
+#   `setWindowOpacity(0.3)` 之后 `windowOpacity()` **读回仍是 1.0**(Qt 对非顶层直接忽略),
+#   抓父控件渲染出来的像素**逐字节不变**; 换 `QGraphicsOpacityEffect` 则真渲染(255→75)。
+#   ⚠️ 顶层窗口那条路 `grab()` 看不见(它走合成器)⇒ **不能**靠抓帧给顶层窗口写判据。
+# 所以扫的是**载体**这一"类", 不认某一种写法: `QPropertyAnimation(x, b"windowOpacity")`
+# 与直调 `self.setWindowOpacity(...)` 都算 —— 仓里两处各占一种(桌宠曾是前者, toast 是后者)。
+# 表的值 = **(处数, 理由)**: 理由要写清"这个载体确实是顶层窗口 ⇒ 真生效"。机器验不了
+# 这句话, 只能靠"必须写"逼人给出处; 值不带理由的条目会被门禁打回。
+_WINDOW_OPACITY_SITES = {
+    ("src/gui/toast.py", "ToastWidget", "_fade_tick"): (
+        1, "ToastWidget 是真·顶层窗口(toast.py:53 `FramelessWindowHint | Qt.Tool |"
+           " WindowStaysOnTopHint` + WA_TranslucentBackground)⇒ setWindowOpacity 真生效, "
+           "不是子控件那种静默空转。它是 QTimer 一拍拍改不透明度(30ms×15 拍 ≈450ms), "
+           "属**淡出** —— spec §3.5 没给淡入淡出设上界, 只给位置滑入设了。"),
+}
+
+
+def _window_opacity_sites(root=None):
+    """扫 src/ 全树 → {(相对路径, 类名, 函数名): 处数}"""
+    import ast as _ast
+    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    found = {}
+
+    def bump(rel, cls, fn):
+        found[(rel, cls, fn)] = found.get((rel, cls, fn), 0) + 1
+
+    def walk(node, rel, cls, fn):
+        for child in _ast.iter_child_nodes(node):
+            cls2 = child.name if isinstance(child, _ast.ClassDef) else cls
+            if isinstance(child, _ast.Call):
+                called = getattr(child.func, "id", None) or getattr(child.func, "attr", None)
+                prop = child.args[1] if len(child.args) >= 2 else None
+                if called == "QPropertyAnimation" and isinstance(prop, _ast.Bytes) \
+                        and prop.s.decode() == "windowOpacity":
+                    bump(rel, cls2, fn)
+                elif called == "setWindowOpacity":
+                    # 直调那条路(拿 QTimer 一拍拍地改不透明度): 载体一模一样, 只认
+                    # QPropertyAnimation 形态就会把它整条漏掉 —— 而那正是本门禁
+                    # 声明的"类"。仓里 toast 就是这一种。
+                    bump(rel, cls2, fn)
+            if isinstance(child, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                walk(child, rel, cls2, child.name)
+            else:
+                walk(child, rel, cls2, fn)
+
+    for dirpath, _dirs, files in os.walk(os.path.join(root, "src")):
+        for fname in sorted(files):
+            if not fname.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, fname)
+            rel = os.path.relpath(path, root).replace("\\", "/")
+            with open(path, encoding="utf-8-sig") as fh:
+                tree = _ast.parse(fh.read())
+            walk(tree, rel, "", "")       # 逐函数记账, 便于写清是哪一处
+    return found
+
+
+def test_no_window_opacity_animation_goes_unregistered():
+    """动画**载体**关类门禁: `windowOpacity` 只对顶层窗口有效, 对子控件静默空转
+
+    ★ 这个缺陷在本仓真发生过(2026-09-15): `chibi_pet.py` 的 `_fade_in`/`_fade_out`
+    拿 `QPropertyAnimation(self, b"windowOpacity")` 给一只**入布局的 QLabel** 做淡入淡出。
+    两重坏: ①子控件上根本不渲染; ②第一参是 **target 不是 parent** ⇒ 那个局部变量出
+    函数即被 GC, `finished` 永不触发 ⇒ **连 `hide()` 都没跑过**(桌宠出现后再不消失)。
+    已经把载体换成 `QGraphicsOpacityEffect`(见 `chibi_pet._start_fade`)。
+    """
+    found = _window_opacity_sites()
+    expected = {k: v[0] for k, v in _WINDOW_OPACITY_SITES.items()}
+    no_reason = sorted(k for k, v in _WINDOW_OPACITY_SITES.items()
+                       if len(v) != 2 or not isinstance(v[1], str) or len(v[1]) < 20)
+    assert not no_reason, (
+        "登记表里这些条目没写理由 —— 这张表要回答的是「这个载体凭什么是顶层窗口」"
+        "(机器验不了那句话, 只能靠必须写来逼人给出处):\n  " + "\n  ".join(map(str, no_reason)))
+    assert found == expected, (
+        "windowOpacity 的登记表对不上了:\n"
+        f"  代码里有、表里没有: {sorted(set(found) - set(expected))}\n"
+        f"  表里有、代码里没有: {sorted(set(expected) - set(found))}\n"
+        "  (处数对不上也算)  子控件上的 windowOpacity **静默空转**(实测连属性都写不进去, "
+        "抓父控件渲染的像素逐字节不变) ⇒ 改用 QGraphicsOpacityEffect(见 "
+        "chibi_pet._start_fade); 确实是顶层窗口要用的, 逐条登记进 _WINDOW_OPACITY_SITES "
+        "并把「它为什么是顶层窗口」写进理由。")
+
+
+def test_window_opacity_scanner_has_discrimination(tmp_path):
+    """门禁自身的哨: **两种**载体写法都要被抓到(否则哪天扫描器失明, 门禁静默变绿)
+
+    只钉 `QPropertyAnimation(x, b"windowOpacity")` 一种的话, 换成 QTimer 直调
+    `setWindowOpacity` 就能整条溜过去 —— 而载体属性一模一样, 那正是本门禁要拦的类。
+    """
+    pkg = tmp_path / "src" / "gui"
+    pkg.mkdir(parents=True)
+    (pkg / "planted.py").write_text(
+        "from PyQt5.QtCore import QPropertyAnimation\n"
+        "\n"
+        "\n"
+        "class Planted:\n"
+        "    def fade(self):\n"
+        "        a = QPropertyAnimation(self, b'windowOpacity')\n"
+        "        a.start()\n"
+        "\n"
+        "    def tick(self):\n"
+        "        self.setWindowOpacity(0.5)\n",
+        encoding="utf-8")
+    assert _window_opacity_sites(str(tmp_path)) == {
+        ("src/gui/planted.py", "Planted", "fade"): 1,
+        ("src/gui/planted.py", "Planted", "tick"): 1,
+    }
 
 
 # ══════════════════════════════════════════════════════════════

@@ -1525,44 +1525,119 @@ def test_send_button_is_the_persona_accent(chat):
         chat.refresh_theme()
 
 
-def test_send_button_ink_is_readable_in_light_mode_rendered(chat):
-    """浅色档: 发送键墨色取自契约(emphasis_text), 对**渲染出来的底** >= 3.0
+# 发送键 hover 的墨色对比 **不按 3:1 判** —— 2026-09-15 用户裁决的口径是
+# 「3:1 只管**常态**」。理由: hover 沿用的是 `#GlassPrimaryBtn` 就有的配方
+# (25% 同色光斑 + 角色色墨), 换皮之前就是这样; 要动它得连主按钮一起动, 属**设计
+# 口径变更**, 不是换皮能顺手带的。
+#
+# 这张表是「登记, 不是豁免」: <3.0 的档必须逐条登记, 且登记了的必须真的 <3.0
+# (双向比对, 见下面那条门禁)。数值 = 裸 ChatView fixture 上的实测, 配方一改数就变 ⇒
+# 回来重新裁决, 不会静默漂走。
+_SEND_HOVER_BELOW_3 = {
+    ("dark", "silver_wolf"),
+    ("dark", "flare"),
+    ("dark", "kelsier"),
+    ("dark", "puresis"),
+}
 
-    ⚠️ **同名异实**(P3C-9 改名区分): 另有一条名字极像的纯算术用例
-    `tests/test_glass_decor.py::test_send_button_ink_readable_in_light_mode_token_arithmetic`
-    —— 那条只算令牌(无 Qt), 本条在**真实控件上量**: 墨色断契约声明值、底色断抓帧
-    像素(离屏没有字体 ⇒ 墨迹画不出来, 两件事合起来才是"看得清"的近似)。
 
-    算法口径同 tests/test_glass_decor.py::test_primary_button_readable_in_light_mode。
-    离屏平台没有字体 → 墨迹画不出来, 所以"墨色"断契约声明值、"底色"断渲染像素,
-    两件事合起来才是"看得清"的近似。四角色浅色档实测 3.49/5.18/5.18/3.09。
+def test_send_button_resting_ink_is_readable_in_both_themes(chat):
+    """发送键**常态**墨色取自契约(emphasis_text), 对**渲染出来的底** >= 3.0 —— 两档
 
-    ⚠️ 这条**只管浅色档**, 别读成"发送键两种模式都达标": 深色档的 hover 沿用的是
-    主按钮既有配方(25% 同色光斑), 实测墨色对比 银狼 2.98 / 普瑞赛斯 3.52 /
-    流萤 5.63 / 凯尔希 4.95 —— 银狼那只压在 3.0 线下。那是换皮前就有的配方
-    (见 glass_decor 里 #GlassSendBtn:hover 的注释), 本轮的 Step 3 只要求浅色档。
+    判据是**关类**的: 两档 × 令牌表里每个角色, 不是"浅色档那四只"。
+    (旧版只跑浅色档, 于是"深色档常态到底达不达标"从来没被看过 —— 补上那一档
+    不是修数字, 是把面补全。)
+
+    离屏没有字体 ⇒ 墨迹画不出来, 所以"墨色"断**契约声明值**、"底色"断**抓帧像素**,
+    两件事合起来才是"看得清"的近似。常态底是点缀色**实心**填充 ⇒ 与 fixture 的
+    调色板底无关(实测底 == 令牌 primary), 这条因此在任何 fixture 上都成立。
+
+    纯算术的姊妹条: `tests/test_glass_decor.py::test_send_button_resting_ink_readable_in_both_themes_token_arithmetic`。
     """
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS, contrast_ratio
+    visited = set()
     try:
-        styles.set_theme_mode("light")
-        for persona in ACCENTS:      # 遍历令牌表: 将来加角色不会静默漏测
-            styles.set_persona_accent(persona)
-            chat.refresh_theme()
-            chat.grab()
-            t = styles.resolved_tokens()
-            rule = re.search(r"#GlassSendBtn \{([^}]*)\}",
-                             chat.input_container.styleSheet())
-            assert rule, f"{persona}: 契约里没有 #GlassSendBtn"
-            ink = re.search(r"color:\s*(#[0-9a-fA-F]{6})", rule.group(1))
-            assert ink, f"{persona}: #GlassSendBtn 没有墨色"
-            assert ink.group(1) == t["emphasis_text"], \
-                f"{persona}: 墨色 {ink.group(1)} != 令牌 emphasis_text"
-            b = chat.send_btn
-            bg = _px(b, b.width() // 2, b.height() // 2)
-            ratio = contrast_ratio(ink.group(1), bg)
-            assert ratio >= 3.0, \
-                f"{persona}: 发送键墨色对底 {bg} 只有 {ratio:.2f} < 3.0"
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:  # 遍历令牌表: 将来加角色不会静默漏测
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                chat.grab()
+                t = styles.resolved_tokens()
+                rule = re.search(r"#GlassSendBtn \{([^}]*)\}",
+                                 chat.input_container.styleSheet())
+                assert rule, f"{mode}/{persona}: 契约里没有 #GlassSendBtn"
+                ink = re.search(r"color:\s*(#[0-9a-fA-F]{6})", rule.group(1))
+                assert ink, f"{mode}/{persona}: #GlassSendBtn 没有墨色"
+                assert ink.group(1) == t["emphasis_text"], \
+                    f"{mode}/{persona}: 墨色 {ink.group(1)} != 令牌 emphasis_text"
+                b = chat.send_btn
+                bg = _px(b, b.width() // 2, b.height() // 2)
+                ratio = contrast_ratio(ink.group(1), bg)
+                assert ratio >= 3.0, \
+                    f"{mode}/{persona}: 发送键常态墨色对底 {bg} 只有 {ratio:.2f} < 3.0"
+                visited.add((mode, persona))
+        # 覆盖面的哨: 把循环收窄(比如收回去只跑浅色档)不会有任何断言变红。
+        assert visited == {(m, p) for m in ("dark", "light") for p in ACCENTS}, (
+            f"跑过的档位不全: {sorted(visited)} —— 判据是**关类**的, 收窄循环等于偷偷放行")
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
+
+
+def test_send_button_hover_contrast_shortfall_is_registered(chat):
+    """发送键 hover 的墨色对比: <3.0 的档**必须登记**, 登记的**必须真的** <3.0
+
+    口径是 2026-09-15 的裁决「3:1 只管常态」, 所以这条**不**拿 3.0 当闸 ——
+    它拿**登记表**当闸。两件事都要成立:
+      · 没登记的档跌到 3.0 以下 ⇒ 红(新出现的低对比配色不许静默上桌);
+      · 登记了的档**涨**回 3.0 以上 ⇒ 也红(该把它从表里摘掉 —— 否则表就成了
+        "反正写着呢"的垃圾桶)。
+
+    离屏没有鼠标, 发一个 Enter 事件就能把 :hover 翻过去(与
+    `test_send_button_hover_uses_the_primary_recipe` 同一手法; 那条钉**配方**,
+    这条钉**对比度登记**)。
+
+    ⚠️ 实测值只在**本 fixture** 上有意义: 裸 ChatView 的抓帧底是调色板 Window 色
+    #efefef, 而真主窗口的底是深色玻璃 —— 同一个配方两边合出来的底不同(实测深色档
+    hover 在真主窗口是 银狼 2.98 / 普瑞赛斯 3.52 / 流萤 5.63 / 凯尔希 4.95,
+    在这里是 2.40 / 1.98 / 1.25 / 1.44)。**两张表不能互相推**, 换 fixture 就得重量。
+    """
+    from PyQt5.QtCore import QEvent
+    from PyQt5.QtWidgets import QApplication
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS, contrast_ratio
+    seen_below = set()
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                chat.grab()
+                t = styles.resolved_tokens()
+                b = chat.send_btn
+                rest = _px_in(chat, b, b.width() // 2, b.height() // 2)
+
+                QApplication.sendEvent(b, QEvent(QEvent.Enter))
+                QApplication.processEvents()
+                chat.grab()
+                hov = _px_in(chat, b, b.width() // 2, b.height() // 2)
+                assert hov != rest, f"{mode}/{persona}: Enter 没把 :hover 翻过去"
+                ratio = contrast_ratio(t["primary"], hov)
+                if ratio < 3.0:
+                    seen_below.add((mode, persona))
+                QApplication.sendEvent(b, QEvent(QEvent.Leave))
+                QApplication.processEvents()
+
+        assert seen_below == _SEND_HOVER_BELOW_3, (
+            f"hover 低对比的档对不上登记表:\n"
+            f"  实测 <3.0: {sorted(seen_below)}\n"
+            f"  登记表    : {sorted(_SEND_HOVER_BELOW_3)}\n"
+            f"  多出来的 ⇒ 新出现的低对比配色, 要么改回去要么登记理由是设计口径;\n"
+            f"  少了的那 ⇒ 它已经达标, 把登记摘掉(表里留着会变成垃圾桶)")
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
@@ -3964,3 +4039,42 @@ def test_user_bubble_leaves_room_for_the_ink(chat, text):
     assert lab.width() >= want, (
         f"用户气泡宽 {lab.width()}px < advance({fm.horizontalAdvance(text)}) + 24 + 4 "
         f"= {want}px —— 没给墨迹留余量, 末字右侧会被裁: {text!r}")
+
+
+def test_pet_fade_out_does_not_reflow_the_input_row(chat, qapp):
+    """桌宠淡出**不许**碰输入行的布局 —— 它靠"留在槽位里、只淡成透明"隐身
+
+    `chibi_label` 在输入行的 QHBoxLayout 里, 而 input_field 吃 stretch=1:
+    `hide()` 会把那 48px(+8 间距)让给输入框 —— 实测 input_field 由 x=68/w=477
+    跳到 x=12/w=533。于是"5 秒无动静就淡出"会变成"用户正打字时文本框当场窜一下"。
+    所以 `_fade_out` 收尾**保留效果器**(不透明度停在 0)而**不** hide(): 桌宠看不见,
+    槽位不动, 淡回来也不窜。
+
+    这条钉的就是那个取舍 —— 谁把 `hide()` 加回淡出收尾(或把效果器摘了), 这里变红。
+    变异: `_fade_out` 收尾接 `self.hide()` → 红。
+    """
+    from PyQt5.QtCore import QEventLoop, QTimer
+    from src.gui import chibi_pet as cp
+
+    pet = chat.chibi_label
+    field = chat.input_field
+    chat.show()                       # 不 show 则几何**从未被布局算过** —— 比较会空过
+    qapp.processEvents()
+    assert pet.isVisible(), "前提没成立: 桌宠根本没显示 —— 后面比什么都没意义"
+    before = field.geometry()
+    assert before.width() > 100, \
+        f"前提没成立: 输入框几何还没被布局算过 {before.getRect()}"
+
+    def pump(ms):
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec_()
+
+    pet._fade_out()
+    pump(cp.FADE_OUT_MS + 250)
+
+    assert field.geometry() == before, (
+        f"桌宠淡出把输入框挤动了: {before.getRect()} -> {field.geometry().getRect()} "
+        f"—— 淡出收尾不该 hide()(它会把这 48px 让给 stretch=1 的输入框)")
+    assert pet.isVisible(), \
+        "桌宠被 hide() 了 —— 那正是上面那条几何断言的失效点(见 _hide_timer 那段)"

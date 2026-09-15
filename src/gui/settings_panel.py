@@ -20,6 +20,13 @@ from PyQt5.QtGui import QColor, QPainter, QPen, QPainterPath
 from .styles import apply_px_font, resolved_tokens
 
 
+# ── 滑入/滑出时长 ──────────────────────────────────────────────
+# spec §3.5 的「位置滑入 ≤250ms」是**硬约束**(同 glass_drawer 的 SLIDE_IN_MS)。
+# 滑出是离场、不在那条之内, 但两个数收在同一处, 免得散在函数体里各改各的。
+SLIDE_IN_MS = 250
+SLIDE_OUT_MS = 220
+
+
 class SettingsPanel(QWidget):
     """浮动设置面板 — 左侧导航 + 右侧页面"""
 
@@ -510,7 +517,7 @@ class SettingsPanel(QWidget):
         self.apply_theme()
 
         self._anim = QPropertyAnimation(self, b"pos")
-        self._anim.setDuration(300)
+        self._anim.setDuration(SLIDE_IN_MS)
         self._anim.setStartValue(QPoint(parent_rect.right(), top))
         self._anim.setEndValue(QPoint(target_x, top))
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -525,7 +532,7 @@ class SettingsPanel(QWidget):
         titlebar_h = 45
         top = titlebar_h
         self._anim = QPropertyAnimation(self, b"pos")
-        self._anim.setDuration(220)
+        self._anim.setDuration(SLIDE_OUT_MS)
         self._anim.setStartValue(self.pos())
         self._anim.setEndValue(QPoint(pr.right(), top))
         self._anim.setEasingCurve(QEasingCurve.InCubic)
