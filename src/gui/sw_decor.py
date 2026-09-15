@@ -356,7 +356,7 @@ class PixelButton(QPushButton):
     不外挂 color 能力: 全仓唯一消费者(聊天区 STOP 键)要的就是"跟着当前角色走",
     留一个零调用者的分支等于造不可观测代码(P3C-7d 删)。
     """
-    def __init__(self, text="", parent=None):
+    def __init__(self, text="", parent=None, bold=False):
         super().__init__(text, parent)
         self._hover = False
         self.setCursor(Qt.PointingHandCursor)
@@ -365,7 +365,17 @@ class PixelButton(QPushButton):
         # **P6 补齐登记** —— 光换尺子不够: px_mono_font 在构造那一刻就把像素值
         # 烘死了, 本件又不是消息那种"重渲一次就归位"的东西(它是常驻控件),
         # 于是字号设置永远到不了它(实测 base 13/19/24 下都是 10px)。
-        apply_px_font(self, 10, "mono")
+        #
+        # **bold 是形参不是常量**(2026-09-15): 契约 #GlassStopBtn 原先自己写
+        # `font-weight: 600`, 而本件登记时没带 bold ⇒ 同一个 QFont 两个写入者。
+        # **实测**(2026-09-15): 那条 QSS 是**赢家** —— refresh 重发登记字体之后
+        # 读回仍是 75, 显式 setFont 也压不过它声明的属性 ⇒ 旧形态的坏处是
+        # 结构性的(登记值形同虚设), 不是"拨一次字号就把 600 抹掉"(没复现)。
+        # 字重现在统一从这里进登记(契约那行已删), 观感 **零变化** ——
+        # Qt5 里 QSS 的 600 与 bold 都是 75, 700 才是 87。
+        # 做成形参而不是写死 True: 契约当年是按**选择器**给的字重, 本类将来若多出
+        # 一个不该加粗的实例, 写死的话它只能靠改类来脱身 —— 那是把"用途"烤进"类型"。
+        apply_px_font(self, 10, "mono", bold=bold)
         self.setFixedHeight(30)
         self.setMinimumWidth(60)
 
@@ -424,7 +434,7 @@ class PixelLabel(QLabel):
     PixelButton 同(就近级联覆盖 + 声明面不缩水), 且不外挂 color 能力 —— 全仓
     唯一两处消费者都是认领契约的, 留零调用者分支就是不可观测代码(P3C-7d 删)。
     """
-    def __init__(self, text="", size=12, parent=None):
+    def __init__(self, text="", size=12, parent=None, bold=False):
         super().__init__(text, parent)
         # 字号: 旧代码是 _try_mono_font(size) —— 第二个参数是 **pt**, 本机 120 DPI
         # 下按 120/72 换算(11pt ≈ 18.3px), 与 QSS 的 px 同屏并排就是一大一小。
@@ -432,7 +442,13 @@ class PixelLabel(QLabel):
         # 同径向菜单 16 档的裁定), 只换单位 ⇒ Task 2 的 px 出口。
         # **P6 补齐登记**(理由同 PixelButton): 登记的 design 是**传进来的 size**,
         # 所以两处调用点(#GlassCallStatus=10 / #GlassThinkingLabel=11)各按各的走。
-        apply_px_font(self, size, "mono")
+        #
+        # **bold 同 PixelButton 是形参**(2026-09-15): 契约
+        # `#GlassCallStatus, #GlassThinkingLabel` 原先自己写 `font-weight: 600`,
+        # 本件登记时没带 bold ⇒ 同一个 QFont 两个写入者(实测: 那条 QSS 本来是
+        # 赢家, 登记值形同虚设 —— 不是"拨一次字号就被抹掉", 那个后果没复现)。
+        # 契约那行已删, 字重改从这里进登记, 观感零变化(600 = 75 = bold)。
+        apply_px_font(self, size, "mono", bold=bold)
 
 
 # ============================================================

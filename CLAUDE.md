@@ -71,10 +71,16 @@ scripts/                 # preview_*.py（预览）/ probe_*.py（现场探针�
   `refresh_px_fonts()` 按当前 base 重发全界面。**凡影响那个 QFont 的东西都要一起登记**
   （字重就是靠 `bold=` 进登记的），否则第一次拨字号就被静默抹掉。
   唯一例外：控件的字号若由**契约 QSS** 下发（如 `#GlassInputHint`），就**别**登记 ——
-  两个写入者会在 polish 时打架，谁赢看时序。门禁：`test_chat_glass.py` 的
+  一个属性只许一个写入者。**"谁赢"不是时序问题**（2026-09-15 两处独立实测）：QSS 是
+  确定性的赢家 —— 它声明过的那个属性，之后 `setFont` 写进去的值会被压回去（连显式
+  `setFont(px_mono_font(99))` 都改不动它声明的字重）；所以"登记了但另有 QSS 在写它"
+  是**形同虚设**，别指望它兜底。**字号由契约下发的那批控件，家族走 `px_family_font(kind)`**
+  （只给家族、不给字号），如 `chat_view.py` 输入行那几个字形键。
+  门禁：`test_chat_glass.py` 的
   `test_no_point_sized_fonts_anywhere` / `..._reaches_the_titlebar` /
   `test_every_registered_px_font_follows_the_setting` /
-  `test_no_font_pinned_widget_outside_the_registry` / `test_qss_never_writes_a_registered_px_font`。
+  `test_no_font_pinned_widget_outside_the_registry` / `test_qss_never_writes_a_registered_px_font` /
+  `test_contract_font_sized_widgets_only_get_a_family`。
 - **玻璃契约**：控件在 `glass_decor.py` 认领 `objectName`，样式由 `glass_qss()` 从**祖先**下发。
   控件**不得**自带内联样式表：它落在更近的一层，声明的属性会以更高优先级压过契约
   （"就近级联覆盖"，不是"截断"）。

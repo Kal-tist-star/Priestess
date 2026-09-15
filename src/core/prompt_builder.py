@@ -5,6 +5,7 @@
 
 from datetime import datetime
 from ..utils.logger import get_logger
+from ..utils.text_cleaner import PET_EMOTION_WORDS
 
 logger = get_logger(__name__)
 
@@ -98,9 +99,18 @@ class PromptBuilder:
                 "请使用语音情绪标签来控制你的语气节奏，如(温柔)(叹息)(停顿)(笑声)(生气)等。"
             ))
         else:
+            # 词表**生成**自 text_cleaner.PET_EMOTION_WORDS(封闭词表唯一真源) ——
+            # 手抄一份必然漂移, 而漂移的代价是"模型写了一个解析器不认的词" ⇒
+            # 桌宠静默回落待机, 两边各自读着都对。门禁: test_pet_emotion.py 的 E4。
+            # 标记形态用**方括号**的理由见 text_cleaner 里那张表的注释(圆括号会被
+            # strip_actions 按情绪关键词表吃掉, (思考)/(爱)/(喜欢) 都保不住)。
             sections.append(("p0",
-                "当前是**文字聊天模式**。不要使用任何语音情绪标签——"
-                "用自然的文字表达情绪即可。"
+                "当前是**文字聊天模式**。不要使用任何语音情绪标签"
+                "(如(温柔)(叹息)(停顿))——用自然的文字表达情绪即可。"
+                "另外, 在回复的**末尾**可以带一个情绪标记, 格式: [情绪:开心]。"
+                "可用的词**只有**这八个: "
+                + "、".join(PET_EMOTION_WORDS) +
+                "。它只用来给桌宠换表情, 不显示给用户; 没有合适的就不写, 别自造词。"
             ))
 
         # ── 对话模式（Phase 3: BASE/DEEP）──

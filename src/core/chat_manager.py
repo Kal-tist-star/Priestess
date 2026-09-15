@@ -5,7 +5,7 @@ import uuid
 import copy
 from typing import List, Dict, Optional, Any
 from datetime import datetime
-from ..utils.text_cleaner import strip_actions
+from ..utils.text_cleaner import clean_for_storage
 from ..models.chat_message import ChatMessage, ChatSession
 from .api_client import APIClient
 from ..services.storage_service import StorageService
@@ -767,13 +767,11 @@ class ChatManager:
                 except Exception as e:
                     logger.warning(f"搜索失败: {e}")
 
-            # 去掉动作描写再保存，保证数据库里存的是干净对话
-            clean_text = strip_actions(response_text)
-
-            # 如果清理后为空，使用原始回复
-            if not clean_text.strip():
-                logger.warning(f"[Chat] 清理后回复为空，原始回复: {repr(response_text[:100])}")
-                clean_text = response_text.strip() or "[AI回复为空]"
+            # 去掉动作描写 + 剥掉桌宠情绪标记再保存 —— 顺序与兜底口径都收在
+            # `clean_for_storage` 里(它是**入库正文的唯一出口**)。
+            # 标记剥在**入库前**: DB 被微信端读, 而那边不许碰 ⇒ 库/历史/导出/记忆
+            # 全程干净, 情绪只活在 metadata 里, 微信一行都不用改。
+            clean_text, pet_emotion = clean_for_storage(response_text)
 
             ai_message = ChatMessage(
                 role="assistant",
@@ -784,6 +782,9 @@ class ChatManager:
                     "temperature": persona.temperature,
                     "mood": mood_engine.mood,
                     "user_emotion": user_emotion.discrete,
+                    # 值为 None 表示这一条没有情绪标记(照旧写入: 键恒在, 消费端
+                    # 不用区分"没有键"和"没有情绪")
+                    "pet_emotion": pet_emotion,
                 }
             )
             self.current_session.add_message(ai_message)
@@ -794,10 +795,13 @@ class ChatManager:
             # 自动生成会话标题
             self._maybe_update_session_title()
 
-            # 更新记忆
+            # 更新记忆 —— 三处都送 **clean_text**(不是 response_text): 记忆会被
+            # 回注下一轮的 p2 段(prompt_builder 读 r['ai_msg']), 送原文等于把
+            # `[情绪:x]` 这类机器标记喂回模型; 何况"记忆记的是说出口的话", 本来
+            # 就该是清洗后的正文(与入库那条同一个口径)。
             if mem:
                 try:
-                    mem.record_exchange(persona.name, last_user_msg.content, response_text, user_emotion)
+                    mem.record_exchange(persona.name, last_user_msg.content, clean_text, user_emotion)
                 except Exception:
                     pass
 
@@ -805,7 +809,7 @@ class ChatManager:
             try:
                 exchange_count = getattr(self, '_exchange_count', 0) + 1
                 self._exchange_count = exchange_count
-                episodic.try_encode(last_user_msg.content, response_text, user_emotion,
+                episodic.try_encode(last_user_msg.content, clean_text, user_emotion,
                                     {"exchange_count": exchange_count})
             except Exception:
                 pass
@@ -815,7 +819,7 @@ class ChatManager:
                 from ..services.keyword_extractor import extract_keywords, determine_category
                 kw_result = extract_keywords(last_user_msg.content)
                 significance = episodic._calculate_significance(
-                    last_user_msg.content, response_text, user_emotion
+                    last_user_msg.content, clean_text, user_emotion
                 ) if episodic else 0.5
                 category = determine_category(
                     kw_result.get("entities", {}),
@@ -824,7 +828,7 @@ class ChatManager:
                 self.storage.save_memory(
                     persona_id=persona.name,
                     user_msg=last_user_msg.content,
-                    ai_msg=response_text,
+                    ai_msg=clean_text,
                     keywords=kw_result["keywords"],
                     topics=kw_result.get("topics", []),
                     category=category,
@@ -997,7 +1001,18 @@ class ChatManager:
         return proactive.check()
 
     async def get_ai_response_stream(self):
-        """流式获取 AI 回复——逐句 yield，用于通话模式即时 TTS"""
+        """流式获取 AI 回复——逐句 yield，用于通话模式即时 TTS
+
+        ⚠️ **已知边界(F6)**: 落库/落记忆的那一份走 `clean_for_storage`(与主路径同一个
+        出口), 但 **yield 出去的句子不保证干净** —— yield 的粒度是**句**, 而
+        `[情绪:开心]` 是整段回复的尾巴, 边流边剥就得猜"这个 `[` 是标记还是正文"。
+        所以通话模式的 TTS 可能把标记念出来。要收口只能在"标记不可能跨句"这个前提下
+        做, 而那是个会随模型输出漂移的假设, 本批不动。
+
+        ⚠️ 本函数**当前零调用者**(全仓 grep `get_ai_response_stream` 只有这一处定义)。
+        下面这版清洗是为"以后接上不会漏标记"设的, 不是修一个现网症状 —— 别把这次改动
+        当成"通话模式已验收"。
+        """
         if not self.current_session or not self.current_session.messages:
             return
 
@@ -1074,7 +1089,7 @@ class ChatManager:
                 full_text += content
                 yield content
 
-            clean_text = strip_actions(full_text.strip())
+            clean_text, _pet_emotion = clean_for_storage(full_text)
 
             ai_message = ChatMessage(
                 role="assistant",
@@ -1097,7 +1112,7 @@ class ChatManager:
         except Exception as e:
             logger.error(f"流式 AI 回复失败: {e}")
             if full_text.strip():
-                clean_text = strip_actions(full_text.strip())
+                clean_text, _pet_emotion = clean_for_storage(full_text)
                 ai_message = ChatMessage(
                     role="assistant",
                     content=clean_text,

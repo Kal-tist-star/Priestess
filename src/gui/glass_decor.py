@@ -281,21 +281,31 @@ QWidget#settingsPanel {{
    thinking_label / stop_btn 的 #ff2d78(neon_pink)。它们原先走
    PixelLabel/PixelButton 的**构造参数** —— 色烘在控件自己的内联样式表里,
    切角色纹丝不动。现在与输入行同一形状: 控件零内联, 色从玻璃根(ChatView)下发。
-   字号**不在这里**: 10/11 不在令牌三档(body/sub/hint)里, 硬套会顺手改观感
-   (同径向菜单 16 档的裁定) ⇒ 由控件的 setFont(px_mono_font(...)) 给(Task 2 的
-   px 出口), 这里只管色/形。 */
+   字号与字重**都不在这里**: 10/11 都不在令牌三档的**档位**上(11 恰好等于 hint 档的
+   值、10 在档外; 硬套档位会顺手改观感 —— 同径向菜单 16 档的裁定) ⇒ 由控件的
+   apply_px_font(..., bold=) 登记下发(P6 的 px 出口, 2026-09-15 补的 bold),
+   这里只管色/形。
+   ⚠️ `font-weight: 600` 原先写在本块里, 而宿主登记时没带 bold ⇒ 同一个 QFont
+   两个写入者。**实测**(2026-09-15, offscreen 真控件 + 真样式表): 这条 QSS 是
+   **赢家** —— refresh_px_fonts 重发登记字体之后读回仍是 75, 连显式 setFont 都
+   压不过它声明的那个属性。所以旧形态**不是**"拨一次字号就把 600 抹掉"(那个后果
+   没复现), 坏处是结构性的: 一个属性两个写入者、登记值形同虚设。已挪进登记、
+   契约这行删除 ⇒ 单写入者。观感 **零变化**: Qt5 把 QSS 的 `600` 读成 75
+   (= QFont.Bold), 登记的 bold=True 也是 75 —— 别写成"600→700 微变", 700 在
+   Qt5 里是 87。 */
 #GlassCallStatus, #GlassThinkingLabel {{
     color: {p};
     background: transparent;
     border: none;
-    font-weight: 600;
 }}
 /* STOP 键: 换皮前的形状与色来自 PixelButton 的**构造参数内联样式**(那个分支已随
    P3C-7d 删掉, 因为它的唯一调用者改认领契约了), 这里与它**逐条对照**, 把"换色"
    与"有意采纳配方"分开写清楚 —— 别读成"只有圆角差 3px":
      · 底/描边/墨: #ff2d78(neon_pink) → 令牌 primary   ← 本轮的目的(去霓虹)
      · border-radius: 旧 6px → 按钮令牌 {r['button']}px(设计系统归位)
-     · padding/font-weight: 与旧同(5px 14px / 600)
+     · padding: 与旧同(5px 14px); font-weight **已挪出本块**(2026-09-15)。
+       理由是"一个 QFont 只能有一个写入者"(实测这条 QSS 本来是赢家、登记值形同
+       虚设); 观感**零变化** —— QSS 的 600 与登记的 bold 在 Qt5 里都是 75
      · letter-spacing: 旧声明有 1px, 这里补回 —— Qt 的 QSS **不支持**这个属性,
        两处都是空转; 写它是为了"声明面不静默缩水", 不是为了观感
      · :hover 底: 旧是 color_alpha(c,15) = **15/255 ≈ 5.9%** 纱(不是 15%), 这里用
@@ -309,7 +319,6 @@ QWidget#settingsPanel {{
     border: 1px solid {p};
     border-radius: {r['button']}px;
     padding: 5px 14px;
-    font-weight: 600;
     letter-spacing: 1px;
 }}
 /* hover/pressed 采纳主按钮配方(光斑底 + 角色色墨), 见上面逐条对照 */

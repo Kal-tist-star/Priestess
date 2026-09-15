@@ -338,14 +338,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 再挂内联表 —— 它离控件更近, 会压过条上那份(就近级联覆盖)。
         logo = QLabel("◆")
         logo.setObjectName("titleBarLogo")
-        apply_px_font(logo, 13, "mono")
+        apply_px_font(logo, 13, "mono", bold=True)
         layout.addWidget(logo)
 
         # 标题
-        # P4-3: 色与字重/字距都由 get_titlebar_style() 的 #titleBarTitle 下发
+        # P4-3: 色与字距由 get_titlebar_style() 的 #titleBarTitle 下发;
+        # **字重 2026-09-15 已挪到下面这行登记**(原先契约自己写 font-weight: 700,
+        # 与本件登记的字号抢同一个 QFont —— 详见 get_titlebar_style 的 docstring)
         title = QLabel("PURESIS")
         title.setObjectName("titleBarTitle")
-        apply_px_font(title, 12, "mono")
+        apply_px_font(title, 12, "mono", bold=True)
         layout.addWidget(title)
 
         # 版本标签 —— 角色色徽记(P4-3 同 P4-2 的头部标签: 色走令牌层,
@@ -393,7 +395,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             btn = QPushButton(text)
             btn.setObjectName(obj_name)
             btn.setFixedSize(38, 30)
-            apply_px_font(btn, 11, "mono")
+            apply_px_font(btn, 11, "mono", bold=True)   # 字重原由契约给, 见上
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(slot)
             layout.addWidget(btn)
@@ -1906,7 +1908,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             if response and response.content:
                 self.chat_view.display_ai_response(response.content)
                 self._maybe_speak(response.content)
-                self._update_pet_emotion(response.content)
+                self._update_pet_emotion(response.metadata)
             else:
                 self.chat_view.display_ai_response("[无回复 — 请检查API配置]")
         except Exception as e:
@@ -1924,7 +1926,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             if response and response.content:
                 self.chat_view.display_ai_response(response.content)
                 self._maybe_speak(response.content)
-                self._update_pet_emotion(response.content)
+                self._update_pet_emotion(response.metadata)
             else:
                 self.chat_view.display_ai_response("[无回复 — 请检查API配置]")
 
@@ -2011,20 +2013,23 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         except Exception:
             pass
 
-    def _update_pet_emotion(self, text):
+    def _update_pet_emotion(self, metadata):
+        """按助手消息的 metadata 拨桌宠表情
+
+        情绪在**入库前**就被 `extract_pet_emotion` 剥走了(见
+        chat_manager.get_ai_response), 所以正文里根本没有可扫的东西 —— 只能从
+        metadata 拿。旧实现是 16 键中文子串扫描: 新机制下它**永不命中**(标记在
+        入库前就剥走了, 形态又是方括号), 却会把 **AI 回复里**任何一处括号词
+        (正文里随手写的"（微笑）"也算)当成情绪去拨桌宠; 而且它按 mapping 的
+        **插入序**取第一个命中, 与 DesktopPet.react_to_text 取 matches[-1] 的
+        裁定相反, 两处对"一句话里俩情绪"给出的答案不同而各自读着都合理。
+        """
         try:
-            if not hasattr(self, 'pet_overlay') or not text:
+            if not hasattr(self, 'pet_overlay') or not metadata:
                 return
-            mapping = {
-                "开心": "happy", "高兴": "happy", "得意": "smug", "兴奋": "happy",
-                "生气": "angry", "愤怒": "angry", "伤心": "sad", "悲伤": "sad", "难过": "sad",
-                "惊讶": "surprised", "震惊": "surprised", "思考": "thinking", "困惑": "thinking",
-                "害羞": "shy", "爱": "love", "喜欢": "love",
-            }
-            for tag, emotion in mapping.items():
-                if f"({tag})" in text or f"（{tag}）" in text:
-                    self.pet_overlay.set_emotion(emotion)
-                    return
+            emotion = metadata.get("pet_emotion")
+            if emotion:
+                self.pet_overlay.set_emotion(emotion)
         except Exception:
             pass
 

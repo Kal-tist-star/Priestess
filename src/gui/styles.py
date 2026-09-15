@@ -298,18 +298,21 @@ def chat_font_px(design_px: int = _dt.FONT_SIZES["sub"]) -> int:
     return _dt.scaled_px(design_px, _base_font_size)
 
 
-def _px_font(families, fallback: str, design_px: int, style_hint=None) -> QFont:
-    """像素字号 QFont 的共用实现: 家族按候选表取第一个可用的, 否则用兜底项"""
-    size = chat_font_px(design_px)
+def _resolve_family(families, fallback: str) -> str:
+    """家族解析: 候选表里第一个**盘上真有**的, 否则兜底项"""
     # 走**缓存**(_get_families)而不是每次 _available_families(): 后者是一次
     # QFontDatabase() 构造 + families() 枚举。P6 起 refresh_px_fonts() 会按控件
     # 逐个重发字体, 字号 spinbox 每动一格就是几十次 —— 原来这行没有缓存, 是因为
     # 缓存那份(_FAMILIES)当时只服务 _try_mono_font; P6 删掉它之后, 缓存并到这里,
     # 两份实现合一(否则就是"留了一个死机制在旁边")。
     available = _get_families()
-    name = next((n for n in families if n in available), fallback)
-    f = QFont(name)
-    f.setPixelSize(size)
+    return next((n for n in families if n in available), fallback)
+
+
+def _px_font(families, fallback: str, design_px: int, style_hint=None) -> QFont:
+    """像素字号 QFont 的共用实现: 家族按候选表取第一个可用的, 否则用兜底项"""
+    f = QFont(_resolve_family(families, fallback))
+    f.setPixelSize(chat_font_px(design_px))
     if style_hint is not None:
         f.setStyleHint(style_hint)
     return f
@@ -376,6 +379,32 @@ _PX_KINDS = {
 }
 
 
+def px_family_font(kind: str) -> QFont:
+    """**只给家族(与风格提示), 不带字号**的 QFont —— 字号由契约 QSS 下发的控件用
+
+    与 `px_font_of` 同源取家族/风格提示, 差的只是 `setPixelSize`。
+
+    为什么需要它: 有一类控件(输入行那批 `#GlassIconBtn` / `#GlassSendBtn` /
+    `#GlassInputHint`)的字号**由契约 QSS 的 `font-size` 独家下发**(它们是
+    `_PX_UNREGISTERED_OK` 里具名的那三条 —— 登记了反而会有两个写入者)。
+    给这类控件烤一个 `px_mono_font(N)` 就是一处**死写入**: 构造期写进去, polish
+    在构造**之后**跑, QSS 按"就近级联覆盖"再压一遍 ⇒ 那个像素值从来没生效过。
+    它读着像在设字号(于是下一个人以为改它就是改字号), 实际只管到了**家族**那一半。
+
+    所以: 家族用本函数给(**QSS 管不到家族**, 不给就悄悄回落无衬线 —— 本机离屏
+    平台没有字体、像素门禁抓不到这类错), 字号留给契约。
+    """
+    if kind not in _PX_KINDS:
+        raise ValueError(
+            f"未知字体种类 {kind!r} —— 只有 {sorted(_PX_KINDS)}。"
+            f"漏传会**静默换掉家族而字号分毫不差**, 任何断字号的门禁都看不见它")
+    families, fallback, hint = _PX_KINDS[kind]
+    f = QFont(_resolve_family(families, fallback))
+    if hint is not None:
+        f.setStyleHint(hint)
+    return f
+
+
 def px_font_of(design_px: int, kind: str, bold: bool = False) -> QFont:
     """按 kind 取 px 口径 QFont(不登记) —— apply_px_font 与 refresh 共用"""
     if kind not in _PX_KINDS:
@@ -397,9 +426,13 @@ def apply_px_font(widget, design_px: int, kind: str, bold: bool = False) -> None
     都看不见的错。
 
     bold 同理**必须一起登记**: refresh 是拿登记值**重建**一个 QFont 再 setFont,
-    凡是影响字体而没进登记的东西都会在第一次拨字号时被静默抹掉。`setBold` 是
-    全仓唯一一处这类"字体上还有别的属性"的站点(`settings_panel.py` 的
-    `◆ SETTINGS`), 也是这条规则的活教材 —— 将来谁要加斜体/字距, 照 bold 办。
+    凡是影响字体而没进登记的东西都会在第一次拨字号时被抹掉。这条路本仓走过一
+    整批(2026-09-15: 标题栏三处 + `#GlassCallStatus`/`#GlassThinkingLabel` +
+    `#GlassStopBtn`, 全仓 `bold=True` 已十余处), 是这条规则的活教材 —— 将来谁
+    要加斜体/字距, 照 bold 办。
+    ⚠️ 但**它不能当检测手段**: 若该控件另有一条 QSS 在写同一个属性, 实测那 QSS
+    反而是**赢家**(见 glass_decor `#GlassCallStatus` 那段) —— "谁赢"不靠时序,
+    靠有没有第二个写入者。这正是"一个属性只许一个写入者"这条口径的由来。
     """
     widget.setProperty(_PX_FONT_DESIGN, int(design_px))
     widget.setProperty(_PX_FONT_KIND, kind)
@@ -526,6 +559,27 @@ def get_titlebar_style() -> str:
     ⚠️ 条内还有两件**不跟条走**的子件, 别以为"零内联表"就等于"跟着条走":
     v4 徽记(自带样式表, 由 _refresh_titlebar 单独重发)与 StatusDot(自绘, 色是
     sw_decor 里的类常量, 状态语义色, 本轮不动)。
+
+    ⚠️ **字重已从本函数挪走**(2026-09-15): `#titleBarLogo` / `#titleBarTitle` /
+    三只键原各自写着 `font-weight: bold|700`, 而它们的宿主都登记了字号
+    (`apply_px_font`)**却没带 bold** ⇒ 同一个 QFont 两个写入者。现在字重统一从
+    `apply_px_font(..., bold=True)` 走(三处调用点: logo 13 / title 12 / 三只键 11)。
+    观感要分两档说, **别写成"bold 即 700"**(实测两者在 Qt5 里不是同一个值):
+
+      · Qt5 对 QSS `font-weight` 的数值映射是 **n/8** —— 100→12、400→50、
+        500→62、600→**75**、700→**87**(QFont.Black)、800/900→99; 关键字
+        `bold`→75。而 `apply_px_font(..., bold=)` 只有 bool, True 落 **75**。
+      · logo 与三只键原写的就是 `bold`(=75) ⇒ 与登记值**同值, 零变化**。
+      · `#titleBarTitle` 原写 `700` = **87**, 登记只能给 bool ⇒ 落到 **75**,
+        **名义上降了一档**。像素层: 实测(2026-09-15, 真平台 + 真家族
+        Cascadia Code, 该家族只有 Regular/Bold 两个字面、**没有 Black**)
+        87 与 75 渲染**逐字节相同** ⇒ 本机看不出差别。⚠️ 这条结论**绑在**
+        "解析出的家族没有更重的字面"上 —— 本机实测候补表四家里 JetBrains Mono
+        **没装**, 其余三家(Cascadia Code / Consolas / Courier New)字面都只有
+        Regular/Bold。换台机器若装上了带更重字面的家族, 87 与 75 才可能真有差 ——
+        别读成"700 就是 75"。
+
+    本函数只管色/形, 与 #GlassCallStatus 那批同口径。
     """
     tok = resolved_tokens()
     return f"""
@@ -538,13 +592,11 @@ def get_titlebar_style() -> str:
             color: {tok['primary']};
             background: transparent;
             border: none;
-            font-weight: bold;
         }}
         QLabel#titleBarTitle {{
             color: {tok['text_primary']};
             background: transparent;
             border: none;
-            font-weight: 700;
             letter-spacing: 4px;
         }}
         QLabel#titleBarPersona,
@@ -581,7 +633,6 @@ def get_titlebar_style() -> str:
             color: {tok['text_hint']};
             border: none;
             border-radius: {tok['radius']['button']}px;
-            font-weight: bold;
         }}
         QPushButton#titleBarSettings:hover {{
             color: {tok['primary']};

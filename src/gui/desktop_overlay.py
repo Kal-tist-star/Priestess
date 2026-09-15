@@ -111,11 +111,32 @@ class DesktopOverlay(QWidget):
     # 情绪 → 动画名。只有 "idle" 特殊: 它不是某个动画, 而是**闲置档**(见 _rest_anim)
     ANIM_FOR_EMOTION = {
         "idle":  ANIM_IDLE,
-        "happy": ANIM_INTERACT,   # 鼠标悬停 / AI 回复里的 (开心) → 播一遍互动动作
+        "happy": ANIM_INTERACT,   # 鼠标悬停 / AI 的 [情绪:开心] → 播一遍互动动作
     }
 
     # 持续状态才循环; INTERACT 是"演一次就完", 靠 FramePlayer.finished 回闲置档。
     ANIM_LOOPING = frozenset({ANIM_IDLE, ANIM_SIT, ANIM_SLEEP, ANIM_MOVE})
+
+    # ── 「角色 × 可见情绪」实测表 (2026-09-15) ──────────────────────────
+    # 模型能写的 8 个词 = `text_cleaner.PET_EMOTION_WORDS`, 值就是 EMOTIONS 的键。
+    # 实测法: 逐个 set_emotion, 比**可观测状态** —— 有动画的读 player.name, 否则读
+    # _image_label 上 pixmap 的哈希; "换了情绪而画面逐字节不变"即该档对这个角色
+    # **不可见**。(探针 .superpowers/probe_pet_emotion_gap.py, 一次性, 不进货。)
+    #
+    #   角色      可见    说明
+    #   银狼      7/8     EMOTIONS 九档齐, 但 "happy" 与 "idle" 指向**同一个文件**
+    #                    (…LV.999 01.png) ⇒ 开心与待机长得一模一样
+    #   流萤      3/8     只有 伤心/害羞/爱 三张不同的图; FIREFLY_EMOTIONS 的
+    #                    happy 也 = idle 那张
+    #   凯尔希    1/8     静态图只有头像一张(全落 idle); 唯一可见的是 **happy**,
+    #                    走 ANIM_FOR_EMOTION → Interact(靠 PERSONA_OUTFITS 那套帧)
+    #   普瑞赛斯  0/8     只有头像 ⇒ 八种情绪一个都看不见(行为上等于照旧全待机)
+    #
+    # 这是素材缺口的**如实**登记, 不是漏配 —— 与 PERSONA_ART 上面那段同一个口径:
+    # 拿到素材后往 EMOTIONS / FIREFLY_EMOTIONS / PERSONA_OUTFITS 里加档即可,
+    # 取图与选动画的代码**一行都不用动**。⚠️ 别为了让表"好看"给谁硬套别的角色的
+    # 图: 名字写着 A、图上画着 B 是用户报过的缺陷(见 _art() 那段)。
+
 
     # 闲置三档: 依次变"闲"。**次序本身就是判据**(门禁钉了 SIT_AFTER < SLEEP_AFTER) ——
     # 反过来的话"Sit 那一档"永远走不到, 而代码读着毫无异样。

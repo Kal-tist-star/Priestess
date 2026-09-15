@@ -16,7 +16,7 @@ from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QEvent
 from PyQt5.QtGui import QColor, QPixmap
 
 from .styles import (
-    resolved_tokens, px_font, px_mono_font, get_menu_style,
+    resolved_tokens, px_font, px_mono_font, px_family_font, get_menu_style,
     color_alpha,
 )
 from .layout_breakpoints import visible_input_tools, CHAT_MAX_WIDTH
@@ -160,9 +160,11 @@ class ChatView(QWidget):
         # **认领契约** —— 控件零内联样式表, 色从玻璃根(ChatView, 见 refresh_theme
         # 的 apply_glass(self))下发, 切角色/切主题跟着走(换皮前它们是 PixelLabel/
         # PixelButton 的构造参数, 色烘在控件自己的样式表里, 切角色纹丝不动)。
-        # 字号不写进契约: 10/11 不在令牌三档里, 硬套会顺手改观感(同径向菜单 16 档
-        # 的裁定), 由控件的 setFont(px_mono_font(...)) 给(Task 2 的 px 出口)。
-        self.call_status_label = PixelLabel("", size=10)
+        # 字号不写进契约: 10/11 都不在令牌三档的**档位**上(11 恰好等于 hint 档的
+        # 值、10 在档外; 硬套档位会顺手改观感 —— 同径向菜单 16 档的裁定), 由控件的
+        # apply_px_font(..., bold=) **登记**下发(P6 的 px 出口; 从前这里写的是
+        # setFont(px_mono_font(...)), 那是烘焙式, 拨字号到不了它)。
+        self.call_status_label = PixelLabel("", size=10, bold=True)
         self.call_status_label.setObjectName("GlassCallStatus")
         self.call_status_label.setAlignment(Qt.AlignCenter)
         self.call_status_label.hide()
@@ -187,12 +189,12 @@ class ChatView(QWidget):
         self._loading_ring = NeonRing(self, size=28)
         thinking_layout.addWidget(self._loading_ring)
 
-        self.thinking_label = PixelLabel("", size=11)
+        self.thinking_label = PixelLabel("", size=11, bold=True)
         self.thinking_label.setObjectName("GlassThinkingLabel")
         thinking_layout.addWidget(self.thinking_label)
         thinking_layout.addStretch()
 
-        self.stop_btn = PixelButton("■ STOP")
+        self.stop_btn = PixelButton("■ STOP", bold=True)
         self.stop_btn.setObjectName("GlassStopBtn")
         self.stop_btn.clicked.connect(self._on_stop)
         self.stop_btn.hide()
@@ -206,13 +208,19 @@ class ChatView(QWidget):
         # 对**本容器**的 apply_glass(见那里的说明)。尺寸/宽高留在代码里 ——
         # QSS 分不清单个控件的尺寸, 只有样式该进契约。
         #
-        # 字形键/字数统计的**家族**仍由 setFont(px_mono_font(...)) 给: QSS 只写
-        # font-size(它管不到家族), 而三件套换皮前是等宽的 mono_font(...)。若不在
-        # 这里给家族, 它们会**悄悄**回落到默认无衬线 —— 与 P3C-2b 的裁定("用户报的
-        # 是太大, 不是想换字体")冲突, 而本机离屏平台没有字体、像素门禁抓不到。
-        # 设计档与契约里写的**同一档**(sub / hint), 两边同源(见
-        # test_bubble_fonts_scale_from_one_source); 与气泡现在的"setFont(px_font)
-        # + 契约 font-size"是同一套两件套。
+        # 字形键/字数统计的**家族**由 setFont(px_family_font("mono")) 给 —— 刻意
+        # **只给家族**: QSS 管不到家族(font-size 只改字号), 而三件套换皮前是等宽的
+        # mono_font(...)。若不给, 它们会**悄悄**回落到默认无衬线 —— 与 P3C-2b 的
+        # 裁定("用户报的是太大, 不是想换字体")冲突, 而本机离屏平台没有字体、
+        # 像素门禁抓不到。
+        #
+        # **字号不在这里给**: 契约 #GlassIconBtn/#GlassSendBtn/#GlassInputHint 里
+        # `font-size: {input_px|hint_px}px` 是 scaled_px(令牌, base) **现算**下发的,
+        # 而 QSS 在 polish 时按"就近级联覆盖"把它压到控件字体上。从前这里写的是
+        # setFont(px_mono_font(档)) —— 那个像素值**从未生效过**(死写入), 它只是
+        # "看着像在给字号", 实际是同一属性的**第二个写入者**(谁赢取决于时序)。
+        # 2026-09-15 清理: 四个 call site 全改成只给家族, 加 family 门禁钉住。
+        # 档位仍与契约同源(sub / hint), 见 test_bubble_fonts_scale_from_one_source。
         self.input_container = QFrame()
         self.input_container.setObjectName("inputContainer")
         self.input_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -244,7 +252,7 @@ class ChatView(QWidget):
         # 豁免之一。
         self.char_count = QLabel("")
         self.char_count.setObjectName("GlassInputHint")
-        self.char_count.setFont(px_mono_font(FONT_SIZES["hint"]))
+        self.char_count.setFont(px_family_font("mono"))
         self.char_count.setAlignment(Qt.AlignRight | Qt.AlignBottom)
         ia.addWidget(self.char_count)
 
@@ -256,7 +264,7 @@ class ChatView(QWidget):
         self._pending_image = None  # base64 string
         self.image_btn = QPushButton("◇")
         self.image_btn.setObjectName("GlassIconBtn")
-        self.image_btn.setFont(px_mono_font(FONT_SIZES["sub"]))
+        self.image_btn.setFont(px_family_font("mono"))
         self.image_btn.setCursor(Qt.PointingHandCursor)
         self.image_btn.setFixedSize(40, 40)
         self.image_btn.setToolTip("发送图片")
@@ -275,7 +283,10 @@ class ChatView(QWidget):
         # 尺寸: 开关键 36×36、⋯ 36×36(沿用换皮前 ⋯ 的 36), ◇ 40×40、发送 48×40 ——
         # "开关"与"动作"差一档是刻意的视觉区分, 不是漏改。样式(色/边框/圆角/hover/
         # checked)一律认领 #GlassIconBtn, 尺寸留在代码里(QSS 分不清单个控件的尺寸)。
-        # 家族: 行内**所有字形键**(含 ⋯/◇/↑)统一等宽(px_mono_font, sub 档) —— 这
+        # 家族: 行内**所有字形键**(含 ⋯/◇/↑)统一等宽(`px_family_font("mono")`) ——
+        # **只给家族, 不给字号**: 字号由契约 #GlassIconBtn/#GlassSendBtn 现算下发
+        # (2026-09-15 收口; 从前这里写 setFont(px_mono_font(档)), 那个像素值是**死
+        # 写入** —— 实测删掉后家族门禁与 G3 都仍绿)。这
         # 是 P3C-4 定下的口径(此前 ⋯ 是 app 默认无衬线, 是唯一例外; 理由与门禁见
         # tests/test_chat_glass.py::test_input_row_glyphs_keep_the_mono_family)。
         #
@@ -305,7 +316,7 @@ class ChatView(QWidget):
         # get_neon_button_style("primary") 的霓虹青渐变, 与角色无关(P3C-3)
         self.send_btn = QPushButton("↑")
         self.send_btn.setObjectName("GlassSendBtn")
-        self.send_btn.setFont(px_mono_font(FONT_SIZES["sub"]))
+        self.send_btn.setFont(px_family_font("mono"))
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setFixedSize(48, 40)
         self.send_btn.clicked.connect(self._send)
@@ -455,7 +466,7 @@ class ChatView(QWidget):
         """
         btn = QPushButton(glyph)
         btn.setObjectName("GlassIconBtn")
-        btn.setFont(px_mono_font(FONT_SIZES["sub"]))
+        btn.setFont(px_family_font("mono"))
         btn.setCursor(Qt.PointingHandCursor)
         btn.setFixedSize(36, 36)
         btn.setToolTip(tip)

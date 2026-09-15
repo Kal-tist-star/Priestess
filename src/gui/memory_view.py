@@ -181,8 +181,10 @@ class MemoryView(QWidget):
 
         title_label = QLabel(title)
         title_label.setObjectName("GlassSectionTitle")
-        # 契约原来在这写 `font-weight: 600`; 挪进登记只能给 bool ⇒ 落到 700。
-        # 是**有意的观感微变**(半粗→粗), 换掉的是"契约件自带内联表"这个结构问题。
+        # 契约原来在这写 `font-weight: 600`。挪进登记只能给 bool —— 而 Qt5 把
+        # QSS 的 600 读成 **75**(= QFont.Bold), 登记的 bold=True 也是 75 ⇒
+        # **零变化**, 不是"半粗→粗"(700 在 Qt5 里才是 87)。
+        # 换掉的是"一个 QFont 两个写入者"这个结构问题。
         apply_px_font(title_label, 12, "sans", bold=True)
         layout.addWidget(title_label)
 

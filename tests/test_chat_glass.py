@@ -1087,6 +1087,167 @@ def test_no_font_pinned_widget_outside_the_registry(main_window):
         f"{sorted(set(stray))}")
 
 
+# 「字号由契约下发」的那批控件名 —— **直接从 _PX_UNREGISTERED_OK 派生**, 不另抄一份:
+# 那张表的语义就是"字号归契约 QSS 独占下发的那些控件", 也就正好是"不许再有第二个
+# 写入者"的那批。抄两份必然漂移(往豁免表加一条却忘了加到这里 = 新控件逃出本判据)。
+_CONTRACT_FONT_SIZED = tuple(name for name, _why in _PX_UNREGISTERED_OK)
+
+
+def _attr_path(node):
+    """把 `a.b.c` / `self.x` / `btn` 还原成点号路径串; 别的形态(下标/调用结果…)返回 None"""
+    import ast      # 本文件用 ast 的地方一律就地 import(见 P6-G1), 不为此改文件头
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _baked_size_sites(src, rel):
+    """扫一段源码: 有没有在「字号由契约下发」的控件上, **再** setFont 一个带像素值的
+    字体。返回 "文件:行 …" 列表(空 = 没找到)。
+
+    判据为什么落在**源码**上、而不是像 G3 那样读 pixelSize 看行为: 这一处的两个写入者
+    里 QSS 那个在 polish 时**必然赢**。2026-09-15 实测 —— 把 chat_view.py 那四处
+    `setFont(px_mono_font(档))` 整个降成只给家族的 `px_family_font("mono")`(像素值
+    一点不给), 本文件的 family 门禁与 G3 **都仍然全绿** ⇒ 那个像素值是**死写入**,
+    **运行时不可观测**。不可观测的缺陷只能从源码判 —— 同
+    `test_no_point_sized_fonts_anywhere`(那条也是源码级)与 `test_no_dead_imports`。
+
+    只认「同一个**最外层函数**里先把这个路径认领成契约件、再 setFont 同一路径」这一
+    形态: 三处 `self.xxx` 与 `_make_tool_key` 里的局部 `btn`(调用方拿它当四个工具键)
+    都是。⚠️ 已知的**盲区**与**假红**逐条列在下面(D4, 规格审查 2026-09-16) —— 都是
+    对着这段代码读出来的形态, 不是猜测; 新增 call site 时按这个清单扩:
+
+      · 盲区 **认领与 setFont 分处两个函数**: `claimed` 是**按最外层函数**收的 ⇒
+        `__init__` 里 `setObjectName`、另一个方法里 `setFont`, 两边互相看不见, 静默
+        放过。(本仓现有四处都在同一函数里, 所以今天没露出来。)
+      · 盲区 **setFont 藏在 helper 里**: `self._apply(w)`、或"调用方拿到返回值再
+        setFont" —— 真正被 setFont 的那个路径出现在**别的**函数里, 本函数只见到一个
+        普通调用。
+      · 盲区 **别名**: `w = self.btn` 之后 `w.setFont(...)` —— 认领的是 `self.btn`,
+        报出来的路径是 `w`, 对不上(`_attr_path` 只做**语法**路径, 不做数据流 —— 见它
+        自己的 docstring: 下标/调用结果一律返回 None)。
+      · **假红**: 白名单只认**字面量** `px_family_font(...)`(比的是 `ast.Call` 的
+        函数名) ⇒ `setFont(self._mono_family())`、`setFont(_FAMILY_MONO)` 这类
+        **包了一层**的写法会被误报(参数不是 Call 时 `argname` 是 None, 一律当"非家族"
+        处理)。同"断取值来源不要断字面量形式"那条教训: 明明只给了家族却报红时, 先看
+        是不是被包了一层。
+    """
+    import ast
+    tree = ast.parse(src)
+    lines = src.splitlines()
+    parents = {}
+    for node in ast.walk(tree):
+        for ch in ast.iter_child_nodes(node):
+            parents[ch] = node
+
+    hits = []
+    for scope in ast.walk(tree):
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        # 只处理最外层函数: ast.walk 会把嵌套函数也走一遍, 重复扫 = 重复报
+        p = parents.get(scope)
+        while p is not None and not isinstance(p, ast.FunctionDef):
+            p = parents.get(p)
+        if isinstance(p, ast.FunctionDef):
+            continue
+
+        claimed = set()
+        for node in ast.walk(scope):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if not (isinstance(fn, ast.Attribute) and fn.attr == "setObjectName"
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value in _CONTRACT_FONT_SIZED):
+                continue
+            path = _attr_path(fn.value)
+            if path:
+                claimed.add(path)
+        if not claimed:
+            continue
+
+        for node in ast.walk(scope):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if not (isinstance(fn, ast.Attribute) and fn.attr == "setFont"):
+                continue
+            target = _attr_path(fn.value)
+            if target not in claimed:
+                continue
+            arg = node.args[0] if node.args else None
+            inner = getattr(arg, "func", None)
+            argname = getattr(inner, "id", None) or getattr(inner, "attr", None)
+            if argname == "px_family_font":
+                continue        # 只给家族 —— 唯一对的那个写入者
+            hits.append(f"{rel}:{node.lineno} {target}.setFont({argname or '?'})"
+                        f" —— {lines[node.lineno - 1].strip()[:64]}")
+    return hits
+
+
+def test_contract_font_sized_widgets_only_get_a_family():
+    """P6-G4: 「字号由契约下发」的控件上, 不许再有**第二个**字号写入者
+
+    `_PX_UNREGISTERED_OK` 那三条(`#GlassIconBtn` / `#GlassSendBtn` /
+    `#GlassInputHint`)的字号归契约 QSS **独占**; 代码这侧 setFont 只许给**家族**
+    (QSS 管不到家族 —— 详见 chat_view.py 输入区那段)。历史形态是
+    `setFont(px_mono_font(档))`: 看着像在给字号, 实际那像素值**从未生效**
+    (polish 时被 QSS 压回去) —— 死写入, 而且是同一属性的第二个写入者。
+
+    ⚠️ 为什么这条只能扫源码: 死写入在运行时**不可观测**(实测写在
+    `_baked_size_sites` 的 docstring 里)。判据是**类**: `_CONTRACT_FONT_SIZED`
+    从豁免表派生 ⇒ 往那张表加一条, 本判据自动扩面到新控件。
+
+    变异: 把四处任一处改回 `px_mono_font(...)` → 必红(见文末区分度自检)。
+    """
+    import ast
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    files, claims, hits = [], 0, []
+    for r in _SCAN_ROOTS:
+        for dirpath, _dirs, names in os.walk(os.path.join(root, r)):
+            for fn in sorted(n for n in names if n.endswith(".py")):
+                rel = os.path.relpath(os.path.join(dirpath, fn), root) \
+                    .replace("\\", "/")
+                files.append(rel)
+                src, tree = _read_ast(rel)
+                claims += sum(
+                    1 for n in ast.walk(tree)
+                    if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "setObjectName" and n.args
+                    and isinstance(n.args[0], ast.Constant)
+                    and n.args[0].value in _CONTRACT_FONT_SIZED)
+                hits += _baked_size_sites(src, rel)
+
+    assert len(files) > 40, (
+        f"只扫到 {len(files)} 个文件 —— 扫描面塌了, 这种状态下的全绿是假绿")
+    assert claims >= 4, (
+        f"全树只认领到 {claims} 个契约件 —— 判据的**输入侧**塌了(名字改过?), "
+        f"此时 hits 恒空。期望 ≥4({_CONTRACT_FONT_SIZED} 在 chat_view.py 的四处)")
+    assert not hits, (
+        f"这些控件认领了「字号由契约下发」, 却又 setFont 了一个**带像素值**的字体 —— "
+        f"那个值会被 polish 时的 QSS 压掉(死写入), 且成了第二个写入者。"
+        f"请改成 setFont(px_family_font(\"mono\")) 只给家族: {hits}")
+
+    # ── 区分度自检: 判据必须对**人为埋入**的坏例报警, 否则"全绿"可能只是扫空了 ──
+    planted = (
+        "def f(self):\n"
+        "    b = QPushButton('x')\n"
+        "    b.setObjectName('GlassIconBtn')\n"
+        "    b.setFont(px_mono_font(13))\n"
+    )
+    assert _baked_size_sites(planted, "<埋入>"), \
+        "自检失败: 对埋入的 setFont(px_mono_font) 都没报警 ⇒ 本门禁没有区分度"
+    planted_ok = planted.replace("px_mono_font(13)", 'px_family_font("mono")')
+    assert not _baked_size_sites(planted_ok, "<埋入>"), \
+        "自检失败: 把埋入的坏例修好(只给家族)后仍然报警 ⇒ 本门禁误报"
+
+
 def _qss_rules(text):
     """把一段 QSS 拆成 (选择器, 声明块) 列表 —— 够本门禁用, 不追求完整 CSS 解析
 
@@ -1103,18 +1264,67 @@ def _qss_rules(text):
 
 
 def test_qss_never_writes_a_registered_px_font(main_window):
-    """P6-G4(单写入者): 登记过的控件, 字号不许再有**第二个**写入者
+    """P6-G4(单写入者): 登记过的控件, 字体属性不许再有**第二个**写入者
 
-    契约或内联表里一条 `font-size:` / `font:` 只要选中了带 `_pxFontDesign` 的控件,
-    就会在 polish 时按"就近级联覆盖"把 refresh 重发的字体压回去 —— 那时字号的
-    实际值取决于**谁后跑**, 而 refresh 是同步的、polish 是排队的, 这种 bug 在单测
-    里常常看不出来(实测: 输入行那三处 `setFont(px_mono_font(...))` 在构造后被 QSS
-    覆盖, 是**死写入**; 它们跟着字号走其实是 QSS 的功劳)。
+    契约或内联表里一条 `font-size:` / `font:` / `font-weight:` 只要选中了带
+    `_pxFontDesign` 的控件, 就会在 polish 时按"就近级联覆盖"把 refresh 重发的
+    字体压回去。⚠️ **"压回去"不是时序问题**(2026-09-15 两处独立实测, 见
+    .superpowers/probe_qss_weight.py): QSS 是**确定性**的赢家 —— 它声明过的那个
+    属性, 之后 `setFont` 写进去的值会被压回去(连显式 `setFont(px_mono_font(99))`
+    都改不动它声明的字重, 而字号 99 生效)。坏处是**结构性的**: 登记值形同虚设,
+    且契约哪天撤掉这行就会静默掉到默认。(实测: 输入行那三处
+    `setFont(px_mono_font(...))` 在构造后被 QSS 覆盖, 是**死写入**; 它们跟着
+    字号走其实是 QSS 的功劳。)
 
     ⚠️ 为什么 G2/G3 不够: 它们断的是"**当前**这些控件跟不跟"。一条新加的 QSS 规则
     只要算出来的值**恰好等于**登记值, 值比对就分辨不出"是谁写的"(见 P5 ⑯ 的教训:
     竖直 180° 的换算结果与硬写的四个数逐字节相同 ⇒ 值比对断不出"读常量")。
-    本条断的是**结构**: 这两个属性在这些控件上根本不许出现。
+    本条断的是**结构**: 这几个属性在这些控件上根本不许出现。
+
+    ⚠️ `font-weight` 是 2026-09-15 补进面内的(P6 只拦了 `font-size`/`font`)。
+    补进面内时它当场抓到两处: `#GlassCallStatus`/`#GlassThinkingLabel`
+    (glass_decor.py:291)与 `#GlassStopBtn`(:312)的宿主都登记了字号**却没登记
+    字重** —— 同一个 QFont 两个写入者。**实测**(2026-09-15, 见 .superpowers/
+    probe_qss_weight.py): 那两条 QSS 本来是**赢家**(refresh 重发登记字体后读回
+    仍是 75, 显式 setFont 也压不过它声明的属性) ⇒ "字重被抹掉"那个后果**没有
+    复现**, 坏处是结构性的: 登记值形同虚设, 且契约哪天撤掉这行就会静默掉到
+    Regular。两处已挪进登记,**观感零变化**(Qt5 把 QSS 的 600 读成 75 = bold;
+    700 在 Qt5 里才是 87)。
+
+    ══════════════════════════════════════════════════════════════════════
+    ⚠️ **本判据的扫描面到哪儿为止**(F3, 规格审查 2026-09-16) —— 具名登记, 不是无罪:
+
+    规则匹配那一步是 `any("#" + n in sel for n in owned)`, 它**只认 id 选择器**
+    (`#objectName`)。同一类缺陷另有两种形态落在面外, 全仓目前 **4 处**:
+
+      (i) **裸声明**(整段内联表连选择器都没有) —— 内联表是落在控件**自己**身上的,
+          裸声明等价于 `*{...}`, 连自己带子孙一起匹配。两处都是"字号登记了、字重
+          没有"的同一个 QFont 两个写入者:
+            · `main_window.py` 角色卡 `name_lbl` —— `apply_px_font(name_lbl, 9,
+              "sans")` + 内联表尾部的 `font-weight:700`
+            · `main_window.py` `_card(...)` 的 `title_lbl` —— 同一形态(9/8px + 700)
+          ⇒ Qt5 把 700 读成 **87**(Black), 而登记值是 50 ⇒ 登记形同虚设。
+      (ii) **裸类型选择器**(`QLabel{…}` / `QPushButton{…}`) —— 选择器里是**类名**,
+           不是 objectName, 而 `owned` 收的是 objectName:
+            · `src/gui/sw_decor.py` `NeonBadge` —— `apply_px_font(self, 9,
+              "mono_legacy")` + 自带表里的 `QLabel { … font-weight: 600; }`
+              ⇒ 600 在 Qt5 是 **75**(= bold), 登记值 50 同样形同虚设
+            · `src/gui/radial_menu.py` `RadialMenuItem` —— `apply_px_font(self, 16,
+              "mono")` + `item_qss()` 里的 `QPushButton { … font-weight: bold; }`
+              ⇒ `bold` 关键字也是 **75**
+      (件名比行号稳 —— 行号会随改动漂移, 认件请按上面这几个标识符找。)
+
+    **为什么这次不把面划全**: 面一扩, 这 4 处当场变红, 而"怎么修"要先定观感 ——
+    (ii) 两处可以**零名义变化**地修(600/bold 本来就是 75 ⇒ 登记 bold=True 再删掉
+    QSS 那行, 值不动), 但 `NeonBadge` 的 22px 盒子在**用户的待裁决清单**上;
+    (i) 两处从 87 落到 75 是**真变化**(且家族有没有更重字面还没量) —— 那是个设计
+    决定。⇒ 已登记进 memory `ui-redesign-state.md` 的「待用户裁决」, 等一句明确的
+    话再动手(工作纪律 1: 报障/提问 ≠ 改代码授权)。
+    ⚠️ 别拿本段当"这 4 处没事", 也别读成"第 5 处会被抓": 函数体里 F8 那个正控断的是
+    "判据还在看它**声称**在看的那几个属性名", 它**不扫上面这两种形态**。今天没有任何
+    门禁拦得住第 5 处同类站点 —— 拦得住的唯一办法是把面划全(认裸声明、认裸类型
+    选择器), 而那正是上面那个待裁决决定的直接后果。本段的作用只有一个: 让这 4 处
+    不成比例地**静默**(登记了, 但登记 ≠ 无罪)。
     """
     from PyQt5.QtWidgets import QWidget
     from src.gui.styles import _PX_FONT_DESIGN
@@ -1131,20 +1341,39 @@ def test_qss_never_writes_a_registered_px_font(main_window):
         "树里一份 #Glass 契约 QSS 都没有 —— 聊天区还没建好, 或契约改名了; "
         "本门禁会静默空跑")
 
-    bad = []
-    for where, text in sheets:
-        for sel, decls in _qss_rules(text):
-            if not any("#" + n in sel for n in owned):
-                continue
-            m = re.search(r"(?<![-\w])(font|font-size)\s*:", decls)
-            if m:
-                bad.append(f"{where} 的 `{sel[:46]}` 下发了 {m.group(1)}: "
-                           f"{decls.strip()[:60]}")
+    def _scan(sheets_, owned_):
+        hits = []
+        for where, text in sheets_:
+            for sel, decls in _qss_rules(text):
+                if not any("#" + n in sel for n in owned_):
+                    continue
+                m = re.search(r"(?<![-\w])(font|font-size|font-weight)\s*:", decls)
+                if m:
+                    hits.append(f"{where} 的 `{sel[:46]}` 下发了 {m.group(1)}: "
+                                f"{decls.strip()[:60]}")
+        return hits
+
+    # ── F8(规格审查): 判据自己的**区分度**自检 —— 用 planted 的两条正负控
+    # 扩面(font-weight)之后没人验过"它是不是真的在看那个属性名"。上面那两条
+    # assert 只保证"树里有东西可扫", 保证不了"扫到了会报"。两条都断才叫有区分度:
+    # 正控必须被抓住, 负控(没选中任何登记控件)必须被放行 —— 少了负控, 一个
+    # "凡是有 font-weight 就报"的过宽判据照样能过正控。
+    _sample = sorted(owned)[0]
+    assert _scan([("planted", f"#{_sample} {{ font-weight: 600; }}")], owned), (
+        "planted 的 `font-weight` 没被抓住 —— 扫描面又退回 P6 那版(只认 "
+        "font-size/font)了, 本用例会**静默空跑**")
+    assert not _scan([("planted", "#这个 objectName 树里没有 { font-weight: 600; }")],
+                     owned), (
+        "planted 的**负控**被抓了 —— 判据过宽(没选中登记控件也报), 会制造假红")
+
+    bad = _scan(sheets, owned)
     assert not bad, (
-        f"这些 QSS 给**已登记**的控件又写了一次字号 ⇒ 同一个属性有两个写入者: "
-        f"refresh 在改字号时 setFont、QSS 在 polish 时压回去, 谁赢看时序。"
-        f"二选一: 让契约当**唯一**写入者(把该控件加进 _PX_UNREGISTERED_OK 并写明"
-        f"理由), 或者删掉这条 QSS 规则: {bad}")
+        f"这些 QSS 给**已登记**的控件又写了一次字体属性 ⇒ 同一个属性有两个写入者。"
+        f"⚠️ **不是「谁赢看时序」**(2026-09-15 两处独立实测推翻了这句): QSS 是"
+        f"**确定性**的赢家, 它声明过的属性之后 setFont 写进去的值会被压回去 ⇒ 登记值"
+        f"形同虚设, 且契约哪天撤掉这行就静默掉到默认。二选一: 让契约当**唯一**写入者"
+        f"(把该控件加进 _PX_UNREGISTERED_OK 并写明理由), 或者把该属性挪进登记"
+        f"(字重就是 apply_px_font 的 bold=)并删掉这条 QSS 规则: {bad}")
 
 
 def test_registered_bold_survives_a_font_refresh(main_window):
@@ -1155,7 +1384,9 @@ def test_registered_bold_survives_a_font_refresh(main_window):
     apply_px_font 要有 bold 形参、而不是让调用方拿到 QFont 自己 setBold 的原因。
 
     ⚠️ 这条门禁存在是因为 **G2/G3 看不见它**: 它俩断的是 pixelSize(), 粗体掉了
-    字号分毫不差。全仓唯一的粗体站点是设置页那颗 `◆ SETTINGS`。
+    字号分毫不差。本用例只挑设置页那颗 `◆ SETTINGS` 当**样本** —— 它是最早的粗体
+    站点、且**没有 QSS 第二写入者**(2026-09-15 后全仓 `bold=True` 已十余处; 有
+    QSS 的那种实测 QSS 反而是赢家, 见 test_qss_never_writes_a_registered_px_font)。
     """
     from PyQt5.QtWidgets import QLabel
     from src.gui import styles
@@ -1649,8 +1880,11 @@ def test_input_row_glyphs_keep_the_mono_family(chat):
 
     P3C-3 把三件的 setFont(mono_font(...)) 换成契约的 font-size 时, 家族会**悄悄**
     回落到默认无衬线(与 P3C-2b 的裁定"用户报的是太大, 不是想换字体"冲突, 而本机
-    离屏平台没有字体、像素门禁抓不到)。修法与气泡的两件套一致: 控件上
-    setFont(px_mono_font(<与契约同一档>)) 给家族, 契约的 font-size 钉字号。
+    离屏平台没有字体、像素门禁抓不到)。字号**不在这里给**: 契约的 font-size 钉住,
+    控件侧 setFont(px_family_font("mono")) **只给家族** —— 2026-09-15 起如此, 从前
+    写的是 setFont(px_mono_font(<档>)), 而那个像素值是**死写入**(QSS 在 polish 时
+    压回去, 实测不可观测; 见 G4 test_contract_font_sized_widgets_only_get_a_family)。
+    所以下面那条 pixelSize 断言断的是**契约下发的结果**, 不是 setFont 写进去的值。
 
     **P3C-4 定下口径(这条此前是显式登记的"家族不一致"既有事实)**: 输入行的字形键
     一律等宽 —— ⋯ 从"app 默认无衬线"并入等宽。理由: ①七个键是**同一种东西**
