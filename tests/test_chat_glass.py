@@ -1263,6 +1263,28 @@ def _qss_rules(text):
     return rules
 
 
+def _qss_sel_hits(sel, widget):
+    """这条**不带 #** 的选择器会不会落到 `widget` 身上(表主人自己, 或它的子孙)
+
+    裸声明(整份表连选择器都没有)对**整棵子树**生效 ⇒ 连主人自己一起匹配, 所以
+    sel 为空就是 True。带选择器的只看**主体**: QSS 里 `A B` / `A > B` 都是拿 B 去
+    比控件(逗号分开的各算一份), 伪状态(`:hover` / `::handle`)剥掉再比。
+
+    ⚠️ 这是**近似** —— 不解析属性选择器(`[x="y"]`), 也不逐环验后代链, 认的是"主体
+    类型名对得上、又落在表主人的作用域里"。偏宽是**故意**的: 抓到的东西性质都一样
+    (某个字体属性的第二个写入者), 修法也就那两种。
+    """
+    if not sel.strip():
+        return True
+    for part in sel.split(","):
+        part = re.sub(r"::?[\w-]+(\([^)]*\))?", "", part)
+        toks = [t for t in re.split(r"[\s>+~]+", part.strip())
+                if re.match(r"^[A-Za-z][\w]*$", t)]
+        if toks and (toks[-1] == "*" or widget.inherits(toks[-1])):
+            return True
+    return False
+
+
 def test_qss_never_writes_a_registered_px_font(main_window):
     """P6-G4(单写入者): 登记过的控件, 字体属性不许再有**第二个**写入者
 
@@ -1292,65 +1314,105 @@ def test_qss_never_writes_a_registered_px_font(main_window):
     700 在 Qt5 里才是 87)。
 
     ══════════════════════════════════════════════════════════════════════
-    ⚠️ **本判据的扫描面到哪儿为止**(F3, 规格审查 2026-09-16) —— 具名登记, 不是无罪:
+    ⚠️ **本判据的扫描面到哪儿为止**(F3; 2026-09-16 按**实测**重写 —— 原登记有一半是错的)
 
-    规则匹配那一步是 `any("#" + n in sel for n in owned)`, 它**只认 id 选择器**
-    (`#objectName`)。同一类缺陷另有两种形态落在面外, 全仓目前 **4 处**:
-
-      (i) **裸声明**(整段内联表连选择器都没有) —— 内联表是落在控件**自己**身上的,
-          裸声明等价于 `*{...}`, 连自己带子孙一起匹配。两处都是"字号登记了、字重
-          没有"的同一个 QFont 两个写入者:
-            · `main_window.py` 角色卡 `name_lbl` —— `apply_px_font(name_lbl, 9,
-              "sans")` + 内联表尾部的 `font-weight:700`
-            · `main_window.py` `_card(...)` 的 `title_lbl` —— 同一形态(9/8px + 700)
-          ⇒ Qt5 把 700 读成 **87**(Black), 而登记值是 50 ⇒ 登记形同虚设。
-      (ii) **裸类型选择器**(`QLabel{…}` / `QPushButton{…}`) —— 选择器里是**类名**,
-           不是 objectName, 而 `owned` 收的是 objectName:
-            · `src/gui/sw_decor.py` `NeonBadge` —— `apply_px_font(self, 9,
-              "mono_legacy")` + 自带表里的 `QLabel { … font-weight: 600; }`
-              ⇒ 600 在 Qt5 是 **75**(= bold), 登记值 50 同样形同虚设
-            · `src/gui/radial_menu.py` `RadialMenuItem` —— `apply_px_font(self, 16,
-              "mono")` + `item_qss()` 里的 `QPushButton { … font-weight: bold; }`
-              ⇒ `bold` 关键字也是 **75**
-      (件名比行号稳 —— 行号会随改动漂移, 认件请按上面这几个标识符找。)
-
-    **为什么这次不把面划全**: 面一扩, 这 4 处当场变红, 而"怎么修"要先定观感 ——
-    (ii) 两处可以**零名义变化**地修(600/bold 本来就是 75 ⇒ 登记 bold=True 再删掉
-    QSS 那行, 值不动), 但 `NeonBadge` 的 22px 盒子在**用户的待裁决清单**上;
-    (i) 两处从 87 落到 75 是**真变化**(且家族有没有更重字面还没量) —— 那是个设计
-    决定。⇒ 已登记进 memory `ui-redesign-state.md` 的「待用户裁决」, 等一句明确的
-    话再动手(工作纪律 1: 报障/提问 ≠ 改代码授权)。
-    ⚠️ 别拿本段当"这 4 处没事", 也别读成"第 5 处会被抓": 函数体里 F8 那个正控断的是
-    "判据还在看它**声称**在看的那几个属性名", 它**不扫上面这两种形态**。今天没有任何
-    门禁拦得住第 5 处同类站点 —— 拦得住的唯一办法是把面划全(认裸声明、认裸类型
-    选择器), 而那正是上面那个待裁决决定的直接后果。本段的作用只有一个: 让这 4 处
-    不成比例地**静默**(登记了, 但登记 ≠ 无罪)。
+    · 原登记写的是"规则匹配只认 id 选择器 ⇒ 另有两种形态落在面外"。**只对了一半**:
+      2026-09-16 在真主窗口上跑扩面探针, 把 id 那条放宽之后**命中 0 条** —— 那 4 处
+      从来没被这条判据看见过, 漏掉它们的是**另外三条**:
+        (a) `owned` 的构造带着 `and w.objectName()` ⇒ 树里 35 个登记控件有 **17 个
+            没 objectName**, 整批被排除(那 4 处的宿主一个都没名字);
+        (b) 判据扫的是**启动树**, 而 `RadialMenuItem` 是点 ⋯ 才建的 ⇒ 连扫都没扫到;
+        (c) `_qss_rules` 对**整段没有花括号**的内联表返回空列表 —— 角色卡那两处正是
+            纯裸声明(`color:…;background:transparent;font-weight:700;`)。
+    · 三条一起放开(登记控件**按属性**认 / 认自带表里的裸声明与裸类型选择器(连**表
+      主人**) / 按需构造的件现造一个再扫), 实测当场报 **8 条**, 是 **5 个**代码站点的
+      运行时实例: `NeonBadge` ×2(`QLabel{…600}`)、角色卡 `QLabel` ×4 + 角色头部**角色名**
+      (裸声明里的 `font-weight:700`)、`RadialMenuItem` ×1(`QPushButton{…bold}`)。
+      ⚠️ 第 5 处是**门禁自己红出来的**(我原先按人工 grep 只数出 4 处): 角色头部那支
+      `_header_name` 的字重来自 `styles.PERSONA_HEADER_TEXT` 那张契约表的第三格,
+      而宿主登了记却没带 bold —— 人工 grep 只按"文件里出现过 font-weight"找, 这张表
+      拼出来的表是**取不到**的。
+    · **5 处已修**(2026-09-16): 全挪进登记(`apply_px_font(..., bold=True)`)并删掉
+      QSS 那行。观感**逐字节相同** —— 本机实测(superpowers 之外的一次性探针): sans
+      解析到 **Noto Sans SC**(SANS_FAMILIES 里唯一盘上真有的; "Microsoft YaHei" 本机
+      **没装**)、mono→Cascadia Code、mono_legacy→Consolas, 三者的 styles 都只有
+      Regular+Bold ⇒ QSS 的 700(=87)与 `bold`(=75)落到**同一张字面**: 五组对照
+      (234/468/352/150/952 像素)差异 0、最大通道差 0; 反控(去掉 bold)差 141~257 像素
+      ⇒ 这套测法有区分度。**"87→75 是真变化"这句在值层面成立、在像素层面本机不成立。****
+    · ⚠️ 剩下的边界(**门禁仍看不见**, 别读成"现在全仓干净"): (1) 其它**按需构造**的
+      组件 —— 得有人记得在本用例里补建(今天补了两件: `RadialMenuItem` 与记忆卡, 后者
+      走真实刷新路径)。**这件事不能靠"我列全了"**: 本用例第一次跑变异自检时, 撤回
+      `RadialMenuItem` 和记忆卡那两处修法门禁**照样绿** —— 就是因为没补建(见上);
+      (2) 选择器是**近似**匹配(只看主体类型名, 不解析属性选择器、不逐环验后代链);
+      (3) 契约表挂在**非登记祖先**上、用裸类型选择器选中登记子孙 —— 这条**已被盖住**
+      (`who` 是在表主人的子树里找登记控件, 不问主人自己登没登记)。
+    · 本段的作用只有一个: 让这类站点不成比例地**静默**结束 —— 登记 ≠ 无罪, 而
+      "登记了、另有 QSS 写同一个属性"是**确定性**的形同虚设。
     """
     from PyQt5.QtWidgets import QWidget
     from src.gui.styles import _PX_FONT_DESIGN
 
-    widgets = [main_window] + main_window.findChildren(QWidget)
-    owned = {w.objectName() for w in widgets
-             if w.property(_PX_FONT_DESIGN) and w.objectName()}
-    assert owned, ("树里一个带 objectName 的登记控件都没有 —— 本门禁会静默空跑, "
-                   "请同步(结构变了? apply_px_font 不再写属性了?)")
+    # ── 按需构造的补偿(**必须建在 reg/sheets 之前** —— 变异自检抓出来的两个洞:
+    #   不建 ⇒ 对它永远免疫; 建晚了 ⇒ 它自己不算登记控件, 表的作用域里没有受害者)
+    #     · `RadialMenuItem` —— 点 ⋯ 才建;
+    #     · 记忆卡 `_make_data_card` —— 数据抽屉是**懒建**的(启动树里 0 张卡,
+    #       连 `_data_content_layout` 都还不存在) ⇒ 拉**真实**刷新路径把它建出来
+    #       (`_build_data_into` + `_refresh_data_panel` 正是抽屉注册的那一对)。
+    #   两件都挂在主窗口下 ⇒ 下面一次 findChildren 全收; 都是 hidden, 不进像素。
+    from src.gui.radial_menu import RadialMenuItem
+    RadialMenuItem("⋮", "记忆", main_window)
+    main_window._build_data_into(QWidget(main_window))
+    main_window._refresh_data_panel()
 
-    sheets = [(f"{type(w).__name__}#{w.objectName() or '?'}", w.styleSheet())
+    widgets = [main_window] + main_window.findChildren(QWidget)
+    # F3(2026-09-16): 登记控件**按属性**认, 不按 objectName —— 旧口径里那个
+    # `and w.objectName()` 把树里 17/35 个登记控件整批排除在外(那 4 处的宿主
+    # 一个都没名字)。`owned`(名字集合)只留给 id 那条判据用。
+    reg = [w for w in widgets if w.property(_PX_FONT_DESIGN)]
+    owned = {w.objectName() for w in reg if w.objectName()}
+    assert reg, ("树里一个登记控件都没有 —— 本门禁会静默空跑, "
+                 "请同步(结构变了? apply_px_font 不再写属性了?)")
+
+    # 表的主人**(F3 起)- 同一份 `font-weight:600` 挂在谁身上后果不同: 自带表的
+    # 作用域是"这个控件 + 它的子孙", 不连着主人一起算就判不出"会不会压到登记控件"。
+    sheets = [(w, f"{type(w).__name__}#{w.objectName() or '<无名>'}", w.styleSheet())
               for w in widgets if w.styleSheet()]
-    assert any("#Glass" in s for _where, s in sheets), (
+    assert any("#Glass" in s for _o, _where, s in sheets), (
         "树里一份 #Glass 契约 QSS 都没有 —— 聊天区还没建好, 或契约改名了; "
         "本门禁会静默空跑")
+    assert any(not re.search(r"#", sel)
+               for _w in widgets if _w.styleSheet()
+               for sel, _d in (_qss_rules(_w.styleSheet()) or [("", _w.styleSheet())])), (
+        "树里一份**无 id 选择器**的自带样式表都没有 —— F3 那条判据(自带表里的裸声明/"
+        "裸类型选择器)会静默空跑")
 
-    def _scan(sheets_, owned_):
+    def _scan(sheets_, owned_, reg_=()):
+        """F3 起 `sheets_` 每项是 **(表的主人, 展示名, 正文)** —— 只有正文不够用:
+        同一份 `font-weight:600` 挂在 A 身上和挂在 B 身上后果不同(自带表只在本子树
+        内生效)。owner=None 表示**植入的假表**: 它没有作用域可言, 只走 id 那条判据。
+        """
         hits = []
-        for where, text in sheets_:
-            for sel, decls in _qss_rules(text):
-                if not any("#" + n in sel for n in owned_):
+        for owner, where, text in sheets_:
+            # `_qss_rules` 对**整段没有花括号**的表返回空列表(角色卡那两处正是纯裸
+            # 声明) —— 那种表整份都是裸声明, 直接当成一条来扫。
+            for sel, decls in (_qss_rules(text) or [("", text)]):
+                m = re.search(r"(?<![-\w])(font|font-size|font-weight|font-family)\s*:",
+                              decls)
+                if not m:
                     continue
-                m = re.search(r"(?<![-\w])(font|font-size|font-weight)\s*:", decls)
-                if m:
-                    hits.append(f"{where} 的 `{sel[:46]}` 下发了 {m.group(1)}: "
-                                f"{decls.strip()[:60]}")
+                what = (f"{where} 的 `{sel[:46] or '(裸声明)'}` 下发了 {m.group(1)}: "
+                        f"{decls.strip()[:60]}")
+                if any("#" + n in sel for n in owned_):
+                    hits.append(what)
+                    continue
+                if owner is None or "#" in sel:
+                    continue          # 植入的假表 / id 选择器没选中登记控件
+                who = [w for w in reg_
+                       if (w is owner or owner.isAncestorOf(w))
+                       and _qss_sel_hits(sel, w)]
+                if who:
+                    hits.append(f"{what} ⇒ 压在 {len(who)} 个登记控件上"
+                                f"(如 {type(who[0]).__name__})")
         return hits
 
     # ── F8(规格审查): 判据自己的**区分度**自检 —— 用 planted 的两条正负控
@@ -1359,21 +1421,39 @@ def test_qss_never_writes_a_registered_px_font(main_window):
     # 正控必须被抓住, 负控(没选中任何登记控件)必须被放行 —— 少了负控, 一个
     # "凡是有 font-weight 就报"的过宽判据照样能过正控。
     _sample = sorted(owned)[0]
-    assert _scan([("planted", f"#{_sample} {{ font-weight: 600; }}")], owned), (
+    assert _scan([(None, "planted", f"#{_sample} {{ font-weight: 600; }}")], owned), (
         "planted 的 `font-weight` 没被抓住 —— 扫描面又退回 P6 那版(只认 "
         "font-size/font)了, 本用例会**静默空跑**")
-    assert not _scan([("planted", "#这个 objectName 树里没有 { font-weight: 600; }")],
+    assert not _scan([(None, "planted", "#这个 objectName 树里没有 { font-weight: 600; }")],
                      owned), (
         "planted 的**负控**被抓了 —— 判据过宽(没选中登记控件也报), 会制造假红")
 
-    bad = _scan(sheets, owned)
+    # F3 新开的那条路(**自带表** + 裸声明/裸类型选择器)也得有区分度: 同一个判据,
+    # 四个植入件两正两负 —— 少了负控, 一个"凡是有 font-weight 就报"的过宽判据照样过。
+    _host = ([w for w in reg if w.styleSheet()] or reg)[0]
+    _base = next(c.__name__ for c in type(_host).__mro__
+                 if c.__module__ == "PyQt5.QtWidgets")
+    assert _scan([(_host, "planted", "font-weight: 600;")], owned, reg), (
+        "planted 的**裸声明**没被抓住 —— F3 那条路(自带表按作用域算)退化了, "
+        "角色卡那 5 处会静默漏掉")
+    assert _scan([(_host, "planted", f"{_base} {{ font-weight: 600; }}")], owned, reg), (
+        "planted 的**裸类型选择器**没被抓住 —— NeonBadge / RadialMenuItem 那 3 处会漏")
+    assert not _scan([(None, "planted", "QLabel { font-weight: 600; }")], owned, reg), (
+        "planted 的**假表**(没有主人)被抓了 —— 判据过宽: 它该抓的是「这张表会不会压到"
+        "登记控件」, 不是「全仓出现过 font-weight」")
+    assert not _scan([(QWidget(main_window), "planted", "font-weight: 600;")], owned, reg), (
+        "作用域里**没有**登记控件的自带表被抓了 —— 判据过宽(会对着无关控件报假红)")
+
+    bad = _scan(sheets, owned, reg)
     assert not bad, (
         f"这些 QSS 给**已登记**的控件又写了一次字体属性 ⇒ 同一个属性有两个写入者。"
         f"⚠️ **不是「谁赢看时序」**(2026-09-15 两处独立实测推翻了这句): QSS 是"
         f"**确定性**的赢家, 它声明过的属性之后 setFont 写进去的值会被压回去 ⇒ 登记值"
-        f"形同虚设, 且契约哪天撤掉这行就静默掉到默认。二选一: 让契约当**唯一**写入者"
+        f"形同虚设, 且契约哪天撤掉这行就静默掉到默认。自带表里的裸声明/裸类型选择器"
+        f"同样算(F3): 它在本子树内等价于 `*{{...}}`, 落在控件**自己**身上。二选一: "
+        f"让契约当**唯一**写入者"
         f"(把该控件加进 _PX_UNREGISTERED_OK 并写明理由), 或者把该属性挪进登记"
-        f"(字重就是 apply_px_font 的 bold=)并删掉这条 QSS 规则: {bad}")
+        f"(字重就是 apply_px_font 的 bold=)并删掉这条 QSS 规则(共 {len(bad)} 条): {bad}")
 
 
 def test_registered_bold_survives_a_font_refresh(main_window):

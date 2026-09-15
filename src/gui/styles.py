@@ -672,8 +672,14 @@ def get_persona_header_style() -> str:
 # 角色头部三条文字: (属性名, 令牌键, 附加声明)
 # 这张表是**对外契约** —— main_window 的构造期与刷新型两个调用点都按它下发。
 # 键名/顺序与 tests/test_chat_theme_switch.py 的 _TEXT_SURFACES 一一对应。
+#
+# ⚠️ 第三格只放**登记表达不了**的东西(F3, 2026-09-16): `name` 那格原先是
+# `font-weight: 700;` —— 而宿主 `_header_name` 是登过记的(apply_px_font(…, 13,
+# "mono"))。同一个 QFont 两个写入者, QSS 赢 ⇒ 登记的字重形同虚设; 现在字重走
+# `bold=True` 进登记, 表里这格清空。`font-style: italic` 留在表里是对的: 登记
+# 表达不了斜体(apply_px_font 只有 bold), 那才是单写入者。
 PERSONA_HEADER_TEXT = (
-    ("name", "text_primary", "font-weight: 700;"),
+    ("name", "text_primary", ""),
     ("desc", "text_secondary", ""),
     ("tagline", "text_hint", "font-style: italic;"),
 )

@@ -528,7 +528,10 @@ class NeonBadge(QLabel):
         # "mono_legacy" 不是笔误 —— 本件原走 `_try_mono_font`, 候选表比 MONO_FAMILIES
         # 少一个 "Cascadia Code" 且**从不缩放**。那个 ⚠️ 明写着别合并两端; P6 保留
         # 候选表差异, 只把"从不缩放"(⇒ 任何字号设置都到不了它)这条病修掉。
-        apply_px_font(self, 9, "mono_legacy")
+        # 字重走登记(F3 2026-09-16): 自带表里那句 `QLabel { … font-weight: 600 }`
+        # 是同一个 QFont 的**第二个**写入者, 且 QSS 赢 ⇒ 登记形同虚设(F3 之前
+        # 本门禁看不见"自带表 + 裸类型选择器"这一形态)。600(=75)与 bold(=75)同值。
+        apply_px_font(self, 9, "mono_legacy", bold=True)
         self._update_style()
 
     def _update_style(self):
@@ -540,7 +543,6 @@ class NeonBadge(QLabel):
                 border: 1px solid {color_alpha(c, 30)};
                 border-radius: 11px;
                 padding: 2px 10px;
-                font-weight: 600;
             }}
         """)
 

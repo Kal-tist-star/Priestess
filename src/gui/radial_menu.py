@@ -133,7 +133,6 @@ def item_qss(tok: dict) -> str:
             color: {tok["primary"]};
             border: 1.5px solid {color_alpha(tok["primary"], 120)};
             border-radius: 24px;   /* 48px 按钮之半 = 正圆 */
-            font-weight: bold;
         }}
         QPushButton:hover {{
             background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
@@ -161,7 +160,10 @@ class RadialMenuItem(QPushButton):
         # **P6 补齐登记**: 菜单对象被**缓存**(`_show_tool_menu` 里只建一次),
         # 而 popup() 只重出**内联样式表**、不重发字体 ⇒ 项的字形定格在"第一次
         # 打开菜单那一刻"的 base 上, 之后改字号永远到不了它。
-        apply_px_font(self, 16, "mono")
+        # 字重走登记(F3 2026-09-16): item_qss 的 `QPushButton { … font-weight: bold }`
+        # 是同一个 QFont 的**第二个**写入者(QSS 赢) ⇒ 登记形同虚设; bold 与
+        # `font-weight: bold` 同值(75), 实测逐字节零变化。
+        apply_px_font(self, 16, "mono", bold=True)
         self.refresh_theme()
 
     def refresh_theme(self):

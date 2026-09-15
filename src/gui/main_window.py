@@ -523,7 +523,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
         self._header_name = QLabel("")
-        apply_px_font(self._header_name, 13, "mono")
+        # 字重走登记(F3 2026-09-16): 原先由 PERSONA_HEADER_TEXT 第三格的
+        # `font-weight: 700;` 下发 —— 宿主已登记 ⇒ 两个写入者且 QSS 赢。700(=87)
+        # 与 bold(=75)在 Cascadia Code(只有 Regular/Bold)上是同一张字面, 零变化。
+        apply_px_font(self._header_name, 13, "mono", bold=True)
         self._header_name.setStyleSheet(text_styles["name"])
         name_row.addWidget(self._header_name)
         # P4-2: 构造期缺省色也取令牌层(旧串 t.neon_cyan 是两套色板并存的残留)。
@@ -1100,8 +1103,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         text.setSpacing(2)
 
         name_lbl = QLabel(persona_name)
-        apply_px_font(name_lbl, 9, "sans")
-        name_lbl.setStyleSheet(f"color:{accent if is_active else tok['text_primary']};background:transparent;font-weight:700;")
+        # 字重走登记(F3 2026-09-16): 原表尾那句 `font-weight:700` 是同一个 QFont 的
+        # **第二个**写入者, 而 QSS 是确定性赢家 ⇒ 登记形同虚设; 700(=87)与 bold(=75)
+        # 本机落在同一张字面(Noto Sans SC 只有 Regular/Bold), 实测逐字节零变化。
+        apply_px_font(name_lbl, 9, "sans", bold=True)
+        name_lbl.setStyleSheet(f"color:{accent if is_active else tok['text_primary']};background:transparent;")
         text.addWidget(name_lbl)
 
         role_lbl = QLabel(info.get('role', ''))
@@ -1591,8 +1597,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         layout.setSpacing(4)
 
         title_lbl = QLabel(title)
-        apply_px_font(title_lbl, 8, "sans")
-        title_lbl.setStyleSheet(f"color:{accent};background:transparent;font-weight:700;")
+        # 同上(name_lbl): 字重从表里挪进登记(F3 2026-09-16), 观感零变化。
+        apply_px_font(title_lbl, 8, "sans", bold=True)
+        title_lbl.setStyleSheet(f"color:{accent};background:transparent;")
         layout.addWidget(title_lbl)
 
         for line in items:
