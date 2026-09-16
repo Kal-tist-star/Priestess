@@ -942,6 +942,25 @@ def _strip_comments(s, style):
     return re.sub(r"(?m)(?<=\s)#[^\n]*", "", s)
 
 
+def _py_code_only(src):
+    """Python 源码 → **注释**换成等长空白(行号/列位不动), **字符串原样保留**
+
+    为什么不复用上面的 `_strip_comments(s, "py")`: 那条把"`#` 前是空白"当注释
+    开头, 于是字符串里的 `background: #ff0000`(**冒号后正好一个空格**)会被整段
+    吃掉 —— 而"色号写在 styleSheet 字符串里"恰是颜色门禁最该抓的形态。
+    """
+    import io
+    import tokenize
+    lines = src.splitlines()
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type != tokenize.COMMENT:
+            continue
+        (r0, c0), (r1, c1) = tok.start, tok.end
+        ln = lines[r0 - 1]
+        lines[r0 - 1] = ln[:c0] + " " * (c1 - c0) + ln[c1:]
+    return "\n".join(lines)
+
+
 
 def _wc_rgb(spec):
     """'#rrggbb' 或 'rgba(r,g,b,a)' → (r, g, b, a)"""
@@ -1376,6 +1395,43 @@ def test_wechat_controller_writes_no_color_literals():
             if re.search(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b", ln)]
     assert not hits, "wechat_controller.py 里出现颜色字面量了:\n  " + "\n  ".join(
         f"{i}: {ln}" for i, ln in hits)
+
+
+def test_settings_panel_writes_no_color_literals():
+    """设置页(试点页)**自己不下发任何颜色字面量** —— 色一律走令牌层
+
+    来处: spec §2.2 原文要求「试点页 grep 校验」。2026-09-15 收窄时实测**这条门禁
+    并不存在**(现有 4 条颜色扫描各扫单文件: chat_view / wechat_controller /
+    memory_view), 设置页当天无残留 —— 但那是**巧合, 不是被守住的状态**。
+
+    ⚠️ 口径: 判据是"**下发了什么**", 不是"文件里出现过什么字" ⇒ 先剥注释再扫;
+    355 行那句"调色板 Window 色(#efefef…)"是解释性注释, 不该被门禁惩罚。
+    ⚠️ 剥注释走 `_py_code_only`(tokenize), 不走 `_strip_comments(s, "py")` 那条
+    正则 —— 它会把字符串里的 `background: #ff0000` 当注释吃掉。区分度自检见末尾。
+
+    变异: 往 settings_panel.py 的**代码**里塞一条
+    `setStyleSheet("…; color: #ff0000;")` ⇒ 红; 塞进**注释** ⇒ 仍绿(口径本身)。
+    """
+    import re
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1]
+           / "src" / "gui" / "settings_panel.py").read_text(encoding="utf-8")
+    # 三种写法都要抓(与上面那条 wechat 门禁同一张正则): #hex / rgb()·hsl() 家族
+    LIT = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|\bhs[vla]a?\([^)]*\)")
+
+    hit = [(i, ln.strip())
+           for i, ln in enumerate(_py_code_only(src).splitlines(), 1)
+           if LIT.search(ln)]
+    assert not hit, ("settings_panel.py 里出现颜色字面量了(色必须走令牌层):\n  "
+                     + "\n  ".join(f"{i}: {ln}" for i, ln in hit))
+
+    # 自检(判据有区分度): 同一条判据 —— 字符串里的色号必须抓到, 注释里的必须放过
+    probe = ('        self.setStyleSheet("color: #ff0000;")\n'
+             '        # 注释里提一句 #00ff00 不该挨罚\n')
+    got = [ln for ln in _py_code_only(probe).splitlines() if LIT.search(ln)]
+    assert len(got) == 1 and "#ff0000" in got[0], (
+        f"判据没有区分度: 字符串里的色号该抓、注释里的该放 —— 实测 {got}")
 
 
 def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
