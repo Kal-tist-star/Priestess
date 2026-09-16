@@ -260,7 +260,6 @@ _UNSCOPED_INLINE_SHEETS = {
     ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸类型"): 1,
     ("src/gui/chat_view.py", "ChatView._add_time_separator", "裸声明"): 4,
     ("src/gui/chat_view.py", "ChatView._render_message", "裸声明"): 1,
-    ("src/gui/chat_widgets.py", "AvatarLabel.__init__", "裸声明"): 1,
     ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸声明"): 2,
     ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸类型"): 10,
     ("src/gui/history_panel.py", "HistoryPanelMixin._clear_all_messages", "裸类型"): 4,
@@ -275,8 +274,10 @@ _UNSCOPED_INLINE_SHEETS = {
     ("src/gui/main_window.py", "MainWindow._refresh_data_panel", "裸声明"): 1,
     ("src/gui/main_window.py", "MainWindow.closeEvent", "裸类型"): 4,
     ("src/gui/main_window.py", "MainWindow.init_ui", "裸声明"): 1,
-    ("src/gui/memory_view.py", "MemoryView._build_ui", "裸声明"): 4,
-    ("src/gui/memory_view.py", "MemoryView._card", "裸声明"): 1,
+    # _build_ui 余 1 处 = L67 的 `container` —— **容器宿主**(同函数里挂了
+    # scroll_layout, 有子孙)。收口它会动观感: 近祖先的裸声明会压掉远处
+    # `#GlassProgress` 这类契约(两轮探针实测), 属设计面 ⇒ 留待裁决。
+    ("src/gui/memory_view.py", "MemoryView._build_ui", "裸声明"): 1,
     ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸声明"): 4,
     ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸类型"): 4,
 }
@@ -426,18 +427,30 @@ def test_non_contract_inline_sheets_are_name_scoped():
     没有别人可伤。但它们**不是免检**: 处数照样钉在 `_EXEMPT_LEAF_SITES` 里, 免得
     「豁免」被读成「可以随便加」的先例。
 
-    **这张表是现状快照, 不是达标**: 今天 **73 处待收口**(25 键)。收口方向是给那份表
+    **这张表是现状快照, 不是达标**: 今天 **68 处待收口**(23 键): 第 2 笔已收口 **5 处叶子宿主**
+    (chat_widgets 的 AvatarLabel + memory_view 的 rel/ms/hint/content 四只标签,
+    表就地钉成 `#私有名`)。收口方向是给那份表
     钉上名字(`#objectName { … }`, 或按 #8 前半的办法立契约)。另 24 处进不了本判据
     (实参是变量/函数调用) ⇒ 进 `_INDIRECT_INLINE_SHEETS` **按站点计数**: 不计数的话,
     「把表挪进函数」就是绕过这条门禁的捷径; 但**今天仓里真实的违规数无法从这条门禁
     读出**(盲区的表长什么样, 它看不见) —— 这是覆盖面的边界, 别读成「干净」。
+
+    **零变化怎么证(第 2 笔的实测)**: 用**同进程配对探针** —— 旧表/新表并排渲染三
+    轮交错, 差异必须 0, 且同码自查(old-old / new-new)也必须 0(否则探针自身不可
+    信)。**不许拿跨进程 A/B 当判据**: 实测同码两跑在带字形的表面上差 **66~813 px**
+    (字形抗锯齿/回退缓存跨进程随机, 与仓库记过的 `⌨`/`🌱` 同类), 噪声底**大于**任
+    何改动量 —— 跨进程那 41 px 曾被误读成"回归", 是这条探针把它定性掉的。
 
     与 G1 的分界: 契约件**不许**有表(`test_contract_widgets_carry_no_inline_sheet`,
     要覆盖就去契约里加变体); 本条管**非契约件**的表钉没钉在名字上。两条别混。
 
     两向都红: 新增一处 ⇒ 红; 收口了却不删登记 ⇒ 也红(口径同 _UNPRODUCED_CONTRACTS)。
     变异: 任一非豁免件加一句裸声明 / 把 `#name{}` 改成裸类型 / 把表挪进函数(⇒ 进盲区
-    表, 键变了) / 修好一处不销账 ⇒ 都红。注释里的裸声明 ⇒ **仍绿**(负控)。
+    表, 键变了) / 修好一处不销账 ⇒ 都红。注释里的裸声明 ⇒ **仍绿**(负控);
+    **改名只改一侧**(选择器写成 `#X` 而控件 objectName 不是 X, 或干脆删掉
+    `setObjectName`) ⇒ **仍绿** —— 判据只认「选择器里有没有 `#`」, 不认「表还认
+    不认得这只控件」(该形态已实测登记为边界)。那一面今天靠配对探针守; 要用门禁
+    守得再加一条 AST 对照(setObjectName ↔ `#名` 配对), 属新面, 待裁决。
     """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bad, exempt, blind = _inline_style_sites(root)

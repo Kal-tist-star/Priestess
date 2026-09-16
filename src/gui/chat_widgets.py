@@ -108,7 +108,11 @@ class AvatarLabel(QLabel):
                 self._pixmap = None
         else:
             self._pixmap = None
-        self.setStyleSheet("background: transparent; border: none;")
+        # 裸声明在 Qt 里等同 `*{...}`, 会**整棵子树**通吃; 本件是自绘叶子
+        # (无子件), 收口成 #avatarLabel 后只作用于自身 —— 观感逐字节不变。
+        self.setObjectName("avatarLabel")
+        self.setStyleSheet(
+            "#avatarLabel { background: transparent; border: none; }")
 
         # 注册到共享定时器(弱引用: 强引用会让 __del__ 永不触发, 表只增不减)
         AvatarLabel._instances.append(weakref.ref(self))

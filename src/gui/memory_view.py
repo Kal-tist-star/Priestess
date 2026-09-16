@@ -78,8 +78,10 @@ class MemoryView(QWidget):
         rel = self._relationship(bond)
         rel_label = QLabel(rel)
         apply_px_font(rel_label, 12, "sans")
+        rel_label.setObjectName("memRelLabel")
         rel_label.setStyleSheet(
-            f"color: {tokens['primary']}; background: transparent;")
+            f"#memRelLabel {{ color: {tokens['primary']};"
+            " background: transparent; }")
         bond_card.layout().addWidget(rel_label)
         bar = QProgressBar()
         bar.setObjectName("GlassProgress")
@@ -105,9 +107,10 @@ class MemoryView(QWidget):
         ms_label = QLabel(milestone)
         ms_label.setWordWrap(True)
         apply_px_font(ms_label, 12, "sans")
+        ms_label.setObjectName("memMilestoneLabel")
         ms_label.setStyleSheet(
-            f"color: {tokens['primary']};"
-            " background: transparent; padding: 6px 0;")
+            f"#memMilestoneLabel {{ color: {tokens['primary']};"
+            " background: transparent; padding: 6px 0; }")
         scroll_layout.addWidget(ms_label)
 
         # 已知事实
@@ -161,9 +164,10 @@ class MemoryView(QWidget):
             hint = QLabel("开始聊天吧！AI会逐渐了解你，记住你说过的话、你的喜好和习惯。")
             hint.setWordWrap(True)
             apply_px_font(hint, 13, "sans")
+            hint.setObjectName("memHintLabel")
             hint.setStyleSheet(
-                f"color: {tokens['text_hint']};"
-                " background: transparent; padding: 20px 0;")
+                f"#memHintLabel {{ color: {tokens['text_hint']};"
+                " background: transparent; padding: 20px 0; }")
             scroll_layout.addWidget(hint)
 
         scroll_layout.addStretch()
@@ -191,8 +195,10 @@ class MemoryView(QWidget):
         content_label = QLabel(content)
         content_label.setWordWrap(True)
         apply_px_font(content_label, 13, "sans")
+        content_label.setObjectName("memCardContent")
         content_label.setStyleSheet(
-            f"color: {resolved_tokens()['text_primary']}; background: transparent;")
+            f"#memCardContent {{ color: {resolved_tokens()['text_primary']};"
+            " background: transparent; }")
         layout.addWidget(content_label)
 
         card.setLayout(layout)
