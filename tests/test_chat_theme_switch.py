@@ -1434,6 +1434,157 @@ def test_settings_panel_writes_no_color_literals():
         f"判据没有区分度: 字符串里的色号该抓、注释里的该放 —— 实测 {got}")
 
 
+def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
+    """徽章(NeonBadge)的文字**真墨迹**必须塞得进它的盒子 —— 字号 10~24 全档
+
+    来处: 待裁决 #6 —— 规格里记着"字号拨大后降部会被切"。**逐档实测(真字体)之后
+    这句话要分两半说**, 两半都记在下面, 别互相顶替。
+
+    实测(盒子 `setFixedHeight(22)` + `border 1px` + `padding: 2px 10px` ⇒ 可用 16px;
+    徽章**真实内容就是角色名**(中文, 最长是普瑞赛斯的"文明终末守护者"):
+      · **windows 平台(用户真跑的那个)**: base 24(上界)时最长角色名墨迹 **16px**,
+        `jg`(ASCII 降部最深)14px, `v4` 11px ⇒ **全档都不越界 —— 但余量为 0**:
+        16 ≤ 16 恰好贴线。所以"降部会被切"在真平台**不成立**(用户裁决"产品不动"),
+        可它离成立只差 1px, 这条门禁守的就是那 1px。
+      · **离屏平台(本套件跑的那个)**: 同一个 base 24、同一个角色名, 墨迹量到 **19px**
+        (> 可用 16)。**这不是缺陷, 是平台差**: 离屏下家族解析落到回退串(缓存空集)、
+        中文走我挂进来的那支 CJK 字体, 与 windows 的回退链不是同一条 —— 两平台差
+        1~3px(见 docstring 末尾的对照表)。⇒ **绝对像素**这条口径在离屏上是**假红**
+        (反过来说, 谁要是只在离屏上量一次就下结论, 会得出"中文被切了"的错判)。
+
+    ⚠️ **离屏平台一个字体都没有**(`tightBoundingRect` 会退化成 pixelSize、desc=0,
+    量出来的一切都是假的, 而且**假绿假红都可能**) ⇒ 本条自带真字体:
+    `cour.ttf`(ASCII 那支) + `msyh.ttc`(中文回退), `finally` 里
+    `removeApplicationFont` 摘掉(实测可逆, 摘掉后度量回到退化值)。
+    ⚠️ 家族缓存 `styles._FAMILIES` 必须在**挂字体之前**先捂热 —— 离屏下它缓存的是
+    **空集**, 顺序反了这一整个会话的家族解析都会偏。`main_window` fixture 已经建过
+    控件 ⇒ 本条拿到手时缓存已是热的。
+
+    判据(分两层, 平台口径不同, 各有各的理由):
+      ① **硬判据**(对**全部**样本, 两个平台都成立): 墨迹 ≤ **盒子高** —— 越过盒子就是
+         真的被切, 与"回退到哪支字体"无关(离屏 19 ≤ 22, windows 16 ≤ 22)。
+         ⚠️ **对 ASCII 而言 ② 蕴含 ①**(可用高 ≤ 盒子高 ⇒ ② 必先红), 所以 ① 真正
+         承重的是**中文样本**。
+         ⚠️ 但**如实登记**: 在**当前这组判据**下 ① 打不响 —— 想让 ① 先红需要
+         "ASCII 放得下、中文放不下", 而 ASCII 最深的 `jg` 墨迹(15) < 中文(19)、
+         可用高又恒 ≤ 盒子高 ⇒ ② 永远先红(已逐条推过, 不是没试)。留着的理由:
+         ① 是**中文这一类**唯一的底线 —— 谁要把 ② 的取样范围挪走或改口径, 中文
+         就只剩它挡着。**不当成"已被守住"**, 也别因为"打不响"就删。
+      ② **设计判据**(只对 **ASCII** 样本): 墨迹 ≤ **可用高**(盒子 − 2×边框 − 2×上下
+         padding) —— 即"不许吃掉 padding 去贴边框"。中文样本不参与这条: 离屏下它量
+         出来的数偏高(见上), 拿它判会红; 而它的真值(windows, 16 ≤ 16)已经写在上面。
+      ③ **真窗口那两个徽章**(`findChildren`): 它们**带着调用点的配置**(高度/字号/
+         padding 只要是调用点改的就都不在本类默认值里), 所以单独走一遍硬判据; 自带
+         **非空 + 有文字 + 非退化**三重自检(空集会让本条静默变成零次断言)。
+      ④ **退化自检**(全条的地基, 两条): `descent() > 0`(字体真挂上了吗) + 墨迹随
+         字号长高。为什么是 `descent`(实测出来的签名, 不是猜的): 离屏零字体时 Qt
+         给的是 `desc=0`、`fm.height() == pixelSize`、**单字墨迹 = pixelSize ×
+         pixelSize**(px=9 时 'v' 量到 9x9); 挂了真字体则是 `desc=2~5`、
+         `fm.height() > pixelSize`、'v' 量到 5x4。
+         ⚠️ 变异 M5(把挂字体那行改成 `fid = 0`)逼出来一条**被否掉的候选**:
+         "不同长度的串必须量出不同宽度"**分辨不出** —— 退化态的宽度是 `字符数 ×
+         pixelSize`('v4' 18px / 7 字中文 63px), 两个串本来就不等, 那条地板在退化
+         态下照样绿。
+    """
+    import re
+    from PyQt5.QtGui import QFontDatabase, QFontMetrics
+    from src.gui import styles
+    from src.gui.design_tokens import DESIGN_BASE_PX
+    from src.gui.sw_decor import NeonBadge
+
+    ASCII = ("v4", "jg")                    # v4 = 标题栏那枚真内容; jg = 降部最深
+    CJK = ("黑客少女", "文明终末守护者")      # 真角色名(4 字档与 7 字档)
+    FONTS = ("C:/Windows/Fonts/cour.ttf", "C:/Windows/Fonts/msyh.ttc")
+    for f in FONTS:
+        assert os.path.exists(f), (
+            f"量真墨迹需要盘上字体, 缺 {f} —— 离屏平台**一个字体都没有**, 不挂字体的话"
+            f"tightBoundingRect 会退化成 pixelSize, 本条会假绿(或假红)")
+
+    styles._get_families()        # ⚠️ 必须先捂热缓存, 再挂字体(顺序反了会污染整会话)
+
+    def _boxes(w):
+        """(盒子高, 可用高) —— 可用 = 盒 − 2×边框 − 2×上下 padding, 从**它自己的表**解析"""
+        qss = w.styleSheet()
+        mb = re.search(r"border:\s*(\d+)px", qss)
+        mp = re.search(r"padding:\s*(\d+)px\s+(\d+)px", qss)
+        assert mb and mp, f"徽章自带表里没有边框/padding(表被改了?): {qss!r}"
+        bw, pad_v = int(mb.group(1)), int(mp.group(1))
+        assert pad_v > 0, "自检: 上下 padding 解析成 0 ⇒ 设计判据退化成硬判据, 白守一层"
+        return w.height(), w.height() - 2 * bw - 2 * pad_v
+
+    def _ink_h(w, text):
+        r = QFontMetrics(w.font()).tightBoundingRect(text)
+        return r.width(), r.height()
+
+    ids = []
+    base0 = styles.get_base_font_size()
+    try:
+        for f in FONTS:
+            fid = QFontDatabase.addApplicationFont(f)
+            assert fid >= 0, f"{f} 没挂进来(量不到墨迹)"
+            ids.append(fid)
+
+        # ④ 退化自检(先做): 字体真挂上了吗(descent 签名) + 墨迹随字号长高
+        _ink = {}
+        for base in (10, 24):
+            styles.set_base_font_size(base)
+            b = NeonBadge("v4")
+            try:
+                fm = QFontMetrics(b.font())
+                assert fm.descent() > 0, (
+                    f"退化自检失败: base={base} 的 descent={fm.descent()} / "
+                    f"fm.height()={fm.height()} / pixelSize={b.font().pixelSize()} —— "
+                    f"离屏零字体的签名就是 desc=0 且 fm.height()==pixelSize, 说明字体"
+                    f"没真挂上, 后面的判据全是空的")
+                _ink[base] = {t: _ink_h(b, t) for t in ASCII + CJK}
+            finally:
+                b.deleteLater()
+        for t in ASCII + CJK:
+            assert _ink[24][t][1] > _ink[10][t][1] > 0, (
+                f"退化自检失败: {t!r} 在 base 10/24 量到 {_ink[10][t]} / {_ink[24][t]} —— "
+                f"墨迹没随字号变(或全 0) ⇒ 字体没真挂上, 后面的判据全是空的")
+
+        # ①② 单件全档
+        for base in range(10, 25):
+            styles.set_base_font_size(base)
+            b = NeonBadge("v4")
+            try:
+                box, usable = _boxes(b)
+                for t in ASCII + CJK:
+                    bw_, bh = _ink_h(b, t)
+                    assert bh <= box, (
+                        f"base={base}: 徽章文字 {t!r} 墨迹 {bw_}x{bh} **越过盒子** {box}px "
+                        f"⇒ 文字真的被切了(设计值 px={b.font().pixelSize()})")
+                for t in ASCII:
+                    bw_, bh = _ink_h(b, t)
+                    assert bh <= usable, (
+                        f"base={base}: ASCII {t!r} 墨迹 {bh}px > 可用 {usable}px"
+                        f"(盒 {box}px) ⇒ 文字吃掉 padding 贴到边框上了")
+            finally:
+                b.deleteLater()
+
+        # ③ 真窗口里那两个(带调用点配置)
+        badges = main_window.findChildren(NeonBadge)
+        assert badges, "自检: 主窗口里一个 NeonBadge 都没找到 ⇒ 本条静默变成零次断言"
+        assert any(b.text() for b in badges), \
+            f"自检: {len(badges)} 个徽章全没文字 ⇒ 量不到墨迹"
+        for base in (10, DESIGN_BASE_PX, 24):
+            styles.set_base_font_size(base)
+            for b in badges:
+                if not b.text():
+                    continue
+                box, _ = _boxes(b)
+                bw_, bh = _ink_h(b, b.text())
+                assert bh <= box, (
+                    f"base={base}: 真窗口徽章 {b.objectName() or type(b).__name__} 的"
+                    f"{b.text()!r} 墨迹 {bw_}x{bh} 越过盒子 {box}px(调用点改过高度/字号?)")
+        assert len(badges) >= 2, f"主窗口徽章少了: {len(badges)} 个(标题栏 v4 + 头部角色名)"
+    finally:
+        for fid in ids:
+            QFontDatabase.removeApplicationFont(fid)
+        styles.set_base_font_size(base0)
+
+
 def test_main_window_keeps_toasts_clear_of_the_input_row(main_window, qapp):
     """Toast 落位: 底边抬在输入行之上 + 水平居中于窗 —— 这件的真主窗口验收
 
