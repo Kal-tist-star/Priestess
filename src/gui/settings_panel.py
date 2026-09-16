@@ -4,7 +4,8 @@
 - **卡片在分组层，不在行上**：每页一张 `#GlassCard` 装该页全部表单行；行容器是
   纯几何件（零 objectName、零样式表）。旧写法每行一张卡 + 内联 `padding: 8px`，
   既让标签看着像输入框，又用裸声明把整行子树的契约 padding 夺走了。
-- 提示文字（`settingHint`）用独立 objectName，由 `apply_theme()` 逐只上色。
+- 提示文字（`GlassSettingHint`）走**契约下发**（旧写法是 `apply_theme()` 逐只挂内联表，
+  2026-09-17 #8 前半收口）。
 """
 
 import math
@@ -254,7 +255,7 @@ class SettingsPanel(QWidget):
         if hint:
             h = QLabel(hint)
             h.setWordWrap(True)
-            h.setObjectName("settingHint")
+            h.setObjectName("GlassSettingHint")
             h.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
             row_lay.addWidget(h)
 
@@ -299,7 +300,9 @@ class SettingsPanel(QWidget):
         self._gpu_slider.valueChanged.connect(lambda v: self._gpu_val.setText(str(v)))
         gpu_row.addWidget(self._gpu_val)
         gpu_w = QWidget()
-        gpu_w.setStyleSheet("background: transparent;")
+        # 纯几何行容器: 零 objectName、零样式表(见文件头 P7 口径)。原先这里挂过一句裸声明
+        # `background: transparent;` —— QWidget 本来就没有可画的底, 那句是多余的; 而裸声明落在
+        # 本控件子树内等价于 `*{…}`, 会连子孙一起匹配(2026-09-17 #8 前半收口)
         gpu_w.setLayout(gpu_row)
         self._add_form_row(card_lay, "GPU Layers:", gpu_w)
 
@@ -489,12 +492,8 @@ class SettingsPanel(QWidget):
     #  主题
     # ══════════════════════════════════════════════════════
     def apply_theme(self):
-        tok = resolved_tokens()
-
-        hint_s = f"color: {tok['text_secondary']}; background: transparent;"
-        for w in self.findChildren(QLabel):
-            if w.objectName() == "settingHint":
-                w.setStyleSheet(hint_s)
+        # 提示文字的色已收进 glass_decor 的 #GlassSettingHint 契约(2026-09-17 #8 前半),
+        # 此处不再逐只挂内联表
 
         # 滑块样式已收进 glass_decor 的 #GlassSlider 契约(P2-3c), 此处不再内联
 

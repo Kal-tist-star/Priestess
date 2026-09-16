@@ -8,6 +8,9 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
   GlassSurface      页面容器表面(承载卡片的那一层, 比 GlassCard 低一档)
   GlassCard         卡片/分组容器
   GlassSectionTitle 分组标题
+  GlassSettingHint  设置面板表单行的提示文字 —— text_secondary 色 + 透明底
+                    (旧写法: 名字叫 `settingHint`、由 settings_panel.apply_theme()
+                    逐只挂内联表 —— 裸声明在子树内 = `*{…}`, 且每页十来条各挂一张)
   GlassPrimaryBtn   主按钮(角色色)
   GlassSecondaryBtn 次按钮
   GlassInput        输入框(placeholder 色由 P2-3 经 QPalette 设置, QSS 无法表达)
@@ -75,7 +78,8 @@ Qt 无真毛玻璃: 半透明面 + 细边框 + 圆角 + 渐变即为"玻璃"实�
 from .design_tokens import (AI_BUBBLE_BORDER_ALPHA, BUBBLE_ME_ANGLE, DESIGN_BASE_PX,
                             gradient_line, scaled_px)
 
-OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassPrimaryBtn",
+OBJECT_NAMES = ("GlassCard", "GlassSectionTitle", "GlassSettingHint",
+                "GlassPrimaryBtn",
                 "GlassSecondaryBtn", "GlassInput", "GlassSwitch",
                 "GlassTab", "GlassScroll", "GlassSlider", "GlassProgress",
                 "GlassNav", "GlassSurface", "GlassDrawerSurface",
@@ -163,6 +167,10 @@ QWidget#settingsPanel {{
     color: {t['text_primary']};
     background: transparent;
     padding: 2px 0;
+}}
+#GlassSettingHint {{
+    color: {t['text_secondary']};
+    background: transparent;
 }}
 /* ── 聊天气泡 ── 用户气泡=角色专属色渐变(spec §5: 四角色统一 130°);
    AI 气泡=卡片底 + 角色色 22% 描边; 尖角分别朝右下/左下(spec §5) */

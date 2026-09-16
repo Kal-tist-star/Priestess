@@ -1434,6 +1434,88 @@ def test_settings_panel_writes_no_color_literals():
         f"判据没有区分度: 字符串里的色号该抓、注释里的该放 —— 实测 {got}")
 
 
+def test_settings_panel_puts_its_hints_in_the_contract(main_window, qapp):
+    """设置面板的提示文字走**契约**, 面板根以外不再有内联表（#8 前半）
+
+    来处: 待裁决 #8（裸选择器大扫除）的**前半** —— 只做设置面板这两处。修前现场
+    （真主窗口量过）:
+      · `_add_form_row` 造的每条提示: objectName 是 `settingHint`（**非契约名**），色由
+        `apply_theme()` 逐只 `setStyleSheet(f"color: {text_secondary}; …")` 现挂；
+      · GPU 行那个纯几何容器: `setStyleSheet("background: transparent;")`。
+    裸声明**在本控件子树内等价于 `*{…}`**（本仓既成口径），而设置面板是**嵌真实子控件**
+    的容器（不属于 NeonBadge 那类"叶子像素件"的豁免）⇒ 落在"禁止"那一侧。修法: 提示改名
+    **`GlassSettingHint`** 进 `OBJECT_NAMES`、色改由 `glass_qss` 下发；几何容器那条删掉。
+
+    ⚠️ **范围划清**: 面板整棵子树里**另有 26 个**内联表（角色卡 `#PersonaCard`、抽屉件、
+    几个带色 QLabel…），它们在 #8 **后半**（61 处）的账上、**不在本批** ⇒ 判据不能写成
+    "整棵子树零内联表" —— 那会在本批范围外的地方红，等于把别人的账算到自己头上。
+
+    判据（四条，各挡一种"又长回来"的路径）:
+      ① **源级**: `settings_panel.py` 的**代码**里不许再出现 `setStyleSheet`（剥注释后；
+         口径是"**下发了什么**"、不是"文件里出现过什么字" —— 90 行那句解释性注释留档
+         不算违规）。挡的是"从本文件再挂一张表"。
+      ② **旧名绝迹 / 新名在册且干净**: 面板子树里 `settingHint` 必须 0 个；
+         `GlassSettingHint` 至少 1 个（自检: 空集会让本条退化成空断言），且它们自身表为空
+         —— 契约件的属性只许一个写入者，谁再挂一张就是形同虚设。
+      ③ **契约真在**: 面板根拿到的表里有 `#GlassSettingHint` 规则、色 =
+         `tok['text_secondary']` —— 只断①②的话，把契约规则删掉（提示全退回默认黑）照样绿。
+      ④ **那两处现场之一**: GPU 行容器（`_gpu_slider` 的父）自身表为空 —— 与 ① 同一
+         属性的两道（① 挡**本文件**再挂、④ 挡**别处**挂）。
+         ⚠️ **如实登记**: 单个变异打不响 ④（往本文件塞回那张表时 ① 恒先红；而 GPU 行
+         容器是 `_add_form_row` 里的局部变量、没有对外引用，「别处挂」这条路径目前不
+         存在）—— 不当成「已被守住」。**同类已证能单独打红的是 ② 的脏表判据**: 变异
+         M7 让 `glass_decor.apply_glass` 给提示挂表（源级 ① 保持绿）⇒ ② 红在「6 个
+         GlassSettingHint 自带内联表」上。
+
+    为什么必须**先 `apply_theme()`**: 修前那两张表正是它现挂的 —— 不跑它，控件上一张表
+    都没有 ⇒ ①④ 在**修前也是绿的**，这条门禁就成了摆设（本仓的老坑: 门禁自己不叫醒
+    被测代码，就只测了"没跑的代码"）。
+    """
+    import re
+    from pathlib import Path
+
+    from PyQt5.QtWidgets import QWidget
+
+    from src.gui import styles
+    from src.gui.glass_decor import OBJECT_NAMES
+
+    panel = main_window.settings_panel
+    panel.apply_theme()          # ⚠️ 见上: 修前那两张表就是这里挂的
+
+    # ① 源级
+    src = (Path(__file__).resolve().parents[1]
+           / "src" / "gui" / "settings_panel.py").read_text(encoding="utf-8")
+    hits = [(i, ln.strip()) for i, ln in enumerate(_py_code_only(src).splitlines(), 1)
+            if "setStyleSheet" in ln]
+    assert not hits, ("settings_panel.py 的代码里又出现 setStyleSheet 了"
+                      "（色/底都该走契约）:\n  " + "\n  ".join(f"{i}: {ln}" for i, ln in hits))
+
+    # ② 旧名绝迹 / 新名在册且干净
+    old = [w for w in panel.findChildren(QWidget) if w.objectName() == "settingHint"]
+    new = [w for w in panel.findChildren(QWidget) if w.objectName() == "GlassSettingHint"]
+    assert not old, f"面板里还有 {len(old)} 个旧名 settingHint 的控件（没进契约）"
+    assert new, ("自检: 面板里一个 GlassSettingHint 都没找到 ⇒ 本条后面全是空断言"
+                 "（修前就是这个状态）")
+    dirty = [w for w in new if w.styleSheet().strip()]
+    assert not dirty, (f"{len(dirty)} 个 GlassSettingHint 自带内联表（契约件的属性只许"
+                       f"一个写入者）: {dirty[0].styleSheet()!r}")
+    assert "GlassSettingHint" in OBJECT_NAMES, \
+        "契约表 OBJECT_NAMES 里没有 GlassSettingHint（名字没在册就没人保证它被下发）"
+
+    # ③ 契约真在（且色对得上令牌）
+    tok = styles.resolved_tokens()
+    m = re.search(r"#GlassSettingHint\s*\{([^}]*)\}", panel.styleSheet())
+    assert m, "面板根的表里没有 #GlassSettingHint 规则（提示会退回默认墨色）"
+    assert f"color: {tok['text_secondary']}" in m.group(1), (
+        f"#GlassSettingHint 的色不是 text_secondary({tok['text_secondary']}): {m.group(1)!r}")
+
+    # ④ GPU 行那个几何容器
+    gpu_w = panel._gpu_slider.parentWidget()
+    assert gpu_w is not None and gpu_w is not panel, "前提失效: 拿不到 GPU 行容器"
+    assert not gpu_w.styleSheet().strip(), \
+        f"GPU 行容器又挂上内联表了: {gpu_w.styleSheet()!r}"
+
+
 def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
     """徽章(NeonBadge)的文字**真墨迹**必须塞得进它的盒子 —— 字号 10~24 全档
 
