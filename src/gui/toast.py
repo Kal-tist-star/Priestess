@@ -1,6 +1,6 @@
 """Toast 通知系统 — 临时消息弹窗
 
-在窗口右上角堆叠显示，自动消失，支持 info/success/warning/error 四种类型。
+在窗口内容区底部居中堆叠显示（抬在输入行之上），自动消失，支持 info/success/warning/error 四种类型。
 
 用法:
     from .toast import Toast
@@ -41,6 +41,9 @@ class ToastWidget(QWidget):
     # 尺寸：宽高都以"真正渲染这段文字的那个字体"量为准，这里只放下限/上限与内边距
     MIN_W, MAX_W, BASE_H = 200, 480, 44
     ICON_W, PAD_X, PAD_Y, GAP = 20, 14, 8, 8
+    # 位置/边距: 底边离父窗"底"的留白 · 多条堆叠的间距 · 宽度上限里左右各留的边
+    # (`父宽-40` 原是裸数, 同一个数只该写一遍 —— 见 _max_width)
+    BOTTOM_INSET, STACK_GAP, SIDE_INSET = 20, 6, 20
 
     def __init__(self, parent, message: str, toast_type: str = "info", duration: int = 3000):
         super().__init__(parent)
@@ -64,6 +67,10 @@ class ToastWidget(QWidget):
 
     def _build_ui(self):
         tok = resolved_tokens()
+        # 圆角取令牌目录的**卡片**档(spec §3.4 阶梯 12/14/9/9/16 的第一档):
+        # 本件是浮在内容上的一张卡(不是抽屉 —— 不滑出、不做导航容器)。改前
+        # paintEvent 里两处都写死 10, 与阶梯上任何一档都不等, 却因"没有规则"谁也管不着。
+        self._radius = tok["radius"]["card"]
         self._accent = tok[self.ACCENTS.get(self._toast_type, "primary")]
         icon = self.ICONS.get(self._toast_type, "ℹ")
         self.setObjectName("ToastWidget")
@@ -138,21 +145,46 @@ class ToastWidget(QWidget):
         parent = self.parent()
         if parent is None:
             return self.MAX_W
-        return max(1, min(self.MAX_W, parent.width() - 40))
+        return max(1, min(self.MAX_W, parent.width() - self.SIDE_INSET * 2))
+
+    def _bottom_inset(self) -> int:
+        """底边离父窗底**至少**多远 —— 父窗可用 `toast_bottom_inset()` 覆盖
+
+        钩子返回的是**像素**(离父窗底的距离), 不是 y 坐标: 父窗知道自己的底在哪、
+        Toast 知道自己的高, 谁也不去猜对方的数。MainWindow 给的是"输入行顶再留
+        8px", 而输入行随多行输入/字号长高, 所以它每次现算; 没有这接口的父窗
+        (历史抽屉那类)退回常量 BOTTOM_INSET。
+        """
+        hook = getattr(self.parent(), "toast_bottom_inset", None)
+        if callable(hook):
+            return max(0, int(hook()))
+        return self.BOTTOM_INSET
 
     def _position_self(self):
-        """定位到父窗口右上角"""
-        if not self.parent():
+        """居中于父窗、底边止于**内容区底部**(spec §2.3「底部居中」)
+
+        为什么不是窗口底: 实测真窗口 1200x750 时贴窗底(-20)的 Toast 落在
+        (500,686)-(700,730), 而输入框 `GlassInput` 占 (116,632)-(843,742) ——
+        100% 压在打字区里。2026-09-17 用户裁决: 抬到输入行之上, 即
+        `_bottom_inset()` 那条锚线。
+
+        ⚠️ 坐标: 老代码把**父窗宽高**当屏幕坐标用(`x = 父宽 - 宽 - 20`、
+        `y = 50` 直接 move) —— 窗口不在 (0,0) 时 Toast 会飘到屏幕另一处去。
+        现在统一走 `mapToGlobal`, 父窗摆在哪、嵌多深都跟得住。
+        """
+        parent = self.parent()
+        if parent is None:
             return
-        parent_rect = self.parent().rect()
-        # 计算堆叠偏移
+        # 堆叠偏移: 同一父窗下已有的 toast 各占一行, 新的往上让
         offset_y = 0
         for p, toast in ToastWidget._active_toasts:
-            if p is self.parent():
-                offset_y += toast.height() + 6
+            if p is parent:
+                offset_y += toast.height() + self.STACK_GAP
 
-        x = parent_rect.width() - self.width() - 20
-        y = 50 + offset_y  # 标题栏下方
+        origin = parent.mapToGlobal(QPoint(0, 0))
+        x = origin.x() + (parent.width() - self.width()) // 2
+        y = (origin.y() + parent.height() - self._bottom_inset()
+             - self.height() - offset_y)
         self.move(x, y)
 
     def show_toast(self):
@@ -215,7 +247,7 @@ class ToastWidget(QWidget):
         # 能红，但只断 alpha 的那种断法会漏掉）。
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(resolved_tokens()["overlay_bg"]))
-        p.drawRoundedRect(self.rect(), 10, 10)
+        p.drawRoundedRect(self.rect(), self._radius, self._radius)
 
         # 左侧彩色条
         accent = QColor(self._accent)
@@ -229,7 +261,8 @@ class ToastWidget(QWidget):
         pen = QPen(border_color, 1)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(0, 0, self.width() - 1, self.height() - 1, 10, 10)
+        p.drawRoundedRect(0, 0, self.width() - 1, self.height() - 1,
+                          self._radius, self._radius)
 
         p.end()
 

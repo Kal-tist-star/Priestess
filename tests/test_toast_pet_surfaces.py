@@ -287,6 +287,144 @@ def test_toast_sits_on_an_opaque_overlay_base(qapp):
         _dispose(t, qapp)
 
 
+def test_toast_corner_radius_comes_from_the_radius_catalog(qapp, monkeypatch):
+    """Toast 的圆角取 radius 目录的 card 档, 且**读的是目录**不是字面量
+
+    来处: spec §3.4 的圆角阶梯(卡片 12 / 气泡 14 / 按钮 9 / 输入 9 / 抽屉 16)与
+    §2.3 表里 Toast 那一行 —— 它是浮在内容上的一张卡(不是抽屉: 不滑出、不做导航
+    容器) ⇒ 卡片档。改前 paintEvent 里两处都写死 10: 与阶梯上任何一档都不等,
+    却因为"没有规则"谁也管不着(P7 复核时把它划在判据外, 2026-09-17 收口)。
+
+    判据两层(缺一不可):
+      ① **角像素**: 半径越大, 角上那个像素越空。实测(离屏, 同一个填充/同一条边框)
+         radius.card=4 时 (3,3)=255 实心、=12 时 132、=24 时 0;
+      ② **取值来源**(拨动常量看消费方跟不跟): 把令牌的 radius.card 拨到 4 与 24,
+         同一个控件重画, (3,3) 必须跟着变 255 / 变 0。只比对"当下这个值"分辨不出
+         "读目录"与"恰好写了个 12"(本仓老坑: 竖直 180° 的换算结果与硬写的四个数
+         逐字节相同)。
+    """
+    from src.gui import styles
+    from src.gui.toast import ToastWidget
+    import src.gui.toast as toast_mod
+
+    tok = styles.resolved_tokens()
+    card = tok["radius"]["card"]
+    assert card == 12, f"前提: spec §3.4 的卡片档是 12, 目录里是 {card}"
+
+    def corner_alpha(radius_card, x=3, y=3):
+        fake = dict(tok, radius=dict(tok["radius"], card=radius_card))
+        monkeypatch.setattr(toast_mod, "resolved_tokens", lambda: fake)
+        # 无父 ⇒ 不定位; grab() 只走 paintEvent, 与定位无关
+        t = ToastWidget(None, "设置已保存", "success")
+        try:
+            assert t._radius == radius_card, (
+                f"控件读到的圆角 {t._radius} != 令牌里的 {radius_card} —— "
+                f"圆角没从目录走")
+            img = t.grab().toImage()
+            assert img.width() > 8 and img.height() > 8, \
+                f"grab() 没给出可采样的图: {img.width()}x{img.height()}"
+            return img.pixelColor(x, y).alpha()
+        finally:
+            _dispose(t, qapp)
+
+    a4, a12, a24 = corner_alpha(4), corner_alpha(card), corner_alpha(24)
+    assert a4 >= 250, (
+        f"radius.card=4 时角上该是**实心**(实测 255), 现在 {a4} —— "
+        f"小半径都圆不起来, 说明圆角压根没在画")
+    assert a12 <= 200, (
+        f"角上 (3,3) 的 alpha={a12} —— 这还是写死 10 的实心角(实测 255); "
+        f"卡片档 {card}px 的角实测该是 132")
+    assert a24 <= 40, (
+        f"radius.card=24 时角上该**空掉**(实测 0), 现在 {a24} —— "
+        f"拨大半径不跟 ⇒ 圆角不是从令牌目录来的")
+
+
+def test_toast_centers_and_stops_at_the_parent_bottom_inset(qapp):
+    """居中于父窗中轴 + 底边贴父窗给的锚线 —— spec §2.3「底部居中」的落地
+
+    2026-09-17 用户裁决(实测真窗 1200x750): **贴窗底会 100% 压在输入框里**
+    (Toast 落 (500,686)-(700,730), 输入框占 (116,632)-(843,742)) ⇒ 抬到输入行
+    之上: 父窗给一条 `toast_bottom_inset()`(像素 = 底边离父窗底多远), Toast 按它
+    落位。本判据断四件:
+      ① 水平居中(中轴 ±1px —— 宽为奇数时整除会差 1);
+      ② 底边 == 父窗底 - 锚线(±1px): 既不许压下去, 也不许飘上去;
+      ③ 堆叠时**往上**让位, 且间距正好是 STACK_GAP(不许叠在一起);
+      ④ 父窗没有这接口(历史抽屉那类) ⇒ 退回常量 BOTTOM_INSET。
+
+    ⚠️ 父窗**不在屏幕原点**、且嵌在宿主里(偏移两层): 老实现把父窗宽高直接当屏幕
+    坐标用(`x = 父宽 - 宽 - 20`、`y = 50` 就 move) —— 那种写法在原点上的窗口照样
+    绿, 只有挪开原点才现形。所以本判据的父窗摆在宿主 (300,200) 里。
+    """
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtWidgets import QWidget
+
+    from src.gui.toast import ToastWidget
+
+    class _ParentWithInset(QWidget):
+        """给得出"底边安全线"的父窗 —— MainWindow.toast_bottom_inset 的最小替身"""
+
+        INSET = 33
+
+        def toast_bottom_inset(self):
+            return self.INSET
+
+    host = QWidget()
+    host.move(300, 200)
+    host.resize(600, 400)
+    body = _ParentWithInset(host)
+    body.setGeometry(10, 20, 400, 300)
+    try:
+        origin = body.mapToGlobal(QPoint(0, 0))
+        assert origin.x() != 0 or origin.y() != 0, \
+            "前提失效: 父窗得**不在屏幕原点**, 否则老写法照样绿"
+        t1 = ToastWidget(body, "设置已保存", "success")
+        try:
+            got_c = t1.x() + t1.width() // 2
+            want_c = origin.x() + body.width() // 2
+            assert abs(got_c - want_c) <= 1, (
+                f"没居中: Toast 中轴 {got_c}, 父窗中轴 {want_c}"
+                f"(父窗全局原点 {origin.x()})")
+            want_b = origin.y() + body.height() - body.INSET
+            assert abs((t1.y() + t1.height()) - want_b) <= 1, (
+                f"底边没贴锚线: Toast 底 {t1.y() + t1.height()}, 期望 {want_b}"
+                f"(父窗底 {origin.y() + body.height()} - 锚线 {body.INSET})")
+
+            # 不走 show_toast(): 那会起 200ms 滑入动画 + 3s 淡出定时器, 而本判据
+            # 只关心堆叠几何
+            ToastWidget._active_toasts.append((body, t1))
+            t2 = ToastWidget(body, "第二条", "info")
+            try:
+                gap = t1.y() - (t2.y() + t2.height())
+                assert abs(gap - ToastWidget.STACK_GAP) <= 1, (
+                    f"第二条没往上让位: 两条间距 {gap}, 期望 {ToastWidget.STACK_GAP}"
+                    f"(它底边 {t2.y() + t2.height()} vs 第一条顶边 {t1.y()}) —— "
+                    f"间距为负就是叠在一起")
+            finally:
+                _dispose(t2, qapp)
+        finally:
+            _cleanup_toasts()
+            _dispose(t1, qapp)
+
+        # ④ 无钩子的父窗: 退回常量
+        plain = QWidget(host)
+        plain.setGeometry(10, 20, 400, 300)
+        try:
+            t3 = ToastWidget(plain, "设置已保存", "success")
+            try:
+                porigin = plain.mapToGlobal(QPoint(0, 0))
+                want = porigin.y() + plain.height() - ToastWidget.BOTTOM_INSET
+                assert abs((t3.y() + t3.height()) - want) <= 1, (
+                    f"无钩子的父窗该退回 BOTTOM_INSET={ToastWidget.BOTTOM_INSET}: "
+                    f"Toast 底 {t3.y() + t3.height()}, 期望 {want}")
+            finally:
+                _dispose(t3, qapp)
+        finally:
+            _dispose(plain, qapp)
+    finally:
+        _dispose(body, qapp)
+        _dispose(host, qapp)
+
+
 def test_toast_measures_with_the_font_that_draws_the_text(qapp, monkeypatch):
     """量宽度用的字体**必须就是画这段文字的那个字体** —— 断"取值从哪来"
 

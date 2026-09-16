@@ -779,6 +779,18 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             if d is not None:
                 d.relayout(left, top)
 
+    def toast_bottom_inset(self) -> int:
+        """Toast 的底边离**窗底**至少多远 = 输入行顶再留 8px(见 toast.py)
+
+        实测(1200x750): 贴窗底的 Toast 落在 (500,686)-(700,730), 而输入框
+        `GlassInput` 占 (116,632)-(843,742) —— 整个压在打字区里。2026-09-17
+        用户裁决抬到输入行之上; 输入行会随多行输入/字号长高, 所以这里**每次
+        现算**, 不烘常数。
+        """
+        ic = self.chat_view.input_container
+        top = ic.mapTo(self, ic.rect().topLeft()).y()
+        return max(0, self.height() - top + 8)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             # 点击设置面板外部时自动收起面板

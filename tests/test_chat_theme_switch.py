@@ -1434,6 +1434,72 @@ def test_settings_panel_writes_no_color_literals():
         f"判据没有区分度: 字符串里的色号该抓、注释里的该放 —— 实测 {got}")
 
 
+def test_main_window_keeps_toasts_clear_of_the_input_row(main_window, qapp):
+    """Toast 落位: 底边抬在输入行之上 + 水平居中于窗 —— 这件的真主窗口验收
+
+    来处: spec §2.3「底部居中」。**字面照做会 100% 压在打字区里** —— 实测真窗
+    1200x750: 贴窗底的 Toast 落 (500,686)-(700,730), 而输入框 `GlassInput` 占
+    (116,632)-(843,742)。2026-09-17 用户裁决「抬到输入行之上」⇒ 主窗口给出
+    `toast_bottom_inset()`(底边离**窗底**的像素数), Toast 按它落位。
+
+    分工(别把两条判据当成重复): `test_toast_pet_surfaces.py` 那条用**替身父窗**
+    断几何(居中/贴锚线/堆叠间距/退回常量), 它替身的正是"父窗愿意给锚线"这件事 ——
+    所以对"**真主窗口压根没实现这个钩子**"是瞎的(会静默退回常量 20, 而 20 正好压在
+    输入行里, 替身那条照样绿)。这条守的就是那根接线: 真窗口上, 钩子有没有被消费、
+    算出来的数是不是真把输入行让开了。
+
+    **区分度自检**(不是可选的): 先证明"退回常量就一定会压住" —— 否则本判据分不出
+    「钩子生效」与「钩子被删」, 删掉钩子照样绿。
+    """
+    from PyQt5.QtCore import QCoreApplication, QEvent, QPoint
+    from src.gui.toast import ToastWidget
+
+    win = main_window
+    ic = win.chat_view.input_container
+    ic_o = ic.mapToGlobal(QPoint(0, 0))
+    win_o = win.mapToGlobal(QPoint(0, 0))
+
+    # 前提自检: 输入行得真的落在窗内偏下的位置 —— 贴在窗顶的话"没压住"是蹭来的
+    assert ic_o.y() - win_o.y() > 60 and ic.height() > 0, (
+        f"前提失效: 输入行在窗顶往下 {ic_o.y() - win_o.y()}px 处、高 {ic.height()}"
+        f" —— 判据没有区分度(窗口 {win.width()}x{win.height()})")
+
+    # 堆叠偏移会被同窗的旧 toast 推上去 ⇒ 先清干净(本文件不造 toast, 保险起见)
+    saved_toasts = list(ToastWidget._active_toasts)
+    ToastWidget._active_toasts.clear()
+    t = None
+    try:
+        t = ToastWidget(win, "设置已保存", "success")
+        # t.x()/t.y() 是**屏幕坐标**(_position_self 用 mapToGlobal 算的) ⇒ 输入行也要
+        # 换算到屏幕系再比 —— 混着局部坐标比会在"窗口不在屏幕原点"时假绿
+        ov_w = max(0, min(t.x() + t.width(), ic_o.x() + ic.width()) - max(t.x(), ic_o.x()))
+        ov_h = max(0, min(t.y() + t.height(), ic_o.y() + ic.height()) - max(t.y(), ic_o.y()))
+        assert ov_w * ov_h == 0, (
+            f"Toast 压在输入行里了: 重叠 {ov_w}x{ov_h} 像素; "
+            f"Toast ({t.x()},{t.y()})-({t.x() + t.width()},{t.y() + t.height()}), "
+            f"输入行 ({ic_o.x()},{ic_o.y()})-"
+            f"({ic_o.x() + ic.width()},{ic_o.y() + ic.height()})")
+
+        center_got = t.x() + t.width() // 2
+        center_want = win_o.x() + win.width() // 2
+        assert abs(center_got - center_want) <= 1, (
+            f"没居中于主窗: Toast 中轴 {center_got}, 窗口中轴 {center_want}"
+            f"(窗口全局原点 x={win_o.x()})")
+
+        # 区分度自检: 退回常量时必须**真的**压进输入行(纯算术, 不依赖实现)
+        fb_bottom = win_o.y() + win.height() - ToastWidget.BOTTOM_INSET
+        fb_h = max(0, min(fb_bottom, ic_o.y() + ic.height()) - max(fb_bottom - t.height(), ic_o.y()))
+        assert fb_h > 0, (
+            f"区分度自检失败: 退回常量 BOTTOM_INSET={ToastWidget.BOTTOM_INSET} 也不会"
+            f"压住输入行 ⇒ 本判据分不出「钩子生效」与「钩子被删」, 等于没守")
+    finally:
+        ToastWidget._active_toasts[:] = saved_toasts
+        if t is not None:
+            t.hide()
+            t.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
     """标题栏三只键的圆角必须取 radius 目录的 button, 不许写死字面量
 
