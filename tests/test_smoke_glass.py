@@ -248,6 +248,266 @@ def test_contract_inline_sheet_scan_has_teeth(tmp_path):
         f"契约下发/跨作用域同名变量/只认领没上表都算进来了(过严)")
 
 
+# ── #8 后半: 非契约件自带的表, 每一段选择器都得被 `#objectName` 锚住 ──────────
+
+# 现状快照(**不是达标**): 73 处待收口。形态两档: "裸声明"(整张表没有花括号) /
+# "裸类型"(有选择器但不是每一段都含 `#`, 如 `QPushButton:hover`、`#A QLabel`)。
+# 两向钉住: 新增一处 ⇒ 红; 收口了却不删登记 ⇒ 也红(逼着人来销账)。
+_UNSCOPED_INLINE_SHEETS = {
+    ("src/gui/chat_view.py", "ChatView._add_load_more_button", "裸声明"): 1,
+    ("src/gui/chat_view.py", "ChatView._add_load_more_button", "裸类型"): 2,
+    ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸声明"): 3,
+    ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸类型"): 1,
+    ("src/gui/chat_view.py", "ChatView._add_time_separator", "裸声明"): 4,
+    ("src/gui/chat_view.py", "ChatView._render_message", "裸声明"): 1,
+    ("src/gui/chat_widgets.py", "AvatarLabel.__init__", "裸声明"): 1,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸声明"): 2,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸类型"): 10,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._clear_all_messages", "裸类型"): 4,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._confirm_new_session", "裸类型"): 5,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._delete_session", "裸类型"): 4,
+    ("src/gui/main_window.py", "MainWindow._apply_window_base", "裸类型"): 1,
+    ("src/gui/main_window.py", "MainWindow._build_data_into", "裸声明"): 4,
+    ("src/gui/main_window.py", "MainWindow._build_persona_into", "裸声明"): 4,
+    ("src/gui/main_window.py", "MainWindow._create_persona_header", "裸声明"): 1,
+    ("src/gui/main_window.py", "MainWindow._make_data_card", "裸声明"): 2,
+    ("src/gui/main_window.py", "MainWindow._make_persona_card", "裸声明"): 4,
+    ("src/gui/main_window.py", "MainWindow._refresh_data_panel", "裸声明"): 1,
+    ("src/gui/main_window.py", "MainWindow.closeEvent", "裸类型"): 4,
+    ("src/gui/main_window.py", "MainWindow.init_ui", "裸声明"): 1,
+    ("src/gui/memory_view.py", "MemoryView._build_ui", "裸声明"): 4,
+    ("src/gui/memory_view.py", "MemoryView._card", "裸声明"): 1,
+    ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸声明"): 4,
+    ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸类型"): 4,
+}
+
+# 三个叶子像素件的豁免**不是免检**: 处数照样钉住(spec §6.2 的老约定, 见用例 docstring)。
+_EXEMPT_LEAF_SITES = {
+    ("src/gui/sw_decor.py", "NeonBadge._update_style", "裸类型"): 1,
+}
+
+# 盲区: 实参不是字面量 ⇒ 本判据**看不见它写了什么**, 只能按站点计数。
+# 必须计数, 否则"把表挪进函数"就是绕过这条门禁的捷径。
+_INDIRECT_INLINE_SHEETS = {
+    ("scripts/preview_chibi_fade.py", "main"): 1,
+    ("scripts/probe_bar_surface.py", "run_mode"): 2,
+    ("src/gui/chat_view.py", "ChatView._show_msg_context_menu"): 1,
+    ("src/gui/chat_view.py", "ChatView._show_search"): 1,
+    ("src/gui/desktop_overlay.py", "DesktopOverlay._sync_outfit_menu"): 1,
+    ("src/gui/desktop_overlay.py", "DesktopOverlay.apply_theme"): 2,
+    ("src/gui/glass_decor.py", "apply_glass"): 1,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._on_history_context_menu"): 1,
+    ("src/gui/main_window.py", "MainWindow._create_persona_header"): 4,
+    ("src/gui/main_window.py", "MainWindow._create_sidebar"): 1,
+    ("src/gui/main_window.py", "MainWindow._create_titlebar"): 1,
+    ("src/gui/main_window.py", "MainWindow._make_persona_card"): 1,
+    ("src/gui/main_window.py", "MainWindow._refresh_theme_surfaces"): 4,
+    ("src/gui/main_window.py", "MainWindow._refresh_titlebar"): 1,
+    ("src/gui/main_window.py", "MainWindow.init_tray"): 1,
+    ("src/gui/radial_menu.py", "RadialMenuItem.refresh_theme"): 1,
+}
+
+_LEAF_EXEMPT_CLASSES = ("NeonBadge", "PixelDivider", "NeonCorner")
+
+
+def _qss_judgement():
+    """把 `test_toast_pet_surfaces` 那把尺子借过来 —— 判据只许有一份, 不复制
+
+    那两条(`_selectors` / `_is_scoped`)加哨兵(`_BARE`)是 P5 尾巴批次立的, 已经带过
+    两轮变异(花括号**之后**的裸声明、`QLabel#X` 被误判过严)。这里复制一遍就是制造
+    第二本标准, 迟早漂移。导入放函数里(仓库无跨测试导入的先例, 不新增模块级依赖)。
+    """
+    from test_toast_pet_surfaces import _BARE, _is_scoped, _selectors
+    return _selectors, _is_scoped, _BARE
+
+
+def _innermost_scope(scopes, lineno):
+    """**词法包含**该行的最内层作用域 (起行, 止行, 名, 是类) —— 不是"前面最后一个类"
+
+    后者会把模块级的调用错认成某个类的(那正是 F3 时人工 grep 数不到的坑)。
+    """
+    cands = [s for s in scopes if s[0] <= lineno <= s[1]]
+    return min(cands, key=lambda s: s[1] - s[0]) if cands else None
+
+
+def _enclosing_class(scopes, inner):
+    """包住 `inner` 的最内层类名(没有就是空串)"""
+    if inner is None:
+        return ""
+    if inner[3]:
+        return inner[2]
+    outer = [s for s in scopes if s[3] and s[0] <= inner[0] and s[1] >= inner[1]]
+    return min(outer, key=lambda s: s[1] - s[0])[2] if outer else ""
+
+
+def _literal_sheet(node):
+    """把 `setStyleSheet` 的实参还原成"可判"的 QSS 文本; 认不出来 -> None(盲区)
+
+    `Constant` / f-string / `+` 拼接三种能判; 其余(变量 / 函数调用 / 推导式)判不了。
+    f-string 的 `{...}` 还原成 `#?`: 名字是算出来的 ⇒ 意图本来就是 # 锚定。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join("#?" if isinstance(v, ast.FormattedValue)
+                       else (_literal_sheet(v) or "") for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal_sheet(node.left), _literal_sheet(node.right)
+        return None if left is None or right is None else left + right
+    return None
+
+
+def _inline_style_sites(root):
+    """扫 `root/src` + `root/scripts` 每个 `setStyleSheet(...)` 的实参, 判它的选择器
+
+    返回三张 Counter:
+      · 违规: (相对路径, 点号作用域如 `MainWindow.init_ui`, 形态) -> 处数
+      · 豁免: 同上 —— 宿主是三个叶子像素件
+      · 盲区: (相对路径, 点号作用域) -> 处数 —— 实参不是字面量
+
+    ⚠️ 注释(`/* … */`)先剥(借来的 `_selectors` 里就有), 与 glass_decor /
+    chat_theme_switch 同一条口径 —— 否则"表尾跟一句注释"会被误报成裸声明
+    ("下发了什么样式" vs "文件里出现过什么字")。
+    """
+    from collections import Counter
+    _selectors, _is_scoped, _BARE = _qss_judgement()
+
+    bad, exempt, blind = Counter(), Counter(), Counter()
+    for top in ("src", "scripts"):
+        for dirpath, _dirnames, filenames in os.walk(os.path.join(root, top)):
+            if "__pycache__" in dirpath:
+                continue
+            for fn in sorted(filenames):
+                if not fn.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, fn)
+                rel = os.path.relpath(path, root).replace(os.sep, "/")
+                with open(path, encoding="utf-8-sig") as fh:
+                    tree = ast.parse(fh.read())
+                scopes = [(n.lineno, getattr(n, "end_lineno", n.lineno), n.name,
+                           isinstance(n, ast.ClassDef))
+                          for n in ast.walk(tree)
+                          if isinstance(n, (ast.ClassDef, ast.FunctionDef,
+                                            ast.AsyncFunctionDef))]
+                for node in ast.walk(tree):
+                    if not (isinstance(node, ast.Call)
+                            and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "setStyleSheet" and node.args):
+                        continue
+                    inner = _innermost_scope(scopes, node.lineno)
+                    cls = _enclosing_class(scopes, inner)
+                    scope = inner[2] if inner else ""
+                    if scope and cls and not inner[3]:
+                        scope = cls + "." + scope
+                    sheet = _literal_sheet(node.args[0])
+                    if sheet is None:
+                        blind[(rel, scope)] += 1
+                        continue
+                    offenders = [s for s in _selectors(sheet) if not _is_scoped(s)]
+                    if not offenders:
+                        continue
+                    kind = ("裸声明" if all(s.startswith(_BARE) for s in offenders)
+                            else "裸类型")
+                    bucket = exempt if cls in _LEAF_EXEMPT_CLASSES else bad
+                    bucket[(rel, scope, kind)] += len(offenders)
+    return bad, exempt, blind
+
+
+def test_non_contract_inline_sheets_are_name_scoped():
+    """#8 后半: 非契约件自带的表, 每一段选择器都必须含 `#`(禁裸类型 / 禁裸声明)
+
+    立论(CLAUDE.md「自带内联表的控件」): 非契约件的内联表必须 `#objectName` 限定 ——
+    裸选择器在**本控件子树**内等价 `*{...}`, 会连子孙一起匹配; 而更近一层声明的同名
+    属性即使选择器更弱也会赢 ⇒ 远处一个不相干的控件悄悄改了契约件的颜色。判据**逐段**
+    看(不是整串含 `#`): `#Toast QLabel` 的后一段是裸类型, 照算违规。
+
+    三个叶子像素件(`NeonBadge` / `PixelDivider` / `NeonCorner`)是 spec §6.2 的明文
+    豁免(`color` 形参自成一体的老约定): 自带表、无子孙、不嵌别的契约件 —— 作用域里
+    没有别人可伤。但它们**不是免检**: 处数照样钉在 `_EXEMPT_LEAF_SITES` 里, 免得
+    「豁免」被读成「可以随便加」的先例。
+
+    **这张表是现状快照, 不是达标**: 今天 **73 处待收口**(25 键)。收口方向是给那份表
+    钉上名字(`#objectName { … }`, 或按 #8 前半的办法立契约)。另 24 处进不了本判据
+    (实参是变量/函数调用) ⇒ 进 `_INDIRECT_INLINE_SHEETS` **按站点计数**: 不计数的话,
+    「把表挪进函数」就是绕过这条门禁的捷径; 但**今天仓里真实的违规数无法从这条门禁
+    读出**(盲区的表长什么样, 它看不见) —— 这是覆盖面的边界, 别读成「干净」。
+
+    与 G1 的分界: 契约件**不许**有表(`test_contract_widgets_carry_no_inline_sheet`,
+    要覆盖就去契约里加变体); 本条管**非契约件**的表钉没钉在名字上。两条别混。
+
+    两向都红: 新增一处 ⇒ 红; 收口了却不删登记 ⇒ 也红(口径同 _UNPRODUCED_CONTRACTS)。
+    变异: 任一非豁免件加一句裸声明 / 把 `#name{}` 改成裸类型 / 把表挪进函数(⇒ 进盲区
+    表, 键变了) / 修好一处不销账 ⇒ 都红。注释里的裸声明 ⇒ **仍绿**(负控)。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bad, exempt, blind = _inline_style_sites(root)
+    assert dict(bad) == _UNSCOPED_INLINE_SHEETS, (
+        f"非契约件的裸选择器/裸声明集变了: 实测 {len(bad)} 键/{sum(bad.values())} 处, "
+        f"登记 {len(_UNSCOPED_INLINE_SHEETS)} 键/{sum(_UNSCOPED_INLINE_SHEETS.values())} 处。"
+        f"新增 ⇒ 请改成 `#objectName {{ … }}` 再登记(若是真缺口就登记并写理由); "
+        f"变少 ⇒ 去 _UNSCOPED_INLINE_SHEETS 里销账(**不销账也红**)。差异: "
+        f"{sorted(set(bad.items()) ^ set(_UNSCOPED_INLINE_SHEETS.items()))[:6]}")
+    assert dict(exempt) == _EXEMPT_LEAF_SITES, (
+        f"叶子像素件的豁免清单变了: 实测 {sorted(exempt.items())}, 登记 "
+        f"{sorted(_EXEMPT_LEAF_SITES.items())} —— 豁免件也**按处数钉住**, 多一处就要有人"
+        f"确认它仍是「作用域里没有别人可伤」的形态")
+    assert dict(blind) == _INDIRECT_INLINE_SHEETS, (
+        f"盲区集变了: 实测 {len(blind)} 键/{sum(blind.values())} 处, 登记 "
+        f"{len(_INDIRECT_INLINE_SHEETS)} 键/{sum(_INDIRECT_INLINE_SHEETS.values())} 处。"
+        f"把表挪进函数**不是**收口, 是把它移出判据面 ⇒ 要么就地写成 `#name{{}}` 字面量, "
+        f"要么更新本登记表。差异: "
+        f"{sorted(set(blind.items()) ^ set(_INDIRECT_INLINE_SHEETS.items()))[:6]}")
+
+
+def test_inline_style_scope_scan_has_teeth(tmp_path):
+    """#8 后半的区分度自检: 该逮的一个不落, 合法的一个不许误伤
+
+    过松(必须逮到): 裸声明 / 裸类型 / `#A QLabel`(后一段裸类型 —— 整串含 `#` 不算数)
+                    / 豁免件(要进 exempt, 不许混进违规)
+    过严(不许算出): `#name{…}` / `QLabel#name` / `#A QLabel#b` / 注释里的裸声明 /
+                    f-string 里 `#{var}`(名字是算的, 意图就是 # 锚定)
+    盲区(必须计数): `setStyleSheet(build_qss())` —— 不许静默
+    """
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text(
+        'def build(self, var):\n'
+        '    w = QWidget()\n'
+        '    w.setStyleSheet("background: transparent;")\n'            # 裸声明 ⇒ 逮
+        '    v = QWidget()\n'
+        '    v.setStyleSheet("QPushButton:hover { color: red; }")\n'    # 裸类型 ⇒ 逮
+        '    u = QWidget()\n'
+        '    u.setStyleSheet("#A QLabel { color: red; }")\n'            # 后一段裸 ⇒ 逮
+        '    t = QWidget()\n'
+        '    t.setStyleSheet("#okname\\n{ color: red; }")\n'            # 合规
+        '    s = QWidget()\n'
+        '    s.setStyleSheet("QLabel#okname { color: red; }")\n'        # 合规
+        '    r = QWidget()\n'
+        '    r.setStyleSheet("#A QLabel#b { color: red; }")\n'          # 合规
+        '    q = QWidget()\n'
+        '    q.setStyleSheet("/* background: transparent; */ #okq {}")\n'   # 注释 ⇒ 合规
+        '    p = QWidget()\n'
+        '    p.setStyleSheet(f"#{var} {{ color: red; }}")\n'            # 合规(# 锚定)
+        '    o = QWidget()\n'
+        '    o.setStyleSheet(build_qss())\n'                            # 盲区
+        '', encoding="utf-8")
+    (tmp_path / "src" / "b.py").write_text(
+        'class NeonBadge(QWidget):\n'
+        '    def _update_style(self):\n'
+        '        self.setStyleSheet("QLabel { color: red; }")\n'        # 豁免件 ⇒ exempt
+        '', encoding="utf-8")
+    bad, exempt, blind = _inline_style_sites(str(tmp_path))
+    assert sorted(bad.items()) == [(("src/a.py", "build", "裸声明"), 1),
+                                   (("src/a.py", "build", "裸类型"), 2)], (
+        f"该逮住 3 处(1 裸声明 + 2 裸类型), 实得 {sorted(bad.items())} —— 漏了就是判据"
+        f"空跑, 多算了就是把合法写法(逐段带 # / 注释 / f-string)算进来了")
+    assert sorted(exempt.items()) == [(("src/b.py", "NeonBadge._update_style", "裸类型"), 1)], (
+        f"豁免件该单独一档, 实得 {sorted(exempt.items())} —— 混进违规会让三件叶子件天天"
+        f"红; 但整个豁免件都不扫, 又会让它变成免检(新加的裸声明没人看见)")
+    assert sorted(blind.items()) == [(("src/a.py", "build"), 1)], (
+        f"盲区该计数, 实得 {sorted(blind.items())} —— 静默掉的话, 把表挪进函数就能绕过"
+        f"整条门禁")
+
+
 def test_settings_form_rows_are_not_cards(panel):
     """P7-G2: B5 的**行为**判据 —— 表单行不再是卡片, 整行子树收得到契约
 
