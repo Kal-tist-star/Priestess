@@ -1285,7 +1285,7 @@ def _qss_sel_hits(sel, widget):
     return False
 
 
-def test_qss_never_writes_a_registered_px_font(main_window):
+def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     """P6-G4(单写入者): 登记过的控件, 字体属性不许再有**第二个**写入者
 
     契约或内联表里一条 `font-size:` / `font:` / `font-weight:` 只要选中了带
@@ -1363,8 +1363,43 @@ def test_qss_never_writes_a_registered_px_font(main_window):
     RadialMenuItem("⋮", "记忆", main_window)
     main_window._build_data_into(QWidget(main_window))
     main_window._refresh_data_panel()
+    # F3 收尾(2026-09-16): **再两处对话框站点** —— Ctrl+K 的 `ShortcutPanel` 与
+    # qr_ready 才建的微信扫码弹窗。两件同样挂在主窗口下 ⇒ 上面那次 findChildren 收
+    # 得到, 但**必须建在 reg/sheets 之前**(建晚了它自己不算登记控件, 表的作用域里也
+    # 没有受害者 —— F3 第一轮变异自检里 M2/M4 就是这么存活的)。扫码弹窗的 `exec_()`
+    # 会挂死离屏会话 ⇒ 沿用本仓既有替身写法(见 test_qr_dialog_uses_tokens_and_
+    # qualified_selectors); 两个对话框都不 show ⇒ 不进像素。
+    from PyQt5.QtGui import QCloseEvent
+    from PyQt5.QtWidgets import QDialog, QMessageBox
+    from src.gui.ui_enhancements import ShortcutPanel
+    ShortcutPanel(main_window)
+    monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+    main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr-f3")
+    # 再把**四个 QMessageBox 确认框**也建出来(删会话 / 新建 / 清空 + 主窗口 `closeEvent` 的退出确认)。
+    # 只读复核过: 这四个站点**都不调 apply_px_font**, 字体只由自己的 QSS 下发(`QMessageBox QLabel {
+    # font-size: …px }`) ⇒ 今天是**单写入者、无病**。补建的理由是**类** —— F3 的教训是"补建不全 ⇒
+    # 判据静默免疫": 将来谁给它们加登记, 这一条必须当场红(见本用例末尾那条自检)。
+    # 三个确认框沿用既有用例的手法(exec_ 换空实现); `closeEvent` 得走真方法, 给一个真的
+    # QCloseEvent —— 直接调它**关不掉**窗口(关窗走 close()), 替身返回 0 ⇒ clickedButton() 是
+    # None ⇒ 走 `else: event.ignore()`。
+    monkeypatch.setattr(QMessageBox, "exec_", lambda self: 0)
+    main_window._delete_session("no-such-session", None)
+    main_window._confirm_new_session()
+    main_window._clear_all_messages()
+    main_window.closeEvent(QCloseEvent())
 
     widgets = [main_window] + main_window.findChildren(QWidget)
+    # ⚠️ **补建的自检**(F3 的教训): 上面**任一**件被删掉, 本用例照样绿 —— 变异会
+    # **存活**。所以这里断它俩**确实进了扫描树**(顺带把"补建必须在扫描之前"钉死)。
+    assert any(w.windowTitle() == "⌨ 快捷键参考" for w in widgets), (
+        "快捷键面板不在扫描树里 —— 补建那行被删/被挪到扫描之后了, 本门禁对它静默免疫")
+    assert any(w.windowTitle() == "微信扫码登录" for w in widgets), (
+        "扫码弹窗不在扫描树里 —— 同上(exec_ 替身与补建都得在扫描之前)")
+    for _want in ("确认删除", "新建会话", "清空聊天记录", "退出确认"):
+        assert any(w.windowTitle() == _want for w in widgets), (
+            f"{_want} 确认框不在扫描树里 —— 补建那几行被删/被挪到扫描之后了, "
+            "本门禁对它静默免疫")
+
     # F3(2026-09-16): 登记控件**按属性**认, 不按 objectName —— 旧口径里那个
     # `and w.objectName()` 把树里 17/35 个登记控件整批排除在外(那 4 处的宿主
     # 一个都没名字)。`owned`(名字集合)只留给 id 那条判据用。

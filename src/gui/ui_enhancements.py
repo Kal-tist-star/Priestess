@@ -53,8 +53,11 @@ class ShortcutPanel(QDialog):
 
         # 标题
         title = QLabel("⌨ 快捷键参考")
-        apply_px_font(title, 16, "mono")
-        title.setStyleSheet(f"color: {t.neon_cyan}; background: transparent; font-weight: bold;")
+        apply_px_font(title, 16, "mono", bold=True)
+        # 字重**只由登记下发**(F3 收尾 2026-09-16): 表里原本还有一条 `font-weight: bold;`,
+        # 那是同一属性的**第二个**写入者 —— QSS 是确定性赢家, 登记值形同虚设
+        # (见 test_chat_glass.py::test_qss_never_writes_a_registered_px_font)。
+        title.setStyleSheet(f"color: {t.neon_cyan}; background: transparent;")
         layout.addWidget(title)
 
         # 内容

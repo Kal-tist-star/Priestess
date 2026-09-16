@@ -164,11 +164,13 @@ class WeChatController:
 
         title = QLabel("请用微信扫描二维码登录")
         title.setObjectName("wxQrTitle")
-        apply_px_font(title, 12, "mono")
+        apply_px_font(title, 12, "mono", bold=True)
         # 改前这里是**整张表就是裸声明**的写法(`"color: X; font-weight: bold;"`),
         # 作用域同样是本控件 + 全部子孙; 认领名字之后跟另外两个标签一个口径。
+        # 表里的 `font-weight: bold;` 2026-09-16 起删掉 —— 字重**只由登记下发**
+        # (同一属性的第二个写入者是确定性赢家, 登记值会形同虚设)。
         title.setStyleSheet(
-            f'#wxQrTitle {{ color: {p}; background: transparent; font-weight: bold; }}')
+            f'#wxQrTitle {{ color: {p}; background: transparent; }}')
         layout.addWidget(title)
 
         hint = QLabel("复制下方链接到微信中打开，或扫描二维码：")
