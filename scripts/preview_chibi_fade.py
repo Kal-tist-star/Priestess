@@ -207,10 +207,21 @@ def build_sheet(rows_a, rows_b, out):
     for r, (rows, name) in enumerate(((rows_a, "A 贴纸档 银狼"), (rows_b, "B 切头像档"))):
         y0 = HDR + r * (PET + PAD + HDR)
         pt.drawText(6, y0 + PET // 2, name)
-        for i, (_label, img, *_rest) in enumerate(rows):
-            pt.drawImage(GUT + i * (PET + PAD), y0,
-                         img.scaled(PET, PET, Qt.IgnoreAspectRatio,
-                                    Qt.SmoothTransformation))
+        for i, (label, img, ink_v, *_rest) in enumerate(rows):
+            x0 = GUT + i * (PET + PAD)
+            pt.drawImage(x0, y0, img.scaled(PET, PET, Qt.IgnoreAspectRatio,
+                                            Qt.SmoothTransformation))
+            # 淡出档那格**本来就该是空的** —— 不写一句, 看图的人只会以为"图没出来"
+            # (2026-09-16: 这一格就是这么被读错的)。只在**确实是空**时才写: 真没淡下去
+            # (墨迹 > 2)时**不画**, 免得替一个失败画面背书 —— 那种情况看终端读数的判词。
+            # 色用令牌层的 text_hint(同 scripts/probe_bar_surface.py 的图注口径)。
+            if "淡出" in label and ink_v <= 2:
+                pt.setPen(QColor("#8b949e"))
+                pt.drawText(QRect(x0, y0 + PET // 2 - 15, PET, 14),
+                            Qt.AlignHCenter, "已淡出")
+                pt.drawText(QRect(x0, y0 + PET // 2 + 1, PET, 14),
+                            Qt.AlignHCenter, "空 = 通过")
+                pt.setPen(QColor("#e6edf3"))
     pt.end()
     out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(str(out))
