@@ -86,6 +86,11 @@ from PyQt5.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
 from PyQt5.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication, QLabel, QWidget
 
+from src.gui import styles            # 模块级: _make_sticker(≈L172) 的 px_font 靠它。
+# ⚠️ 这句以前只"出现"在模块 docstring 的围栏代码块里(≈L112), 运行时没导入 ⇒ 一渲染
+# 就 `NameError: name 'styles' is not defined`(本文件另有 5 处 styles. 同病)。要文字
+# 的像素复核才走这条脚本, 所以它坏掉时门禁/runtime 都不出声 —— 全靠人工跑到。
+
 OUT_DIR = ROOT / ".superpowers" / "preview"
 
 ALL_PERSONAS = ("silver_wolf", "flare", "kelsier", "puresis")
