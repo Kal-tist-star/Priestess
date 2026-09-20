@@ -250,36 +250,40 @@ def test_contract_inline_sheet_scan_has_teeth(tmp_path):
 
 # ── #8 后半: 非契约件自带的表, 每一段选择器都得被 `#objectName` 锚住 ──────────
 
-# 现状快照(**不是达标**): 73 处待收口。形态两档: "裸声明"(整张表没有花括号) /
+# 现状快照(**不是达标**): 55 处待收口。形态两档: "裸声明"(整张表没有花括号) /
 # "裸类型"(有选择器但不是每一段都含 `#`, 如 `QPushButton:hover`、`#A QLabel`)。
 # 两向钉住: 新增一处 ⇒ 红; 收口了却不删登记 ⇒ 也红(逼着人来销账)。
+#
+# 已收口的批次(**留痕**: 免得后来人以为"本来就这么少"):
+#   · 第2笔 2026-09-17: 5 处**叶子宿主**(chat_widgets.AvatarLabel + memory_view 四标签),
+#     73 → 68 处。叶子无子孙 ⇒ 观感逐字节不变(同进程配对探针 4/4 全 0)。
+#   · 第3笔 2026-09-17: 13 处**容器宿主**(chat_view 四 / history_panel 一 /
+#     main_window 五 / memory_view 一 / ui_enhancements 二), 68 → **55 处**。
+#     容器**有子孙** ⇒ 收口会动观感(近祖先的裸声明原先把远处 `#GlassCard` 这类契约
+#     压掉了, 收口后玻璃底重新显形), 属设计面 ⇒ 2026-09-17 用户裁决「全收口, 接受观感变化」。
+#     ⚠️ 批准时的口径里数是 **12 处**, 实施时逐处判「有没有子孙/挂没挂布局」实测得
+#     **13 处** —— 多的是 `ShortcutPanel` 的 `self`: 那张 `QDialog {{...}}` 挂在对话框
+#     **自己**身上, 它当然是容器。
 _UNSCOPED_INLINE_SHEETS = {
-    ("src/gui/chat_view.py", "ChatView._add_load_more_button", "裸声明"): 1,
     ("src/gui/chat_view.py", "ChatView._add_load_more_button", "裸类型"): 2,
-    ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸声明"): 3,
-    ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸类型"): 1,
-    ("src/gui/chat_view.py", "ChatView._add_time_separator", "裸声明"): 4,
+    ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸声明"): 2,
+    ("src/gui/chat_view.py", "ChatView._add_time_separator", "裸声明"): 3,
     ("src/gui/chat_view.py", "ChatView._render_message", "裸声明"): 1,
-    ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸声明"): 2,
+    ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸声明"): 1,
     ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸类型"): 10,
     ("src/gui/history_panel.py", "HistoryPanelMixin._clear_all_messages", "裸类型"): 4,
     ("src/gui/history_panel.py", "HistoryPanelMixin._confirm_new_session", "裸类型"): 5,
     ("src/gui/history_panel.py", "HistoryPanelMixin._delete_session", "裸类型"): 4,
     ("src/gui/main_window.py", "MainWindow._apply_window_base", "裸类型"): 1,
-    ("src/gui/main_window.py", "MainWindow._build_data_into", "裸声明"): 4,
-    ("src/gui/main_window.py", "MainWindow._build_persona_into", "裸声明"): 4,
+    ("src/gui/main_window.py", "MainWindow._build_data_into", "裸声明"): 2,
+    ("src/gui/main_window.py", "MainWindow._build_persona_into", "裸声明"): 2,
     ("src/gui/main_window.py", "MainWindow._create_persona_header", "裸声明"): 1,
     ("src/gui/main_window.py", "MainWindow._make_data_card", "裸声明"): 2,
     ("src/gui/main_window.py", "MainWindow._make_persona_card", "裸声明"): 4,
     ("src/gui/main_window.py", "MainWindow._refresh_data_panel", "裸声明"): 1,
     ("src/gui/main_window.py", "MainWindow.closeEvent", "裸类型"): 4,
-    ("src/gui/main_window.py", "MainWindow.init_ui", "裸声明"): 1,
-    # _build_ui 余 1 处 = L67 的 `container` —— **容器宿主**(同函数里挂了
-    # scroll_layout, 有子孙)。收口它会动观感: 近祖先的裸声明会压掉远处
-    # `#GlassProgress` 这类契约(两轮探针实测), 属设计面 ⇒ 留待裁决。
-    ("src/gui/memory_view.py", "MemoryView._build_ui", "裸声明"): 1,
     ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸声明"): 4,
-    ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸类型"): 4,
+    ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸类型"): 2,
 }
 
 # 三个叶子像素件的豁免**不是免检**: 处数照样钉住(spec §6.2 的老约定, 见用例 docstring)。
@@ -427,9 +431,10 @@ def test_non_contract_inline_sheets_are_name_scoped():
     没有别人可伤。但它们**不是免检**: 处数照样钉在 `_EXEMPT_LEAF_SITES` 里, 免得
     「豁免」被读成「可以随便加」的先例。
 
-    **这张表是现状快照, 不是达标**: 今天 **68 处待收口**(23 键): 第 2 笔已收口 **5 处叶子宿主**
+    **这张表是现状快照, 不是达标**: 今天 **55 处待收口**(19 键)。第 2 笔收口 **5 处叶子宿主**
     (chat_widgets 的 AvatarLabel + memory_view 的 rel/ms/hint/content 四只标签,
-    表就地钉成 `#私有名`)。收口方向是给那份表
+    表就地钉成 `#私有名`), 第 3 笔收口 **13 处容器宿主**(chat_view 四 / history_panel 一 /
+    main_window 五 / memory_view 一 / ui_enhancements 二)。收口方向是给那份表
     钉上名字(`#objectName { … }`, 或按 #8 前半的办法立契约)。另 24 处进不了本判据
     (实参是变量/函数调用) ⇒ 进 `_INDIRECT_INLINE_SHEETS` **按站点计数**: 不计数的话,
     「把表挪进函数」就是绕过这条门禁的捷径; 但**今天仓里真实的违规数无法从这条门禁
@@ -440,6 +445,15 @@ def test_non_contract_inline_sheets_are_name_scoped():
     信)。**不许拿跨进程 A/B 当判据**: 实测同码两跑在带字形的表面上差 **66~813 px**
     (字形抗锯齿/回退缓存跨进程随机, 与仓库记过的 `⌨`/`🌱` 同类), 噪声底**大于**任
     何改动量 —— 跨进程那 41 px 曾被误读成"回归", 是这条探针把它定性掉的。
+
+    **容器宿主不是「零变化」, 是「该显形的显形」**(第 3 笔实测): 叶子无子孙 ⇒ 收口必然
+    0 px; **容器有子孙** ⇒ 只有当某个子孙靠**更远的契约**取同一个属性时才会变。实测
+    `memory_view` 的 L67 一旦收口, 卡片底 `(13,17,23)` → `(27,31,37)`(**177,021 px /
+    299,200 ≈ 59%**), 而**逐行比对证明几何一点没动**(同一个 y 上字形像素全同) —— 变的
+    正是原先被那层裸声明压掉的 `#GlassCard` 玻璃底。所以这一档的验收判据是「**变的只有
+    该显形的那些吗**」, 不是「零变化」。⚠️ 测它**必须 mimic 真挂载**(宿主认领契约名 +
+    `show()` 之后 `apply_glass`): 单独渲染被测件会得到 **0 px 的假绿** —— 没有玻璃祖先,
+    「近祖先压掉远契约」这条根本无从发生。
 
     与 G1 的分界: 契约件**不许**有表(`test_contract_widgets_carry_no_inline_sheet`,
     要覆盖就去契约里加变体); 本条管**非契约件**的表钉没钉在名字上。两条别混。

@@ -744,16 +744,18 @@ class ChatView(QWidget):
         """在聊天区显示里程碑解锁通知"""
         tok = resolved_tokens()
         row = QWidget()
-        row.setStyleSheet("background: transparent;")
+        row.setObjectName("milestoneRow")
+        row.setStyleSheet("#milestoneRow { background: transparent; }")
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(20, 8, 20, 8)
 
         # 居中的通知卡片
         card = QWidget()
+        card.setObjectName("milestoneCard")
         # 旧 Theme 里 neon_cyan 与 primary 同值(#00e5ff), 原来三段其实同色;
         # 迁令牌后统一取角色色, 保持"同色渐变"这个结构等价(P3B-4)
         card.setStyleSheet(f"""
-            QWidget {{
+            #milestoneCard {{
                 background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
                     stop:0 {color_alpha(tok["primary"], 15)},
                     stop:0.5 {color_alpha(tok["primary"], 15)},
@@ -819,7 +821,8 @@ class ChatView(QWidget):
             time_text = msg_time.strftime("%Y-%m-%d %H:%M")
 
         sep_widget = QWidget()
-        sep_widget.setStyleSheet("background: transparent;")
+        sep_widget.setObjectName("timeSepHost")
+        sep_widget.setStyleSheet("#timeSepHost { background: transparent; }")
         sep_layout = QHBoxLayout(sep_widget)
         sep_layout.setContentsMargins(20, 8, 20, 8)
 
@@ -1307,7 +1310,8 @@ class ChatView(QWidget):
         """在消息列表顶部添加「加载更多历史」按钮"""
         tok = resolved_tokens()
         btn_widget = QWidget()
-        btn_widget.setStyleSheet("background: transparent;")
+        btn_widget.setObjectName("loadMoreHost")
+        btn_widget.setStyleSheet("#loadMoreHost { background: transparent; }")
         btn_layout = QHBoxLayout(btn_widget)
         btn_layout.setContentsMargins(0, 8, 0, 8)
 

@@ -61,7 +61,8 @@ class HistoryPanelMixin:
         # 标题栏（增高以确保文字完整显示）
         header = QWidget()
         header.setFixedHeight(44)
-        header.setStyleSheet(f"background: {t['bg_hover']};")
+        header.setObjectName("histHeader")
+        header.setStyleSheet(f"#histHeader {{ background: {t['bg_hover']}; }}")
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(16, 0, 8, 0)
         title = QLabel("◆ HISTORY")

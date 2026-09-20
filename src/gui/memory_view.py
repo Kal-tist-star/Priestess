@@ -64,7 +64,8 @@ class MemoryView(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         container = QWidget()
-        container.setStyleSheet("background:transparent;")
+        container.setObjectName("memContainer")
+        container.setStyleSheet("#memContainer { background:transparent; }")
         scroll_layout = QVBoxLayout(container)
         scroll_layout.setSpacing(8)
         scroll_layout.setAlignment(Qt.AlignTop)

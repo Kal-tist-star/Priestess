@@ -63,7 +63,8 @@ class ShortcutPanel(QDialog):
         # 内容
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        scroll.setObjectName("shortcutScroll")
+        scroll.setStyleSheet("#shortcutScroll { border: none; background: transparent; }")
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setSpacing(16)
@@ -111,8 +112,9 @@ class ShortcutPanel(QDialog):
         """)
         layout.addWidget(close_btn)
 
+        self.setObjectName("shortcutPanel")
         self.setStyleSheet(f"""
-            QDialog {{
+            #shortcutPanel {{
                 background: {t.bg_card};
                 border: 1px solid {t.border};
                 border-radius: 16px;
