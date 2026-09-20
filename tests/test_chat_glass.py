@@ -1667,7 +1667,9 @@ def test_qss_font_sites_follow_the_base_font_size(main_window, qapp, monkeypatch
         # 从抽屉 findChild 恒为 None。
         lst = main_window._history_drawer.content.findChild(QListWidget, "historyList")
         assert lst is not None, "历史抽屉内容面里没有 historyList —— 前提变了"
-        item_rule = re.search(r"QListWidget::item\s*\{[^}]*?font-size:\s*(\d+)px",
+        # 收官笔(#8后半叶子)把选择器锚成了 QListWidget#historyList::item ——
+        # 正则放宽以继续认得它(锚定前后这条 item 规则都必须带 px 字号)。
+        item_rule = re.search(r"QListWidget(?:#historyList)?::item\s*\{[^}]*?font-size:\s*(\d+)px",
                               lst.styleSheet())
         assert item_rule, ("historyList 的 item 规则里没有 px 字号 —— 要么它被挪走了, "
                            f"要么 `_show_history` 没重建: {lst.styleSheet()[:120]!r}")

@@ -559,7 +559,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._header_deco = QLabel()
         self._header_deco.setFixedSize(100, 64)
         self._header_deco.setAlignment(Qt.AlignRight | Qt.AlignBottom)
-        self._header_deco.setStyleSheet("background: transparent; border: none;")
+        self._header_deco.setObjectName("personaHeaderDeco")
+        self._header_deco.setStyleSheet("#personaHeaderDeco { background: transparent; border: none; }")
         layout.addWidget(self._header_deco)
 
         header.hide()
@@ -1001,14 +1002,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
         close_btn.setCursor(Qt.PointingHandCursor)
-        close_btn.setStyleSheet(f"color:{t['text_secondary']};background:transparent;border:none;border-radius:8px;")
+        close_btn.setObjectName("personaDrawerClose")
+        close_btn.setStyleSheet(f"#personaDrawerClose {{ color:{t['text_secondary']};background:transparent;border:none;border-radius:8px; }}")
         close_btn.clicked.connect(self._hide_persona_panel)
         hlay.addWidget(close_btn)
         layout.addWidget(header)
 
         div = QFrame()
         div.setFixedHeight(1)
-        div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{p},stop:1 transparent);border:none;")
+        div.setObjectName("personaDrawerDivider")
+        div.setStyleSheet(f"#personaDrawerDivider {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{p},stop:1 transparent);border:none; }}")
         layout.addWidget(div)
 
         # 滚动区域 —— 认领 #GlassScroll: 底由契约给(transparent → 露出抽屉内容面的
@@ -1110,7 +1113,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if not avatar.pixmap() or avatar.pixmap().isNull():
             avatar.setText(persona_name[0])
             apply_px_font(avatar, 12, "sans")
-            avatar.setStyleSheet(f"color:{accent};background:{color_alpha(accent,15)};border-radius:22px;border:2px solid {color_alpha(accent,35)};")
+            avatar.setObjectName("personaCardAvatar")
+            avatar.setStyleSheet(f"#personaCardAvatar {{ color:{accent};background:{color_alpha(accent,15)};border-radius:22px;border:2px solid {color_alpha(accent,35)}; }}")
         card_layout.addWidget(avatar)
 
         # 文字
@@ -1122,12 +1126,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # **第二个**写入者, 而 QSS 是确定性赢家 ⇒ 登记形同虚设; 700(=87)与 bold(=75)
         # 本机落在同一张字面(Noto Sans SC 只有 Regular/Bold), 实测逐字节零变化。
         apply_px_font(name_lbl, 9, "sans", bold=True)
-        name_lbl.setStyleSheet(f"color:{accent if is_active else tok['text_primary']};background:transparent;")
+        name_lbl.setObjectName("personaCardName")
+        name_lbl.setStyleSheet(f"#personaCardName {{ color:{accent if is_active else tok['text_primary']};background:transparent; }}")
         text.addWidget(name_lbl)
 
         role_lbl = QLabel(info.get('role', ''))
         apply_px_font(role_lbl, 7, "sans")
-        role_lbl.setStyleSheet(f"color:{tok['text_secondary']};background:transparent;")
+        role_lbl.setObjectName("personaCardRole")
+        role_lbl.setStyleSheet(f"#personaCardRole {{ color:{tok['text_secondary']};background:transparent; }}")
         role_lbl.setWordWrap(True)
         text.addWidget(role_lbl)
 
@@ -1135,7 +1141,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if tagline:
             tl = QLabel(tagline)
             apply_px_font(tl, 6, "sans")
-            tl.setStyleSheet(f"color:{color_alpha(accent,80)};background:transparent;")
+            tl.setObjectName("personaCardTagline")
+            tl.setStyleSheet(f"#personaCardTagline {{ color:{color_alpha(accent,80)};background:transparent; }}")
             tl.setWordWrap(True)
             text.addWidget(tl)
 
@@ -1437,14 +1444,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
         close_btn.setCursor(Qt.PointingHandCursor)
-        close_btn.setStyleSheet(f"color:{t['text_secondary']};background:transparent;border:none;border-radius:8px;")
+        close_btn.setObjectName("dataDrawerClose")
+        close_btn.setStyleSheet(f"#dataDrawerClose {{ color:{t['text_secondary']};background:transparent;border:none;border-radius:8px; }}")
         close_btn.clicked.connect(self._hide_data_panel)
         hlay.addWidget(close_btn)
         layout.addWidget(header)
 
         div = QFrame()
         div.setFixedHeight(1)
-        div.setStyleSheet(f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{p},stop:1 transparent);border:none;")
+        div.setObjectName("dataDrawerDivider")
+        div.setStyleSheet(f"#dataDrawerDivider {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0{p},stop:1 transparent);border:none; }}")
         layout.addWidget(div)
 
         # 滚动区域同样走 #GlassScroll 契约(底与滚动条), 不再内联旧主题皮肤
@@ -1477,7 +1486,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if not persona:
             lbl = QLabel("请先选择一个人设")
             apply_px_font(lbl, 12, "sans")
-            lbl.setStyleSheet(f"color:{tok['text_hint']};background:transparent;")
+            lbl.setObjectName("dataEmptyLabel")
+            lbl.setStyleSheet(f"#dataEmptyLabel {{ color:{tok['text_hint']};background:transparent; }}")
             self._data_content_layout.addWidget(lbl)
             self._data_content_layout.addStretch()
             return
@@ -1616,13 +1626,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         title_lbl = QLabel(title)
         # 同上(name_lbl): 字重从表里挪进登记(F3 2026-09-16), 观感零变化。
         apply_px_font(title_lbl, 8, "sans", bold=True)
-        title_lbl.setStyleSheet(f"color:{accent};background:transparent;")
+        title_lbl.setObjectName("dataCardTitle")
+        title_lbl.setStyleSheet(f"#dataCardTitle {{ color:{accent};background:transparent; }}")
         layout.addWidget(title_lbl)
 
         for line in items:
             item_lbl = QLabel(line)
             apply_px_font(item_lbl, 7, "sans")
-            item_lbl.setStyleSheet(f"color:{tok['text_primary']};background:transparent;")
+            item_lbl.setObjectName("dataCardItem")
+            item_lbl.setStyleSheet(f"#dataCardItem {{ color:{tok['text_primary']};background:transparent; }}")
             item_lbl.setWordWrap(True)
             layout.addWidget(item_lbl)
 
@@ -2362,8 +2374,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         from .design_tokens import bg_gradient_line
         gx1, gy1, gx2, gy2 = bg_gradient_line()
         tok = resolved_tokens()
+        self.setObjectName("puresisMainWindow")
         self.setStyleSheet(f"""
-            QMainWindow {{ background: transparent; }}
+            QMainWindow#puresisMainWindow {{ background: transparent; }}
             QWidget#centralWidget {{
                 background: qlineargradient(x1:{gx1}, y1:{gy1}, x2:{gx2}, y2:{gy2},
                     stop:0 {tok['bg_start']}, stop:1 {tok['bg_end']});

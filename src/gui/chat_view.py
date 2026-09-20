@@ -773,7 +773,8 @@ class ChatView(QWidget):
         # 图标取 body 档(令牌三档里没有图标档, 取最大档以保住"图标大于卡片文字"
         # 的主次关系 —— 原设计值 16 对文案 10); 单位改 px(P3C-2b)。
         icon_label.setFont(px_mono_font(FONT_SIZES["body"]))
-        icon_label.setStyleSheet("background: transparent; border: none;")
+        icon_label.setObjectName("milestoneIcon")
+        icon_label.setStyleSheet("#milestoneIcon { background: transparent; border: none; }")
         card_layout.addWidget(icon_label)
 
         text = f"{milestone.get('name', '里程碑')} — {milestone.get('desc', '')}"
@@ -782,7 +783,8 @@ class ChatView(QWidget):
         # 改前 mono_font(10) 在本机 base=12 下算得 9pt≈15px, 比 12px 的正文还大
         # —— 与"时间戳太大"同源)。P3C-2b
         text_label.setFont(px_mono_font(FONT_SIZES["hint"]))
-        text_label.setStyleSheet(f"color: {tok['primary']}; background: transparent; border: none; font-weight: bold;")
+        text_label.setObjectName("milestoneText")
+        text_label.setStyleSheet(f"#milestoneText {{ color: {tok['primary']}; background: transparent; border: none; font-weight: bold; }}")
         card_layout.addWidget(text_label)
 
         row_layout.addStretch()
@@ -828,7 +830,8 @@ class ChatView(QWidget):
 
         line1 = QWidget()
         line1.setFixedHeight(1)
-        line1.setStyleSheet(f"background: {tok['border']};")
+        line1.setObjectName("timeSepLineL")
+        line1.setStyleSheet(f"#timeSepLineL {{ background: {tok['border']}; }}")
         sep_layout.addWidget(line1)
 
         label = QLabel(time_text)
@@ -836,12 +839,14 @@ class ChatView(QWidget):
         # 改前 mono_font(9) 在本机 base=12 下算得 8pt≈13.3px > 12px 正文 ——
         # 用户截图里"今天 00:30 比正文大一圈"就是这个。P3C-2b
         label.setFont(px_mono_font(FONT_SIZES["hint"]))
-        label.setStyleSheet(f"color: {tok['text_hint']}; background: transparent; border: none; padding: 0 8px;")
+        label.setObjectName("timeSepLabel")
+        label.setStyleSheet(f"#timeSepLabel {{ color: {tok['text_hint']}; background: transparent; border: none; padding: 0 8px; }}")
         sep_layout.addWidget(label)
 
         line2 = QWidget()
         line2.setFixedHeight(1)
-        line2.setStyleSheet(f"background: {tok['border']};")
+        line2.setObjectName("timeSepLineR")
+        line2.setStyleSheet(f"#timeSepLineR {{ background: {tok['border']}; }}")
         sep_layout.addWidget(line2)
 
         self.msg_layout.insertWidget(self.msg_layout.count() - 1, sep_widget)
@@ -1068,7 +1073,8 @@ class ChatView(QWidget):
         # 贴纸图片
         for spath in sticker_paths:
             sticker_label = QLabel()
-            sticker_label.setStyleSheet("background: transparent; border: none;")
+            sticker_label.setObjectName("chatStickerLabel")
+            sticker_label.setStyleSheet("#chatStickerLabel { background: transparent; border: none; }")
             sticker_label.setAlignment(Qt.AlignLeft)
             px = QPixmap(spath)
             if not px.isNull():
@@ -1320,15 +1326,16 @@ class ChatView(QWidget):
         # 取 sub 档: 它是**可点击控件**(要可读性与点击目标), 与消息正文同档;
         # hint 档是"不抢正文"的说明文字专用档, 给按钮用会偏小。P3C-2b
         btn.setFont(px_mono_font(FONT_SIZES["sub"]))
+        btn.setObjectName("loadMoreBtn")
         btn.setStyleSheet(f"""
-            QPushButton {{
+            QPushButton#loadMoreBtn {{
                 background: {color_alpha(tok["primary"], 8)};
                 color: {tok["text_hint"]};
                 border: 1px solid {tok["border"]};
                 border-radius: 14px;
                 padding: 6px 20px;
             }}
-            QPushButton:hover {{
+            QPushButton#loadMoreBtn:hover {{
                 color: {tok["primary"]};
                 border-color: {color_alpha(tok["primary"], 30)};
                 background: {color_alpha(tok["primary"], 15)};

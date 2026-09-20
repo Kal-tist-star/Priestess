@@ -84,9 +84,10 @@ class HistoryPanelMixin:
         new_btn.setIconSize(QSize(HISTORY_HEADER_ICON_PX, HISTORY_HEADER_ICON_PX))
         new_btn.setCursor(Qt.PointingHandCursor)
         new_btn.setToolTip("新建会话")
+        new_btn.setObjectName("histNewBtn")
         new_btn.setStyleSheet(f"""
-            QPushButton {{ background: {color_alpha(p, 8)}; border: 1px solid {color_alpha(p, 15)}; border-radius: 7px; }}
-            QPushButton:hover {{ background: {color_alpha(p, 18)}; border-color: {p}; }}
+            QPushButton#histNewBtn {{ background: {color_alpha(p, 8)}; border: 1px solid {color_alpha(p, 15)}; border-radius: 7px; }}
+            QPushButton#histNewBtn:hover {{ background: {color_alpha(p, 18)}; border-color: {p}; }}
         """)
         new_btn.clicked.connect(self._new_session_from_history)
         hlay.addWidget(new_btn)
@@ -99,9 +100,10 @@ class HistoryPanelMixin:
         clear_btn.setCursor(Qt.PointingHandCursor)
         clear_btn.setToolTip("清空聊天记录")
         err = t["error"]
+        clear_btn.setObjectName("histClearBtn")
         clear_btn.setStyleSheet(f"""
-            QPushButton {{ background: {color_alpha(err, 8)}; border: 1px solid {color_alpha(err, 15)}; border-radius: 7px; }}
-            QPushButton:hover {{ background: {color_alpha(err, 18)}; border-color: {err}; }}
+            QPushButton#histClearBtn {{ background: {color_alpha(err, 8)}; border: 1px solid {color_alpha(err, 15)}; border-radius: 7px; }}
+            QPushButton#histClearBtn:hover {{ background: {color_alpha(err, 18)}; border-color: {err}; }}
         """)
         clear_btn.clicked.connect(self._clear_all_messages)
         hlay.addWidget(clear_btn)
@@ -111,11 +113,12 @@ class HistoryPanelMixin:
         close_btn.setFixedSize(28, 28)
         apply_px_font(close_btn, 12, "sans")
         close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setObjectName("histCloseBtn")
         close_btn.setStyleSheet(f"""
-            QPushButton {{
+            QPushButton#histCloseBtn {{
                 color: {t['text_secondary']}; background: transparent; border: none; border-radius: 8px;
             }}
-            QPushButton:hover {{ color: {p}; background: {color_alpha(p, 10)}; }}
+            QPushButton#histCloseBtn:hover {{ color: {p}; background: {color_alpha(p, 10)}; }}
         """)
         close_btn.clicked.connect(self._hide_history)
         hlay.addWidget(close_btn)
@@ -124,26 +127,27 @@ class HistoryPanelMixin:
         # 分隔线
         div = QFrame()
         div.setFixedHeight(1)
-        div.setStyleSheet(f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p}, stop:1 transparent); border: none;")
+        div.setObjectName("histDivider")
+        div.setStyleSheet(f"#histDivider {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p}, stop:1 transparent); border: none; }}")
         layout.addWidget(div)
 
         # 会话列表
         session_list = QListWidget()
         session_list.setObjectName("historyList")
         session_list.setStyleSheet(f"""
-            QListWidget {{
+            QListWidget#historyList {{
                 background: {t['overlay_bg']};
                 border: none; outline: none; padding: 4px;
             }}
-            QListWidget::item {{
+            QListWidget#historyList::item {{
                 color: {t['text_primary']}; padding: 10px 12px; margin: 2px 4px;
                 border-radius: 8px; background: transparent; border: none;
                 font-size: {chat_font_px(12)}px;
             }}
-            QListWidget::item:selected {{
+            QListWidget#historyList::item:selected {{
                 background: {color_alpha(p, 18)}; color: {p};
             }}
-            QListWidget::item:hover {{
+            QListWidget#historyList::item:hover {{
                 background: {color_alpha(p, 8)};
             }}
         """)

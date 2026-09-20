@@ -57,7 +57,8 @@ class ShortcutPanel(QDialog):
         # 字重**只由登记下发**(F3 收尾 2026-09-16): 表里原本还有一条 `font-weight: bold;`,
         # 那是同一属性的**第二个**写入者 —— QSS 是确定性赢家, 登记值形同虚设
         # (见 test_chat_glass.py::test_qss_never_writes_a_registered_px_font)。
-        title.setStyleSheet(f"color: {t.neon_cyan}; background: transparent;")
+        title.setObjectName("shortcutTitle")
+        title.setStyleSheet(f"#shortcutTitle {{ color: {t.neon_cyan}; background: transparent; }}")
         layout.addWidget(title)
 
         # 内容
@@ -73,24 +74,28 @@ class ShortcutPanel(QDialog):
             # 分类标题
             cat_label = QLabel(category)
             apply_px_font(cat_label, 12, "mono")
-            cat_label.setStyleSheet(f"color: {t.text_secondary}; background: transparent; border-bottom: 1px solid {t.border}; padding-bottom: 4px;")
+            cat_label.setObjectName("shortcutCat")
+            cat_label.setStyleSheet(f"#shortcutCat {{ color: {t.text_secondary}; background: transparent; border-bottom: 1px solid {t.border}; padding-bottom: 4px; }}")
             content_layout.addWidget(cat_label)
 
             for key, desc in keys:
                 row = QHBoxLayout()
                 key_label = QLabel(key)
                 apply_px_font(key_label, 11, "mono")
+                key_label.setObjectName("shortcutKey")
                 key_label.setStyleSheet(f"""
-                    color: {t.neon_cyan}; background: {color_alpha(t.neon_cyan, 10)};
+                    #shortcutKey {{ color: {t.neon_cyan}; background: {color_alpha(t.neon_cyan, 10)};
                     border: 1px solid {color_alpha(t.neon_cyan, 20)};
                     border-radius: 6px; padding: 3px 10px; min-width: 100px;
+                    }}
                 """)
                 key_label.setAlignment(Qt.AlignCenter)
                 row.addWidget(key_label)
 
                 desc_label = QLabel(desc)
                 apply_px_font(desc_label, 11, "mono")
-                desc_label.setStyleSheet(f"color: {t.text_primary}; background: transparent;")
+                desc_label.setObjectName("shortcutDesc")
+                desc_label.setStyleSheet(f"#shortcutDesc {{ color: {t.text_primary}; background: transparent; }}")
                 row.addWidget(desc_label, 1)
                 content_layout.addLayout(row)
 
@@ -102,13 +107,14 @@ class ShortcutPanel(QDialog):
         close_btn = QPushButton("关闭 (Esc)")
         apply_px_font(close_btn, 11, "mono")
         close_btn.clicked.connect(self.close)
+        close_btn.setObjectName("shortcutCloseBtn")
         close_btn.setStyleSheet(f"""
-            QPushButton {{
+            QPushButton#shortcutCloseBtn {{
                 background: {color_alpha(t.neon_cyan, 10)};
                 color: {t.text_secondary}; border: 1px solid {t.border};
                 border-radius: 8px; padding: 8px;
             }}
-            QPushButton:hover {{ color: {t.neon_cyan}; }}
+            QPushButton#shortcutCloseBtn:hover {{ color: {t.neon_cyan}; }}
         """)
         layout.addWidget(close_btn)
 
