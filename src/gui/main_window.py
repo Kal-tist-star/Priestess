@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (
     QScrollArea,
 )
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize
-from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath
+from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath, QPalette, QColor
 
 from .styles import (
     theme, apply_px_font, set_theme, get_menu_style,
@@ -2279,18 +2279,29 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         tray_btn = dialog.addButton("隐藏到托盘", QMessageBox.AcceptRole)
         exit_btn = dialog.addButton("退出程序", QMessageBox.DestructiveRole)
         cancel_btn = dialog.addButton("取消", QMessageBox.RejectRole)
+        # #8 后半(对话框皮批次): 根/三只自建按钮/内部 QLabel(Qt 自建, findChildren
+        # 逐只点名)全部认领名字 —— `QLabel`/`QPushButton` 裸类型在本子树内等价 `*{...}`。
+        tray_btn.setObjectName("exitAskBtnTray")
+        exit_btn.setObjectName("exitAskBtnExit")
+        cancel_btn.setObjectName("exitAskBtnCancel")
+        dialog.setObjectName("exitAskDlg")
+        # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测); 本框 label 规则本就
+        # 无 font-size, 根规则不加字号。⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName
+        # **本身**就改变其 sizeHint 度量 ⇒ labels 必须零触碰。
+        _pal = dialog.palette()
+        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        for _lab in dialog.findChildren(QLabel):
+            _lab.setPalette(_pal)
 
         # 设置按钮样式
         dialog.setStyleSheet(f"""
-            QMessageBox {{
+            QMessageBox#exitAskDlg {{
                 background: {t['bg_card']};
                 color: {t['text_primary']};
             }}
-            QLabel {{
-                color: {t['text_primary']};
-                background: transparent;
-            }}
-            QPushButton {{
+            QPushButton#exitAskBtnTray, QPushButton#exitAskBtnExit, QPushButton#exitAskBtnCancel {{
                 background: {t['bg_hover']};
                 color: {t['text_primary']};
                 border: 1px solid {t['border']};
@@ -2298,7 +2309,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 padding: 8px 20px;
                 min-width: 80px;
             }}
-            QPushButton:hover {{
+            QPushButton#exitAskBtnTray:hover, QPushButton#exitAskBtnExit:hover, QPushButton#exitAskBtnCancel:hover {{
                 border-color: {t['primary']};
                 color: {t['primary']};
             }}

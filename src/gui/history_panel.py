@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (
     QListWidgetItem, QMenu, QMessageBox, QFrame,
 )
 from PyQt5.QtCore import Qt, QTimer, QSize
+from PyQt5.QtGui import QPalette, QColor
 # P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
 # 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
 from .styles import (apply_px_font, chat_font_px, color_alpha,
@@ -230,19 +231,31 @@ class HistoryPanelMixin:
         dialog.setDefaultButton(QMessageBox.No)
         dialog.button(QMessageBox.Yes).setText("删除")
         dialog.button(QMessageBox.No).setText("取消")
+        # #8 后半(对话框皮批次): 非契约件的内联表每一段选择器都必须被
+        # #objectName 锚定(门禁 test_smoke_glass) —— `QMessageBox QLabel` 这种裸
+        # 后代在本子树内等价 `*{...}`。labels 的处理见样式表上方注释。
+        dialog.button(QMessageBox.Yes).setObjectName("histDelDlgYes")
+        dialog.button(QMessageBox.No).setObjectName("histDelDlgNo")
+        dialog.setObjectName("histDelDlg")
+        # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测), 字号由根规则
+        # font-size 沿 QWidget 字体继承链下发(实测成立) —— labels 不点名不上表。
+        # ⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint
+        # 度量(行高 19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 必须零触碰。
+        _pal = dialog.palette()
+        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        for _lab in dialog.findChildren(QLabel):
+            _lab.setPalette(_pal)
         dialog.setStyleSheet(f"""
-            QMessageBox {{
+            QMessageBox#histDelDlg {{
                 background: {t['bg_card']};
                 color: {t['text_primary']};
+                font-size: {chat_font_px(13)}px;
                 border: 1px solid {t['border']};
                 border-radius: 12px;
             }}
-            QMessageBox QLabel {{
-                color: {t['text_primary']};
-                background: transparent;
-                font-size: {chat_font_px(13)}px;
-            }}
-            QMessageBox QPushButton {{
+            QPushButton#histDelDlgYes, QPushButton#histDelDlgNo {{
                 background: {t['bg_hover']};
                 color: {t['text_primary']};
                 border: 1px solid {t['border']};
@@ -251,7 +264,7 @@ class HistoryPanelMixin:
                 min-width: 90px;
                 font-size: {chat_font_px(13)}px;
             }}
-            QMessageBox QPushButton:hover {{
+            QPushButton#histDelDlgYes:hover, QPushButton#histDelDlgNo:hover {{
                 border-color: {t['error']};
                 color: {t['error']};
                 background: {color_alpha(t['error'], 8)};
@@ -309,19 +322,30 @@ class HistoryPanelMixin:
         dialog.button(QMessageBox.Yes).setText("创建新会话")
         dialog.button(QMessageBox.No).setText("取消")
 
+        # #8 后半(对话框皮批次): 同 _delete_session 的改法 —— 内部 QLabel 逐只
+        # 认领名字; :default/hover 伪类不参与选择器分段, 逗号组每段带 # 即合规。
+        dialog.button(QMessageBox.Yes).setObjectName("histNewDlgYes")
+        dialog.button(QMessageBox.No).setObjectName("histNewDlgNo")
+        dialog.setObjectName("histNewDlg")
+        # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测), 字号由根规则
+        # font-size 沿 QWidget 字体继承链下发(实测成立) —— labels 不点名不上表。
+        # ⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint
+        # 度量(行高 19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 必须零触碰。
+        _pal = dialog.palette()
+        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        for _lab in dialog.findChildren(QLabel):
+            _lab.setPalette(_pal)
         dialog.setStyleSheet(f"""
-            QMessageBox {{
+            QMessageBox#histNewDlg {{
                 background: {t['bg_card']};
                 color: {t['text_primary']};
+                font-size: {chat_font_px(13)}px;
                 border: 1px solid {t['border']};
                 border-radius: 12px;
             }}
-            QMessageBox QLabel {{
-                color: {t['text_primary']};
-                background: transparent;
-                font-size: {chat_font_px(13)}px;
-            }}
-            QMessageBox QPushButton {{
+            QPushButton#histNewDlgYes, QPushButton#histNewDlgNo {{
                 background: {t['bg_hover']};
                 color: {t['text_primary']};
                 border: 1px solid {t['border']};
@@ -330,12 +354,12 @@ class HistoryPanelMixin:
                 min-width: 90px;
                 font-size: {chat_font_px(13)}px;
             }}
-            QMessageBox QPushButton:hover {{
+            QPushButton#histNewDlgYes:hover, QPushButton#histNewDlgNo:hover {{
                 border-color: {p};
                 color: {p};
                 background: {color_alpha(p, 8)};
             }}
-            QMessageBox QPushButton:default {{
+            QPushButton#histNewDlgYes:default, QPushButton#histNewDlgNo:default {{
                 background: {color_alpha(p, 15)};
                 border-color: {p};
                 color: {p};
@@ -398,19 +422,29 @@ class HistoryPanelMixin:
         dialog.button(QMessageBox.Yes).setText("全部清空")
         dialog.button(QMessageBox.No).setText("取消")
 
+        # #8 后半(对话框皮批次): 同 _delete_session 的改法。
+        dialog.button(QMessageBox.Yes).setObjectName("histClearDlgYes")
+        dialog.button(QMessageBox.No).setObjectName("histClearDlgNo")
+        dialog.setObjectName("histClearDlg")
+        # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测), 字号由根规则
+        # font-size 沿 QWidget 字体继承链下发(实测成立) —— labels 不点名不上表。
+        # ⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint
+        # 度量(行高 19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 必须零触碰。
+        _pal = dialog.palette()
+        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        for _lab in dialog.findChildren(QLabel):
+            _lab.setPalette(_pal)
         dialog.setStyleSheet(f"""
-            QMessageBox {{
+            QMessageBox#histClearDlg {{
                 background: {t['bg_card']};
                 color: {t['text_primary']};
+                font-size: {chat_font_px(13)}px;
                 border: 1px solid {t['border']};
                 border-radius: 12px;
             }}
-            QMessageBox QLabel {{
-                color: {t['text_primary']};
-                background: transparent;
-                font-size: {chat_font_px(13)}px;
-            }}
-            QMessageBox QPushButton {{
+            QPushButton#histClearDlgYes, QPushButton#histClearDlgNo {{
                 background: {t['bg_hover']};
                 color: {t['text_primary']};
                 border: 1px solid {t['border']};
@@ -419,7 +453,7 @@ class HistoryPanelMixin:
                 min-width: 90px;
                 font-size: {chat_font_px(13)}px;
             }}
-            QMessageBox QPushButton:hover {{
+            QPushButton#histClearDlgYes:hover, QPushButton#histClearDlgNo:hover {{
                 border-color: {t['error']};
                 color: {t['error']};
                 background: {color_alpha(t['error'], 8)};

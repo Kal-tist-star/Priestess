@@ -250,7 +250,7 @@ def test_contract_inline_sheet_scan_has_teeth(tmp_path):
 
 # ── #8 后半: 非契约件自带的表, 每一段选择器都得被 `#objectName` 锚住 ──────────
 
-# 现状快照(**不是达标**): 55 处待收口。形态两档: "裸声明"(整张表没有花括号) /
+# 现状快照(**不是达标**): 38 处待收口。形态两档: "裸声明"(整张表没有花括号) /
 # "裸类型"(有选择器但不是每一段都含 `#`, 如 `QPushButton:hover`、`#A QLabel`)。
 # 两向钉住: 新增一处 ⇒ 红; 收口了却不删登记 ⇒ 也红(逼着人来销账)。
 #
@@ -264,6 +264,13 @@ def test_contract_inline_sheet_scan_has_teeth(tmp_path):
 #     ⚠️ 批准时的口径里数是 **12 处**, 实施时逐处判「有没有子孙/挂没挂布局」实测得
 #     **13 处** —— 多的是 `ShortcutPanel` 的 `self`: 那张 `QDialog {{...}}` 挂在对话框
 #     **自己**身上, 它当然是容器。
+#   · 第4笔 2026-09-21: 4 站点 17 处**对话框皮**(history_panel 三张 QMessageBox
+#     确认框 + main_window.closeEvent 退出确认), 55 → **38 处**。⚠️ 实测坑:
+#     给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint 度量(行高
+#     19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 零触碰: 颜色走 palette
+#     下发(QSS color 不沿树继承), 字号由根规则 font-size 沿字体继承链下发。
+#     同进程配对探针(windows 平台)4/4 全 0 —— offscreen 零字体是假绿(F3 已记)
+#     且 QMessageBox 一 show 即段错误, 探针走 adjustSize+grab 直抓。
 _UNSCOPED_INLINE_SHEETS = {
     ("src/gui/chat_view.py", "ChatView._add_load_more_button", "裸类型"): 2,
     ("src/gui/chat_view.py", "ChatView._add_milestone_notification", "裸声明"): 2,
@@ -271,9 +278,6 @@ _UNSCOPED_INLINE_SHEETS = {
     ("src/gui/chat_view.py", "ChatView._render_message", "裸声明"): 1,
     ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸声明"): 1,
     ("src/gui/history_panel.py", "HistoryPanelMixin._build_history_into", "裸类型"): 10,
-    ("src/gui/history_panel.py", "HistoryPanelMixin._clear_all_messages", "裸类型"): 4,
-    ("src/gui/history_panel.py", "HistoryPanelMixin._confirm_new_session", "裸类型"): 5,
-    ("src/gui/history_panel.py", "HistoryPanelMixin._delete_session", "裸类型"): 4,
     ("src/gui/main_window.py", "MainWindow._apply_window_base", "裸类型"): 1,
     ("src/gui/main_window.py", "MainWindow._build_data_into", "裸声明"): 2,
     ("src/gui/main_window.py", "MainWindow._build_persona_into", "裸声明"): 2,
@@ -281,7 +285,6 @@ _UNSCOPED_INLINE_SHEETS = {
     ("src/gui/main_window.py", "MainWindow._make_data_card", "裸声明"): 2,
     ("src/gui/main_window.py", "MainWindow._make_persona_card", "裸声明"): 4,
     ("src/gui/main_window.py", "MainWindow._refresh_data_panel", "裸声明"): 1,
-    ("src/gui/main_window.py", "MainWindow.closeEvent", "裸类型"): 4,
     ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸声明"): 4,
     ("src/gui/ui_enhancements.py", "ShortcutPanel.__init__", "裸类型"): 2,
 }
@@ -431,10 +434,13 @@ def test_non_contract_inline_sheets_are_name_scoped():
     没有别人可伤。但它们**不是免检**: 处数照样钉在 `_EXEMPT_LEAF_SITES` 里, 免得
     「豁免」被读成「可以随便加」的先例。
 
-    **这张表是现状快照, 不是达标**: 今天 **55 处待收口**(19 键)。第 2 笔收口 **5 处叶子宿主**
+    **这张表是现状快照, 不是达标**: 今天 **38 处待收口**(15 键)。第 2 笔收口 **5 处叶子宿主**
     (chat_widgets 的 AvatarLabel + memory_view 的 rel/ms/hint/content 四只标签,
     表就地钉成 `#私有名`), 第 3 笔收口 **13 处容器宿主**(chat_view 四 / history_panel 一 /
-    main_window 五 / memory_view 一 / ui_enhancements 二)。收口方向是给那份表
+    main_window 五 / memory_view 一 / ui_enhancements 二), 第 4 笔收口 **4 站点 17 处
+    对话框皮**(history_panel 三张 QMessageBox 确认框 + main_window.closeEvent 退出确认
+    —— labels 零触碰: 颜色 palette 下发 + 字号根规则继承, 同进程配对探针 4/4 全 0)。
+    收口方向是给那份表
     钉上名字(`#objectName { … }`, 或按 #8 前半的办法立契约)。另 24 处进不了本判据
     (实参是变量/函数调用) ⇒ 进 `_INDIRECT_INLINE_SHEETS` **按站点计数**: 不计数的话,
     「把表挪进函数」就是绕过这条门禁的捷径; 但**今天仓里真实的违规数无法从这条门禁
