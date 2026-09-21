@@ -63,6 +63,8 @@ class ScreenService:
         self.battle_status = "idle"
         self._monitor_thread = None
         self._tick = 0
+        # 战况突变事件（批次 10「她在观战」）—— proactive 消费
+        self.pending_events: list = []     # cap 3, [{type, time}]
 
     # ---- 生命周期 ----
 
@@ -80,11 +82,14 @@ class ScreenService:
         logger.info("屏幕监控已启动 (5s 间隔)")
         while self.is_running:
             try:
+                prev_status = self.battle_status
+                prev_kw = set(self.matched_keywords)
                 if self._detect_game():
                     if not self.game_active:
                         logger.info(f"检测到游戏: {self.current_game}")
                     self.game_active = True
                     self._capture_and_ocr()
+                    self._detect_battle_events(prev_status, prev_kw)
                 else:
                     if self.game_active:
                         logger.info("游戏失去焦点")
@@ -92,6 +97,29 @@ class ScreenService:
             except Exception:
                 pass
             time.sleep(5)
+
+    def _detect_battle_events(self, prev_status: str, prev_kw: set):
+        """战况突变检测（批次 10「她在观战」）: 状态翻转/撤离/大事件 → pending_events"""
+        if self.battle_status != prev_status:
+            if self.battle_status == "active":
+                self._push_event("combat_start")
+            else:
+                self._push_event("combat_end")
+        kws = set(self.matched_keywords)
+        if "撤离" in kws and "撤离" not in prev_kw:
+            self._push_event("extraction_available")
+        if any(w in self.last_ocr_text for w in ("任务失败", "撤离失败", "阵亡")):
+            self._push_event("mission_fail")
+
+    def _push_event(self, event_type: str):
+        """事件入队(cap 3, 去重: 同型事件 60s 内不重复)"""
+        now = time.time()
+        for e in self.pending_events:
+            if e["type"] == event_type and now - e["ts"] < 60:
+                return
+        self.pending_events.append({"type": event_type, "ts": now})
+        self.pending_events = self.pending_events[-3:]
+        logger.info(f"游戏事件: {event_type}")
 
     # ---- 游戏检测 ----
 

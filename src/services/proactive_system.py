@@ -25,10 +25,13 @@ class ProactiveSystem:
         msg = proactive.check()  # 返回 None 或 {"content": "...", "type": "..."}
     """
 
-    def __init__(self, persona: str, mood_engine=None, episodic_memory=None):
+    def __init__(self, persona: str, mood_engine=None, episodic_memory=None,
+                 screen_service=None):
         self._persona = persona
         self._mood = mood_engine
         self._episodic = episodic_memory
+        self._screen = screen_service   # 游戏事件源（批次 10「她在观战」, 可 None）
+        self._last_game_event: Optional[datetime] = None  # 事件触发独立冷却 60s
         self._last_proactive: Optional[datetime] = None
         self._last_check: datetime = datetime.now()
         self._persistence_path = (
@@ -53,6 +56,7 @@ class ProactiveSystem:
 
         # 检查各触发条件（按优先级排序）
         checks = [
+            self._check_game_event(now),       # 游戏大事件（批次 10「她在观战」, 最高优先）
             self._check_night_care(now),       # 深夜关心
             self._check_morning(now),           # 早安
             self._check_mealtime(now),          # 饭点
@@ -145,6 +149,61 @@ class ProactiveSystem:
             templates = ["晚饭吃啥", "吃了吗", "该吃饭了"]
             return {"content": random.choice(templates), "type": "晚饭", "priority": 0.4}
         return None
+
+    # ── 游戏事件触发（批次 10「她在观战」）──
+    _GAME_EVENT_TEMPLATES = {
+        "combat_start": [
+            "打起来了？稳住，战况随时报我。",
+            "交火了？深呼吸，报个点，我帮你盯。",
+            "听见动静了——别浪，打好你自己的节奏。",
+        ],
+        "combat_end": [
+            "打完了？赢没赢，说来听听。",
+            "枪声停了——收拾战场还是继续摸？",
+            "活下来了？说说刚才什么情况。",
+        ],
+        "extraction_available": [
+            "撤离点开了——包里值钱的话，考虑跑路吗？",
+            "撤离窗口出现了。贪还是走，你来定，我都在。",
+            "能撤了。记住：活着带出来才算赚。",
+        ],
+        "mission_fail": [
+            "……人没事吧。装备丢了能再攒，人别垮。",
+            "下把再战。这局就当交学费了。",
+            "别看回放了，先喘口气。",
+        ],
+    }
+    _GAME_EVENT_COOLDOWN_SEC = 60
+
+    def _check_game_event(self, now: datetime) -> Optional[dict]:
+        """游戏大事件主动插话（批次 10「她在观战」）
+
+        感知层(screen_service)在战况突变(交战开始/结束/撤离点出现/任务失败)
+        时推入 pending_events —— 本触发器消费最新事件, 用事件模板池生成
+        简短反应。独立冷却 60s(游戏节奏快, 防刷屏); LLM 角色化短评留待
+        proactive 异步化(登记后续)。
+        """
+        if self._screen is None or not getattr(self._screen, "game_active", False):
+            return None
+        if self._last_game_event:
+            gap = (now - self._last_game_event).total_seconds()
+            if gap < self._GAME_EVENT_COOLDOWN_SEC:
+                self._screen.pending_events.clear()  # 冷却期内事件直接放弃, 防积压突刺
+                return None
+        if not self._screen.pending_events:
+            return None
+        event = self._screen.pending_events[-1]  # 最新事件
+        self._screen.pending_events.clear()
+        self._last_game_event = now
+        templates = self._GAME_EVENT_TEMPLATES.get(
+            event["type"],
+            ["看见画面有动静，打完这波跟我说一声。"],
+        )
+        return {
+            "content": random.choice(templates),
+            "type": "游戏事件",
+            "priority": 0.9,
+        }
 
     def _check_night_care(self, now: datetime) -> Optional[dict]:
         """深夜关心（23点后）"""

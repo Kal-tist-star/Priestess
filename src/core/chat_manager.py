@@ -430,7 +430,9 @@ class ChatManager:
 
             episodic = self._get_episodic(persona)
 
-            self._proactive_systems[persona] = ProactiveSystem(persona, mood, episodic)
+            self._proactive_systems[persona] = ProactiveSystem(
+                persona, mood, episodic,
+                screen_service=self.screen_service if self.init_screen_service() else None)
 
         return self._proactive_systems[persona]
 
@@ -2619,8 +2621,11 @@ class ChatManager:
 
             from ..services.game_service import build_game_context
 
+            from ..services.game_service import load_game_knowledge
+            knowledge = load_game_knowledge(game_name)
             return build_game_context(game_name, screen_keywords,
-                                      teammate_speeches, ocr_digest=ocr_digest)
+                                      teammate_speeches, ocr_digest=ocr_digest,
+                                      knowledge=knowledge)
 
         except ImportError:
 
@@ -3009,6 +3014,19 @@ class ChatManager:
         if self.init_screen_service():
 
             self.screen_service.start_monitoring()
+
+        # 游戏知识库后台刷新（批次 10: LLM 训练知识可能过时, 联网补版本情报）
+        if os.environ.get('PURESIS_GAME_KNOWLEDGE', '1') == '1':
+
+            async def _refresh_knowledge():
+                import asyncio as _aio
+                from ..services.game_service import (
+                    knowledge_is_stale, refresh_game_knowledge)
+                name = self._get_config().config.game_name
+                if knowledge_is_stale(name):
+                    await _aio.to_thread(refresh_game_knowledge, name)
+
+            self._spawn(_refresh_knowledge())
 
         # 队友语音识别（交付: 游戏模式边界突破）—— loopback 采集系统音频,
         # whisper 转写进 _teammate_speech_buffer（build_game_context 数据源）
