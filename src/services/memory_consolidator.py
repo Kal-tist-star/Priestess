@@ -316,6 +316,112 @@ class MemoryConsolidator:
 
 
 
+    async def upgrade_semantic_evidence(self, persona: str, storage,
+                                        api_client, persona_manager,
+                                        max_pairs: int = 3, cos_threshold: float = 0.85) -> int:
+        """语义证据累积（批次 8B）—— 规则式合并的语义补漏, ADD-only 友好。
+
+        池: 最近 30 天记忆(含 user_msg, cap 200);
+        漏网对: BGE-M3 余弦 ≥ cos_threshold 且关键词重叠 < 0.5
+        (规则式 _merge_similar 只看关键词重叠, 语义重复但措辞不同的对会漏);
+        LLM 判「同一件事的重复/补充表达」→ 高 sig 条 evidence_count += 1,
+        低 sig 条 sig × 0.3 软退役(批次 4 仲裁同款, 不删行不改文本)。
+        任何失败静默返回 0。embedding/LLM 失败均不弄脏库。
+        """
+        try:
+            from .semantic_memory import SemanticEmbedder
+            import copy as _copy
+            import json as _json
+            import math as _math
+
+            embedder = SemanticEmbedder.instance()
+            if not embedder.available():
+                return 0
+
+            with storage._get_connection() as conn:
+                cursor = conn.cursor()
+                cutoff = (datetime.now() - timedelta(days=30)).isoformat()
+                cursor.execute("""
+                    SELECT id, user_msg, keywords, significance, evidence_count
+                    FROM memories
+                    WHERE persona_id = ? AND timestamp > ?
+                    ORDER BY timestamp DESC
+                    LIMIT 200
+                """, (persona, cutoff))
+                rows = cursor.fetchall()
+            if len(rows) < 2:
+                return 0
+
+            texts = [(r[1] or "")[:120] for r in rows]
+            vecs = embedder.encode(texts)
+            if vecs is None or len(vecs) != len(rows):
+                return 0
+
+            # 漏网对: 语义高相似 且 关键词重叠低(规则式没吃到的)
+            pairs = []
+            for i in range(len(rows)):
+                for j in range(i + 1, len(rows)):
+                    va, vb = vecs[i], vecs[j]
+                    denom = (_math.sqrt(sum(x * x for x in va))
+                             * _math.sqrt(sum(x * x for x in vb)))
+                    if not denom:
+                        continue
+                    cos = sum(x * y for x, y in zip(va, vb)) / denom
+                    if cos < cos_threshold:
+                        continue
+                    ka = set((rows[i][2] or "").split(","))
+                    kb = set((rows[j][2] or "").split(","))
+                    union = len(ka | kb) or 1
+                    if len(ka & kb) / union >= 0.5:
+                        continue  # 规则式已覆盖, 不重复处理
+                    pairs.append((rows[i], rows[j]))
+                    if len(pairs) >= max_pairs:
+                        break
+                if len(pairs) >= max_pairs:
+                    break
+            if not pairs:
+                return 0
+
+            analyst = _copy.copy(persona_manager.get_persona(persona))
+            analyst.system_prompt = "你是判重助手。只输出 JSON，不输出任何其他内容。"
+            analyst.temperature = 0.1
+
+            upgraded = 0
+            for a, b in pairs:
+                prompt = (
+                    "判断下面两句话是否表达同一件事（重复或互相补充的表述）。"
+                    '只输出 JSON：{"dup": true} 或 {"dup": false}\n\n'
+                    f"句A: {(a[1] or '')[:120]}\n"
+                    f"句B: {(b[1] or '')[:120]}"
+                )
+                response = await api_client.chat(
+                    messages=[{"role": "user", "content": prompt}],
+                    persona=analyst,
+                )
+                dup = self._parse_dup_verdict(response or "")
+                if not dup:
+                    continue
+                hi, lo = (a, b) if (a[3] or 0.5) >= (b[3] or 0.5) else (b, a)
+                with storage._get_connection() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "UPDATE memories SET evidence_count = evidence_count + 1 WHERE id = ?",
+                        (hi[0],))
+                    cursor.execute(
+                        "UPDATE memories SET significance = ? WHERE id = ?",
+                        ((lo[3] or 0.5) * 0.3, lo[0]))
+                    conn.commit()
+                upgraded += 1
+            return upgraded
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _parse_dup_verdict(text: str) -> bool:
+        """鲁棒解析判重结果: 取首个 true/false"""
+        low = (text or "").lower()
+        return '"dup": true' in low or '"dup":true' in low or '"dup" : true' in low
+
     def _prune_low_value(self, persona: str, storage) -> int:
 
         """清理低价值记忆

@@ -78,6 +78,27 @@ class MemoryService:
         data = self._load(persona)
         return data.get("ai_insights", [])
 
+    def get_recent_insights(self, persona: str, limit: int = 4,
+                            max_age_days: int = 21, now=None) -> list:
+        """新鲜洞察（批次 8A）: 限条数 + 过期过滤。
+
+        洞察有保质期 —— 21 天前的自省/认知总结不再常驻 prompt（陈年旧账
+        反而误导当前语境）。返回 [{text, time}]，新的在前。仅供注入；
+        历史全量仍走 get_ai_insights。
+        """
+        from datetime import datetime as _dt, timedelta as _td
+        now = now or _dt.now()
+        cutoff = now - _td(days=max_age_days)
+        fresh = []
+        for item in self.get_ai_insights(persona):
+            try:
+                t = _dt.fromisoformat(item.get("time", ""))
+            except (TypeError, ValueError):
+                continue
+            if t >= cutoff:
+                fresh.append(item)
+        return fresh[-limit:]
+
     def get_milestone(self, persona: str) -> str:
         """获取当前里程碑（如有）"""
         data = self._load(persona)

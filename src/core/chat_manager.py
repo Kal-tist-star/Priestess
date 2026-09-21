@@ -450,6 +450,43 @@ class ChatManager:
 
 
 
+    def _get_insights_text(self, persona: str) -> str:
+
+        """反思洞察注入文本（批次 8A）—— 救活 add_ai_insight 死存储。
+
+        只取新鲜洞察（21 天内, cap 4, 见 get_recent_insights）；异常静默空串。
+
+        """
+
+        try:
+
+            mem = self._get_memory()
+
+            if not mem:
+
+                return ""
+
+            items = mem.get_recent_insights(persona)
+
+            if not items:
+
+                return ""
+
+            lines = [f"- {i.get('text', '')}" for i in items if i.get("text")]
+
+            if not lines:
+
+                return ""
+
+            return ("## 你最近的自我观察（之前反思时沉淀的，供参考不必复述）"
+                    + "\n" + "\n".join(lines))
+
+        except Exception:
+
+            return ""
+
+
+
     def _get_quality_scorer(self, persona: str):
 
         if persona not in self._quality_scorers:
@@ -1918,6 +1955,30 @@ class ChatManager:
 
 
 
+            # 语义证据累积（批次 8B）: 每50轮, 规则式合并的语义补漏
+
+            # （BGE-M3 找漏网相似对 + LLM 判重 → evidence 累积 + 低 sig 软退役;
+
+            #   开关 PURESIS_CONSOLIDATE_SEM; embedding/LLM 失败静默返回 0）
+
+            if (exchange_count % 50 == 0
+
+                    and os.environ.get("PURESIS_CONSOLIDATE_SEM", "1") == "1"
+
+                    and not self._is_local_model()):
+
+                from ..services.memory_consolidator import MemoryConsolidator
+
+                _consolidator = MemoryConsolidator()
+
+                asyncio.create_task(_consolidator.upgrade_semantic_evidence(
+
+                    persona.name, self.storage, self.api_client, self.persona_manager,
+
+                ))
+
+
+
             # 事实抽取（批次 3, ADD-only）: 每轮后台蒸馏原子事实（仅 API 提供商;
 
             # 本地队列串行会拖慢下一轮回复 —— 登记边界）。失败静默, 原有整对保存不动。
@@ -2427,6 +2488,8 @@ class ChatManager:
             core_memory_text=self._get_core_memory(persona_name).get_blocks_text(),
 
             life_text=self._get_life_sim(persona_name).get_life_text(),
+
+            insights_text=self._get_insights_text(persona_name),
 
             topic_chain=self._get_topic_chain(persona_name),
 
