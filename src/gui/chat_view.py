@@ -853,15 +853,21 @@ class ChatView(QWidget):
         # 画完就登记 —— 5 分钟线的基准(见 docstring)
         self._last_sep_time = msg_time
 
-    def _add_message(self, role, content, persona_name=None, timestamp=None):
-        """追加一条消息到底部(发送/收到/同步都用它)"""
-        self._render_message(role, content, persona_name, timestamp, at_top=False)
+    def _add_message(self, role, content, persona_name=None, timestamp=None,
+                     force_scroll=True):
+        """追加一条消息到底部(发送/收到/同步都用它)
+
+        force_scroll: 新消息(user 发送/AI 回复)强滚到底部(无视「在看历史」防抖
+        —— 用户在等这条内容); 历史批量加载传 False 保持防抖。"""
+        self._render_message(role, content, persona_name, timestamp, at_top=False,
+                             force_scroll=force_scroll)
 
     def _add_message_at_top(self, role, content, persona_name=None, timestamp=None):
         """在顶部插入一条消息(向上滚动加载更早的历史)"""
         self._render_message(role, content, persona_name, timestamp, at_top=True)
 
-    def _render_message(self, role, content, persona_name=None, timestamp=None, *, at_top=False):
+    def _render_message(self, role, content, persona_name=None, timestamp=None, *,
+                        at_top=False, force_scroll=True):
         """渲染一条消息行 —— 追加与顶部插入的**唯一**实现
 
         at_top 只影响两件事: 插在哪一端(末尾/开头)与滚不滚(追加后滚到底,
@@ -1115,7 +1121,10 @@ class ChatView(QWidget):
             self.msg_layout.insertWidget(0, row)
         else:
             self.msg_layout.insertWidget(self.msg_layout.count() - 1, row)
-            QTimer.singleShot(80, self._scroll_bottom_cached)
+            # 80ms 首滚 + 300ms 二次校正(气泡文本 wrap 布局稳定后高度还会涨,
+            # 单次滚动常停在中途 —— 「发完消息要手动拉」的主因之一)
+            QTimer.singleShot(80, lambda: self._scroll_bottom_cached(force=force_scroll))
+            QTimer.singleShot(300, lambda: self._scroll_bottom_cached(force=force_scroll))
 
     def _show_msg_context_menu(self, pos, bubble):
         """消息右键菜单"""
@@ -1308,7 +1317,7 @@ class ChatView(QWidget):
             if msg_date != last_date:
                 self._add_time_separator(msg.timestamp)
                 last_date = msg_date
-            self._add_message(msg.role, msg.content, session.persona_id, getattr(msg, 'timestamp', None))
+            self._add_message(msg.role, msg.content, session.persona_id, getattr(msg, 'timestamp', None), force_scroll=False)
 
         self._messages_loaded = True
 
@@ -1457,12 +1466,17 @@ class ChatView(QWidget):
         sb = self.scroll.verticalScrollBar()
         sb.setValue(sb.maximum())
 
-    def _scroll_bottom_cached(self):
-        """防抖滚动到底部"""
+    def _scroll_bottom_cached(self, force: bool = False):
+        """防抖滚动到底部
+
+        force=True: 无视「在看历史」防抖（用户发消息 / AI 新回复到达 —— 用户
+        在等这条内容）。批次 9: 用户消息与 AI 回复改走 force, 历史/批量加载
+        保持防抖 —— 修复「发完消息要手动拉到最下面」。
+        """
         sb = self.scroll.verticalScrollBar()
         target = sb.maximum()
         current = sb.value()
-        if current < target - 50:  # 用户在看历史，不滚动
+        if not force and current < target - 50:  # 用户在看历史，不滚动
             return
         sb.setValue(target)
 

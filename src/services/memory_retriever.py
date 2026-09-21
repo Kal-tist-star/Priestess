@@ -94,8 +94,15 @@ class HybridMemoryRetriever:
         embedder = self._resolve_embedder()
         if embedder is not None:
             try:
-                from .semantic_memory import ensure_index, semantic_search
-                index = ensure_index(storage, persona, embedder)
+                from .semantic_memory import (ensure_index_split, semantic_search,
+                                              is_model_loaded, schedule_backfill)
+                if not is_model_loaded(embedder):
+                    raise RuntimeError("模型未就绪(后台预热中) —— 本轮降级纯词法")
+                index, missing = ensure_index_split(storage, persona, embedder)
+                if missing:
+                    # 编码回填(慢)丢后台 —— 主线程零阻塞(批次 9 卡死修复);
+                    # 缺失 id 本轮不参与语义命中, 词法路兜底, 语义允许一轮延迟
+                    schedule_backfill(storage.db_path, persona, embedder)
                 qvec = embedder.encode([query])[0]
                 sem = semantic_search(storage, persona, index, qvec,
                                       top_k=limit * 3)

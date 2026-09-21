@@ -233,6 +233,14 @@ async def main_async(dlog=None):
     # 语义记忆(批次 2): 模型缺失时自动回落纯词法
     os.environ.setdefault("PURESIS_SEMANTIC", "1")
 
+    # BGE-M3 后台预热(批次 9 卡死修复): 30s 级模型加载挪出主线程 ——
+    # 否则首次对话的语义检索会在 GUI 线程同步加载, 表现为「卡死」。
+    try:
+        from src.services.semantic_memory import warmup_model
+        warmup_model()
+    except Exception:
+        pass  # 预热失败静默 —— 首轮检索自动降级纯词法
+
     # 报障回路(A): 上次会话的未捕获异常 → Toast(细节落 logs/crash_digest.md)。
     # 整段 try/except —— 启动路径永不被报障自身弄坏(钩子零风险铁律的延伸)。
     try:

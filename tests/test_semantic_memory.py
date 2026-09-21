@@ -56,9 +56,26 @@ def _seed_paraphrase(storage):
                         significance=0.5)
 
 
+def _drain_backfill(timeout: float = 5.0):
+    """等待后台回填排空(批次 9: 回填已异步化 —— 语义召回允许一轮延迟, 测试等它)"""
+    import time
+    from src.services import semantic_memory as sm
+    if sm._BG_EXECUTOR is None:
+        return
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        # 单线程 executor: 提交一个哨兵任务, 执行到即代表队列排空
+        done = sm._get_bg_executor().submit(lambda: True)
+        if done.result(timeout=timeout):
+            return
+
+
 def test_g1_semantic_rescues_lexical_miss(storage):
     _seed_paraphrase(storage)
     retriever = HybridMemoryRetriever(embedder=FakeEmbedder(), use_semantic=True)
+    # 第一轮: 触发回填(后台) —— 本轮语义可能为空(允许一轮延迟)
+    retriever.retrieve("我家宠物最近怎么样", "银狼", storage, limit=3)
+    _drain_backfill()
     got = retriever.retrieve("我家宠物最近怎么样", "银狼", storage, limit=3)
     assert got, "语义路应至少召回候选"
     assert any("橘猫" in r["user_msg"] for r in got), (
@@ -71,6 +88,8 @@ def test_g2_semantic_orders_by_cosine(storage):
     storage.save_memory("银狼", "我在学吉他", "好", ["吉他"], [], "爱好",
                         significance=0.5)
     retriever = HybridMemoryRetriever(embedder=FakeEmbedder(), use_semantic=True)
+    retriever.retrieve("我家那只宠物还好吗", "银狼", storage, limit=5)
+    _drain_backfill()
     got = retriever.retrieve("我家那只宠物还好吗", "银狼", storage, limit=5)
     assert got and "橘猫" in got[0]["user_msg"], (
         f"余弦高者应在前: {[r['user_msg'] for r in got]}")
@@ -92,16 +111,21 @@ def test_g4_index_backfills_new_rows(storage, tmp_path):
     _seed_paraphrase(storage)
     retriever = HybridMemoryRetriever(embedder=FakeEmbedder(), use_semantic=True)
     retriever.retrieve("我家宠物最近怎么样", "银狼", storage, limit=3)
+    _drain_backfill()
     idx_path = os.path.join(str(tmp_path), "memories", "银狼_semidx.npz")
     assert os.path.exists(idx_path), "索引文件未落盘"
     idx = SemanticMemoryIndex("银狼", index_dir=os.path.join(str(tmp_path), "memories"))
     idx.load()
     n_before = len(idx.ids)
     assert n_before >= 2
-    # 新记忆入库 → 再检索 → 索引自动补齐新 id
+    # 新记忆入库 → 检索触发后台回填 → 排空 → 索引自动补齐新 id
     storage.save_memory("银狼", "又领养了一只布偶猫", "好", ["布偶猫"], [], "宠物",
                         significance=0.6)
     retriever.retrieve("宠物们还好吗", "银狼", storage, limit=3)
+    _drain_backfill()
+    idx2 = SemanticMemoryIndex("银狼", index_dir=os.path.join(str(tmp_path), "memories"))
+    idx2.load()
+    assert len(idx2.ids) > n_before, "新记忆 id 应已回填进索引"
     idx2 = SemanticMemoryIndex("银狼", index_dir=os.path.join(str(tmp_path), "memories"))
     idx2.load()
     assert len(idx2.ids) > n_before, "新记忆未被增量回填"

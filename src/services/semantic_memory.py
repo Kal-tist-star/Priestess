@@ -171,6 +171,73 @@ def ensure_index(storage, persona: str, embedder):
     return index
 
 
+def ensure_index_split(storage, persona: str, embedder):
+    """ensure_index 的快慢拆分（批次 9 卡死修复）: 同步只算 missing（纯 SQL, 快）,
+    编码回填（慢, 每条 ~45ms × 缺失数）交调用方丢后台。返回 (index, missing) ——
+    本轮检索用现有 index, 缺失 id 在 semantic_search 的 allowed 过滤中自然跳过
+    （词法路兜底, 语义路允许一轮延迟）。"""
+    index = SemanticMemoryIndex(
+        persona,
+        index_dir=os.path.join(os.path.dirname(str(storage.db_path)), "memories"))
+    all_ids = storage.fetch_memory_ids(persona)
+    missing = index.missing(all_ids)
+    return index, missing
+
+
+# ── 后台执行器（单线程串行, 天然防 npz 并发写）──
+_BG_EXECUTOR = None
+_BG_LOCK = threading.Lock()
+
+
+def _get_bg_executor():
+    global _BG_EXECUTOR
+    with _BG_LOCK:
+        if _BG_EXECUTOR is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _BG_EXECUTOR = ThreadPoolExecutor(max_workers=1,
+                                              thread_name_prefix="semantic-bg")
+        return _BG_EXECUTOR
+
+
+def is_model_loaded(embedder=None) -> bool:
+    """主线程 encode 是否零加载开销（available() 只查目录 —— 懒加载的 30s
+    不该发生在主线程）。
+
+    embedder 参数: 判定**注入的 embedder** 而非全局单例 —— 测试替身
+    （无 _model 属性的鸭子类型）encode 瞬间完成, 视为永远就绪。
+    """
+    emb = embedder if embedder is not None else SemanticEmbedder.instance()
+    if not hasattr(emb, "_model"):
+        return True  # 测试替身/鸭子类型 —— encode 无加载开销
+    return emb._model is not None
+
+
+def warmup_model():
+    """启动后台预热: 把 BGE-M3 加载挪出主线程（30s 级加载曾是「第一次对话卡死」主因）"""
+    def _load():
+        try:
+            SemanticEmbedder.instance()._ensure_loaded()
+        except Exception:
+            pass  # 预热失败静默 —— 检索时降级纯词法
+    _get_bg_executor().submit(_load)
+
+
+def schedule_backfill(db_path, persona: str, embedder):
+    """后台增量回填: 新记忆的编码补齐丢给单线程 executor（主线程零阻塞）。
+
+    db_path 传值而非 storage 对象 —— 后台线程自建 StorageService 连接,
+    规避 sqlite 跨线程复用连接。
+    """
+    def _backfill():
+        try:
+            from .storage_service import StorageService
+            fresh = StorageService(db_path=db_path)
+            ensure_index(fresh, persona, embedder)
+        except Exception:
+            pass  # 回填失败静默 —— 下轮检索再次调度
+    _get_bg_executor().submit(_backfill)
+
+
 def semantic_search(storage, persona: str, index, qvec, top_k: int):
     """语义路: 余弦 top_k → 拉整行 → [(row, cosine)]"""
     allowed = set(storage.fetch_memory_ids(persona))
