@@ -5,7 +5,6 @@
 """
 
 import os
-import math
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QApplication,
     QSystemTrayIcon, QMenu, QMessageBox, QShortcut, QFrame, QGraphicsOpacityEffect,
@@ -78,7 +77,6 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._hardware_info = hardware_info
         self._drag_pos = None
         self._is_dragging = False
-        self._glow_phase = 0.0
         # 三只抽屉的遮罩(挂在 host 上, 不是挂在抽屉上) —— 供 eventFilter 认领点击
         self._drawer_backdrops = set()
 
@@ -174,10 +172,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._pet_timer.timeout.connect(self._tick_pet)
         self._pet_timer.start(5000)
 
-        # 霓虹边框呼吸动画
-        self._glow_timer = QTimer(self)
-        self._glow_timer.timeout.connect(self._tick_glow)
-        self._glow_timer.start(50)
+        # 霓虹边框呼吸动画已于 P5-T5 摘除绘制(paintEvent 从未画过); 其 50ms
+        # 空转定时器(主窗 20Hz 无意义重绘)于 2026-09-21 整组移除 —— 渲染路径
+        # 不读这些变量, 移除逐像素等价(复活由 test_no_glow_ghost 拦截)。
 
         # API 健康检查（延迟执行，不阻塞 UI）
         QTimer.singleShot(2000, self._check_api_health)
@@ -753,16 +750,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     # ── 窗口拖拽（性能优化：拖拽时暂停动画）─────────
 
     def _set_dragging(self, dragging: bool):
-        """拖拽时暂停所有非必要动画，释放后恢复"""
+        """拖拽时暂停粒子系统(霓虹呼吸定时器已随 2026-09-21 清理移除)"""
         self._is_dragging = dragging
         # 暂停/恢复粒子系统
         self._particles.set_paused(dragging)
-        # 拖拽时降低发光动画频率
-        if dragging:
-            self._glow_timer.setInterval(200)
-        else:
-            self._glow_timer.setInterval(50)
-            self.update()  # 恢复时立即重绘一次
 
     def resizeEvent(self, event):
         """窗口尺寸变化: 重排打开的抽屉 + 应用断点(spec §4.2)"""
@@ -1640,19 +1631,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         return card
 
-    # ── 霓虹边框呼吸动画（P5-T5 后**已无实际绘制**） ──────
-    # 原先这里还有个 `paintEvent` 在画呼吸发光边框, 但它首行就是
-    # `if not t.scanline_enabled: return`, 而该令牌深浅两档都是 False ⇒ **从未画过**。
-    # 摘掉后剩下的唯一语句只有 `super().paintEvent(event)`(纯转发), 删掉整个覆写等于
-    # 让 Qt 直接调到同一个基类实现 ⇒ 逐像素等价。
-    # ⚠️ `_tick_glow` / `_glow_timer` **仍在跑**(50ms 一次 `self.update()`),
-    #    `_glow_phase` / `_glow_intensity` 由此变成只写不读 —— 属「活着的空转」。
-    #    动计时器不在「零视觉变化」的证明范围内, 故 P5 不动, 已登记进 T7 的表。
-
-    def _tick_glow(self):
-        self._glow_phase += 0.05
-        self._glow_intensity = (math.sin(self._glow_phase) + 1) / 2
-        self.update()
+    # ── 霓虹边框呼吸动画（历史三段） ──
+    # ① 原 paintEvent 从未画过(scanline_enabled 恒 False) → P5-T5 摘除;
+    # ② 遗下的定时器 50ms 一次 `self.update()` = 主窗 20Hz 无意义重绘
+    #    (P5 登记为「活着的空转」, 当时按零观感范围不动);
+    # ③ 2026-09-21 冻结裁决整组移除(四个影子变量 + import math) ——
+    #    渲染路径不读这些变量, 移除逐像素等价; 复活由 test_no_glow_ghost 拦截。
 
     # ── 信号连接 ──────────────────────────────────────
 
