@@ -47,6 +47,7 @@ class PromptBuilder:
               storage=None,
               user_profile=None,
               core_memory_text: str = None,
+              life_text: str = None,
               topic_chain=None,
               correction_learner=None,
               rhythm_analyzer=None,
@@ -166,6 +167,10 @@ class PromptBuilder:
         # ── P2: 辅助信息（可裁剪）──
         if recalled_memory:
             sections.append(("p2", f"## 你突然想起来的事\n{recalled_memory}"))
+
+        # 生活模拟片段（批次 6）—— 她空闲时自己过的生活, 让对话接得上
+        if life_text:
+            sections.append(("p2", life_text))
 
         if episodic:
             ep_context = episodic.get_episodes_for_prompt(limit=3)

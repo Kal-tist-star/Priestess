@@ -256,6 +256,8 @@ class ChatManager:
 
         self._core_memories = {}       # 每人设独立自编辑认知块（批次 5）
 
+        self._life_sims = {}           # 每人设独立生活模拟器（批次 6）
+
         self._quality_scorers = {}     # 每人设独立质量评分
 
         self._topic_chains = {}        # 每人设独立话题链
@@ -433,6 +435,18 @@ class ChatManager:
             self._core_memories[persona] = CoreMemoryBlocks(persona)
 
         return self._core_memories[persona]
+
+
+
+    def _get_life_sim(self, persona: str):
+
+        if persona not in self._life_sims:
+
+            from ..services.life_simulator import LifeSimulator
+
+            self._life_sims[persona] = LifeSimulator(persona)
+
+        return self._life_sims[persona]
 
 
 
@@ -1958,6 +1972,30 @@ class ChatManager:
 
 
 
+            # 生活模拟（批次 6, B 方案）: 空闲 ≥4h 懒触发, 后台生成她的生活片段
+
+            # （冷却在 maybe_simulate 内; mood 作输入影响语气; 失败静默）
+
+            if (os.environ.get("PURESIS_LIFE_SIM", "1") == "1"
+
+                    and not self._is_local_model()):
+
+                from ..services import life_simulator
+
+                asyncio.create_task(
+
+                    life_simulator.maybe_simulate(
+
+                        self.api_client, self.persona_manager, persona.name,
+
+                        mood_desc=str(mood_engine.mood),
+
+                        recent_dialog=last_user_msg.content,
+
+                    ))
+
+
+
             return ai_message
 
 
@@ -2387,6 +2425,8 @@ class ChatManager:
             user_profile=self._get_user_profile(persona_name),
 
             core_memory_text=self._get_core_memory(persona_name).get_blocks_text(),
+
+            life_text=self._get_life_sim(persona_name).get_life_text(),
 
             topic_chain=self._get_topic_chain(persona_name),
 
