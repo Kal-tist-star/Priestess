@@ -254,6 +254,8 @@ class ChatManager:
 
         self._user_profiles = {}       # 每人设独立用户画像
 
+        self._core_memories = {}       # 每人设独立自编辑认知块（批次 5）
+
         self._quality_scorers = {}     # 每人设独立质量评分
 
         self._topic_chains = {}        # 每人设独立话题链
@@ -419,6 +421,18 @@ class ChatManager:
             self._user_profiles[persona] = UserProfile(persona)
 
         return self._user_profiles[persona]
+
+
+
+    def _get_core_memory(self, persona: str):
+
+        if persona not in self._core_memories:
+
+            from ..services.core_memory import CoreMemoryBlocks
+
+            self._core_memories[persona] = CoreMemoryBlocks(persona)
+
+        return self._core_memories[persona]
 
 
 
@@ -1922,6 +1936,28 @@ class ChatManager:
 
 
 
+            # 自编辑 core memory（批次 5, MemGPT 式）: 每 5 轮后台维护认知块
+
+            # （冷却在 maybe_apply_edits 内; 仅 API 提供商同 fact_extractor; 失败静默）
+
+            if (os.environ.get("PURESIS_CORE_EDIT", "1") == "1"
+
+                    and not self._is_local_model()):
+
+                from ..services import core_memory
+
+                asyncio.create_task(
+
+                    core_memory.maybe_apply_edits(
+
+                        self.api_client, self.persona_manager, persona.name,
+
+                        last_user_msg.content, clean_text, exchange_count,
+
+                    ))
+
+
+
             return ai_message
 
 
@@ -2349,6 +2385,8 @@ class ChatManager:
             storage=self.storage,
 
             user_profile=self._get_user_profile(persona_name),
+
+            core_memory_text=self._get_core_memory(persona_name).get_blocks_text(),
 
             topic_chain=self._get_topic_chain(persona_name),
 

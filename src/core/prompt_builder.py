@@ -46,6 +46,7 @@ class PromptBuilder:
               user_query: str = None,
               storage=None,
               user_profile=None,
+              core_memory_text: str = None,
               topic_chain=None,
               correction_learner=None,
               rhythm_analyzer=None,
@@ -140,6 +141,10 @@ class PromptBuilder:
             profile_text = user_profile.get_profile_text()
             if profile_text:
                 sections.append(("p1", profile_text))
+
+        # 自编辑认知块（批次 5, MemGPT 式）—— 她自己维护的长期认知
+        if core_memory_text:
+            sections.append(("p1", core_memory_text))
 
         # 话题链
         if topic_chain:
