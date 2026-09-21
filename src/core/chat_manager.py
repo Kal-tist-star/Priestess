@@ -260,6 +260,10 @@ class ChatManager:
 
         self._life_sims = {}           # 每人设独立生活模拟器（批次 6）
 
+        self._bg_tasks = set()         # 后台任务强引用（批次 9）—— CPython 事件循环
+                                       # 只持弱引用, 裸 create_task 的任务可能被 GC
+                                       # 中途消失（asyncio 官方文档明确警告）
+
         self._quality_scorers = {}     # 每人设独立质量评分
 
         self._topic_chains = {}        # 每人设独立话题链
@@ -285,6 +289,20 @@ class ChatManager:
         self._conv_modes = {}         # 每人设独立对话模式（BASE/DEEP）
 
         self._inner_monologue = None  # 内心独白生成器（共享）
+
+
+
+    def _spawn(self, coro):
+
+        """创建并持强引用的后台任务 —— 防 GC 中途吞任务（done 后自动清引用）"""
+
+        task = asyncio.create_task(coro)
+
+        self._bg_tasks.add(task)
+
+        task.add_done_callback(self._bg_tasks.discard)
+
+        return task
 
 
 
@@ -1927,11 +1945,11 @@ class ChatManager:
 
             if exchange_count % 10 == 0:
 
-                asyncio.create_task(self._ai_summarize_memories(persona.name))
+                self._spawn(self._ai_summarize_memories(persona.name))
 
             if exchange_count % 20 == 0:
 
-                asyncio.create_task(self._ai_self_reflection(persona.name, response_text))
+                self._spawn(self._ai_self_reflection(persona.name, response_text))
 
 
 
@@ -1939,7 +1957,7 @@ class ChatManager:
 
             if SummaryService.should_summarize(self.current_session):
 
-                asyncio.create_task(self._summarize_conversation(persona.name))
+                self._spawn(self._summarize_conversation(persona.name))
 
 
 
@@ -1973,7 +1991,7 @@ class ChatManager:
 
                 _consolidator = MemoryConsolidator()
 
-                asyncio.create_task(_consolidator.upgrade_semantic_evidence(
+                self._spawn(_consolidator.upgrade_semantic_evidence(
 
                     persona.name, self.storage, self.api_client, self.persona_manager,
 
@@ -1999,7 +2017,7 @@ class ChatManager:
 
                     self._fact_fingerprints = seen_fps
 
-                asyncio.create_task(
+                self._spawn(
 
                     fact_extractor.maybe_extract_and_save(
 
@@ -2023,7 +2041,7 @@ class ChatManager:
 
                 from ..services import core_memory
 
-                asyncio.create_task(
+                self._spawn(
 
                     core_memory.maybe_apply_edits(
 
@@ -2045,7 +2063,7 @@ class ChatManager:
 
                 from ..services import life_simulator
 
-                asyncio.create_task(
+                self._spawn(
 
                     life_simulator.maybe_simulate(
 
