@@ -1,0 +1,165 @@
+# -*- coding: utf-8 -*-
+"""事实抽取管线（批次 3, ADD-only）—— mem0 式逐轮事实蒸馏
+
+设计:
+· 每轮对话后台调 LLM, 抽取 0-3 条「值得长期记住的事实」(一句话、主语是用户);
+· **ADD-only**: 事实只增不改不删 —— 新旧并存, 矛盾靠检索时近因+重要度排名解决
+  (mem0 实测: 时序类查询 +29.6 分的关键就是不动旧账);
+· 去重: 指纹(去标点/空白/小写) vs 会话内已见集合 + 库内近查重(跨重启);
+· 降级: LLM 失败/本地提供商/解析不出 ⇒ 静默跳过 —— 原有整对保存路径一字不动;
+· 开关: PURESIS_FACT_EXTRACT(默认 1); 本地提供商暂不接入(队列串行会拖慢回复,
+  登记边界, 后续接本地空闲档)。
+"""
+import json
+import re
+
+from .keyword_extractor import extract_keywords, determine_category
+
+FACT_AI_MSG = "（已记下）"
+_MAX_FACTS = 3
+_STOP_CHARS_RE = re.compile(r"[，。！？、；：\"'（）\[\]{}…·—~\s]")
+
+
+def build_prompt(user_msg: str, ai_msg: str) -> str:
+    return (
+        "从下面的对话中提取值得长期记住的事实。只输出一个 JSON 数组，"
+        '每项形如 {"fact": "一句话事实", "significance": 0.0到1.0}，不要输出其他内容。\n'
+        "规则：\n"
+        "- 只记可持续的事实：身份/偏好/人际关系/计划/健康/工作/重要经历/承诺\n"
+        "- 不记：寒暄、当下情绪、一次性行为、你自己的回复内容、闲聊细节\n"
+        "- 每条一句话、以「用户」为主语、具体明确\n"
+        "- 最多 3 条；没有值得记的就输出 []\n\n"
+        f"用户: {user_msg[:300]}\n"
+        f"你: {ai_msg[:300]}"
+    )
+
+
+def parse_facts(text: str) -> list:
+    """鲁棒解析: 剥 ``` 围栏 → 取首个 [ 到末个 ] → json.loads → 校验清洗。
+
+    校验: fact 非空 str(5~120 字)、significance 数字裁到 [0,1]、最多 _MAX_FACTS 条
+    (按 significance 降序留)。解析不出/为空 → []。
+    """
+    if not text:
+        return []
+    cleaned = re.sub(r"```[a-zA-Z]*", "", text)
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        arr = json.loads(cleaned[start:end + 1])
+    except Exception:
+        return []
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        fact = item.get("fact")
+        if not isinstance(fact, str):
+            continue
+        fact = fact.strip()
+        if not (5 <= len(fact) <= 120):
+            continue
+        try:
+            sig = float(item.get("significance", 0.6))
+        except (TypeError, ValueError):
+            sig = 0.6
+        out.append({"fact": fact, "significance": min(1.0, max(0.0, sig))})
+    out.sort(key=lambda x: -x["significance"])
+    return out[:_MAX_FACTS]
+
+
+def fingerprint(text: str) -> str:
+    """事实指纹: 去标点/空白/小写 —— 「你好！世界。」与「你好，世界」同指纹"""
+    return _STOP_CHARS_RE.sub("", (text or "").lower())
+
+
+def dedup_facts(facts, seen: set) -> tuple:
+    """(指纹不在 seen 里的, 新指纹集合)"""
+    kept, new_fps = [], set()
+    for f in facts:
+        fp = fingerprint(f["fact"])
+        if fp and fp not in seen:
+            kept.append(f)
+            new_fps.add(fp)
+    return kept, new_fps
+
+
+def save_facts(storage, persona: str, facts) -> list:
+    """事实走生产写入路径(提取关键词→分类→save_memory): user_msg=事实, ai_msg=（已记下）
+
+    返回实际保存的指纹列表(供调用方并入已见集合)。
+    """
+    saved_fps = []
+    for f in facts:
+        fact = f["fact"]
+        kw = extract_keywords(fact)
+        category = determine_category(kw.get("entities", {}),
+                                      set(kw.get("topics", [])))
+        storage.save_memory(
+            persona_id=persona,
+            user_msg=fact,
+            ai_msg=FACT_AI_MSG,
+            keywords=kw["keywords"],
+            topics=kw.get("topics", []),
+            category=category,
+            emotion="",
+            significance=f.get("significance", 0.6),
+            entities=kw.get("entities", {}),
+        )
+        saved_fps.append(fingerprint(fact))
+    return saved_fps
+
+
+def read_recent_fingerprints(storage, persona: str, limit: int = 60) -> set:
+    """跨重启去重: 读最近的抽取事实(以 FACT_AI_MSG 标记)的指纹集合"""
+    try:
+        with storage._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT user_msg FROM memories
+                WHERE persona_id = ? AND ai_msg = ?
+                ORDER BY timestamp DESC LIMIT ?
+            """, (persona, FACT_AI_MSG, limit))
+            return {fingerprint(r[0]) for r in cursor.fetchall()}
+    except Exception:
+        return set()
+
+
+async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
+                                 user_msg: str, ai_msg: str, storage,
+                                 seen: set = None) -> list:
+    """后台抽取编排: LLM → 解析 → 去重 → 落库。任何失败静默返回 []。
+
+    seen: 会话级已见指纹集合(调用方持有, 原地更新); None 则新建(仅本轮内去重)。
+    """
+    import copy
+    if seen is None:
+        seen = set()
+    try:
+        seen |= read_recent_fingerprints(storage, persona_name)
+        analyst = copy.copy(persona_manager.get_persona(persona_name))
+        analyst.system_prompt = (
+            "你是事实抽取助手。从对话中提取值得长期记住的事实，"
+            "只输出 JSON 数组，不输出任何其他内容。"
+        )
+        analyst.temperature = 0.1
+        response = await api_client.chat(
+            messages=[{
+                "role": "user",
+                "content": build_prompt(user_msg, ai_msg),
+            }],
+            persona=analyst,
+        )
+        facts = parse_facts(response or "")
+        kept, new_fps = dedup_facts(facts, seen)
+        if not kept:
+            return []
+        saved_fps = save_facts(storage, persona_name, kept)
+        seen |= set(saved_fps)
+        return saved_fps
+    except Exception:
+        return []
