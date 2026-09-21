@@ -1,191 +1,212 @@
-# -*- coding: utf-8 -*-
-"""混合记忆检索器 —— 词法(FTS5) + 语义(BGE-M3) RRF 融合
-
-批次 2(2026-09-21)升级: 在原三维因子(时间衰减 × 重要性 × 策略/敏感度)之上,
-候选池从「词法单路」扩为「词法 + 语义」两路 RRF 融合(Reciprocal Rank Fusion):
-
-    fused = sum( 1/(60 + rank_路) )   # 词法名次 + 语义余弦名次各自贡献
-
-· 降级契约: 语义路不可用(模型缺失/加载失败/任何异常)时自动回落纯词法 ——
-  此时全部 rrf=1.0, 排序与旧版完全一致(零回归);
-· 语义路只影响「候选池构成」与「rrf 加权」, 因子管线一字未动;
-· 语义开关: HybridMemoryRetriever(use_semantic=True) 或注入 embedder;
-  生产由 main.py 设 PURESIS_SEMANTIC=1(模型缺失自动回落), 测试默认关(确定性)。
-"""
-
-import math
-from datetime import datetime
-from typing import List
-
-
-TIME_DECAY_LAMBDA = 0.05  # 半衰期约14天
-RECALL_BONUS_WEIGHT = 0.1  # 每次回忆+10%重要性
-EVIDENCE_BONUS_WEIGHT = 0.05  # 每个证据+5%重要性
+# -*- coding: utf-8 -*-
+"""混合记忆检索器 —— 词法(FTS5) + 语义(BGE-M3) RRF 融合
+
+批次 2(2026-09-21)升级: 在原三维因子(时间衰减 × 重要性 × 策略/敏感度)之上,
+候选池从「词法单路」扩为「词法 + 语义」两路 RRF 融合(Reciprocal Rank Fusion):
+
+    fused = sum( 1/(60 + rank_路) )   # 词法名次 + 语义余弦名次各自贡献
+
+· 降级契约: 语义路不可用(模型缺失/加载失败/任何异常)时自动回落纯词法 ——
+  此时全部 rrf=1.0, 排序与旧版完全一致(零回归);
+· 语义路只影响「候选池构成」与「rrf 加权」, 因子管线一字未动;
+· 语义开关: HybridMemoryRetriever(use_semantic=True) 或注入 embedder;
+  生产由 main.py 设 PURESIS_SEMANTIC=1(模型缺失自动回落), 测试默认关(确定性)。
+"""
+
+import math
+from datetime import datetime
+from typing import List
+
+
+TIME_DECAY_LAMBDA = 0.05  # 半衰期约14天
+RECALL_BONUS_WEIGHT = 0.1  # 每次回忆+10%重要性
+EVIDENCE_BONUS_WEIGHT = 0.05  # 每个证据+5%重要性
 RRF_K = 60  # Vespa/Elastic 推荐值
 SEM_WEIGHT = 4.0  # 语义余弦权重
-SEM_FLOOR = 0.42  # 噪声地板: 无关中文句对余弦 0.42~0.55(实测), 减去后再加权
-
-
-class HybridMemoryRetriever:
-    """混合多维记忆检索器(词法 + 语义 RRF → 时间衰减/重要性/策略/敏感度因子)"""
-
-    def __init__(self, embedder=None, use_semantic: bool = False):
-        self._injected = embedder
-        self.use_semantic = use_semantic
-
-    def _resolve_embedder(self):
-        """→ 可用 embedder 或 None(降级)。注入优先; 否则按开关走懒加载单例。"""
-        if self._injected is not None:
-            return (self._injected
-                    if getattr(self._injected, "available", lambda: True)()
-                    else None)
-        if not self.use_semantic:
-            return None
-        try:
-            from .semantic_memory import SemanticEmbedder
-            emb = SemanticEmbedder.instance()
-            return emb if emb.available() else None
-        except Exception:
-            return None
-
-    def retrieve(self, query: str, persona: str, storage,
-                 current_emotion: str = None,
-                 relationship_stage: str = "stranger",
-                 topic_context: str = None,
-                 limit: int = 5) -> List[dict]:
-        """多维混合检索(词法 + 语义 RRF → 因子管线)
-
-        Args:
-            query: 当前用户消息
-            persona: 人设名称
-            storage: StorageService 实例
-            current_emotion: 当前用户情感(情感匹配加分)
-            relationship_stage: 关系阶段(敏感度过滤)
-            topic_context: 当前话题(only_when_relevant 判断)
-            limit: 返回数量上限
-
-        Returns:
-            记忆条目列表 [{id, user_msg, ai_msg, emotion, keywords, ...}]
-        """
-        from .keyword_extractor import extract_keywords
-
-        if not query or not query.strip():
-            return []
-
-        kw = extract_keywords(query)
-
-        # ── 候选融合池: rrf 值越大越靠前 ──
-        fused = {}
-
-        # 路1: 词法(FTS5 + 分类/关键词匹配) —— 原样保留
-        if kw.get("keywords"):
-            raw_results = storage.search_memories(
-                persona, kw["keywords"], limit=limit * 3,
-                query_entities=kw.get("entities"),
-            )
-            for rank, row in enumerate(raw_results):
-                rid = row.get("id")
-                if rid is None:
-                    continue
-                fused[rid] = {"row": row, "rrf": 1.0 / (RRF_K + rank + 1)}
-
-        # 路2: 语义(BGE-M3 dense 余弦) —— 可降级, 永不弄坏词法路
-        embedder = self._resolve_embedder()
-        if embedder is not None:
-            try:
-                from .semantic_memory import ensure_index, semantic_search
-                index = ensure_index(storage, persona, embedder)
-                qvec = embedder.encode([query])[0]
-                sem = semantic_search(storage, persona, index, qvec,
-                                      top_k=limit * 3)
-                for rank, (row, sem_cos) in enumerate(sem):
-                    rid = row.get("id")
-                    sem_term = SEM_WEIGHT * max(sem_cos - SEM_FLOOR, 0.0)
-                    if rid in fused:
-                        fused[rid]["rrf"] += 1.0 / (RRF_K + rank + 1)
-                        fused[rid]["sem"] = max(fused[rid].get("sem", 0.0), sem_term)
-                    else:
-                        fused[rid] = {"row": row, "rrf": 1.0 / (RRF_K + rank + 1),
-                                      "sem": sem_term}
-            except Exception:
-                pass  # 语义路永不弄坏检索
-
-        if not fused:
-            return []
-
-        now = datetime.now()
-        scored = []
-
-        for item in fused.values():
-            mem = item["row"]
-            # 1. 时间衰减
-            ts_str = mem.get("timestamp", "")
-            age_days = 0
-            if ts_str:
-                try:
-                    ts = datetime.fromisoformat(ts_str)
-                    age_days = (now - ts).total_seconds() / 86400.0
-                except (ValueError, TypeError):
-                    pass
-            time_decay = math.exp(-TIME_DECAY_LAMBDA * age_days)
-
-            # 2. 重要性加权
-            significance = mem.get("significance", 0.5) or 0.5
-            recall_count = mem.get("recall_count", 0) or 0
-            evidence_count = mem.get("evidence_count", 1) or 1
-            importance = significance * (
-                1.0 + RECALL_BONUS_WEIGHT * min(recall_count, 10)
-            ) * (
-                1.0 + EVIDENCE_BONUS_WEIGHT * min(evidence_count, 10)
-            )
-
-            # 3. 情感匹配加分
-            emotion_bonus = 1.0
-            if current_emotion and mem.get("emotion"):
-                if current_emotion == mem["emotion"]:
-                    emotion_bonus = 1.3
-                elif mem["emotion"] in ("开心", "难过", "生气"):
-                    emotion_bonus = 1.1  # 强情感记忆稍微加分
-
-            # 4. 使用策略因子
-            proactive_use = mem.get("proactive_use", "yes") or "yes"
-            policy_factor = {"yes": 1.0, "only_when_relevant": 0.3,
-                             "no": 0.0}.get(proactive_use, 1.0)
-
-            # 5. 敏感度过滤
-            sensitivity = mem.get("sensitivity", 0) or 0
-            sensitivity_factor = 1.0
-            if sensitivity >= 2 and relationship_stage not in ("close", "bestie"):
-                sensitivity_factor = 0.1
-            elif sensitivity >= 1 and relationship_stage == "stranger":
-                sensitivity_factor = 0.3
-
-            # 6. 话题匹配: only_when_relevant 时检查
-            if proactive_use == "only_when_relevant" and topic_context:
-                topics_str = mem.get("topics", "") or ""
-                if topic_context and any(t in topics_str
-                                         for t in topic_context.split(",")):
-                    policy_factor = 0.8
-                else:
-                    policy_factor = 0.05
-
-            # 综合分数 = RRF × 因子管线
-            final_score = ((item["rrf"] + item.get("sem", 0.0)) * emotion_bonus * time_decay
-                           * importance * policy_factor * sensitivity_factor)
-
-            mem["_retrieval_score"] = final_score
-            scored.append(mem)
-
-        scored.sort(key=lambda x: x["_retrieval_score"], reverse=True)
-        result = scored[:limit]
-
-        for item in result:
-            if "_retrieval_score" in item:
-                del item["_retrieval_score"]
-
-        return result
-
-    def set_policy(self, memory_id: int, proactive_use: str, sensitivity: int,
-                   storage):
-        """更新记忆的使用策略"""
-        storage.update_memory_policy(memory_id, proactive_use, sensitivity)
+SEM_FLOOR = 0.42  # 噪声地板: 无关中文句对余弦 0.42~0.55(实测), 减去后再加权
+ENT_WEIGHT = 1.0  # 实体链接: 共享实体数/3(封顶 1.0)
+
+
+class HybridMemoryRetriever:
+    """混合多维记忆检索器(词法 + 语义 RRF → 时间衰减/重要性/策略/敏感度因子)"""
+
+    def __init__(self, embedder=None, use_semantic: bool = False):
+        self._injected = embedder
+        self.use_semantic = use_semantic
+
+    def _resolve_embedder(self):
+        """→ 可用 embedder 或 None(降级)。注入优先; 否则按开关走懒加载单例。"""
+        if self._injected is not None:
+            return (self._injected
+                    if getattr(self._injected, "available", lambda: True)()
+                    else None)
+        if not self.use_semantic:
+            return None
+        try:
+            from .semantic_memory import SemanticEmbedder
+            emb = SemanticEmbedder.instance()
+            return emb if emb.available() else None
+        except Exception:
+            return None
+
+    def retrieve(self, query: str, persona: str, storage,
+                 current_emotion: str = None,
+                 relationship_stage: str = "stranger",
+                 topic_context: str = None,
+                 limit: int = 5) -> List[dict]:
+        """多维混合检索(词法 + 语义 RRF → 因子管线)
+
+        Args:
+            query: 当前用户消息
+            persona: 人设名称
+            storage: StorageService 实例
+            current_emotion: 当前用户情感(情感匹配加分)
+            relationship_stage: 关系阶段(敏感度过滤)
+            topic_context: 当前话题(only_when_relevant 判断)
+            limit: 返回数量上限
+
+        Returns:
+            记忆条目列表 [{id, user_msg, ai_msg, emotion, keywords, ...}]
+        """
+        from .keyword_extractor import extract_keywords
+
+        if not query or not query.strip():
+            return []
+
+        kw = extract_keywords(query)
+
+        # ── 候选融合池: rrf 值越大越靠前 ──
+        fused = {}
+
+        # 路1: 词法(FTS5 + 分类/关键词匹配) —— 原样保留
+        if kw.get("keywords"):
+            raw_results = storage.search_memories(
+                persona, kw["keywords"], limit=limit * 3,
+                query_entities=kw.get("entities"),
+            )
+            for rank, row in enumerate(raw_results):
+                rid = row.get("id")
+                if rid is None:
+                    continue
+                fused[rid] = {"row": row, "rrf": 1.0 / (RRF_K + rank + 1)}
+
+        # 路2: 语义(BGE-M3 dense 余弦) —— 可降级, 永不弄坏词法路
+        embedder = self._resolve_embedder()
+        if embedder is not None:
+            try:
+                from .semantic_memory import ensure_index, semantic_search
+                index = ensure_index(storage, persona, embedder)
+                qvec = embedder.encode([query])[0]
+                sem = semantic_search(storage, persona, index, qvec,
+                                      top_k=limit * 3)
+                for rank, (row, _cos) in enumerate(sem):
+                    rid = row.get("id")
+                    if rid in fused:
+                        fused[rid]["rrf"] += 1.0 / (RRF_K + rank + 1)
+                    else:
+                        fused[rid] = {"row": row,
+                                      "rrf": 1.0 / (RRF_K + rank + 1)}
+            except Exception:
+                pass  # 语义路永不弄坏检索
+
+        # 路3: 实体链接（批次 4）—— entity_tags 共享实体提权, 零嵌入依赖
+        if kw.get("entities"):
+            try:
+                from .semantic_memory import entity_boost_candidates
+                for rank, (row, overlap_n) in enumerate(
+                        entity_boost_candidates(storage, persona,
+                                                kw["entities"],
+                                                top_k=limit * 3)):
+                    rid = row.get("id")
+                    ent_term = ENT_WEIGHT * min(overlap_n, 3) / 3.0
+                    if rid in fused:
+                        fused[rid]["rrf"] += 1.0 / (RRF_K + rank + 1)
+                        fused[rid]["ent"] = max(fused[rid].get("ent", 0.0),
+                                                ent_term)
+                    else:
+                        fused[rid] = {"row": row, "rrf": 1.0 / (RRF_K + rank + 1),
+                                      "ent": ent_term}
+            except Exception:
+                pass  # 实体路永不弄坏检索
+
+        if not fused:
+            return []
+
+        now = datetime.now()
+        scored = []
+
+        for item in fused.values():
+            mem = item["row"]
+            # 1. 时间衰减
+            ts_str = mem.get("timestamp", "")
+            age_days = 0
+            if ts_str:
+                try:
+                    ts = datetime.fromisoformat(ts_str)
+                    age_days = (now - ts).total_seconds() / 86400.0
+                except (ValueError, TypeError):
+                    pass
+            time_decay = math.exp(-TIME_DECAY_LAMBDA * age_days)
+
+            # 2. 重要性加权
+            significance = mem.get("significance", 0.5) or 0.5
+            recall_count = mem.get("recall_count", 0) or 0
+            evidence_count = mem.get("evidence_count", 1) or 1
+            importance = significance * (
+                1.0 + RECALL_BONUS_WEIGHT * min(recall_count, 10)
+            ) * (
+                1.0 + EVIDENCE_BONUS_WEIGHT * min(evidence_count, 10)
+            )
+
+            # 3. 情感匹配加分
+            emotion_bonus = 1.0
+            if current_emotion and mem.get("emotion"):
+                if current_emotion == mem["emotion"]:
+                    emotion_bonus = 1.3
+                elif mem["emotion"] in ("开心", "难过", "生气"):
+                    emotion_bonus = 1.1  # 强情感记忆稍微加分
+
+            # 4. 使用策略因子
+            proactive_use = mem.get("proactive_use", "yes") or "yes"
+            policy_factor = {"yes": 1.0, "only_when_relevant": 0.3,
+                             "no": 0.0}.get(proactive_use, 1.0)
+
+            # 5. 敏感度过滤
+            sensitivity = mem.get("sensitivity", 0) or 0
+            sensitivity_factor = 1.0
+            if sensitivity >= 2 and relationship_stage not in ("close", "bestie"):
+                sensitivity_factor = 0.1
+            elif sensitivity >= 1 and relationship_stage == "stranger":
+                sensitivity_factor = 0.3
+
+            # 6. 话题匹配: only_when_relevant 时检查
+            if proactive_use == "only_when_relevant" and topic_context:
+                topics_str = mem.get("topics", "") or ""
+                if topic_context and any(t in topics_str
+                                         for t in topic_context.split(",")):
+                    policy_factor = 0.8
+                else:
+                    policy_factor = 0.05
+
+            # 综合分数 = RRF × 因子管线
+            final_score = ((item["rrf"] + item.get("sem", 0.0)
+                            + item.get("ent", 0.0)) * emotion_bonus
+                           * time_decay
+                           * importance * policy_factor * sensitivity_factor)
+
+            mem["_retrieval_score"] = final_score
+            scored.append(mem)
+
+        scored.sort(key=lambda x: x["_retrieval_score"], reverse=True)
+        result = scored[:limit]
+
+        for item in result:
+            if "_retrieval_score" in item:
+                del item["_retrieval_score"]
+
+        return result
+
+    def set_policy(self, memory_id: int, proactive_use: str, sensitivity: int,
+                   storage):
+        """更新记忆的使用策略"""
+        storage.update_memory_policy(memory_id, proactive_use, sensitivity)

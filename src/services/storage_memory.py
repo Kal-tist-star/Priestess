@@ -1,453 +1,1334 @@
-"""存储服务 — 记忆子系统（从 storage_service 拆分的 mixin）"""
-
-import json
-from datetime import datetime
-
-from ..utils.logger import get_logger
-
-logger = get_logger(__name__)
-
-
-class StorageMemoryMixin:
-    """对话记忆的存取、检索、衰减"""
-    # ---------------------------------------------------------------
-    # 记忆数据库 — 关键词索引的对话记忆
-    # ---------------------------------------------------------------
-
-    def save_memory(self, persona_id: str, user_msg: str, ai_msg: str,
-                    keywords: list, topics: list = None, category: str = "日常",
-                    emotion: str = "", significance: float = 0.5,
-                    session_id: str = "", entities: dict = None):
-        """保存一条对话记忆到 memories 表
-
-        Args:
-            persona_id: 人设名称
-            user_msg: 用户消息（截取200字）
-            ai_msg: AI回复（截取200字）
-            keywords: 关键词列表
-            topics: 话题标签列表
-            category: 主分类（人名/地名/爱好/偏好/事件/习惯/食物/娱乐/健康/学习/工作/感情/科技/日常）
-            emotion: 情感标签
-            significance: 重要性 0.0~1.0
-            session_id: 会话ID
-            entities: 实体分类字典 {"人名": [...], "地名": [...], ...}
-        """
-        try:
-            # 将实体也合并到关键词中，提升检索命中率
-            all_keywords = list(keywords)
-            if entities:
-                for entity_list in entities.values():
-                    all_keywords.extend(entity_list)
-            # 去重
-            all_keywords = list(dict.fromkeys(all_keywords))[:15]
-
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    INSERT INTO memories
-                    (persona_id, user_msg, ai_msg, keywords, topics, category, emotion,
-                     significance, timestamp, session_id, entity_tags)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    persona_id,
-                    user_msg[:200],
-                    ai_msg[:200],
-                    ",".join(all_keywords),
-                    ",".join(topics[:5]) if topics else "",
-                    category,
-                    emotion,
-                    significance,
-                    datetime.now().isoformat(),
-                    session_id,
-                    json.dumps(entities, ensure_ascii=False) if entities else "{}",
-                ))
-                conn.commit()
-
-                # 容量管理：每人设最多保留 50000 条记忆
-                # FTS5 倒排索引下，50K 条查询仍 <1ms
-                cursor.execute("""
-                    SELECT COUNT(*) FROM memories WHERE persona_id = ?
-                """, (persona_id,))
-                count = cursor.fetchone()[0]
-                if count > 50000:
-                    # 删除重要性最低的旧记忆，保留 40000 条
-                    cursor.execute("""
-                        DELETE FROM memories WHERE persona_id = ?
-                        AND id NOT IN (
-                            SELECT id FROM memories WHERE persona_id = ?
-                            ORDER BY significance DESC, timestamp DESC
-                            LIMIT 40000
-                        )
-                    """, (persona_id, persona_id))
-                    conn.commit()
-        except Exception as e:
-            logger.warning(f"保存记忆失败: {e}")
-
-    def search_memories(self, persona_id: str, query_keywords: list,
-                        limit: int = 5, query_entities: dict = None) -> list:
-        """根据关键词搜索相关记忆（FTS5 加速）
-
-        检索策略：
-        1. FTS5 全文搜索 keywords + user_msg + ai_msg（毫秒级）
-        2. 按分类精确匹配补充（如果查询含实体）
-        3. 两路结果合并去重，按 匹配度×重要性 排序
-
-        Args:
-            persona_id: 人设名称
-            query_keywords: 当前用户消息的关键词列表
-            limit: 最多返回几条
-            query_entities: 当前用户消息的实体分类 {"人名": [...], "地名": [...], ...}
-
-        Returns:
-            [{"user_msg": str, "ai_msg": str, "emotion": str,
-              "keywords": str, "topics": str, "category": str,
-              "significance": float, "timestamp": str}]
-        """
-        if not query_keywords:
-            return []
-
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                from .keyword_extractor import match_score
-
-                seen_ids = set()
-                scored = []
-
-                # ── 路径1: FTS5 全文搜索（毫秒级）──
-                try:
-                    # 构建 FTS5 查询：每个关键词用 OR 连接
-                    # unicode61 分词器会把中文拆成单字，所以用前缀匹配
-                    fts_terms = []
-                    for kw in query_keywords[:8]:
-                        # 去掉 FTS5 特殊字符
-                        safe_kw = kw.replace('"', '').replace("'", "").strip()
-                        if len(safe_kw) >= 2:
-                            # 用双引号包裹做短语匹配，支持中文多字词
-                            fts_terms.append(f'"{safe_kw}"')
-                    if fts_terms:
-                        # trigram 分词器直接支持中文匹配，无需短语引号
-                        fts_query = " OR ".join(kw.replace('"', '').strip() for kw in fts_terms)
-                        cursor.execute("""
-                            SELECT rowid, rank FROM memories_fts
-                            WHERE memories_fts MATCH ?
-                            ORDER BY rank
-                            LIMIT 50
-                        """, (fts_query,))
-                        fts_rows = cursor.fetchall()
-
-                        if fts_rows:
-                            fts_ids = [r[0] for r in fts_rows]
-                            fts_ranks = {r[0]: r[1] for r in fts_rows}
-                            placeholders = ",".join("?" * len(fts_ids))
-                            cursor.execute(f"""
-                                SELECT id, user_msg, ai_msg, emotion, keywords,
-                                       topics, category, significance, timestamp,
-                                       proactive_use, sensitivity, evidence_count, entity_tags
-                                FROM memories
-                                WHERE id IN ({placeholders})
-                                AND persona_id = ?
-                            """, fts_ids + [persona_id])
-
-                            for row in cursor.fetchall():
-                                mem_id = row[0]
-                                seen_ids.add(mem_id)
-                                # FTS5 rank 是负数，越小越相关；转为 0~1 分数
-                                fts_score = min(1.0, abs(fts_ranks.get(mem_id, -1)) / 10)
-                                cat_score = match_score(
-                                    query_keywords, row[4],
-                                    query_entities=query_entities,
-                                    memory_category=row[6],
-                                )
-                                final_score = max(fts_score, cat_score)
-                                if final_score > 0:
-                                    scored.append({
-                                        "_id": mem_id,
-                                        "user_msg": row[1],
-                                        "ai_msg": row[2],
-                                        "emotion": row[3],
-                                        "keywords": row[4],
-                                        "topics": row[5],
-                                        "category": row[6],
-                                        "significance": row[7],
-                                        "timestamp": row[8],
-                                        "proactive_use": row[9] if len(row) > 9 else "yes",
-                                        "sensitivity": row[10] if len(row) > 10 else 0,
-                                        "evidence_count": row[11] if len(row) > 11 else 1,
-                                        "entity_tags": row[12] if len(row) > 12 else "{}",
-                                        "_score": final_score,
-                                    })
-                except Exception:
-                    pass  # FTS5 不可用时静默回退
-
-                # ── 路径2: 分类精确匹配补充（如果查询含实体）──
-                if query_entities:
-                    cats = list(query_entities.keys())
-                    if cats:
-                        placeholders = ",".join("?" * len(cats))
-                        cursor.execute(f"""
-                            SELECT id, user_msg, ai_msg, emotion, keywords,
-                                   topics, category, significance, timestamp,
-                                   proactive_use, sensitivity, evidence_count, entity_tags
-                            FROM memories
-                            WHERE persona_id = ?
-                            AND category IN ({placeholders})
-                            ORDER BY timestamp DESC
-                            LIMIT 30
-                        """, [persona_id] + cats)
-
-                        for row in cursor.fetchall():
-                            if row[0] in seen_ids:
-                                continue
-                            seen_ids.add(row[0])
-                            score = match_score(
-                                query_keywords, row[4],
-                                query_entities=query_entities,
-                                memory_category=row[6],
-                            )
-                            if score > 0:
-                                scored.append({
-                                    "_id": row[0],
-                                    "user_msg": row[1],
-                                    "ai_msg": row[2],
-                                    "emotion": row[3],
-                                    "keywords": row[4],
-                                    "topics": row[5],
-                                    "category": row[6],
-                                    "significance": row[7],
-                                    "timestamp": row[8],
-                                    "proactive_use": row[9] if len(row) > 9 else "yes",
-                                    "sensitivity": row[10] if len(row) > 10 else 0,
-                                    "evidence_count": row[11] if len(row) > 11 else 1,
-                                    "entity_tags": row[12] if len(row) > 12 else "{}",
-                                    "_score": score,
-                                })
-
-                # ── 路径3: FTS5 无结果时回退到关键词 LIKE 兜底 ──
-                if not scored:
-                    like_conditions = " OR ".join(["keywords LIKE ?"] * len(query_keywords[:5]))
-                    like_params = [f"%{kw}%" for kw in query_keywords[:5]]
-                    cursor.execute(f"""
-                        SELECT id, user_msg, ai_msg, emotion, keywords,
-                               topics, category, significance, timestamp,
-                               proactive_use, sensitivity, evidence_count, entity_tags
-                        FROM memories
-                        WHERE persona_id = ? AND ({like_conditions})
-                        ORDER BY timestamp DESC
-                        LIMIT 30
-                    """, [persona_id] + like_params)
-
-                    for row in cursor.fetchall():
-                        if row[0] in seen_ids:
-                            continue
-                        seen_ids.add(row[0])
-                        score = match_score(
-                            query_keywords, row[4],
-                            query_entities=query_entities,
-                            memory_category=row[6],
-                        )
-                        if score > 0:
-                            scored.append({
-                                "_id": row[0],
-                                "user_msg": row[1],
-                                "ai_msg": row[2],
-                                "emotion": row[3],
-                                "keywords": row[4],
-                                "topics": row[5],
-                                "category": row[6],
-                                "significance": row[7],
-                                "timestamp": row[8],
-                                "proactive_use": row[9] if len(row) > 9 else "yes",
-                                "sensitivity": row[10] if len(row) > 10 else 0,
-                                "evidence_count": row[11] if len(row) > 11 else 1,
-                                "entity_tags": row[12] if len(row) > 12 else "{}",
-                                "_score": score,
-                            })
-
-                # 按匹配度 × 重要性排序
-                scored.sort(key=lambda x: x["_score"] * x["significance"], reverse=True)
-                result = scored[:limit]
-
-                # 更新被回忆的记忆的 last_recalled 和 recall_count
-                recalled_ids = [item.get("_id") for item in result if item.get("_id")]
-                if recalled_ids:
-                    placeholders = ",".join("?" * len(recalled_ids))
-                    now = datetime.now().isoformat()
-                    cursor.execute(f"""
-                        UPDATE memories
-                        SET last_recalled = ?, recall_count = COALESCE(recall_count, 0) + 1
-                        WHERE id IN ({placeholders})
-                    """, [now] + recalled_ids)
-                    conn.commit()
-
-                for item in result:
-                    del item["_score"]
-                    # id 保留(批次 2: 语义路 RRF 融合按 id 并池; 对既有消费者无害)。
-                    item["id"] = item.pop("_id", None)
-
-                return result
-        except Exception as e:
-            logger.warning(f"搜索记忆失败: {e}")
-            return []
-
-    def update_memory_policy(self, memory_id: int, proactive_use: str = None,
-                             sensitivity: int = None):
-        """更新记忆的使用策略
-
-        Args:
-            memory_id: 记忆ID
-            proactive_use: 'yes' / 'only_when_relevant' / 'no'
-            sensitivity: 0=公开 / 1=私密 / 2=敏感
-        """
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                updates = []
-                params = []
-                if proactive_use is not None:
-                    updates.append("proactive_use = ?")
-                    params.append(proactive_use)
-                if sensitivity is not None:
-                    updates.append("sensitivity = ?")
-                    params.append(sensitivity)
-                if not updates:
-                    return
-                params.append(memory_id)
-                cursor.execute(
-                    f"UPDATE memories SET {', '.join(updates)} WHERE id = ?",
-                    params
-                )
-                conn.commit()
-        except Exception as e:
-            logger.warning(f"更新记忆策略失败: {e}")
-
-    def increment_recall(self, memory_id: int):
-        """记录记忆被回忆"""
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    UPDATE memories
-                    SET last_recalled = ?, recall_count = COALESCE(recall_count, 0) + 1
-                    WHERE id = ?
-                """, (datetime.now().isoformat(), memory_id))
-                conn.commit()
-        except Exception:
-            pass
-
-    def decay_memories(self, persona_id: str):
-        """记忆衰减 — 艾宾浩斯曲线
-
-        规则：
-        - 距上次回忆 1天+ → significance × 0.9
-        - 距上次回忆 3天+ → significance × 0.8
-        - 距上次回忆 7天+ → significance × 0.7
-        - 距上次回忆 30天+ → significance × 0.5
-        - 被回忆过的记忆衰减更慢（recall_count 每次 +10% 保留率）
-        - 高重要性（>0.7）衰减速度减半
-        """
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                now = datetime.now()
-
-                # 获取所有记忆
-                cursor.execute("""
-                    SELECT id, significance, last_recalled, recall_count, timestamp
-                    FROM memories WHERE persona_id = ?
-                """, (persona_id,))
-
-                updates = []
-                for row in cursor.fetchall():
-                    mem_id, sig, last_recalled, recall_count, ts = row
-                    recall_count = recall_count or 0
-
-                    # 确定基准时间（上次回忆时间，或创建时间）
-                    ref_time_str = last_recalled or ts
-                    try:
-                        ref_time = datetime.fromisoformat(ref_time_str)
-                    except Exception:
-                        continue
-
-                    days_ago = (now - ref_time).days
-                    if days_ago < 1:
-                        continue  # 1天内不衰减
-
-                    # 基础衰减率
-                    if days_ago >= 30:
-                        decay_rate = 0.5
-                    elif days_ago >= 7:
-                        decay_rate = 0.7
-                    elif days_ago >= 3:
-                        decay_rate = 0.8
-                    else:
-                        decay_rate = 0.9
-
-                    # 高重要性记忆衰减更慢
-                    if sig > 0.7:
-                        decay_rate = 1.0 - (1.0 - decay_rate) * 0.5
-
-                    # 被回忆过的记忆衰减更慢
-                    recall_bonus = min(0.3, recall_count * 0.05)
-                    decay_rate = min(1.0, decay_rate + recall_bonus)
-
-                    new_sig = round(sig * decay_rate, 3)
-                    if new_sig < sig - 0.01:  # 只在有显著变化时更新
-                        updates.append((new_sig, mem_id))
-
-                if updates:
-                    cursor.executemany(
-                        "UPDATE memories SET significance = ? WHERE id = ?",
-                        updates
-                    )
-                    conn.commit()
-                    logger.info(f"记忆衰减完成: {len(updates)} 条记忆已更新")
-
-        except Exception as e:
+"""存储服务 — 记忆子系统（从 storage_service 拆分的 mixin）"""
+
+
+
+
+
+import json
+
+
+from datetime import datetime
+
+
+
+
+
+from ..utils.logger import get_logger
+
+
+
+
+
+logger = get_logger(__name__)
+
+
+
+
+
+
+
+
+class StorageMemoryMixin:
+
+
+    """对话记忆的存取、检索、衰减"""
+
+
+    # ---------------------------------------------------------------
+
+
+    # 记忆数据库 — 关键词索引的对话记忆
+
+
+    # ---------------------------------------------------------------
+
+
+
+
+
+    def save_memory(self, persona_id: str, user_msg: str, ai_msg: str,
+
+
+                    keywords: list, topics: list = None, category: str = "日常",
+
+
+                    emotion: str = "", significance: float = 0.5,
+
+
+                    session_id: str = "", entities: dict = None):
+
+
+        """保存一条对话记忆到 memories 表
+
+
+
+
+
+        Args:
+
+
+            persona_id: 人设名称
+
+
+            user_msg: 用户消息（截取200字）
+
+
+            ai_msg: AI回复（截取200字）
+
+
+            keywords: 关键词列表
+
+
+            topics: 话题标签列表
+
+
+            category: 主分类（人名/地名/爱好/偏好/事件/习惯/食物/娱乐/健康/学习/工作/感情/科技/日常）
+
+
+            emotion: 情感标签
+
+
+            significance: 重要性 0.0~1.0
+
+
+            session_id: 会话ID
+
+
+            entities: 实体分类字典 {"人名": [...], "地名": [...], ...}
+
+
+        """
+
+
+        try:
+
+
+            # 将实体也合并到关键词中，提升检索命中率
+
+
+            all_keywords = list(keywords)
+
+
+            if entities:
+
+
+                for entity_list in entities.values():
+
+
+                    all_keywords.extend(entity_list)
+
+
+            # 去重
+
+
+            all_keywords = list(dict.fromkeys(all_keywords))[:15]
+
+
+
+
+
+            with self._get_connection() as conn:
+
+
+                cursor = conn.cursor()
+
+
+                cursor.execute("""
+
+
+                    INSERT INTO memories
+
+
+                    (persona_id, user_msg, ai_msg, keywords, topics, category, emotion,
+
+
+                     significance, timestamp, session_id, entity_tags)
+
+
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+
+
+                """, (
+
+
+                    persona_id,
+
+
+                    user_msg[:200],
+
+
+                    ai_msg[:200],
+
+
+                    ",".join(all_keywords),
+
+
+                    ",".join(topics[:5]) if topics else "",
+
+
+                    category,
+
+
+                    emotion,
+
+
+                    significance,
+
+
+                    datetime.now().isoformat(),
+
+
+                    session_id,
+
+
+                    json.dumps(entities, ensure_ascii=False) if entities else "{}",
+
+
+                ))
+
+
+                conn.commit()
+
+
+
+
+
+                # 容量管理：每人设最多保留 50000 条记忆
+
+
+                # FTS5 倒排索引下，50K 条查询仍 <1ms
+
+
+                cursor.execute("""
+
+
+                    SELECT COUNT(*) FROM memories WHERE persona_id = ?
+
+
+                """, (persona_id,))
+
+
+                count = cursor.fetchone()[0]
+
+
+                if count > 50000:
+
+
+                    # 删除重要性最低的旧记忆，保留 40000 条
+
+
+                    cursor.execute("""
+
+
+                        DELETE FROM memories WHERE persona_id = ?
+
+
+                        AND id NOT IN (
+
+
+                            SELECT id FROM memories WHERE persona_id = ?
+
+
+                            ORDER BY significance DESC, timestamp DESC
+
+
+                            LIMIT 40000
+
+
+                        )
+
+
+                    """, (persona_id, persona_id))
+
+
+                    conn.commit()
+
+
+        except Exception as e:
+
+
+            logger.warning(f"保存记忆失败: {e}")
+
+
+
+
+
+    def search_memories(self, persona_id: str, query_keywords: list,
+
+
+                        limit: int = 5, query_entities: dict = None) -> list:
+
+
+        """根据关键词搜索相关记忆（FTS5 加速）
+
+
+
+
+
+        检索策略：
+
+
+        1. FTS5 全文搜索 keywords + user_msg + ai_msg（毫秒级）
+
+
+        2. 按分类精确匹配补充（如果查询含实体）
+
+
+        3. 两路结果合并去重，按 匹配度×重要性 排序
+
+
+
+
+
+        Args:
+
+
+            persona_id: 人设名称
+
+
+            query_keywords: 当前用户消息的关键词列表
+
+
+            limit: 最多返回几条
+
+
+            query_entities: 当前用户消息的实体分类 {"人名": [...], "地名": [...], ...}
+
+
+
+
+
+        Returns:
+
+
+            [{"user_msg": str, "ai_msg": str, "emotion": str,
+
+
+              "keywords": str, "topics": str, "category": str,
+
+
+              "significance": float, "timestamp": str}]
+
+
+        """
+
+
+        if not query_keywords:
+
+
+            return []
+
+
+
+
+
+        try:
+
+
+            with self._get_connection() as conn:
+
+
+                cursor = conn.cursor()
+
+
+                from .keyword_extractor import match_score
+
+
+
+
+
+                seen_ids = set()
+
+
+                scored = []
+
+
+
+
+
+                # ── 路径1: FTS5 全文搜索（毫秒级）──
+
+
+                try:
+
+
+                    # 构建 FTS5 查询：每个关键词用 OR 连接
+
+
+                    # unicode61 分词器会把中文拆成单字，所以用前缀匹配
+
+
+                    fts_terms = []
+
+
+                    for kw in query_keywords[:8]:
+
+
+                        # 去掉 FTS5 特殊字符
+
+
+                        safe_kw = kw.replace('"', '').replace("'", "").strip()
+
+
+                        if len(safe_kw) >= 2:
+
+
+                            # 用双引号包裹做短语匹配，支持中文多字词
+
+
+                            fts_terms.append(f'"{safe_kw}"')
+
+
+                    if fts_terms:
+
+
+                        # trigram 分词器直接支持中文匹配，无需短语引号
+
+
+                        fts_query = " OR ".join(kw.replace('"', '').strip() for kw in fts_terms)
+
+
+                        cursor.execute("""
+
+
+                            SELECT rowid, rank FROM memories_fts
+
+
+                            WHERE memories_fts MATCH ?
+
+
+                            ORDER BY rank
+
+
+                            LIMIT 50
+
+
+                        """, (fts_query,))
+
+
+                        fts_rows = cursor.fetchall()
+
+
+
+
+
+                        if fts_rows:
+
+
+                            fts_ids = [r[0] for r in fts_rows]
+
+
+                            fts_ranks = {r[0]: r[1] for r in fts_rows}
+
+
+                            placeholders = ",".join("?" * len(fts_ids))
+
+
+                            cursor.execute(f"""
+
+
+                                SELECT id, user_msg, ai_msg, emotion, keywords,
+
+
+                                       topics, category, significance, timestamp,
+
+
+                                       proactive_use, sensitivity, evidence_count, entity_tags
+
+
+                                FROM memories
+
+
+                                WHERE id IN ({placeholders})
+
+
+                                AND persona_id = ?
+
+
+                            """, fts_ids + [persona_id])
+
+
+
+
+
+                            for row in cursor.fetchall():
+
+
+                                mem_id = row[0]
+
+
+                                seen_ids.add(mem_id)
+
+
+                                # FTS5 rank 是负数，越小越相关；转为 0~1 分数
+
+
+                                fts_score = min(1.0, abs(fts_ranks.get(mem_id, -1)) / 10)
+
+
+                                cat_score = match_score(
+
+
+                                    query_keywords, row[4],
+
+
+                                    query_entities=query_entities,
+
+
+                                    memory_category=row[6],
+
+
+                                )
+
+
+                                final_score = max(fts_score, cat_score)
+
+
+                                if final_score > 0:
+
+
+                                    scored.append({
+
+
+                                        "_id": mem_id,
+
+
+                                        "user_msg": row[1],
+
+
+                                        "ai_msg": row[2],
+
+
+                                        "emotion": row[3],
+
+
+                                        "keywords": row[4],
+
+
+                                        "topics": row[5],
+
+
+                                        "category": row[6],
+
+
+                                        "significance": row[7],
+
+
+                                        "timestamp": row[8],
+
+
+                                        "proactive_use": row[9] if len(row) > 9 else "yes",
+
+
+                                        "sensitivity": row[10] if len(row) > 10 else 0,
+
+
+                                        "evidence_count": row[11] if len(row) > 11 else 1,
+
+
+                                        "entity_tags": row[12] if len(row) > 12 else "{}",
+
+
+                                        "_score": final_score,
+
+
+                                    })
+
+
+                except Exception:
+
+
+                    pass  # FTS5 不可用时静默回退
+
+
+
+
+
+                # ── 路径2: 分类精确匹配补充（如果查询含实体）──
+
+
+                if query_entities:
+
+
+                    cats = list(query_entities.keys())
+
+
+                    if cats:
+
+
+                        placeholders = ",".join("?" * len(cats))
+
+
+                        cursor.execute(f"""
+
+
+                            SELECT id, user_msg, ai_msg, emotion, keywords,
+
+
+                                   topics, category, significance, timestamp,
+
+
+                                   proactive_use, sensitivity, evidence_count, entity_tags
+
+
+                            FROM memories
+
+
+                            WHERE persona_id = ?
+
+
+                            AND category IN ({placeholders})
+
+
+                            ORDER BY timestamp DESC
+
+
+                            LIMIT 30
+
+
+                        """, [persona_id] + cats)
+
+
+
+
+
+                        for row in cursor.fetchall():
+
+
+                            if row[0] in seen_ids:
+
+
+                                continue
+
+
+                            seen_ids.add(row[0])
+
+
+                            score = match_score(
+
+
+                                query_keywords, row[4],
+
+
+                                query_entities=query_entities,
+
+
+                                memory_category=row[6],
+
+
+                            )
+
+
+                            if score > 0:
+
+
+                                scored.append({
+
+
+                                    "_id": row[0],
+
+
+                                    "user_msg": row[1],
+
+
+                                    "ai_msg": row[2],
+
+
+                                    "emotion": row[3],
+
+
+                                    "keywords": row[4],
+
+
+                                    "topics": row[5],
+
+
+                                    "category": row[6],
+
+
+                                    "significance": row[7],
+
+
+                                    "timestamp": row[8],
+
+
+                                    "proactive_use": row[9] if len(row) > 9 else "yes",
+
+
+                                    "sensitivity": row[10] if len(row) > 10 else 0,
+
+
+                                    "evidence_count": row[11] if len(row) > 11 else 1,
+
+
+                                    "entity_tags": row[12] if len(row) > 12 else "{}",
+
+
+                                    "_score": score,
+
+
+                                })
+
+
+
+
+
+                # ── 路径3: FTS5 无结果时回退到关键词 LIKE 兜底 ──
+
+
+                if not scored:
+
+
+                    like_conditions = " OR ".join(["keywords LIKE ?"] * len(query_keywords[:5]))
+
+
+                    like_params = [f"%{kw}%" for kw in query_keywords[:5]]
+
+
+                    cursor.execute(f"""
+
+
+                        SELECT id, user_msg, ai_msg, emotion, keywords,
+
+
+                               topics, category, significance, timestamp,
+
+
+                               proactive_use, sensitivity, evidence_count, entity_tags
+
+
+                        FROM memories
+
+
+                        WHERE persona_id = ? AND ({like_conditions})
+
+
+                        ORDER BY timestamp DESC
+
+
+                        LIMIT 30
+
+
+                    """, [persona_id] + like_params)
+
+
+
+
+
+                    for row in cursor.fetchall():
+
+
+                        if row[0] in seen_ids:
+
+
+                            continue
+
+
+                        seen_ids.add(row[0])
+
+
+                        score = match_score(
+
+
+                            query_keywords, row[4],
+
+
+                            query_entities=query_entities,
+
+
+                            memory_category=row[6],
+
+
+                        )
+
+
+                        if score > 0:
+
+
+                            scored.append({
+
+
+                                "_id": row[0],
+
+
+                                "user_msg": row[1],
+
+
+                                "ai_msg": row[2],
+
+
+                                "emotion": row[3],
+
+
+                                "keywords": row[4],
+
+
+                                "topics": row[5],
+
+
+                                "category": row[6],
+
+
+                                "significance": row[7],
+
+
+                                "timestamp": row[8],
+
+
+                                "proactive_use": row[9] if len(row) > 9 else "yes",
+
+
+                                "sensitivity": row[10] if len(row) > 10 else 0,
+
+
+                                "evidence_count": row[11] if len(row) > 11 else 1,
+
+
+                                "entity_tags": row[12] if len(row) > 12 else "{}",
+
+
+                                "_score": score,
+
+
+                            })
+
+
+
+
+
+                # 按匹配度 × 重要性排序
+
+
+                scored.sort(key=lambda x: x["_score"] * x["significance"], reverse=True)
+
+
+                result = scored[:limit]
+
+
+
+
+
+                # 更新被回忆的记忆的 last_recalled 和 recall_count
+
+
+                recalled_ids = [item.get("_id") for item in result if item.get("_id")]
+
+
+                if recalled_ids:
+
+
+                    placeholders = ",".join("?" * len(recalled_ids))
+
+
+                    now = datetime.now().isoformat()
+
+
+                    cursor.execute(f"""
+
+
+                        UPDATE memories
+
+
+                        SET last_recalled = ?, recall_count = COALESCE(recall_count, 0) + 1
+
+
+                        WHERE id IN ({placeholders})
+
+
+                    """, [now] + recalled_ids)
+
+
+                    conn.commit()
+
+
+
+
+
+                for item in result:
+
+
+                    del item["_score"]
+
+
+                    # id 保留(批次 2: 语义路 RRF 融合按 id 并池; 对既有消费者无害)。
+
+
+                    item["id"] = item.pop("_id", None)
+
+
+
+
+
+                return result
+
+
+        except Exception as e:
+
+
+            logger.warning(f"搜索记忆失败: {e}")
+
+
+            return []
+
+
+
+
+
+    def update_memory_policy(self, memory_id: int, proactive_use: str = None,
+
+
+                             sensitivity: int = None):
+
+
+        """更新记忆的使用策略
+
+
+
+
+
+        Args:
+
+
+            memory_id: 记忆ID
+
+
+            proactive_use: 'yes' / 'only_when_relevant' / 'no'
+
+
+            sensitivity: 0=公开 / 1=私密 / 2=敏感
+
+
+        """
+
+
+        try:
+
+
+            with self._get_connection() as conn:
+
+
+                cursor = conn.cursor()
+
+
+                updates = []
+
+
+                params = []
+
+
+                if proactive_use is not None:
+
+
+                    updates.append("proactive_use = ?")
+
+
+                    params.append(proactive_use)
+
+
+                if sensitivity is not None:
+
+
+                    updates.append("sensitivity = ?")
+
+
+                    params.append(sensitivity)
+
+
+                if not updates:
+
+
+                    return
+
+
+                params.append(memory_id)
+
+
+                cursor.execute(
+
+
+                    f"UPDATE memories SET {', '.join(updates)} WHERE id = ?",
+
+
+                    params
+
+
+                )
+
+
+                conn.commit()
+
+
+        except Exception as e:
+
+
+            logger.warning(f"更新记忆策略失败: {e}")
+
+
+
+
+
+    def increment_recall(self, memory_id: int):
+
+
+        """记录记忆被回忆"""
+
+
+        try:
+
+
+            with self._get_connection() as conn:
+
+
+                cursor = conn.cursor()
+
+
+                cursor.execute("""
+
+
+                    UPDATE memories
+
+
+                    SET last_recalled = ?, recall_count = COALESCE(recall_count, 0) + 1
+
+
+                    WHERE id = ?
+
+
+                """, (datetime.now().isoformat(), memory_id))
+
+
+                conn.commit()
+
+
+        except Exception:
+
+
+            pass
+
+
+
+
+
+    def decay_memories(self, persona_id: str):
+
+
+        """记忆衰减 — 艾宾浩斯曲线
+
+
+
+
+
+        规则：
+
+
+        - 距上次回忆 1天+ → significance × 0.9
+
+
+        - 距上次回忆 3天+ → significance × 0.8
+
+
+        - 距上次回忆 7天+ → significance × 0.7
+
+
+        - 距上次回忆 30天+ → significance × 0.5
+
+
+        - 被回忆过的记忆衰减更慢（recall_count 每次 +10% 保留率）
+
+
+        - 高重要性（>0.7）衰减速度减半
+
+
+        """
+
+
+        try:
+
+
+            with self._get_connection() as conn:
+
+
+                cursor = conn.cursor()
+
+
+                now = datetime.now()
+
+
+
+
+
+                # 获取所有记忆
+
+
+                cursor.execute("""
+
+
+                    SELECT id, significance, last_recalled, recall_count, timestamp
+
+
+                    FROM memories WHERE persona_id = ?
+
+
+                """, (persona_id,))
+
+
+
+
+
+                updates = []
+
+
+                for row in cursor.fetchall():
+
+
+                    mem_id, sig, last_recalled, recall_count, ts = row
+
+
+                    recall_count = recall_count or 0
+
+
+
+
+
+                    # 确定基准时间（上次回忆时间，或创建时间）
+
+
+                    ref_time_str = last_recalled or ts
+
+
+                    try:
+
+
+                        ref_time = datetime.fromisoformat(ref_time_str)
+
+
+                    except Exception:
+
+
+                        continue
+
+
+
+
+
+                    days_ago = (now - ref_time).days
+
+
+                    if days_ago < 1:
+
+
+                        continue  # 1天内不衰减
+
+
+
+
+
+                    # 基础衰减率
+
+
+                    if days_ago >= 30:
+
+
+                        decay_rate = 0.5
+
+
+                    elif days_ago >= 7:
+
+
+                        decay_rate = 0.7
+
+
+                    elif days_ago >= 3:
+
+
+                        decay_rate = 0.8
+
+
+                    else:
+
+
+                        decay_rate = 0.9
+
+
+
+
+
+                    # 高重要性记忆衰减更慢
+
+
+                    if sig > 0.7:
+
+
+                        decay_rate = 1.0 - (1.0 - decay_rate) * 0.5
+
+
+
+
+
+                    # 被回忆过的记忆衰减更慢
+
+
+                    recall_bonus = min(0.3, recall_count * 0.05)
+
+
+                    decay_rate = min(1.0, decay_rate + recall_bonus)
+
+
+
+
+
+                    new_sig = round(sig * decay_rate, 3)
+
+
+                    if new_sig < sig - 0.01:  # 只在有显著变化时更新
+
+
+                        updates.append((new_sig, mem_id))
+
+
+
+
+
+                if updates:
+
+
+                    cursor.executemany(
+
+
+                        "UPDATE memories SET significance = ? WHERE id = ?",
+
+
+                        updates
+
+
+                    )
+
+
+                    conn.commit()
+
+
+                    logger.info(f"记忆衰减完成: {len(updates)} 条记忆已更新")
+
+
+
+
+
+        except Exception as e:
+
+
             logger.warning(f"记忆衰减失败: {e}")
 
+
+
     def fetch_memory_ids(self, persona_id: str) -> list:
+
         """全部记忆 id(语义索引增量回填用)"""
+
         try:
+
             with self._get_connection() as conn:
+
                 cursor = conn.cursor()
+
                 cursor.execute(
+
                     "SELECT id FROM memories WHERE persona_id = ? ORDER BY id",
+
                     (persona_id,))
+
                 return [r[0] for r in cursor.fetchall()]
+
         except Exception as e:
+
             logger.warning(f"读取记忆 id 失败: {e}")
+
             return []
 
+
+
     def fetch_memory_rows(self, persona_id: str, ids: list) -> list:
+
         """按 id 批量取行(语义检索路用), 字段与 search_memories 输出一致 + id"""
+
         if not ids:
+
             return []
+
+        try:
+
+            with self._get_connection() as conn:
+
+                cursor = conn.cursor()
+
+                placeholders = ",".join("?" * len(ids))
+
+                cursor.execute(f"""
+
+                    SELECT id, user_msg, ai_msg, emotion, keywords,
+
+                           topics, category, significance, timestamp,
+
+                           proactive_use, sensitivity, evidence_count, entity_tags
+
+                    FROM memories
+
+                    WHERE persona_id = ? AND id IN ({placeholders})
+
+                """, [persona_id] + list(ids))
+
+                rows = []
+
+                for row in cursor.fetchall():
+
+                    rows.append({
+
+                        "id": row[0], "user_msg": row[1], "ai_msg": row[2],
+
+                        "emotion": row[3], "keywords": row[4], "topics": row[5],
+
+                        "category": row[6], "significance": row[7],
+
+                        "timestamp": row[8],
+
+                        "proactive_use": row[9] if len(row) > 9 else "yes",
+
+                        "sensitivity": row[10] if len(row) > 10 else 0,
+
+                        "evidence_count": row[11] if len(row) > 11 else 1,
+
+                        "entity_tags": row[12] if len(row) > 12 else "{}",
+
+                    })
+
+                return rows
+
+        except Exception as e:
+
+            logger.warning(f"按 id 取记忆失败: {e}")
+
+            return []
+
+    def soft_retire_memories(self, persona_id: str, ids: list,
+                             factor: float = 0.3) -> int:
+        """软退役（批次 4 矛盾仲裁）: 降低旧记忆 significance 而不删除(ADD-only 精神)"""
+        if not ids:
+            return 0
         try:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
                 placeholders = ",".join("?" * len(ids))
                 cursor.execute(f"""
-                    SELECT id, user_msg, ai_msg, emotion, keywords,
-                           topics, category, significance, timestamp,
-                           proactive_use, sensitivity, evidence_count, entity_tags
-                    FROM memories
+                    UPDATE memories
+                    SET significance = significance * ?
                     WHERE persona_id = ? AND id IN ({placeholders})
-                """, [persona_id] + list(ids))
-                rows = []
-                for row in cursor.fetchall():
-                    rows.append({
-                        "id": row[0], "user_msg": row[1], "ai_msg": row[2],
-                        "emotion": row[3], "keywords": row[4], "topics": row[5],
-                        "category": row[6], "significance": row[7],
-                        "timestamp": row[8],
-                        "proactive_use": row[9] if len(row) > 9 else "yes",
-                        "sensitivity": row[10] if len(row) > 10 else 0,
-                        "evidence_count": row[11] if len(row) > 11 else 1,
-                        "entity_tags": row[12] if len(row) > 12 else "{}",
-                    })
-                return rows
+                """, [factor, persona_id] + list(ids))
+                conn.commit()
+                return cursor.rowcount
         except Exception as e:
-            logger.warning(f"按 id 取记忆失败: {e}")
-            return []
-
+            logger.warning(f"软退役失败: {e}")
+            return 0
+
+
+
+
+

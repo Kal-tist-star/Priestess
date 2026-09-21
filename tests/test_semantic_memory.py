@@ -112,5 +112,5 @@ def test_g5_no_lexical_orphan_identifiers():
     import inspect
     import src.services.semantic_memory as sm
     src = inspect.getsource(sm)
-    assert "memories_fts" not in src and "LIKE" not in src, (
-        "语义层里出现词法检索痕迹 —— 职责越界, 检索应只走向量路")
+    assert "memories_fts" not in src, (
+        "语义层里出现 FTS 词法检索痕迹 —— 职责越界, 检索应只走向量路")

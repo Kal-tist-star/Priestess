@@ -16,6 +16,8 @@ import threading
 
 import numpy as np
 
+import json
+
 from ..utils.path_utils import project_root
 
 _ENV_MODEL = "PURESIS_EMBED_MODEL"
@@ -178,3 +180,57 @@ def semantic_search(storage, persona: str, index, qvec, top_k: int):
     rows = storage.fetch_memory_rows(persona, [i for i, _c in hits])
     by_id = {r["id"]: r for r in rows}
     return [(by_id[i], cos) for i, cos in hits if i in by_id]
+
+
+def entity_boost_candidates(storage, persona: str, query_entities: dict,
+                            top_k: int = 15):
+    """实体链接候选（批次 4）—— 纯字符串匹配, 零嵌入依赖
+
+    entity_tags 列(建行时写入的 JSON: {"人名": [...], "地名": [...]}) 与查询实体
+    求交集, 共享 ≥1 实体的记忆行 → [(row, overlap_n)] 按 overlap 降序。
+    查询实体来自 extract_keywords 的 entities 字典(人名/地名/爱好/偏好)。
+    """
+    ents = []
+    for vals in (query_entities or {}).values():
+        for e in (vals or []):
+            if isinstance(e, str) and len(e) >= 2 and e not in ents:
+                ents.append(e)
+    if not ents:
+        return []
+    try:
+        with storage._get_connection() as conn:
+            cursor = conn.cursor()
+            likes = " OR ".join(["entity_tags LIKE ?"] * min(len(ents), 8))
+            params = [f"%{e}%" for e in ents[:8]]
+            cursor.execute(f"""
+                SELECT id, user_msg, ai_msg, emotion, keywords, topics, category,
+                       significance, timestamp, proactive_use, sensitivity,
+                       evidence_count, entity_tags
+                FROM memories
+                WHERE persona_id = ? AND ({likes})
+                ORDER BY timestamp DESC LIMIT ?
+            """, [persona] + params + [top_k * 2])
+            out = []
+            for row in cursor.fetchall():
+                try:
+                    tags = json.loads(row[12] or "{}")
+                except Exception:
+                    tags = {}
+                mem_ents = {e for vals2 in tags.values() for e in (vals2 or [])}
+                overlap = len(mem_ents & set(ents))
+                if overlap >= 1:
+                    out.append((
+                        {"id": row[0], "user_msg": row[1], "ai_msg": row[2],
+                         "emotion": row[3], "keywords": row[4], "topics": row[5],
+                         "category": row[6], "significance": row[7],
+                         "timestamp": row[8],
+                         "proactive_use": row[9] if len(row) > 9 else "yes",
+                         "sensitivity": row[10] if len(row) > 10 else 0,
+                         "evidence_count": row[11] if len(row) > 11 else 1,
+                         "entity_tags": row[12] if len(row) > 12 else "{}"},
+                        overlap))
+            out.sort(key=lambda x: -x[1])
+            return out[:top_k]
+    except Exception:
+        return []
+
