@@ -5,7 +5,9 @@
 """
 
 import os
+import re
 from ..utils.logger import get_logger
+from ..utils.path_utils import get_configured_str
 logger = get_logger(__name__)
 import time
 import threading
@@ -115,6 +117,13 @@ class ScreenService:
             GAMES = {"df_client.exe", "deltaforceclient-win64-shipping.exe",
                      "leagueoflegends.exe", "csgo.exe", "cs2.exe",
                      "valorant.exe", "starfield.exe"}
+            # 配置扩展（批次 10）: settings paths.extra_games / 环境变量,
+            # 逗号分隔进程名 —— 新游戏零代码接入
+            extra = get_configured_str("extra_games", "PURESIS_EXTRA_GAMES", "")
+            for g in (extra or "").split(","):
+                g = g.strip().lower()
+                if g:
+                    GAMES.add(g if g.endswith(".exe") else g + ".exe")
             for p in psutil.process_iter(['name']):
                 try:
                     name = (p.info['name'] or "").lower()
@@ -190,6 +199,22 @@ class ScreenService:
         parts.append(f"战斗状态：{status_map.get(self.battle_status, '未知')}。")
 
         return "".join(parts)
+
+    def get_ocr_digest(self, max_chars: int = 120) -> str:
+        """OCR 原文摘要（批次 10 边界突破）—— 打破「关键词匹配」范式上限。
+
+        关键词表是封闭集（新游戏/新版本词永远滞后），而 OCR 原文本身携带
+        词表覆盖外的信息（英雄名/技能名/聊天文字）。清洗规则：
+        去空行 → 按行拼 → 截断 max_chars。乱码行交给 LLM 容错（词法噪声
+        远小于「完全看不到画面文字」的信息损失）。
+        """
+        if not self.last_ocr_text:
+            return ""
+        cleaned = " ".join(
+            line.strip() for line in self.last_ocr_text.splitlines() if line.strip()
+        )
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return cleaned[:max_chars]
 
     def get_game_stats(self) -> dict:
         return {

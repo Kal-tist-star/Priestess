@@ -37,6 +37,7 @@ def build_game_context(
     game_name: str = "三角洲行动（烽火模式）",
     screen_keywords: Optional[List[str]] = None,
     teammate_speeches: Optional[List[str]] = None,
+    ocr_digest: str = "",
 ) -> str:
     """构建游戏上下文字符串，注入到 AI 系统提示
 
@@ -44,6 +45,8 @@ def build_game_context(
         game_name: 游戏名称
         screen_keywords: 画面 OCR 匹配到的关键字列表
         teammate_speeches: 最近队友发言列表（每项 "队友名：内容"）
+        ocr_digest: OCR 原文摘要（批次 10—— 打破关键词表范式上限,
+            词表覆盖外的英雄名/技能名/聊天文字经此透传给 LLM）
 
     Returns:
         上下文字符串，直接拼接到 system_prompt 末尾
@@ -70,6 +73,10 @@ def build_game_context(
         parts.append(f"画面关键字：{'、'.join(uniq)}。")
     else:
         parts.append("画面暂无特殊信息。")
+
+    # OCR 原文摘要（批次 10）: 词表没覆盖的画面文字透传给 LLM
+    if ocr_digest:
+        parts.append(f"画面文字（OCR 原文，可能含识别噪声）：「{ocr_digest}」")
 
     # 队友发言
     if teammate_speeches:

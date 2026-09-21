@@ -290,6 +290,8 @@ class ChatManager:
 
         self._inner_monologue = None  # 内心独白生成器（共享）
 
+        self._voice_loopback = None   # 队友语音识别（批次 10, False=已知不可用）
+
 
 
     def _spawn(self, coro):
@@ -2553,6 +2555,22 @@ class ChatManager:
 
 
 
+        # OCR 原文摘要（批次 10）—— 词表覆盖外的画面文字透传
+
+        ocr_digest = ""
+
+        if self.screen_service:
+
+            try:
+
+                ocr_digest = self.screen_service.get_ocr_digest()
+
+            except Exception:
+
+                pass
+
+
+
         # 获取队友发言
 
         teammate_speeches = list(self._teammate_speech_buffer)
@@ -2588,14 +2606,21 @@ class ChatManager:
         # 英文画面游戏 OCR 零匹配中文词表 → 上下文恒空 → 游戏陪伴失效）
         if not screen_keywords and not teammate_speeches:
             if self.screen_service and self.screen_service.game_active:
-                return self.screen_service.get_game_summary()
+                base = self.screen_service.get_game_summary()
+                # 批次 10 边界突破: OCR 原文摘要一并注入（词表覆盖外的
+                # 英雄名/技能名/聊天文字都在这里）—— 打破封闭词表范式
+                ocr_digest = self.screen_service.get_ocr_digest()
+                if ocr_digest:
+                    base += f" 画面文字（原文）：「{ocr_digest}」"
+                return base
             return ""
 
         try:
 
             from ..services.game_service import build_game_context
 
-            return build_game_context(game_name, screen_keywords, teammate_speeches)
+            return build_game_context(game_name, screen_keywords,
+                                      teammate_speeches, ocr_digest=ocr_digest)
 
         except ImportError:
 
@@ -2985,6 +3010,39 @@ class ChatManager:
 
             self.screen_service.start_monitoring()
 
+        # 队友语音识别（交付: 游戏模式边界突破）—— loopback 采集系统音频,
+        # whisper 转写进 _teammate_speech_buffer（build_game_context 数据源）
+        if os.environ.get("PURESIS_VOICE_LOOPBACK", "1") == "1":
+
+            if self._voice_loopback is None:
+
+                try:
+
+                    from ..services.voice_loopback import VoiceLoopbackService
+
+                    self._voice_loopback = VoiceLoopbackService(
+                        on_text=self._on_teammate_speech)
+
+                except Exception as e:
+
+                    logger.warning(f"队友语音识别初始化失败: {e}")
+
+                    self._voice_loopback = False  # False=已知不可用, 不再重试
+
+            if self._voice_loopback:
+
+                self._voice_loopback.start()
+
+    def _on_teammate_speech(self, text: str):
+
+        """loopback 回调: 队友语音文字入缓冲（线程安全—— GIL 原子 append）"""
+
+        self._teammate_speech_buffer.append(text.strip())
+
+        if len(self._teammate_speech_buffer) > 20:
+
+            del self._teammate_speech_buffer[:-20]
+
 
 
     def stop_screen_monitoring(self):
@@ -2992,6 +3050,10 @@ class ChatManager:
         if self.screen_service:
 
             self.screen_service.stop_monitoring()
+
+        if self._voice_loopback:
+
+            self._voice_loopback.stop()
 
 
 

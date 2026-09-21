@@ -39,6 +39,9 @@ pyttsx3>=2.90.0
 pyaudio>=0.2.14
 faster-whisper>=1.0.0
 
+# ── 队友语音识别（WASAPI loopback 采集, 可选层）──
+PyAudioWPatch>=0.2.12
+
 # ── 语音合成（edge-tts 免费高质量中文 TTS + 服务客户端）──
 edge-tts>=6.1.0
 
