@@ -366,22 +366,9 @@ class EpisodicMemory:
         return random.choice(templates)
 
     def _relative_time(self, timestamp_str: str) -> str:
-        """将ISO时间转为相对时间描述"""
-        try:
-            ts = datetime.fromisoformat(timestamp_str)
-            delta = datetime.now() - ts
-            if delta.days == 0:
-                return "今天"
-            elif delta.days == 1:
-                return "昨天"
-            elif delta.days < 7:
-                return f"{delta.days}天前"
-            elif delta.days < 30:
-                return f"{delta.days // 7}周前"
-            else:
-                return "之前"
-        except Exception:
-            return "之前"
+        """将ISO时间转为相对时间描述 —— 委托全仓唯一尺(批次 7 提取, 语义逐字一致)"""
+        from ..utils.relative_time import relative_time_cn
+        return relative_time_cn(timestamp_str)
 
     def _load(self):
         """从磁盘加载情景记忆"""

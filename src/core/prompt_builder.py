@@ -196,17 +196,7 @@ class PromptBuilder:
                     limit=5,
                 )
                 if related:
-                    lines = []
-                    for r in related:
-                        emo = f"（{r['emotion']}）" if r.get("emotion") and r["emotion"] != "中性" else ""
-                        cat = f"[{r['category']}]" if r.get("category") and r["category"] != "日常" else ""
-                        pu = r.get("proactive_use", "yes")
-                        pu_hint = "" if pu == "yes" else " (仅在相关时提及)"
-                        lines.append(f"- {cat}他曾经说：「{r['user_msg'][:60]}」{emo}，你回：「{r['ai_msg'][:60]}」{pu_hint}")
-                    sections.append(("p2",
-                        "## 相关的过往记忆（当话题相关时自然提及，不相关时忽略）\n"
-                        + "\n".join(lines)
-                    ))
+                    sections.append(("p2", format_related_memories(related)))
             except Exception:
                 pass
 
@@ -278,3 +268,25 @@ class PromptBuilder:
                 break
 
         return prompt
+
+
+def format_related_memories(related: list, now: datetime = None) -> str:
+    """检索结果 → 注入段文本（批次 7: 每条加相对时间标注）。
+
+    排序设计：**保持 retriever 的相关性排序不重排** —— 分数已含时间衰减
+    （旧记忆降权），按时间重排会把低相关新记忆顶到前面破坏 RRF 语义；
+    时间标注已足够让模型自辨新旧。时间描述走全仓唯一尺 relative_time_cn
+    （与 episodic 通道同一把尺，输出逐字一致）。now 仅供测试注入。
+    """
+    from ..utils.relative_time import relative_time_cn
+    now = now or datetime.now()
+    lines = []
+    for r in related:
+        emo = f"（{r['emotion']}）" if r.get("emotion") and r["emotion"] != "中性" else ""
+        cat = f"[{r['category']}]" if r.get("category") and r["category"] != "日常" else ""
+        pu = r.get("proactive_use", "yes")
+        pu_hint = "" if pu == "yes" else " (仅在相关时提及)"
+        when = relative_time_cn(r.get("timestamp", ""), now=now)
+        lines.append(f"- {cat}（{when}）他曾经说：「{r['user_msg'][:60]}」{emo}，你回：「{r['ai_msg'][:60]}」{pu_hint}")
+    return ("## 相关的过往记忆（当话题相关时自然提及，不相关时忽略）\n"
+            + "\n".join(lines))
