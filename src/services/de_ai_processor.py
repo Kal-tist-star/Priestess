@@ -50,6 +50,14 @@ _AI_SLOP_PATTERNS = [
     (r'总[之的][，,]?(?:希望|祝)[^。！？]{2,20}[。！]?\s*$', ''),
 ]
 
+# emoji 检测（常用区段: 符号+象形+表情+扩展）—— 只需「有没有」, 不需精确归类
+_EMOJI_RE = re.compile(r'[🀀-🫿☀-➿⬀-⯿]')
+
+
+def _contains_emoji(text: str) -> bool:
+    return bool(_EMOJI_RE.search(text or ''))
+
+
 # ── 角色瑕疵参数 ──
 PERSONA_QUIRKS = {
     "银狼": {
@@ -58,7 +66,7 @@ PERSONA_QUIRKS = {
         "incomplete_rate": 0,
         "filler_rate": 0.08,
         "filler_words": ["呃", "嗯", "emmm", "额"],
-        "emoji_rate": 0.25,
+        "emoji_rate": 0.10,
         "emojis": ["😎", "🎮", "👾", "💤", "🙄", "😤", "🤣", "✨"],
         "max_reply_length": 350,  # 不再硬截断
         "punctuation_style": "casual",
@@ -307,8 +315,11 @@ class DeAIPostProcessor:
             filler = random.choice(quirks.get("filler_words", ["嗯"]))
             text = filler + "……" + text
 
-        # emoji
-        if random.random() < quirks.get("emoji_rate", 0):
+        # emoji（人性化瑕疵）—— 模型自发输出过 emoji 就不再叠加
+        # （2026-09-21 用户反馈: 「懒得抬 🎮呢 🎮。🎮」句中+重复三个无逻辑 ——
+        #   模型自发 emoji + quirks 叠插 + 0.25 高频三者叠加所致）
+        if (random.random() < quirks.get("emoji_rate", 0)
+                and not _contains_emoji(text)):
             emojis = quirks.get("emojis", [])
             if emojis:
                 text = text + " " + random.choice(emojis)

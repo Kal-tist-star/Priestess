@@ -116,6 +116,12 @@ class PromptBuilder:
                 "。它只用来给桌宠换表情, 不显示给用户; 没有合适的就不写, 别自造词。"
             ))
 
+        # ── P0: 表情符号纪律（2026-09-21 用户反馈: 句中/重复 emoji 无逻辑）──
+        sections.append(("p0",
+            "表情符号纪律：emoji 只在情绪确实强烈时偶尔使用，一条回复最多一个，"
+            "且只放在句尾；不要插在句子中间，不要连续重复同一个。"
+        ))
+
         # ── 对话模式（Phase 3: BASE/DEEP）──
         if conversation_mode:
             sections.append(("p1", conversation_mode))
