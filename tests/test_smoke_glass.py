@@ -307,6 +307,25 @@ _INDIRECT_INLINE_SHEETS = {
     ("src/gui/radial_menu.py", "RadialMenuItem.refresh_theme"): 1,
 }
 
+# ── AST 配对门禁(12c 前半, 2026-09-21 立) ─────────────────────────────────────
+# 上一条门禁的已登记边界:「改名只改一侧」⇒ 仍绿 —— 判据只认「选择器里有没有 #」,
+# 不认「表还认不认得这只控件」。本条补那一面: inline sheet **选择器段**里的每个 #锚,
+# 都必须有同名的 setObjectName("锚") **字面量**生产点(src + main + scripts 全仓配对)。
+# 收官笔变异 INFO-1(删 histNewBtn 的 setObjectName ⇒ 旧门禁绿)就是这条守的形态。
+# 边界(如实登记, 别读成"配对已证全绿"):
+#   · 盲区表(_INDIRECT_INLINE_SHEETS 的 24 处, 实参非字面量)里的锚看不见 —— 与上一条
+#     门禁同一覆盖边界;
+#   · 动态名(f"#{{var}}")静态不可判 —— _literal_sheet 会把它还原成 `#?`, 不匹配锚
+#     正则, 如实跳过(本仓当前选择器段无此形态);
+#   · 「有名无锚」不判(实测 39 个: Glass 契约件的名字由集中契约消费, 不走 inline 表);
+#   · 变量名 setObjectName(非字面量)生产点静态看不见 —— 真名若被 #锚引用会误报悬空,
+#     那种写法进 _ANCHOR_EXCEPTIONS 并写理由。
+# 双向都红: 新悬空锚 ⇒ 红; 登记过的悬空锚不再出现(修好了) ⇒ 不销账也红。
+# 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
+# 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
+_ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
+_ANCHOR_INVENTORY_READING = 75   # 勘察基线(2026-09-21): 114 名/75 锚/悬空 0
+
 _LEAF_EXEMPT_CLASSES = ("NeonBadge", "PixelDivider", "NeonCorner")
 
 
@@ -465,7 +484,9 @@ def test_non_contract_inline_sheets_are_name_scoped():
     **改名只改一侧**(选择器写成 `#X` 而控件 objectName 不是 X, 或干脆删掉
     `setObjectName`) ⇒ **仍绿** —— 判据只认「选择器里有没有 `#`」, 不认「表还认
     不认得这只控件」(该形态已实测登记为边界)。那一面今天靠配对探针守; 要用门禁
-    守得再加一条 AST 对照(setObjectName ↔ `#名` 配对), 属新面, 待裁决。
+    守得再加一条 AST 对照(setObjectName ↔ `#名` 配对), 属新面, 待裁决。⇒ **已立项**(2026-09-21, 12c 前半, 纯测试): 见
+
+    test_inline_sheet_anchors_have_a_matching_objectname。
     """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bad, exempt, blind = _inline_style_sites(root)
@@ -485,6 +506,124 @@ def test_non_contract_inline_sheets_are_name_scoped():
         f"把表挪进函数**不是**收口, 是把它移出判据面 ⇒ 要么就地写成 `#name{{}}` 字面量, "
         f"要么更新本登记表。差异: "
         f"{sorted(set(blind.items()) ^ set(_INDIRECT_INLINE_SHEETS.items()))[:6]}")
+
+
+def _anchor_names_in_sheet(sheet):
+    """单张 QSS 表 -> 选择器段里的锚名集合(纯函数, 供区分度自检直测)
+
+    只认**花括号之外**的选择器段(_selectors 同一把尺子, 注释先剥) —— 声明体里的
+    #rrggbb 颜色天然不在段里; 段内仍过一道小写 hex 保险丝(3/4/6/8 位全小写 hex
+    视为颜色, 如 #abc/#ffffff)。动态名 `#?`(f-string 还原物)首字符非字母 ⇒ 不匹配。
+    """
+    import re
+    anchor_re = re.compile(r"#([A-Za-z_][A-Za-z0-9_-]*)")
+    hex_color_re = re.compile(r"^[0-9a-f]{3}$|^[0-9a-f]{4}$"
+                              r"|^[0-9a-f]{6}$|^[0-9a-f]{8}$")
+    out = set()
+    for sel in _qss_judgement()[0](sheet):
+        for m in anchor_re.finditer(sel):
+            tok = m.group(1)
+            if not hex_color_re.match(tok):
+                out.add(tok)
+    return out
+
+
+def _inline_sheet_anchors_and_names(root):
+    """全仓两本账: (setObjectName 字面量名 -> [(rel, lineno)], #锚 -> [(rel, lineno)])
+
+    与 _inline_style_sites 同一条走地面的口径: src + main(经 _app_source_files,
+    BOM 安全) + scripts; setStyleSheet 实参经 _literal_sheet 还原(认不出的盲区
+    不进来 —— 那一面由 _INDIRECT_INLINE_SHEETS 按站点钉)。本函数**不做判定**,
+    判定与读数归用例 —— 勘察器与判据分离, 自检才能直测。
+    """
+    import os
+    names, anchors = {}, {}
+    sources = list(_app_source_files())
+    for dirpath, _dirnames, filenames in os.walk(os.path.join(root, "scripts")):
+        if "__pycache__" in dirpath:
+            continue
+        for fn in sorted(filenames):
+            if not fn.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, fn)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, encoding="utf-8-sig", errors="ignore") as fh:
+                sources.append((rel, fh.read()))
+    for rel, text in sources:
+        for node in ast.walk(ast.parse(text)):
+            if not (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)):
+                continue
+            attr = node.func.attr
+            if (attr == "setObjectName" and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                names.setdefault(node.args[0].value, []).append((rel, node.lineno))
+            elif attr == "setStyleSheet" and node.args:
+                sheet = _literal_sheet(node.args[0])
+                if sheet is None:
+                    continue
+                for tok in _anchor_names_in_sheet(sheet):
+                    anchors.setdefault(tok, []).append((rel, node.lineno))
+    return names, anchors
+
+
+def test_inline_sheet_anchors_have_a_matching_objectname():
+    """#锚配对门禁(12c 前半): inline 表的每个 #锚都必须有同名字面量生产点
+
+    立论: 上一条门禁 test_non_contract_inline_sheets_are_name_scoped 只判「选择器
+    里有没有 #」, 实测登记的边界是「改名只改一侧 ⇒ 仍绿」—— 删 setObjectName /
+    改名一侧, 选择器照样含 # , 旧门禁看不见, 表从此打在不存在或别的控件上(静默)
+    —— 收官笔变异 INFO-1 当场证了这个洞。本条用 AST 对照补上:
+    **选择器段里的每个 #锚, 名字必须能在全仓 setObjectName 字面量里找到**。
+    配对面是全仓(src + main + scripts), 不是按文件 —— 勘察实测 0 处跨文件锚,
+    但全仓口径不给「挪个文件就不红」留门。
+
+    判据四条款:
+      ① 自检哨兵: 扫描器必须看见已知真实配对(收官笔的 loadMoreBtn 双侧在册)
+         —— 扫描器空转 = 判据恒绿的假绿, 先修扫描器;
+      ② 悬空锚集合 == _ANCHOR_EXCEPTIONS 登记(今天从空表起步: 勘察 114 名/
+         75 锚/悬空 0) —— 新悬空 ⇒ 红; 修好的不销账 ⇒ 也红;
+      ③ 读数钉: 锚名去重总数 == _ANCHOR_INVENTORY_READING(75) —— 命名面一动
+         就红, 逼人过目(新增合法配对 ⇒ 更新读数; 这是有意为之, 同
+         _SINGLE_PRODUCER_READING 的「钉读数不是抓缺陷」口径);
+      ④ 提取逻辑纯函数直测(② 的判据牙口): 锚抓得到 / hex 颜色不算锚 /
+         注释里的锚不算 / 伪类(::item, :hover)不挡 / 裸声明表无锚。
+
+    与配对探针的分界: 探针(同进程并排渲染)证「观感逐字节不变」; 本门禁只证
+    「表认不认得控件」(静态可判的那一面)。盲区表 24 处里的锚两边都看不见 ——
+    覆盖边界如实继承, 别读成「全绿 = 全配对」。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    names, anchors = _inline_sheet_anchors_and_names(root)
+    # ① 自检哨兵: 已知真实配对必须双侧在册
+    assert "loadMoreBtn" in names and "loadMoreBtn" in anchors, (
+        f"扫描器没看见已知配对 loadMoreBtn(名侧 {len(names)} 个/锚侧 "
+        f"{len(anchors)} 个) —— 扫描逻辑坏了, 判据会恒绿(假绿), 先修扫描器")
+    # ④ 判据牙口(合成输入直测, 不落盘)
+    assert _anchor_names_in_sheet("#A1 { color: red; }") == {"A1"}
+    assert _anchor_names_in_sheet(
+        "#B2:hover, #C3::item { color: #123456; }") == {"B2", "C3"}
+    assert _anchor_names_in_sheet("background: #00e5ff;") == set()
+    assert _anchor_names_in_sheet("/* #Ghost { } */ #Real { }") == {"Real"}
+    assert _anchor_names_in_sheet("color: red;") == set()
+    # ② 悬空锚两向
+    dangling = sorted(set(anchors) - set(names) - set(_ANCHOR_EXCEPTIONS))
+    assert not dangling, (
+        f"悬空锚(有 #锚, 无 setObjectName 字面量生产点): {dangling} —— "
+        f"要么补 setObjectName('名')让表认得控件, 要么是真缺口就登记进 "
+        f"_ANCHOR_EXCEPTIONS 并写理由。锚侧出处: "
+        f"{[(n, sorted(set(anchors[n]))[:2]) for n in dangling]}")
+    retired = sorted(n for n in _ANCHOR_EXCEPTIONS if n not in anchors)
+    assert not retired, (
+        f"登记的悬空锚消失了: {retired} —— 修好了就去 _ANCHOR_EXCEPTIONS 销账"
+        f"(不销账也红, 口径同 _UNSCOPED_INLINE_SHEETS)")
+    # ③ 读数钉
+    total = len(anchors)
+    assert total == _ANCHOR_INVENTORY_READING, (
+        f"锚名去重总数变了: 实测 {total}, 登记 {_ANCHOR_INVENTORY_READING}。"
+        f"新增合法配对 ⇒ 更新读数(命名面变动必须有人过目); 变少 ⇒ 查是谁删了锚"
+        f"(删锚不删表 = 表打空, 悬空判据会红; 连表一起删 = 收口, 更新读数并留痕)")
 
 
 def test_inline_style_scope_scan_has_teeth(tmp_path):
