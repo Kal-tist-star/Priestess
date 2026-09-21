@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QStackedWidget, QFrame,
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QSlider,
-    QSizePolicy, QScrollArea,
+    QSizePolicy, QScrollArea, QMessageBox,
 )
 from PyQt5.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
 from PyQt5.QtGui import QColor, QPainter, QPen, QPainterPath
@@ -471,8 +471,28 @@ class SettingsPanel(QWidget):
         self._deepseek_key.setObjectName("GlassInput")
         self._add_form_row(card_lay, "DeepSeek API Key:", self._deepseek_key)
 
+        # ── 记忆管理入口（交付 B1）──
+        self._memory_mgr_btn = QPushButton("记忆管理…")
+        self._memory_mgr_btn.setObjectName("GlassInput")
+        self._memory_mgr_btn.clicked.connect(self._open_memory_manager)
+        self._add_form_row(card_lay, "她记住了什么:", self._memory_mgr_btn,
+                           "查看/删除事实记忆、认知块、生活片段与反思洞察")
+
         lay.addStretch(1)
         return page
+
+    def _open_memory_manager(self):
+        """打开记忆管理对话框（角色列表来自 PersonaManager, 多角色接口化）"""
+        try:
+            from .memory_manager_dialog import MemoryManagerDialog
+            pm = self.parent().persona_manager if self.parent() is not None else None
+            if pm is None:
+                QMessageBox.information(self, "记忆管理", "父窗口未就绪，请稍后再试。")
+                return
+            dlg = MemoryManagerDialog(pm, parent=self)
+            dlg.exec_()
+        except Exception as e:
+            QMessageBox.warning(self, "记忆管理", f"打开失败: {e}")
 
     # ══════════════════════════════════════════════════════
     #  导航切换

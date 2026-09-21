@@ -51,6 +51,13 @@
    ```bash
    pip install -r requirements.txt
    ```
+   > **推荐**：用 `requirements.lock` 精确复现已验证环境（2026-09-21 冻结）：
+   > ```bash
+   > pip install -r requirements.lock
+   > ```
+   > ⚠️ **GPU 版本铁律**：`torch==2.5.1` 必须配 `torchvision==0.20.1+cpu`
+   > （cu128 版 torchvision 与 torch 2.5.1 二进制失配，import 即炸）；
+   > `transformers>=5` 只认 safetensors 格式权重。详见 lock 文件头注释。
 
 3. **配置API密钥**
    - 打开应用程序

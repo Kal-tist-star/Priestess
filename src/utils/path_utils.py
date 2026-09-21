@@ -31,6 +31,31 @@ def _run_kwargs():
     return kw
 
 
+def get_configured_str(key: str, env_key: str = None, default=None):
+    """可配置字符串的统一覆盖链（交付验收 A2: 消除硬编码绝对路径）
+
+    优先级: settings.json 的 paths[key] > 环境变量 env_key > default。
+    settings.json 直读（不走 ConfigManager, 避免底层模块循环依赖）,
+    读失败静默回落 —— 底层模块用零风险。
+    """
+    import json
+    try:
+        cfg = project_root() / "config" / "settings.json"
+        if cfg.exists():
+            with open(cfg, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            val = (data.get("paths") or {}).get(key)
+            if val:
+                return val
+    except Exception:
+        pass
+    if env_key:
+        val = os.environ.get(env_key)
+        if val:
+            return val
+    return default
+
+
 def find_python() -> str:
     """查找系统 Python 解释器路径（兼容开发模式和打包后的 EXE）
 

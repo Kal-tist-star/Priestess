@@ -51,12 +51,16 @@ class AudioPlayer:
         import shutil
         self._ffmpeg = shutil.which('ffmpeg')
         if not self._ffmpeg:
-            # 尝试常见位置 + 打包目录(EXE 同层与 _internal)
+            # 尝试常见位置 + 配置自定义位置 + 打包目录(EXE 同层与 _internal)
+            from ..utils.path_utils import get_configured_str
             meipass = getattr(sys, '_MEIPASS', '')
             exe_dir = os.path.dirname(sys.executable)
             candidates = ['C:/ffmpeg/bin/ffmpeg.exe',
                           'F:/ffmpeg-8.1-full_build/bin/ffmpeg.exe',
                           'D:/ffmpeg/bin/ffmpeg.exe']
+            configured = get_configured_str("ffmpeg_path", "FFMPEG_PATH")
+            if configured:
+                candidates.insert(0, configured)
             if meipass:
                 candidates.append(os.path.join(meipass, 'ffmpeg.exe'))
             if exe_dir:

@@ -15,11 +15,17 @@ import requests
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from ..utils.logger import get_logger
-from ..utils.path_utils import project_root
+from ..utils.path_utils import project_root, get_configured_str
 
 logger = get_logger(__name__)
 
-_API_BASE = "http://127.0.0.1:9881"
+# 微调权重目录（必须是 ASCII 路径 — 服务端 URL 参数中文会乱码）。
+# 覆盖链: settings.json paths.gpt_sovits_ft_dir > 环境变量 GPT_SOVITS_FT_DIR >
+# 默认值。如目录下权重缺失则回退零样本权重。
+_FT_DIR = get_configured_str(
+    "gpt_sovits_ft_dir", "GPT_SOVITS_FT_DIR", "D:/sw_ft").rstrip("/")
+_API_BASE = get_configured_str("gpt_sovits_api_base", "GPT_SOVITS_API_BASE",
+                               "http://127.0.0.1:9881")
 _REFERENCE_DIR = project_root() / "data" / "reference_audio"
 
 # 本机服务禁走系统代理（批次体检 2026-09-21: HTTP_PROXY 指向本机代理且 NO_PROXY
@@ -30,9 +36,6 @@ _SESSION.trust_env = False
 # 只有银狼训练了 few-shot 权重；其他角色走 CosyVoice
 _FT_PERSONAS = {"银狼"}
 
-# 微调权重目录（必须是 ASCII 路径 — 服务端 URL 参数中文会乱码）。
-# 可用环境变量 GPT_SOVITS_FT_DIR 覆盖；如目录下权重缺失则回退零样本权重。
-_FT_DIR = os.environ.get("GPT_SOVITS_FT_DIR", "D:/sw_ft").rstrip("/")
 _FT_GPT_WEIGHTS = f"{_FT_DIR}/silver_wolf-e4.ckpt"
 _FT_SOVITS_WEIGHTS = f"{_FT_DIR}/silver_wolf_e8_s1480.pth"
 
