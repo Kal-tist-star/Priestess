@@ -45,6 +45,11 @@ class ScreenService:
         "撤离", "撤离点", "直升机", "脱离", "倒计时", "撤退", "安全区",
         "危险", "警告", "辐射", "毒圈", "轰炸", "空袭", "收紧",
         "队友", "掩护", "集合", "分散", "前进",
+        # 英文画面（VALORANT/CS2 等外服）—— 2026-09-21 体检补
+        "enemy", "kill", "fire", "attack", "defuse", "spike", "round",
+        "loot", "gear", "ammo", "armor", "heal", "extract", "extraction",
+        "exfil", "safe zone", "retreat", "danger", "warning", "toxic",
+        "teammate", "cover", "push", "hold", "plant", "bomb",
     ]
 
     def __init__(self):
@@ -112,9 +117,15 @@ class ScreenService:
                      "valorant.exe", "starfield.exe"}
             for p in psutil.process_iter(['name']):
                 try:
-                    if p.info['name'] and p.info['name'].lower() in GAMES:
-                        if "df" in p.info['name'].lower() or "delta" in p.info['name'].lower():
+                    name = (p.info['name'] or "").lower()
+                    if name in GAMES:
+                        if "df" in name or "delta" in name:
                             self.current_game = "deltaforce_beacon"
+                        else:
+                            # 非三角洲游戏也回填名称(去扩展名) —— 2026-09-21
+                            # 体检修复: 命中前 current_game 恒 unknown,
+                            # game_name 判定与上下文注入全部落空
+                            self.current_game = name.rsplit(".", 1)[0].upper()
                         return True
                 except Exception:
                     continue

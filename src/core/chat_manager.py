@@ -2583,11 +2583,13 @@ class ChatManager:
 
 
 
+        # 基础上下文兜底（批次 10 体检修复）: 关键词/队友发言为空时不再整段
+        # 返回 ""——「正在玩游戏」本身就是要陪伴的语境（2026-09-21 实测:
+        # 英文画面游戏 OCR 零匹配中文词表 → 上下文恒空 → 游戏陪伴失效）
         if not screen_keywords and not teammate_speeches:
-
+            if self.screen_service and self.screen_service.game_active:
+                return self.screen_service.get_game_summary()
             return ""
-
-
 
         try:
 
