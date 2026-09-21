@@ -201,3 +201,28 @@ def _font_exit_names_must_be_bound():
             "等虚函数里被调到, 整个进程会消失(没装自定义 excepthook 的宿主下实测 "
             "exit 127、无 summary), 后面的门禁根本没机会报红。"
             "请补 import 或改回正确名字:\n  " + "\n  ".join(bad), returncode=1)
+
+# ══════════════════════════════════════════════════════════
+#  配对探针按需开关(12c 后半, 2026-09-21)
+# ══════════════════════════════════════════════════════════
+# tests/test_pairwise_probe.py 的同进程渲染探针要真开窗抓帧(windows 平台),
+# 3 语境一轮 ≈ 十几秒 —— 平时全量不付这份时间: 默认 skip, 收口批次显式
+# `pytest --probe` 才跑。走 conftest 钩子而不是 pytest.ini 的 addopts:
+# 本仓没有 ini; skip 在摘要里可见("N skipped"), 不静默。
+def pytest_addoption(parser):
+    parser.addoption("--probe", action="store_true", default=False,
+                     help="跑同进程配对探针(test_pairwise_probe.py, 默认 skip)")
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "probe: 同进程配对探针(渲染级, 需 --probe 显式开启)")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--probe"):
+        return
+    skip_probe = pytest.mark.skip(reason="配对探针按需跑: pytest --probe")
+    for item in items:
+        if "probe" in item.keywords:
+            item.add_marker(skip_probe)
