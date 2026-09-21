@@ -1,0 +1,719 @@
+{
+ "persona": "银狼",
+ "distractors": [
+  {
+   "user": "今天午饭吃了食堂的麻辣香锅，辣得够劲",
+   "ai": "香锅配米饭绝了",
+   "sig": 0.3,
+   "days_ago": 6.2
+  },
+  {
+   "user": "周报终于写完了，磨了一下午",
+   "ai": "辛苦，交了就轻松了",
+   "sig": 0.3,
+   "days_ago": 11.4
+  },
+  {
+   "user": "昨晚失眠到两点，今天有点恍惚",
+   "ai": "今晚早点休息",
+   "sig": 0.4,
+   "days_ago": 17.6
+  },
+  {
+   "user": "天气预报说明天气温骤降",
+   "ai": "记得加衣服",
+   "sig": 0.3,
+   "days_ago": 3.8
+  },
+  {
+   "user": "早高峰的地铁挤到怀疑人生",
+   "ai": "错峰出门会好点",
+   "sig": 0.3,
+   "days_ago": 22.5
+  },
+  {
+   "user": "新买的鼠标垫到了，加大号的",
+   "ai": "桌面装备升级",
+   "sig": 0.3,
+   "days_ago": 33.1
+  },
+  {
+   "user": "去理了个短发，清爽多了",
+   "ai": "短发适合夏天",
+   "sig": 0.3,
+   "days_ago": 27.9
+  },
+  {
+   "user": "窗台上的多肉发芽了，小惊喜",
+   "ai": "养活了就 Reward 感满满",
+   "sig": 0.35,
+   "days_ago": 41.3
+  },
+  {
+   "user": "视频会员到期了，纠结续不续",
+   "ai": "看使用频率决定",
+   "sig": 0.3,
+   "days_ago": 9.7
+  },
+  {
+   "user": "楼下的桂花开了，满街都是香味",
+   "ai": "秋天的信号",
+   "sig": 0.35,
+   "days_ago": 15.8
+  },
+  {
+   "user": "把牙刷换成电动的了，震得手麻",
+   "ai": "习惯就好",
+   "sig": 0.3,
+   "days_ago": 36.4
+  },
+  {
+   "user": "快递柜又满了，取个件排队十分钟",
+   "ai": "错峰取件",
+   "sig": 0.3,
+   "days_ago": 5.1
+  },
+  {
+   "user": "午休出去散步二十分钟，晒晒太阳",
+   "ai": "散步是个好习惯",
+   "sig": 0.35,
+   "days_ago": 19.9
+  },
+  {
+   "user": "把一箱旧书捐出去了，腾了半格书架",
+   "ai": "断舍离 nicely done",
+   "sig": 0.35,
+   "days_ago": 44.7
+  },
+  {
+   "user": "水杯摔裂了，换了个新的保温杯",
+   "ai": "保温杯实用",
+   "sig": 0.3,
+   "days_ago": 13.2
+  },
+  {
+   "user": "邮箱清理了一波，退订了十几个订阅",
+   "ai": "清爽了",
+   "sig": 0.3,
+   "days_ago": 30.6
+  },
+  {
+   "user": "周末大扫除，窗户擦到反光",
+   "ai": "劳动后窗明几净",
+   "sig": 0.35,
+   "days_ago": 24.3
+  },
+  {
+   "user": "阳台的绿萝浇多了水，有点蔫",
+   "ai": "见干见湿，别急",
+   "sig": 0.35,
+   "days_ago": 47.2
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "single_01",
+   "type": "single_hop",
+   "stores": [
+    {
+     "user": "我养的猫叫雪球，是一只特别粘人的橘猫",
+     "ai": "雪球这名字好听，橘猫粘人起来很治愈",
+     "sig": 0.8,
+     "days_ago": 14,
+     "emotion": "开心"
+    }
+   ],
+   "query": "突然想我家那只猫雪球了，它最近乖不乖",
+   "expect": {
+    "markers": [
+     "雪球"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "single_02",
+   "type": "single_hop",
+   "stores": [
+    {
+     "user": "我开始学吉他了，每天下班练半小时",
+     "ai": "坚持练琴，半年就能弹唱",
+     "sig": 0.6,
+     "days_ago": 10,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我吉他学得怎么样了，帮我回顾一下",
+   "expect": {
+    "markers": [
+     "吉他"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "single_03",
+   "type": "single_hop",
+   "stores": [
+    {
+     "user": "我妈是护士，最近总是排夜班",
+     "ai": "夜班辛苦，替我问候阿姨",
+     "sig": 0.6,
+     "days_ago": 21,
+     "emotion": ""
+    }
+   ],
+   "query": "你还记得我妈是护士吗",
+   "expect": {
+    "markers": [
+     "护士"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "single_04",
+   "type": "single_hop",
+   "stores": [
+    {
+     "user": "我对芒果过敏，吃了嘴边会起疹子",
+     "ai": "那要注意忌口，奶茶也别点芒果味",
+     "sig": 0.9,
+     "days_ago": 30,
+     "emotion": ""
+    }
+   ],
+   "query": "点水果的时候帮我把芒果避开",
+   "expect": {
+    "markers": [
+     "芒果"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "single_05",
+   "type": "single_hop",
+   "stores": [
+    {
+     "user": "我习惯深夜骑车在江边兜风，吹风很解压",
+     "ai": "夜骑注意安全，车灯备好",
+     "sig": 0.5,
+     "days_ago": 7,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我又想深夜骑车去江边兜风了",
+   "expect": {
+    "markers": [
+     "兜风"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "single_06",
+   "type": "single_hop",
+   "stores": [
+    {
+     "user": "我生日是4月17号，你能记住吗",
+     "ai": "4月17日，我记住了",
+     "sig": 0.9,
+     "days_ago": 45,
+     "emotion": "开心"
+    }
+   ],
+   "query": "快到我生日了，你知道是4月17号吗",
+   "expect": {
+    "markers": [
+     "4月17"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "para_01",
+   "type": "paraphrase",
+   "stores": [
+    {
+     "user": "上个月我领养了一只橘猫，取名叫可乐",
+     "ai": "可乐，好名字，领养代替购买很有爱",
+     "sig": 0.7,
+     "days_ago": 20,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我家那只宠物你还有印象吗",
+   "expect": {
+    "markers": [
+     "橘猫"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "para_02",
+   "type": "paraphrase",
+   "stores": [
+    {
+     "user": "我下决心戒奶茶了，今天是戒糖计划第一天",
+     "ai": "少喝一杯是一杯，支持你",
+     "sig": 0.6,
+     "days_ago": 16,
+     "emotion": ""
+    }
+   ],
+   "query": "我是不是说过要少喝点甜的东西",
+   "expect": {
+    "markers": [
+     "戒糖"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "para_03",
+   "type": "paraphrase",
+   "stores": [
+    {
+     "user": "我工作调动了，转到新部门做数据分析",
+     "ai": "新岗位新挑战，数据方向前景不错",
+     "sig": 0.7,
+     "days_ago": 12,
+     "emotion": ""
+    }
+   ],
+   "query": "换岗位之后我有点担心自己跟不上进度",
+   "expect": {
+    "markers": [
+     "数据分析"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "para_04",
+   "type": "paraphrase",
+   "stores": [
+    {
+     "user": "我外婆家在青岛，小时候每年暑假都去海边玩",
+     "ai": "青岛的海滨夏天很舒服",
+     "sig": 0.6,
+     "days_ago": 26,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我老家那个靠海的城市是哪儿来着",
+   "expect": {
+    "markers": [
+     "青岛"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "para_05",
+   "type": "paraphrase",
+   "stores": [
+    {
+     "user": "我和室友因为卫生问题闹矛盾，最近在冷战",
+     "ai": "同居摩擦难免，找个机会把话说开",
+     "sig": 0.6,
+     "days_ago": 9,
+     "emotion": "难过"
+    }
+   ],
+   "query": "跟你提过的那个一起住的人后来怎么样了",
+   "expect": {
+    "markers": [
+     "室友"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "temporal_01",
+   "type": "temporal",
+   "stores": [
+    {
+     "user": "我办了健身卡，今天开始健身",
+     "ai": "开头最难，坚持住",
+     "sig": 0.6,
+     "days_ago": 30,
+     "emotion": ""
+    },
+    {
+     "user": "健身时背部拉伤了，教练让我休息两周",
+     "ai": "拉伤别硬练，好好恢复",
+     "sig": 0.7,
+     "days_ago": 14,
+     "emotion": "难过"
+    },
+    {
+     "user": "背好得差不多了，恢复训练改成先练上肢",
+     "ai": "循序渐进，上肢先行合理",
+     "sig": 0.7,
+     "days_ago": 3,
+     "emotion": ""
+    }
+   ],
+   "query": "我健身现在到什么情况了",
+   "expect": {
+    "markers": [
+     "恢复训练"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "temporal_02",
+   "type": "temporal",
+   "stores": [
+    {
+     "user": "接手了一个新项目，我是负责人",
+     "ai": "负责人压力不小，加油",
+     "sig": 0.7,
+     "days_ago": 45,
+     "emotion": ""
+    },
+    {
+     "user": "项目中期汇报做完了，反馈还行",
+     "ai": "中期过关就好",
+     "sig": 0.6,
+     "days_ago": 20,
+     "emotion": ""
+    },
+    {
+     "user": "项目上线前夜，全组在加班冲刺",
+     "ai": "上线顺利，注意身体",
+     "sig": 0.75,
+     "days_ago": 5,
+     "emotion": ""
+    }
+   ],
+   "query": "我手上那个项目现在推进到哪一步了",
+   "expect": {
+    "markers": [
+     "上线前夜"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "temporal_03",
+   "type": "temporal",
+   "stores": [
+    {
+     "user": "我入坑了一款新游戏，有点上头",
+     "ai": "新游戏上头期正常",
+     "sig": 0.5,
+     "days_ago": 21,
+     "emotion": "开心"
+    },
+    {
+     "user": "游戏打到白金段位了",
+     "ai": "白金了，手感不错",
+     "sig": 0.5,
+     "days_ago": 7,
+     "emotion": "开心"
+    },
+    {
+     "user": "把那游戏卸载了，太肝了撑不住",
+     "ai": "肝不动就撤，游戏是放松不是上班",
+     "sig": 0.5,
+     "days_ago": 1,
+     "emotion": ""
+    }
+   ],
+   "query": "你还记得我玩那个游戏的事吗，后来怎么样",
+   "expect": {
+    "markers": [
+     "卸载"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "temporal_04",
+   "type": "temporal",
+   "stores": [
+    {
+     "user": "买了辆新公路车，周末去试骑",
+     "ai": "新车新气象，骑行走起",
+     "sig": 0.6,
+     "days_ago": 28,
+     "emotion": "开心"
+    },
+    {
+     "user": "第一次骑满五十公里，屁股麻了但很爽",
+     "ai": "五十公里里程碑达成",
+     "sig": 0.65,
+     "days_ago": 2,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我最近骑车有什么新鲜事",
+   "expect": {
+    "markers": [
+     "五十公里"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "contra_01",
+   "type": "contradiction",
+   "stores": [
+    {
+     "user": "我住在城东的老小区，楼下就是菜市场",
+     "ai": "城东生活气息浓",
+     "sig": 0.5,
+     "days_ago": 60,
+     "emotion": ""
+    },
+    {
+     "user": "我搬到城西的新公寓了，采光特别好",
+     "ai": "搬家大工程，恭喜乔迁",
+     "sig": 0.8,
+     "days_ago": 5,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我住在城市的哪一边来着",
+   "expect": {
+    "markers": [
+     "城西"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "contra_02",
+   "type": "contradiction",
+   "stores": [
+    {
+     "user": "我在一家电商公司做运营，天天看数据",
+     "ai": "运营看数据是日常",
+     "sig": 0.6,
+     "days_ago": 90,
+     "emotion": ""
+    },
+    {
+     "user": "我跳槽了，去一家教育公司做课程策划",
+     "ai": "转岗课程策划，新赛道",
+     "sig": 0.8,
+     "days_ago": 10,
+     "emotion": ""
+    }
+   ],
+   "query": "我现在的工作具体是做什么的",
+   "expect": {
+    "markers": [
+     "课程策划"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "contra_03",
+   "type": "contradiction",
+   "stores": [
+    {
+     "user": "我用的是那台旧安卓机，电池不太行了",
+     "ai": "电池老化就换机吧",
+     "sig": 0.5,
+     "days_ago": 50,
+     "emotion": ""
+    },
+    {
+     "user": "我换了新手机，白色那一款，手感很轻",
+     "ai": "新机白配色干净",
+     "sig": 0.7,
+     "days_ago": 6,
+     "emotion": "开心"
+    }
+   ],
+   "query": "帮我想想把旧照片导进我现在用的手机里",
+   "expect": {
+    "markers": [
+     "新手机"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "contra_04",
+   "type": "contradiction",
+   "stores": [
+    {
+     "user": "我的猫每天吃进口干粮，胃口稳定",
+     "ai": "干粮稳定就好",
+     "sig": 0.55,
+     "days_ago": 40,
+     "emotion": ""
+    },
+    {
+     "user": "兽医建议把猫粮换成湿粮罐头，肠胃更好",
+     "ai": "听兽医的，换湿粮试试",
+     "sig": 0.7,
+     "days_ago": 8,
+     "emotion": ""
+    }
+   ],
+   "query": "猫的饮食最近是不是有调整",
+   "expect": {
+    "markers": [
+     "湿粮"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "multi_01",
+   "type": "multi_hop",
+   "stores": [
+    {
+     "user": "我妹妹今年高考，填报志愿愁死了",
+     "ai": "志愿填报是大事，多查资料",
+     "sig": 0.85,
+     "days_ago": 30,
+     "emotion": ""
+    },
+    {
+     "user": "我给妹妹买了支钢笔当高考礼物",
+     "ai": "钢笔有仪式感，她会喜欢的",
+     "sig": 0.7,
+     "days_ago": 15,
+     "emotion": "开心"
+    }
+   ],
+   "query": "我妹妹考试的事，还有我准备的那个礼物，你还记得吗",
+   "expect": {
+    "markers": [
+     "高考",
+     "钢笔"
+    ],
+    "require_all": true,
+    "top_k": 5
+   }
+  },
+  {
+   "id": "multi_02",
+   "type": "multi_hop",
+   "stores": [
+    {
+     "user": "我开始学日语了，五十音刚背完一遍",
+     "ai": "五十音是地基，稳住",
+     "sig": 0.6,
+     "days_ago": 25,
+     "emotion": ""
+    },
+    {
+     "user": "我报了七月的 N3 考试，给自己上个压力",
+     "ai": "有 deadline 的学习更有效率",
+     "sig": 0.7,
+     "days_ago": 12,
+     "emotion": ""
+    }
+   ],
+   "query": "我的日语学习计划汇报一下，进度如何",
+   "expect": {
+    "markers": [
+     "五十音",
+     "N3"
+    ],
+    "require_all": true,
+    "top_k": 5
+   }
+  },
+  {
+   "id": "multi_03",
+   "type": "multi_hop",
+   "stores": [
+    {
+     "user": "我计划国庆去成都旅行，看大熊猫吃火锅",
+     "ai": "成都，熊猫和火锅双快乐",
+     "sig": 0.75,
+     "days_ago": 20,
+     "emotion": "开心"
+    },
+    {
+     "user": "成都的青旅订单订好了，就等放假",
+     "ai": "订好住宿就稳了一半",
+     "sig": 0.65,
+     "days_ago": 9,
+     "emotion": "开心"
+    }
+   ],
+   "query": "国庆出行的准备事项帮我捋一捋",
+   "expect": {
+    "markers": [
+     "成都"
+    ],
+    "require_all": true,
+    "top_k": 5
+   }
+  },
+  {
+   "id": "emo_01",
+   "type": "emotional",
+   "stores": [
+    {
+     "user": "我外婆住院要做手术，我这几天心里很不是滋味",
+     "ai": "外婆会没事的，你需要的时候我都在",
+     "sig": 0.95,
+     "days_ago": 18,
+     "emotion": "难过"
+    }
+   ],
+   "query": "我心里一直惦记的那件家事，你还记得吗",
+   "expect": {
+    "markers": [
+     "外婆"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "emo_02",
+   "type": "emotional",
+   "stores": [
+    {
+     "user": "我和最好的朋友大吵了一架，说了很重的话，很难过",
+     "ai": "重要的朋友吵架最疼，冷静后好好聊聊",
+     "sig": 0.9,
+     "days_ago": 12,
+     "emotion": "难过"
+    }
+   ],
+   "query": "想到那次吵架我心里还是很乱",
+   "expect": {
+    "markers": [
+     "吵架"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  }
+ ]
+}
