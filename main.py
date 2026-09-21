@@ -230,6 +230,17 @@ async def main_async(dlog=None):
         dlog("main_async: calling window.show()...")
     window.show()
 
+    # 报障回路(A): 上次会话的未捕获异常 → Toast(细节落 logs/crash_digest.md)。
+    # 整段 try/except —— 启动路径永不被报障自身弄坏(钩子零风险铁律的延伸)。
+    try:
+        from src.gui.toast import Toast
+        from src.utils.crash_digest import render_toast_text, startup_crash_brief
+        _t = render_toast_text(startup_crash_brief(str(_app_root())))
+        if _t:
+            Toast.info(window, _t)
+    except Exception:
+        pass
+
     # 后台同步
     def _sync_pull_background():
         try:

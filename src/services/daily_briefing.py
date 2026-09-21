@@ -121,6 +121,15 @@ class DailyBriefing:
         if unlocked_milestones > 0 and total_milestones > 0:
             parts.append(f"已解锁 {unlocked_milestones}/{total_milestones} 个里程碑")
 
+        # 昨日异常(报障回路 C): 只认**今天写的** digest, 防陈年旧账复读
+        try:
+            from ..utils.crash_digest import read_digest_brief_line
+            crash_line = read_digest_brief_line()
+            if crash_line:
+                parts.append(crash_line)
+        except Exception:
+            pass
+
         # 更新状态
         self._data["last_briefing_date"] = now.strftime("%Y-%m-%d")
         self._save()
