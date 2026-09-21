@@ -31,9 +31,13 @@ class CosyVoiceService(QObject):
 
     error_occurred = pyqtSignal(str)
 
+    # 本机服务禁走系统代理(同 gpt_sovits_service: 代理会把「上游拒绝」包成 502)
+    _SESSION = requests.Session()
+    _SESSION.trust_env = False
+
     def is_ready(self) -> bool:
         try:
-            r = requests.get(f"{_API_BASE}/health", timeout=1)
+            r = self._SESSION.get(f"{_API_BASE}/health", timeout=1)
             return r.status_code == 200
         except Exception:
             return False
@@ -56,7 +60,7 @@ class CosyVoiceService(QObject):
             return None
         try:
             # connect 3s 快速失败; read 放宽(模型冷启动首次加载可达数分钟)
-            resp = requests.post(
+            resp = self._SESSION.post(
                 f"{_API_BASE}/synthesize",
                 json={"text": text, "prompt_text": prompt_text, "prompt_wav": prompt_wav},
                 timeout=(3, 300),

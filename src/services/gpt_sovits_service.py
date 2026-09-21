@@ -22,6 +22,11 @@ logger = get_logger(__name__)
 _API_BASE = "http://127.0.0.1:9881"
 _REFERENCE_DIR = project_root() / "data" / "reference_audio"
 
+# 本机服务禁走系统代理（批次体检 2026-09-21: HTTP_PROXY 指向本机代理且 NO_PROXY
+# 为空, 代理把「上游拒绝」包装成 502 —— is_ready 曾误判在线, 合成第一跳必失败）
+_SESSION = requests.Session()
+_SESSION.trust_env = False
+
 # 只有银狼训练了 few-shot 权重；其他角色走 CosyVoice
 _FT_PERSONAS = {"银狼"}
 
@@ -56,9 +61,10 @@ class GptSovitsService(QObject):
         return persona_name in _FT_PERSONAS
 
     def is_ready(self) -> bool:
+        """探活: 必须 200 才算在线(502 是代理包装的「上游拒绝」, 不是在线)"""
         try:
-            requests.get(f"{_API_BASE}/tts", timeout=(2, 5))
-            return True
+            r = _SESSION.get(f"{_API_BASE}/tts", timeout=(2, 5))
+            return r.status_code == 200
         except Exception:
             return False
 
@@ -80,7 +86,7 @@ class GptSovitsService(QObject):
                     ("set_gpt_weights", _FT_GPT_WEIGHTS),
                     ("set_sovits_weights", _FT_SOVITS_WEIGHTS),
                 ):
-                    r = requests.get(
+                    r = _SESSION.get(
                         f"{_API_BASE}/{endpoint}", params={"weights_path": path},
                         timeout=(3, 120),
                     )
@@ -122,7 +128,7 @@ class GptSovitsService(QObject):
         }
         try:
             # connect 超时 3s(服务不在即快速失败), read 超时放宽到 180s(CPU 长句推理)
-            resp = requests.post(f"{_API_BASE}/tts", json=payload, timeout=(3, 180))
+            resp = _SESSION.post(f"{_API_BASE}/tts", json=payload, timeout=(3, 180))
             if resp.status_code == 200 and len(resp.content) > 100:
                 out_dir = project_root() / "cache" / "gpt_sovits"
                 out_dir.mkdir(parents=True, exist_ok=True)
