@@ -28,8 +28,28 @@ logger = get_logger(__name__)
 _NAME_PATTERNS = [
     r"(?:我叫|我的名字是|叫我|我是|我名字叫)\s*([^\s，。！？]{1,8})",
     r"^([^\s，。！？]{1,4})(?:在此|报道|来也|上线|来了)",
-    r"(?:叫我)\s*(\w{1,6})\s*(?:就好|就行|就可以)",
 ]
+
+# 名字/城市候选黑名单: 历史翻车句式的最小防御(可增量, 非穷举)。
+# 「叫我起床就好」这类请求句式曾被第 3 条模式(叫我X就好)抓成 name="起床" ——
+# 该模式已删(真昵称场景被第 1 条的「叫我」交替覆盖), 请求尾巴由 _REQ_TAILS 拦。
+_NAME_BLOCKLIST = {
+    "起床", "睡觉", "吃饭", "帮忙", "帮忙看看", "等一下", "等等", "看一下",
+    "别急", "冷静", "闭嘴", "住手", "过来", "回去", "出来", "闭嘴吧",
+    "起床就好", "安静点", "小点声", "别烦我",
+}
+
+# 请求句式尾巴: 候选以此收尾 ⇒ 是「叫我做X」不是「叫我X」(结构性判据, 优于穷举)
+_REQ_TAILS = ("就好", "就行", "就可以")
+
+# 人称代词: 出现在提取结果里即视为误抓(如 city="道我住在")
+_PRONOUNS = ("我", "你", "他", "她", "它")
+
+# 城市候选动词尾: 「我在杭州上班」会抓出「杭州上班」—— 动词尾巴即拒
+_CITY_VERB_TAILS = ("上班", "工作", "读书", "上学", "生活", "待着", "住", "出差", "旅游")
+
+# 城市方位/疑问词: 「难道我住在北边」抓出「北边」—— 非地名
+_CITY_NONPLACE = ("北边", "南边", "东边", "西边", "哪里", "哪儿", "附近", "哪边")
 
 _CITY_PATTERNS = [
     r"(?:我在|我住在|我来自|我在的|我现在在)\s*([^\s，。！？]{2,6})",
@@ -98,7 +118,7 @@ _TOPIC_KEYWORDS = {
 class UserProfile:
     """用户画像管理器"""
 
-    def __init__(self, persona: str):
+    def __init__(self, persona: str, path=None):
         self._persona = persona
         self._profile: Dict = {
             "name": None,
@@ -113,7 +133,7 @@ class UserProfile:
             "last_updated": datetime.now().isoformat(),
             "exchange_count": 0,
         }
-        self._path = project_root() / "data" / "memories" / f"{persona}_user_profile.json"
+        self._path = path or (project_root() / "data" / "memories" / f"{persona}_user_profile.json")
         self._load()
 
     def update_from_message(self, user_msg: str, ai_msg: str = ""):
@@ -141,9 +161,11 @@ class UserProfile:
                 self._profile["job"] = job
                 updated = True
 
-        # 提取爱好
+        # 提取爱好（含包含关系去重: 「游戏」「打游戏」语义重复, 留更短的）
         hobbies = self._extract_hobbies(user_msg)
         for h in hobbies:
+            if any(h in existing or existing in h for existing in self._profile["hobbies"]):
+                continue
             if h not in self._profile["hobbies"]:
                 self._profile["hobbies"].append(h)
                 updated = True
@@ -225,7 +247,18 @@ class UserProfile:
                 name = m.group(1).strip()
                 # 过滤掉太长或太短的
                 if 1 <= len(name) <= 6 and name not in ("我", "你", "他", "她", "它"):
-                    return name
+                    if any(p in name for p in _PRONOUNS):
+                        continue
+                    # 请求尾巴剥离再判: 「叫我阿狼就好」剥出「阿狼」(真昵称, 接受);
+                    # 「叫我起床就好」剥出「起床」(黑名单动词, 拒) —— 结构区分介绍与请求
+                    stem = name
+                    for tail in _REQ_TAILS:
+                        if stem.endswith(tail) and len(stem) > len(tail):
+                            stem = stem[:-len(tail)]
+                            break
+                    if stem in _NAME_BLOCKLIST:
+                        continue
+                    return stem
         return None
 
     def _extract_city(self, text: str) -> Optional[str]:
@@ -234,6 +267,12 @@ class UserProfile:
             if m:
                 city = m.group(1).strip()
                 if 2 <= len(city) <= 4 and city not in ("这里", "那里", "这边", "那边"):
+                    if any(p in city for p in _PRONOUNS):
+                        continue  # 「道我住在」类误抓: 代词混入即拒
+                    if city.endswith(_CITY_VERB_TAILS):
+                        continue  # 「杭州上班」类误抓: 动词尾即拒
+                    if city in _CITY_NONPLACE:
+                        continue  # 「北边」类方位/疑问词: 非地名
                     return city
         return None
 
