@@ -10,7 +10,7 @@ from enum import Enum
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QScrollArea, QFrame,
-    QLabel, QSizePolicy, QGraphicsDropShadowEffect, QMenu,
+    QLabel, QSizePolicy, QGraphicsDropShadowEffect, QMenu, QApplication,
 )
 from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QEvent
 from PyQt5.QtGui import QColor, QPixmap

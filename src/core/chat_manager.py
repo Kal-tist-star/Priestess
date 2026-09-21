@@ -4,6 +4,8 @@
 
 import asyncio
 
+import os
+
 import uuid
 
 import copy
@@ -1285,7 +1287,7 @@ class ChatManager:
 
                     intimacy=relationship.intimacy if relationship else 0,
 
-                    exchange_count=exchange_count,
+                    exchange_count=getattr(self, "_exchange_count", 0),
 
                     unlocked_milestones=unlocked,
 
@@ -1965,7 +1967,7 @@ class ChatManager:
 
                     and os.environ.get("PURESIS_CONSOLIDATE_SEM", "1") == "1"
 
-                    and not self._is_local_model()):
+                    and not self._is_local):
 
                 from ..services.memory_consolidator import MemoryConsolidator
 
@@ -1985,7 +1987,7 @@ class ChatManager:
 
             if (os.environ.get("PURESIS_FACT_EXTRACT", "1") == "1"
 
-                    and not self._is_local_model()):
+                    and not self._is_local):
 
                 from ..services import fact_extractor
 
@@ -2017,7 +2019,7 @@ class ChatManager:
 
             if (os.environ.get("PURESIS_CORE_EDIT", "1") == "1"
 
-                    and not self._is_local_model()):
+                    and not self._is_local):
 
                 from ..services import core_memory
 
@@ -2039,7 +2041,7 @@ class ChatManager:
 
             if (os.environ.get("PURESIS_LIFE_SIM", "1") == "1"
 
-                    and not self._is_local_model()):
+                    and not self._is_local):
 
                 from ..services import life_simulator
 
