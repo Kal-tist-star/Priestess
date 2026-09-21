@@ -65,6 +65,7 @@ class ScreenService:
         self._tick = 0
         # 战况突变事件（批次 10「她在观战」）—— proactive 消费
         self.pending_events: list = []     # cap 3, [{type, time}]
+        self.last_vision_description = ""  # A 方案: 事件时 VLM 画面理解
 
     # ---- 生命周期 ----
 
@@ -100,16 +101,44 @@ class ScreenService:
 
     def _detect_battle_events(self, prev_status: str, prev_kw: set):
         """战况突变检测（批次 10「她在观战」）: 状态翻转/撤离/大事件 → pending_events"""
+        pushed_any = False
         if self.battle_status != prev_status:
             if self.battle_status == "active":
                 self._push_event("combat_start")
             else:
                 self._push_event("combat_end")
+            pushed_any = True
         kws = set(self.matched_keywords)
         if "撤离" in kws and "撤离" not in prev_kw:
             self._push_event("extraction_available")
+            pushed_any = True
         if any(w in self.last_ocr_text for w in ("任务失败", "撤离失败", "阵亡")):
             self._push_event("mission_fail")
+            pushed_any = True
+        if pushed_any:
+            self._capture_vision_understanding()
+
+    def _capture_vision_understanding(self):
+        """事件触发视觉理解（A 方案）: 截屏 → 本地 VLM → 中文战况描述。
+
+        监控线程内同步执行(5-15s) —— 事件已捕获, OCR 晚几轮无碍(设计契约);
+        零 GPU / n_threads=4 线程让核 / 60s 事件冷却天然限频。
+        """
+        try:
+            if os.environ.get("PURESIS_GAME_VISION", "1") != "1":
+                return
+            from .game_vision import GameVisionService
+            gvs = GameVisionService.instance()
+            if not gvs.available():
+                return
+            import pyautogui
+            shot = pyautogui.screenshot()
+            desc = gvs.analyze(shot)
+            if desc:
+                self.last_vision_description = desc
+                logger.info(f"视觉理解: {desc[:60]}")
+        except Exception:
+            pass  # 视觉增强永不弄坏感知主链
 
     def _push_event(self, event_type: str):
         """事件入队(cap 3, 去重: 同型事件 60s 内不重复)"""

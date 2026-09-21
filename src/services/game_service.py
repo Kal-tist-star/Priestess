@@ -111,6 +111,7 @@ def build_game_context(
     teammate_speeches: Optional[List[str]] = None,
     ocr_digest: str = "",
     knowledge: str = "",
+    vision: str = "",
 ) -> str:
     """构建游戏上下文字符串，注入到 AI 系统提示
 
@@ -155,6 +156,10 @@ def build_game_context(
     # 联网版本情报（批次 10 知识库不过时）: LLM 训练知识可能过时
     if knowledge:
         parts.append(f"【最新版本情报（联网获取，以此为准）】{knowledge}")
+
+    # 视觉理解（批次 10 A 方案）: 本地 VLM 对画面的战况描述 —— 她真正"看见"的部分
+    if vision:
+        parts.append(f"【画面视觉理解】{vision}")
 
     # 队友发言
     if teammate_speeches:

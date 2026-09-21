@@ -39,6 +39,10 @@ pyttsx3>=2.90.0
 pyaudio>=0.2.14
 faster-whisper>=1.0.0
 
+# ── 游戏画面视觉理解（本地 VLM, 可选层: 模型另下 D 盘）──
+llama-cpp-python>=0.3.0
+qwen-vl-utils>=0.0.8
+
 # ── 队友语音识别（WASAPI loopback 采集, 可选层）──
 PyAudioWPatch>=0.2.12
 

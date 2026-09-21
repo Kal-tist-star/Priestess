@@ -2561,11 +2561,15 @@ class ChatManager:
 
         ocr_digest = ""
 
+        vision = ""
+
         if self.screen_service:
 
             try:
 
                 ocr_digest = self.screen_service.get_ocr_digest()
+
+                vision = getattr(self.screen_service, 'last_vision_description', '')
 
             except Exception:
 
@@ -2625,7 +2629,7 @@ class ChatManager:
             knowledge = load_game_knowledge(game_name)
             return build_game_context(game_name, screen_keywords,
                                       teammate_speeches, ocr_digest=ocr_digest,
-                                      knowledge=knowledge)
+                                      knowledge=knowledge, vision=vision)
 
         except ImportError:
 
