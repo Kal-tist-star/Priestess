@@ -326,6 +326,31 @@ _INDIRECT_INLINE_SHEETS = {
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
 _ANCHOR_INVENTORY_READING = 75   # 勘察基线(2026-09-21): 114 名/75 锚/悬空 0
 
+# ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
+# 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
+# 本登记管**其余** inline 表里 QPushButton 系规则的**字面** border-radius 站点。
+# 勘察基线(2026-09-21 普查): 14 组 —— loadMoreBtn 14 / 头按钮 7·8 / 三张确认框
+# Yes-No 8(4b 批次新增) / exitAsk 三键 6(closeEvent 批次) / shortcutCloseBtn 8。
+# glass_decor 契约件的半径全部 token 驱动({r[..]}px), 非字面量 ⇒ 天然不在面内
+# (「断取值来源」口径的另一面: 拨 radius 目录即可整体变, 这里只钉散落的字面量)。
+# 双向: 站点半径值变/新增站点 ⇒ 红; 收口(删掉半径)不销账 ⇒ 也红。
+_BUTTON_RADIUS_SITES = {
+    ("src/gui/chat_view.py", "QPushButton#loadMoreBtn"): ["14"],
+    ("src/gui/history_panel.py", "QPushButton#histClearBtn"): ["7"],
+    ("src/gui/history_panel.py", "QPushButton#histCloseBtn"): ["8"],
+    ("src/gui/history_panel.py", "QPushButton#histNewBtn"): ["7"],
+    ("src/gui/history_panel.py", "QPushButton#histClearDlgNo"): ["8"],
+    ("src/gui/history_panel.py", "QPushButton#histClearDlgYes"): ["8"],
+    ("src/gui/history_panel.py", "QPushButton#histDelDlgNo"): ["8"],
+    ("src/gui/history_panel.py", "QPushButton#histDelDlgYes"): ["8"],
+    ("src/gui/history_panel.py", "QPushButton#histNewDlgNo"): ["8"],
+    ("src/gui/history_panel.py", "QPushButton#histNewDlgYes"): ["8"],
+    ("src/gui/main_window.py", "QPushButton#exitAskBtnCancel"): ["6"],
+    ("src/gui/main_window.py", "QPushButton#exitAskBtnExit"): ["6"],
+    ("src/gui/main_window.py", "QPushButton#exitAskBtnTray"): ["6"],
+    ("src/gui/ui_enhancements.py", "QPushButton#shortcutCloseBtn"): ["8"],
+}
+
 _LEAF_EXEMPT_CLASSES = ("NeonBadge", "PixelDivider", "NeonCorner")
 
 
@@ -624,6 +649,67 @@ def test_inline_sheet_anchors_have_a_matching_objectname():
         f"锚名去重总数变了: 实测 {total}, 登记 {_ANCHOR_INVENTORY_READING}。"
         f"新增合法配对 ⇒ 更新读数(命名面变动必须有人过目); 变少 ⇒ 查是谁删了锚"
         f"(删锚不删表 = 表打空, 悬空判据会红; 连表一起删 = 收口, 更新读数并留痕)")
+
+
+def _button_radius_sites():
+    """src/gui 内联表 -> {(rel, 锚名): [字面半径px, ...]}(仅 QPushButton 系选择器)
+
+    与锚配对门禁同一条走地面的口径(src+main, _literal_sheet 认不出的盲区不进来);
+    选择器**逐段**判(逗号拆开), 键取段首(去伪类) —— hover/:default 变体与基规则
+    归并同站。半径只认**字面数字 px**(按数字位匹配): token 驱动({r[..]}px)不在面内。
+    """
+    import re
+    rule_re = re.compile(r"([^{}]+)\{([^}]*)\}")
+    rad_re = re.compile(r"border[\w-]*radius:\s*([^;]+);")
+    int_re = re.compile(r"(\d+)px")
+    out = {}
+    for rel, text in _app_source_files():
+        if not rel.startswith("src/gui/"):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if not (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "setStyleSheet" and node.args):
+                continue
+            sheet = _literal_sheet(node.args[0])
+            if sheet is None:
+                continue
+            body_all = re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
+            for m in rule_re.finditer(body_all):
+                for piece in m.group(1).split(","):
+                    piece = piece.strip()
+                    if not ("QPushButton" in piece or "Btn" in piece
+                            or "Button" in piece):
+                        continue
+                    for r in rad_re.finditer(m.group(2)):
+                        vals = sorted(set(int_re.findall(r.group(1))))
+                        if vals:
+                            key = (rel, piece.split(":")[0].split(" ")[0])
+                            out.setdefault(key, set()).update(vals)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def test_inline_button_radius_sites_are_pinned():
+    """圆角站点登记(待裁决④ → 5B): inline 表里散落的按钮字面半径, 逐站钉住
+
+    立论: 圆角目录(spec §3.4 的 12/14/9/9/16 阶梯)由令牌层统一供给 —— 标题栏
+    三键有专属门禁拨目录验证; 但 inline 表里还散着 14 组按钮自带字面半径
+    (7/8/6/14px), 它们当初不进目录是**旧实现惯性**, 本条把现状**登记钉住**:
+    值不许漂、站点不许悄悄增员(新按钮想带字面半径 ⇒ 先红, 逼它进目录或进登记)。
+    收口方向: 某站迁入目录(改用令牌) ⇒ 普查结果少一站 ⇒ 去登记表销账。
+
+    边界: ① glass_decor 契约件的半径全走 {r[..]} 令牌, 不在本面(那是
+    test_titlebar_button_radius_comes_from_the_radius_catalog 的拨目录判据);
+    ② 非按钮件(QLabel/QMenu::item/滑槽进度条)的字面半径不登记 —— 它们不是
+    「按钮圆角」这个类; ③ 盲区表(实参非字面量)看不见, 与既有门禁同边界。
+    """
+    got = _button_radius_sites()
+    assert got == _BUTTON_RADIUS_SITES, (
+        f"按钮字面半径站点集变了: 实测 {len(got)} 组, 登记 "
+        f"{len(_BUTTON_RADIUS_SITES)} 组。差异: "
+        f"{sorted(set(got.items()) ^ set(_BUTTON_RADIUS_SITES.items()))[:6]} —— "
+        f"值变 ⇒ 确认设计意图后更新登记; 新增 ⇒ 进目录(令牌)或进登记并写理由; "
+        f"消失 ⇒ 收口了就去 _BUTTON_RADIUS_SITES 销账(不销账也红)")
 
 
 def test_inline_style_scope_scan_has_teeth(tmp_path):
