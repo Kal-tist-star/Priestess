@@ -94,6 +94,34 @@ def test_g4_parse_dup_verdict():
     assert p('') is False
 
 
+def _pin_timestamps(storage):
+    """给夹具行钉上互不相同、严格递增的时间戳（这是夹具前提，不是被测行为）。
+
+    `save_memory` 取 `datetime.now()`，连续两次调用会撞进**同一微秒**
+    （2026-09-21 探针实测 id=2/id=3 时间戳逐字节相同）；而
+    `upgrade_semantic_evidence` 用 `ORDER BY timestamp DESC` 取池子 ——
+    **并列时 SQLite 不保证顺序**。该函数的 hi/lo 判定是
+
+        hi, lo = (a, b) if (a[3] or 0.5) >= (b[3] or 0.5) else (b, a)
+
+    两行 significance 相等（夹具全是 0.6）时 `>=` 恒成立，**"谁是 a"直接决定
+    evidence 加到哪一行** ⇒ 顺序未定义 = 结果随机 ⇒ test_g5 间歇红（8 跑红 6）。
+
+    夹具本就代表三个**不同轮次**，把时刻钉死即可，生产码不动。
+    门禁：test_fixture_timestamps_are_distinct。
+    """
+    with storage._get_connection() as conn:
+        rows = conn.execute("SELECT id FROM memories ORDER BY id ASC").fetchall()
+        # 基准取"刚刚之前"的 n 分钟: 既互不相同, 又**必须落在池子的
+        # 30 天窗口内**。钉成固定过去日期(如 2026-01-01)会让
+        # `timestamp > now-30d` 把三行全筛掉 ⇒ 函数静默返回 0 ⇒ 假红。
+        base = datetime.now() - timedelta(minutes=len(rows))
+        for i, r in enumerate(rows):
+            conn.execute("UPDATE memories SET timestamp = ? WHERE id = ?",
+                         ((base + timedelta(minutes=i)).isoformat(), r[0]))
+        conn.commit()
+
+
 def _make_rows(tmp_path, keyword_sets):
     from src.services.storage_service import StorageService
     storage = StorageService(db_path=str(tmp_path / "db.sqlite"))
@@ -102,7 +130,29 @@ def _make_rows(tmp_path, keyword_sets):
             persona_id="银狼", user_msg=msg, ai_msg="好",
             keywords=kws, topics=[], category="日常", emotion="",
             significance=0.6, entities={})
+    _pin_timestamps(storage)
     return storage
+
+
+def test_fixture_timestamps_are_distinct(tmp_path):
+    """门禁: 夹具不许产生并列时间戳。
+
+    并列 ⇒ `ORDER BY timestamp DESC` 顺序未定义 ⇒ `upgrade_semantic_evidence`
+    的 hi/lo 判定随机 ⇒ test_g5 间歇红（2026-09-21 实测 8 跑红 6）。
+    作用是把"沉默的随机"换成"响亮的失败"：谁再把夹具改回并列，这条先红，
+    而不是让 test_g5 变成一条薛定谔的红。
+    """
+    storage = _make_rows(tmp_path, [("甲", ["a"]), ("乙", ["b"]), ("丙", ["c"])])
+    with storage._get_connection() as conn:
+        ts = [r[0] for r in conn.execute(
+            "SELECT timestamp FROM memories ORDER BY id ASC").fetchall()]
+    assert len(ts) == 3, "夹具行数不对: %r" % (ts,)
+    assert len(set(ts)) == 3, "夹具时间戳并列, ORDER BY 将退化成未定义行为: %r" % (ts,)
+    # 第二条（确定性）：必须落在池子的 30 天窗口内。钉成固定过去日期会让
+    # `timestamp > now-30d` 把行全筛掉 ⇒ 函数静默返回 0 ⇒ test_g5 假红
+    # （2026-09-21 我修第一条时自己踩过，靠 10 连跑才逮到）。
+    cutoff = (datetime.now() - timedelta(days=30)).isoformat()
+    assert all(t > cutoff for t in ts), "夹具时间戳落在 30 天池子窗口外: %r" % (ts,)
 
 
 def test_g5_semantic_evidence_end_to_end(tmp_path, monkeypatch):
