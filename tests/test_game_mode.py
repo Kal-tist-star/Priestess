@@ -63,7 +63,9 @@ def test_g5_build_context_full_path(admin_cm):
     screen.battle_status = "active"
     ctx = cm._build_game_context()
     assert "画面场景判断" in ctx or "交战中" in ctx
-    assert "烽火模式" in ctx
+    # 背景指令已外置(base 文件可编辑) —— 不再断言具体游戏文案,
+    # 只断言行为指令段在场
+    assert "保持简洁" in ctx
 
 
 import pytest

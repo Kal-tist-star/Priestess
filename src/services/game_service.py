@@ -105,6 +105,52 @@ def classify_scene(keywords: List[str]) -> List[str]:
     return matched or ["探索中"]
 
 
+# 出厂默认背景指令(代码级默认; 用户 data 文件可覆盖, 再退通用文案)
+_BASE_BUILTINS = {
+    "三角洲行动烽火模式": (
+        "你正在陪伴玩家游玩三角洲行动（烽火模式）。"
+        "这是三角洲行动的「烽火模式」——一个高风险高回报的战术撤离玩法。"
+        "玩家需要进入战区搜刮物资、击杀敌人、完成任务，然后在限定时间内活着撤离。"
+        "死了就全丢，活着带出来就发财。"
+        "所以玩家的情绪会跟着战况剧烈波动——搜到好东西会兴奋，被阴了会暴怒，"
+        "撤离失败会崩溃。你需要敏锐地察觉并回应这些情绪。"
+    ),
+}
+
+
+def load_game_base(game_name: str) -> str:
+    """读游戏陪玩背景指令(行为指令层, A 方案外置)。
+
+    优先级: data/game_knowledge/{game}_base.json(用户编辑) >
+    出厂默认 _BASE_BUILTINS > 通用文案(不绑具体游戏)。
+    —— 换游戏不再错绑三角洲。
+    """
+    p = _knowledge_path(game_name + "_base")
+    if p.exists():
+        try:
+            import json
+            c = json.loads(p.read_text(encoding="utf-8")).get("content", "")
+            if c:
+                return c
+        except Exception:
+            pass
+    builtin = _BASE_BUILTINS.get(game_name, "")
+    if builtin:
+        return builtin
+    return (f"你正在陪伴玩家游玩{game_name}。留意玩家的情绪随战况起伏——"
+            "有好消息会兴奋，有挫折会烦躁。敏锐察觉并回应这些情绪，"
+            "保持简洁（1-3句话），有感情、有人味儿。")
+
+
+def save_game_base(game_name: str, content: str):
+    """写/更新游戏的陪玩背景指令(用户可编辑)"""
+    import json
+    p = _knowledge_path(game_name + "_base")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"game": game_name, "content": content},
+                            ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def build_game_context(
     game_name: str = "三角洲行动（烽火模式）",
     screen_keywords: Optional[List[str]] = None,
@@ -131,15 +177,9 @@ def build_game_context(
 
     parts = ["\n【当前游戏实时信息】"]
 
-    # 游戏背景知识
-    parts.append(
-        f"你正在陪伴玩家游玩{game_name}。"
-        "这是三角洲行动的「烽火模式」——一个高风险高回报的战术撤离玩法。"
-        "玩家需要进入战区搜刮物资、击杀敌人、完成任务，然后在限定时间内活着撤离。"
-        "死了就全丢，活着带出来就发财。"
-        "所以玩家的情绪会跟着战况剧烈波动——搜到好东西会兴奋，被阴了会暴怒，"
-        "撤离失败会崩溃。你需要敏锐地察觉并回应这些情绪。"
-    )
+    # 游戏背景指令（A 方案外置: data/game_knowledge/{game}_base.json 可编辑;
+    # 无配置回落通用文案 —— 换游戏不再错绑三角洲专属内容）
+    parts.append(load_game_base(game_name))
 
     if screen_keywords:
         uniq = list(dict.fromkeys(screen_keywords))[:10]

@@ -8,7 +8,7 @@ import pytest
 
 from src.services.game_service import (
     build_game_context, knowledge_is_stale, load_game_knowledge,
-    refresh_game_knowledge, _knowledge_path,
+    refresh_game_knowledge, _knowledge_path, load_game_base, save_game_base,
 )
 from src.services.proactive_system import ProactiveSystem
 from src.services.screen_service import ScreenService
@@ -121,3 +121,19 @@ def test_g5_knowledge_injection_in_context():
     assert "最新版本情报" in ctx and "破晓" in ctx
     ctx2 = build_game_context("三角洲行动（烽火模式）", [], [], "", knowledge="")
     assert "最新版本情报" not in ctx2
+
+
+def test_g6_game_base_externalized(tmp_path, monkeypatch):
+    """背景指令外置(A 方案): 有文件用之, 无文件通用 fallback 不绑三角洲"""
+    monkeypatch.setattr(
+        "src.services.game_service._knowledge_path",
+        lambda g: tmp_path / ("".join(c for c in g if c.isalnum()) + ".json"))
+    # 无配置 → 通用 fallback
+    base = load_game_base("VALORANT")
+    assert "VALORANT" in base and "三角洲" not in base
+    # 写入专属 → 生效
+    save_game_base("VALORANT", "爆破模式，攻守互换，经济系统重要。")
+    base = load_game_base("VALORANT")
+    assert "爆破模式" in base
+    ctx = build_game_context("VALORANT", [])
+    assert "爆破模式" in ctx, "build 应使用 base 配置"
