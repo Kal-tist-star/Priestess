@@ -230,6 +230,9 @@ async def main_async(dlog=None):
         dlog("main_async: calling window.show()...")
     window.show()
 
+    # 语义记忆(批次 2): 模型缺失时自动回落纯词法
+    os.environ.setdefault("PURESIS_SEMANTIC", "1")
+
     # 报障回路(A): 上次会话的未捕获异常 → Toast(细节落 logs/crash_digest.md)。
     # 整段 try/except —— 启动路径永不被报障自身弄坏(钩子零风险铁律的延伸)。
     try:

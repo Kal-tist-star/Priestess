@@ -175,7 +175,9 @@ class PromptBuilder:
                 topic_text = topic_chain.get_context_text() if topic_chain else None
                 current_emotion = emotion_trend.current.discrete if emotion_trend else None
 
-                retriever = HybridMemoryRetriever()
+                import os
+                retriever = HybridMemoryRetriever(
+                    use_semantic=os.environ.get("PURESIS_SEMANTIC", "0") == "1")
                 related = retriever.retrieve(
                     user_query, persona_name, storage,
                     current_emotion=current_emotion,

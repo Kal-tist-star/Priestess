@@ -93,9 +93,9 @@ def seed_storage(storage: StorageService, data: dict):
         conn.close()
 
 
-def evaluate(storage: StorageService, data: dict, limit: int = 5):
+def evaluate(storage: StorageService, data: dict, limit: int = 5, retriever=None):
     """逐场景走生产检索路径, 返回 (results, aggregates)"""
-    retriever = HybridMemoryRetriever()
+    retriever = retriever or HybridMemoryRetriever()
     results = []
     for sc in data.get("scenarios", []):
         hits_by_rank = []
@@ -139,7 +139,7 @@ def render_report(results, aggregates, meta) -> str:
     lines = [f"# 记忆检索基线报告 — {meta['stamp']}",
              "",
              f"- 场景数: {len(results)} | 类型数: {len(aggregates['by_type'])} | "
-             f"检索路径: HybridMemoryRetriever(生产同款) | 隔离库: {meta['db']}",
+             f"检索路径: HybridMemoryRetriever(生产同款) | 语义: {'开' if meta.get('semantic') else '关'} | 隔离库: {meta['db']}",
              f"- **总体: hit@3 = {aggregates['overall']['hit3']}/{aggregates['overall']['n']}"
              f", hit@1 = {aggregates['overall']['hit1']}"
              f", MRR = {aggregates['overall']['mrr']}**",
@@ -164,16 +164,22 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=5, help="每场景检索条数")
     ap.add_argument("--out-md", default=None, help="Markdown 报告输出路径")
     ap.add_argument("--out-json", default=None, help="JSON 结果输出路径")
+    ap.add_argument("--semantic", action="store_true", help="开启 BGE-M3 语义路")
     args = ap.parse_args(argv)
 
     data = load_scenarios()
     tmp = tempfile.mkdtemp(prefix="memory_eval_")
     storage = StorageService(db_path=os.path.join(tmp, "chats.db"))
     seed_storage(storage, data)
-    results, aggregates = evaluate(storage, data, limit=args.limit)
+    retriever = None
+    if args.semantic:
+        from src.services.semantic_memory import SemanticEmbedder
+        retriever = HybridMemoryRetriever(use_semantic=True)
+    results, aggregates = evaluate(storage, data, limit=args.limit,
+                                   retriever=retriever)
 
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    meta = {"stamp": stamp, "db": tmp}
+    meta = {"stamp": stamp, "db": tmp, "semantic": bool(args.semantic)}
     report = render_report(results, aggregates, meta)
     print(report)
 

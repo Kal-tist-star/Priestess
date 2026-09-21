@@ -1,51 +1,52 @@
 {
  "meta": {
-  "stamp": "2026-09-21 12:46",
-  "db": "C:\\Users\\panda\\AppData\\Local\\Temp\\memory_eval_pbqnop_j"
+  "stamp": "2026-09-21 14:12",
+  "db": "C:\\Users\\panda\\AppData\\Local\\Temp\\memory_eval_fpjqm7gp",
+  "semantic": true
  },
  "aggregates": {
   "overall": {
    "n": 24,
-   "hit3": 4,
-   "hit1": 3,
-   "mrr": 0.146
+   "hit3": 24,
+   "hit1": 22,
+   "mrr": 0.951
   },
   "by_type": {
    "contradiction": {
     "n": 4,
-    "hit3": 1,
-    "hit1": 1,
-    "mrr": 0.25
+    "hit3": 4,
+    "hit1": 4,
+    "mrr": 1.0
    },
    "emotional": {
     "n": 2,
-    "hit3": 0,
-    "hit1": 0,
-    "mrr": 0.0
+    "hit3": 2,
+    "hit1": 2,
+    "mrr": 1.0
    },
    "multi_hop": {
     "n": 3,
-    "hit3": 1,
-    "hit1": 0,
-    "mrr": 0.167
+    "hit3": 3,
+    "hit1": 3,
+    "mrr": 1.0
    },
    "paraphrase": {
     "n": 5,
-    "hit3": 0,
-    "hit1": 0,
-    "mrr": 0.0
+    "hit3": 5,
+    "hit1": 3,
+    "mrr": 0.767
    },
    "single_hop": {
     "n": 6,
-    "hit3": 1,
-    "hit1": 1,
-    "mrr": 0.167
+    "hit3": 6,
+    "hit1": 6,
+    "mrr": 1.0
    },
    "temporal": {
     "n": 4,
-    "hit3": 1,
-    "hit1": 1,
-    "mrr": 0.25
+    "hit3": 4,
+    "hit1": 4,
+    "mrr": 1.0
    }
   }
  },
@@ -53,50 +54,50 @@
   {
    "id": "single_01",
    "type": "single_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "雪球": null
+    "雪球": 1
    },
-   "top1_user": ""
+   "top1_user": "我养的猫叫雪球，是一只特别粘人的橘猫"
   },
   {
    "id": "single_02",
    "type": "single_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "吉他": null
+    "吉他": 1
    },
-   "top1_user": ""
+   "top1_user": "我开始学吉他了，每天下班练半小时"
   },
   {
    "id": "single_03",
    "type": "single_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "护士": null
+    "护士": 1
    },
-   "top1_user": ""
+   "top1_user": "我妈是护士，最近总是排夜班"
   },
   {
    "id": "single_04",
    "type": "single_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "芒果": null
+    "芒果": 1
    },
-   "top1_user": ""
+   "top1_user": "我对芒果过敏，吃了嘴边会起疹子"
   },
   {
    "id": "single_05",
@@ -113,86 +114,86 @@
   {
    "id": "single_06",
    "type": "single_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "4月17": null
+    "4月17": 1
    },
-   "top1_user": ""
+   "top1_user": "我生日是4月17号，你能记住吗"
   },
   {
    "id": "para_01",
    "type": "paraphrase",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "橘猫": null
+    "橘猫": 1
    },
-   "top1_user": ""
+   "top1_user": "我养的猫叫雪球，是一只特别粘人的橘猫"
   },
   {
    "id": "para_02",
    "type": "paraphrase",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "戒糖": null
+    "戒糖": 1
    },
-   "top1_user": ""
+   "top1_user": "我下决心戒奶茶了，今天是戒糖计划第一天"
   },
   {
    "id": "para_03",
    "type": "paraphrase",
-   "pass": false,
-   "rank": null,
+   "pass": true,
+   "rank": 3,
    "hit1": false,
-   "mrr": 0.0,
+   "mrr": 0.3333333333333333,
    "marker_ranks": {
-    "数据分析": null
+    "数据分析": 3
    },
-   "top1_user": ""
+   "top1_user": "项目上线前夜，全组在加班冲刺"
   },
   {
    "id": "para_04",
    "type": "paraphrase",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "青岛": null
+    "青岛": 1
    },
-   "top1_user": ""
+   "top1_user": "我外婆家在青岛，小时候每年暑假都去海边玩"
   },
   {
    "id": "para_05",
    "type": "paraphrase",
-   "pass": false,
-   "rank": null,
+   "pass": true,
+   "rank": 2,
    "hit1": false,
-   "mrr": 0.0,
+   "mrr": 0.5,
    "marker_ranks": {
-    "室友": null
+    "室友": 2
    },
-   "top1_user": ""
+   "top1_user": "我搬到城西的新公寓了，采光特别好"
   },
   {
    "id": "temporal_01",
    "type": "temporal",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "恢复训练": null
+    "恢复训练": 1
    },
-   "top1_user": "健身时背部拉伤了，教练让我休息两周"
+   "top1_user": "背好得差不多了，恢复训练改成先练上肢"
   },
   {
    "id": "temporal_02",
@@ -209,50 +210,50 @@
   {
    "id": "temporal_03",
    "type": "temporal",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "卸载": null
+    "卸载": 1
    },
-   "top1_user": ""
+   "top1_user": "把那游戏卸载了，太肝了撑不住"
   },
   {
    "id": "temporal_04",
    "type": "temporal",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "五十公里": null
+    "五十公里": 1
    },
-   "top1_user": ""
+   "top1_user": "第一次骑满五十公里，屁股麻了但很爽"
   },
   {
    "id": "contra_01",
    "type": "contradiction",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "城西": null
+    "城西": 1
    },
-   "top1_user": ""
+   "top1_user": "我搬到城西的新公寓了，采光特别好"
   },
   {
    "id": "contra_02",
    "type": "contradiction",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "课程策划": null
+    "课程策划": 1
    },
-   "top1_user": "我工作调动了，转到新部门做数据分析"
+   "top1_user": "我跳槽了，去一家教育公司做课程策划"
   },
   {
    "id": "contra_03",
@@ -269,76 +270,76 @@
   {
    "id": "contra_04",
    "type": "contradiction",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "湿粮": null
+    "湿粮": 1
    },
-   "top1_user": ""
+   "top1_user": "兽医建议把猫粮换成湿粮罐头，肠胃更好"
   },
   {
    "id": "multi_01",
    "type": "multi_hop",
    "pass": true,
-   "rank": 2,
-   "hit1": false,
-   "mrr": 0.5,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "高考": 2,
-    "钢笔": null
+    "高考": 1,
+    "钢笔": 1
    },
-   "top1_user": "我报了七月的 N3 考试，给自己上个压力"
+   "top1_user": "我给妹妹买了支钢笔当高考礼物"
   },
   {
    "id": "multi_02",
    "type": "multi_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
     "五十音": null,
-    "N3": null
+    "N3": 1
    },
-   "top1_user": ""
+   "top1_user": "我报了七月的 N3 考试，给自己上个压力"
   },
   {
    "id": "multi_03",
    "type": "multi_hop",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "成都": null
+    "成都": 1
    },
-   "top1_user": ""
+   "top1_user": "成都的青旅订单订好了，就等放假"
   },
   {
    "id": "emo_01",
    "type": "emotional",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "外婆": null
+    "外婆": 1
    },
-   "top1_user": ""
+   "top1_user": "我外婆住院要做手术，我这几天心里很不是滋味"
   },
   {
    "id": "emo_02",
    "type": "emotional",
-   "pass": false,
-   "rank": null,
-   "hit1": false,
-   "mrr": 0.0,
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
    "marker_ranks": {
-    "吵架": null
+    "吵架": 1
    },
-   "top1_user": ""
+   "top1_user": "我和最好的朋友大吵了一架，说了很重的话，很难过"
   }
  ]
 }
