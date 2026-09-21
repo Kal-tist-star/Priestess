@@ -219,6 +219,7 @@
 - `sw_decor.py`：像素件**分两类，取色口径互斥**（P3C-7 定案，权威说明在该文件顶部的"取色约定"）：
   - **需认领契约**：`PixelLabel` / `PixelButton` —— 它们**不能自带色**（P3C-7d 删掉了 `color` 形参），色（墨/描边/底）由祖先的玻璃契约下发（`#GlassCallStatus` / `#GlassThinkingLabel` / `#GlassStopBtn`）。**没有契约祖先时它们没有样式**（标签回落到调色板默认墨、按钮连边框与底都没有）⇒ 只该用在玻璃契约子树里。
   - **`color` 形参自成一体的老约定**：`NeonBadge`（主窗口的角色徽记）/ `PixelDivider` / `NeonCorner` —— 构造时给色、内联样式表，任何位置可用。
+  - ⚠️ **口径收窄（2026-09-21 用户裁决，上句原文留上不删）**：「任何位置可用」**仅限上面点名的三件叶子像素件** —— 它们自带表、无子孙、不嵌别的契约件，裸选择器的作用域里没有别人可伤。**嵌真实子控件的非契约件不在豁免内**（自建弹窗等），其内联表必须 `#objectName` 限定（规则全文见 CLAUDE.md「UI 口径」；执行面 = 门禁豁免登记 `test_smoke_glass._EXEMPT_LEAF_SITES`，豁免件也按处数钉住）。理由：裸选择器在本控件子树内等价 `*{...}`，更近一层的同名属性即使选择器更弱也会赢（上文「就近级联覆盖」）。待裁决 #2 就此销案。
   - ⚠️ 原口径"保留这些像素件**用于 logo/徽记场景**"**已与实现不符**：今天要走那条路，得先给它们一条取色通路 —— 要么在那个场景里**自建契约子树**（推荐），要么改用 `color` 形参那一类。别把"给 `PixelLabel/PixelButton` 传色"的能力加回来（那会同时复活"两个来源"）。`StatusDot` / `NeonDivider` 不在此列：两者都无 `color` 形参，前者是状态点、后者仍是主窗口标题栏下那条 3px 分隔线（走主窗口自己的样式）。
   玻璃件由新文件 `glass_decor.py` 承载 —— `glass_qss(t)` 生成整页样式表，`apply_glass(widget)` 施加到控件子树。
   **已落地的识别契约**（`setObjectName` 即认领；P3/P4 复用）：**25 条** = `len(glass_decor.OBJECT_NAMES)`，**注册表就是这个元组、不在本文档里逐条复抄**（上一版在这里抄了 11 条，P3 一过就过期了）。构成：P2 的 11 条（`GlassSurface/Card/SectionTitle/PrimaryBtn/SecondaryBtn/Input/Switch/Tab/Scroll/Slider/Nav`）+ P3A 的 5 条（`GlassProgress/DrawerSurface/Rail/RailItem/DrawerTitle`）+ P3B 的气泡 3 条（`GlassUserBubble/AiBubble/BubbleTime`）+ P3C-3 的输入行 3 条（`GlassIconBtn/SendBtn/InputHint`）+ P3C-7 的通话/思考/停止 3 条（`GlassCallStatus/ThinkingLabel/StopBtn`）。
@@ -226,6 +227,14 @@
   ⚠️ **实现硬约束**：自定义 `QWidget` 子类不设 `WA_StyledBackground` 时，样式表里的 `background` **根本不绘制** —— 抽屉根节点曾因此全透、下层聊天气泡透上来（P2-3c 实测）。`apply_glass` 已对根节点与容器契约统一设置。`glass_qss` 保持零 Qt 依赖（Qt import 放在函数内），故可无 `QApplication` 测试。
 - 删除/停用：扫描线 `ScanlineOverlay`、六边形网格 `bg_grid` 的默认启用（保留代码但从主界面路由中移除，减少视觉噪音）。
 - 气泡渲染在 `chat_widgets.py` 内改样式 + 角色色参数化。
+- **微信状态徽章**（P4 批次落地，2026-09-21 追认进 spec）：标题栏徽记按 `wxState` 取
+  墨色令牌 —— `qr=primary`、`scanned=warning`、`connecting=warning`（start() 的本地态，
+  bot 不发它）、`connected=success`、`expired=error`、`error=error`；`idle` 无专属规则
+  （取基础规则的 `text_hint`；历史值裸 `#888`）。字形沿旧约定：`expired` 用 `⚠`
+  （warning 字形配 error 墨 —— 改前这两档就同色，本行是对现状的追认，不是新设计）。
+  门禁：`test_wechat_status_ink_follows_the_token_layer`（逐档墨色 + 规则集与期望表
+  **集合相等**，加档不写期望先红）。⚠️ **判据边界如实登记**：`idle` 的三处调用点都是
+  `setText("")` —— 屏幕上没有字，给它断的对比度是**空断**（判据在、读数无对象）。
 
 ### 6.3 主窗口（`main_window.py`）
 - 用 `QSplitter`→ 改为固定布局：`Rail(46) + Content`；`Content = HeaderRow + ChatView + InputRow`。

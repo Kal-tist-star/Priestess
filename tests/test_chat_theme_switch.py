@@ -1019,6 +1019,10 @@ def test_wechat_status_ink_follows_the_token_layer(main_window):
 
     这是 P4-3 留的那半边的门禁: 当时只能断"构造期条上那几件零内联表", 运行期
     WeChatController 一接管就挂上内联表(9 处硬编码), 那条门禁看不见。
+
+    ⚠️ **判据边界(2026-09-21 追认登记, spec §6.2 同步)**: `idle` 的三处调用点都是
+    `setText("")` —— 屏幕上没有字, 给它断的对比度是**空断**(判据在、读数无对象)。
+    语义追认: expired=error 墨 + `⚠` 字形(沿旧约定) / idle=text_hint。
     """
     from src.gui import styles
 
