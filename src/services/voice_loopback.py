@@ -228,15 +228,21 @@ class VoiceLoopbackService:
             pass
 
     def _resolve_model(self):
-        """whisper 模型: 优先共享实例, 否则自持懒加载(同 voice_service 目录)"""
+        """whisper 模型: 优先共享实例, 否则自持懒加载。
+
+        模型路径复用 voice_service 的 data/faster-whisper-small(实测在位
+        —— 2026-09-22 修正: 原实现指向 cache/whisper-model 不存在,
+        会触发网络重复下载)"""
         if self._whisper_model is not None:
             return self._whisper_model
         if self._own_model is None:
             try:
                 from faster_whisper import WhisperModel
-                cache = str(self._root_cache() / "whisper-model")
+                from ..utils.path_utils import project_root
+                local = project_root() / "data" / "faster-whisper-small"
+                model_ref = str(local) if local.is_dir() else "small"
                 self._own_model = WhisperModel(
-                    cache if os.path.isdir(cache) else "small",
+                    model_ref,
                     device="cpu", compute_type="int8",
                     cpu_threads=4, num_workers=1,
                 )
@@ -244,11 +250,6 @@ class VoiceLoopbackService:
                 logger.warning(f"whisper 模型加载失败: {e}")
                 return None
         return self._own_model
-
-    @staticmethod
-    def _root_cache():
-        from ..utils.path_utils import project_root
-        return project_root() / "cache"
 
 
 def _has_words(text: str) -> bool:
