@@ -1940,6 +1940,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         from ..utils.logger import get_logger
         logger = get_logger(__name__)
         self.chat_manager.add_user_message(text)
+        # P0 流式 TTS: 语音开启时走逐句流式(TTS 与 LLM 生成并行, 首音 -30~50%);
+        # 任何异常回退旧非流式路径 —— 零功能损失
+        import os
+        if (os.environ.get('PURESIS_STREAM_TTS', '1') == '1'
+                and self.config_manager.config.tts_enabled
+                and self.config_manager.config.auto_speak):
+            try:
+                await self._async_handle_message_stream(text)
+                return
+            except Exception as e:
+                logger.warning(f'流式 TTS 路径失败, 回退非流式: {e}')
         try:
             response = await self.chat_manager.get_ai_response()
 
@@ -2020,6 +2031,38 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 self.chat_view.set_call_state(CallState.IDLE)
         except Exception:
             pass
+
+    async def _async_handle_message_stream(self, text):
+        """P0 流式 TTS 消费: get_ai_response_stream 逐句 → display 攒全文(不变) +
+        每句推入流式 TTS(与 LLM 生成并行) —— 首音延迟 = LLM 首句 + 合成, 而非全文+合成"""
+        import asyncio
+        from ..utils.logger import get_logger
+        logger = get_logger(__name__)
+        persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
+        started = self.voice_service.speak_stream_begin(persona)
+        if not started:
+            # 有朗读在进行 —— 回退非流式(调用方 catch)
+            raise RuntimeError('tts busy')
+        parts = []
+        metadata = None
+        try:
+            async for sentence in self.chat_manager.get_ai_response_stream(
+                    is_call_mode=False):
+                parts.append(sentence)
+                clean = sentence.strip()
+                if clean and not clean.startswith('['):
+                    self.voice_service.speak_stream_sentence(clean)
+            full_text = ''.join(parts).strip()
+            if full_text:
+                self.chat_view.display_ai_response(full_text)
+                # pet_emotion 门禁: 调用处必须是 X.metadata 形态(直取入库消息)
+                session = self.chat_manager.current_session
+                if session and session.messages:
+                    self._update_pet_emotion(session.messages[-1].metadata)
+            else:
+                self.chat_view.display_ai_response('[无回复 — 请检查API配置]')
+        finally:
+            self.voice_service.speak_stream_end()
 
     def _maybe_speak(self, text):
         try:

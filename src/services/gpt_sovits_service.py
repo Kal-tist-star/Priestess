@@ -52,6 +52,8 @@ _PERSONA_REFS = {
 class GptSovitsService(QObject):
     """GPT-SoVITS 语音服务（HTTP 客户端）"""
 
+    _warmed = False  # P2 预热: 类级标志(进程内一次)
+
     error_occurred = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -67,9 +69,32 @@ class GptSovitsService(QObject):
         """探活: 必须 200 才算在线(502 是代理包装的「上游拒绝」, 不是在线)"""
         try:
             r = _SESSION.get(f"{_API_BASE}/tts", timeout=(2, 5))
-            return r.status_code == 200
+            ready = r.status_code == 200
+            if ready:
+                self._maybe_warmup()
+            return ready
         except Exception:
             return False
+
+    def _maybe_warmup(self):
+        """P2 冷启动预热: 服务首次探活成功后后台合成一句废文本 —— 消化首次
+        推理的 lazy init(计算图/缓存), 用户第一条语音不再额外慢 2-5s。
+        进程内只跑一次; 合成失败静默(不影响后续正常合成)。
+        类级标志(非实例属性) —— 裸实例(__new__ 绕过 __init__)下 sip 不允许设实例属性。"""
+        if type(self)._warmed:
+            return
+        type(self)._warmed = True
+
+        def _warm():
+            try:
+                import time as _t
+                t0 = _t.time()
+                self.synthesize('预热。', '银狼')
+                logger.info(f'TTS 预热完成 ({_t.time()-t0:.1f}s)')
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm, daemon=True).start()
 
     def _ensure_finetuned(self) -> bool:
         """热切换到微调权重（幂等）；失败返回 False（调用方回退 CosyVoice）

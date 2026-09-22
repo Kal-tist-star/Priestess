@@ -16,7 +16,6 @@
 · 转写语言 auto(中英混合队友语音); 误识别(纯音乐/枪声)靠长度+标点过滤兜底,
   噪声条目由用户在记忆管理侧理解(不落库, 只是会话内上下文)。
 """
-import os
 import threading
 import time
 import queue

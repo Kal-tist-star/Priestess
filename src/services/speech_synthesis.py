@@ -40,6 +40,63 @@ class SpeechSynthesisMixin:
             daemon=True,
         ).start()
 
+    # ── 流式 TTS 会话（P0: LLM 逐句生成 → 边合成边播, 首音延迟 -30~50%）──
+    def speak_stream_begin(self, persona_name: str = None):
+        """开启流式朗读会话: 置朗读状态 + 启动合成 worker(句子由 speak_stream_sentence 推入)"""
+        with self._lock:
+            if self.is_speaking:
+                return False
+            self.is_speaking = True
+        self.speaking_status.emit(True)
+        self._stop_event.clear()
+        self._player.reset_stop()
+        self._stream_q = queue.Queue()
+        self._stream_persona = persona_name
+        self._stream_error_fallback = False
+        threading.Thread(target=self._stream_worker, daemon=True).start()
+        return True
+
+    def speak_stream_sentence(self, sentence: str):
+        """流式会话中推入一句(线程安全; 忽略空句)"""
+        if not sentence or not getattr(self, "_stream_q", None):
+            return
+        self._stream_q.put(sentence)
+
+    def speak_stream_end(self):
+        """结束流式会话: 入哨兵, worker 播完复位朗读状态"""
+        if getattr(self, "_stream_q", None):
+            self._stream_q.put(None)  # 哨兵
+
+    def _stream_worker(self):
+        """流式合成 worker: 逐句走引擎路由(克隆引擎→edge 兜底), 哨兵退出"""
+        persona = getattr(self, "_stream_persona", None)
+        try:
+            while True:
+                try:
+                    sentence = self._stream_q.get(timeout=30)
+                except queue.Empty:
+                    break  # 30s 无下句 —— 上游异常中断, 自动收尾
+                if sentence is None:
+                    break
+                if self._stop_event.is_set():
+                    break
+                handled = False
+                gs = getattr(self, "_gpt_sovits_service", None)
+                cv = getattr(self, "_cosyvoice_service", None)
+                if gs is not None and gs.supports(persona) and gs.is_ready():
+                    handled = self._speak_cloned(sentence, persona, gs)
+                if not handled and cv is not None and cv.is_ready():
+                    handled = self._speak_cloned(sentence, persona, cv)
+                if not handled:
+                    self._speak_edge(sentence, persona)
+        except Exception as e:
+            self._emit_error(f"流式朗读中断: {e}")
+        finally:
+            self._janitor_tts_cache()
+            with self._lock:
+                self.is_speaking = False
+            self.speaking_status.emit(False)
+
     def set_routing_service(self, svc):
         """注册音频路由服务（游戏语音聊天用）"""
         self._routing_service = svc

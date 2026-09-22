@@ -2193,7 +2193,7 @@ class ChatManager:
 
 
 
-    async def get_ai_response_stream(self):
+    async def get_ai_response_stream(self, is_call_mode: bool = True, is_game_mode: bool = None):
 
         """流式获取 AI 回复——逐句 yield，用于通话模式即时 TTS
 
@@ -2321,7 +2321,7 @@ class ChatManager:
 
             persona.get_system_prompt(is_local=self._is_local), mem, persona.name,
 
-            is_call_mode=True, is_local=self._is_local,
+            is_call_mode=is_call_mode, is_local=self._is_local,
 
             emotion_state=user_emotion, emotion_trend=emotion_trend,
 
@@ -2351,7 +2351,7 @@ class ChatManager:
 
                 persona=persona_copy,
 
-                is_game_mode=self.is_game_mode,
+                is_game_mode=self.is_game_mode if is_game_mode is None else is_game_mode,
 
                 is_call_mode=True
 
