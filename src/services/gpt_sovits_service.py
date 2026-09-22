@@ -36,6 +36,72 @@ _SESSION.trust_env = False
 # 只有银狼训练了 few-shot 权重；其他角色走 CosyVoice
 _FT_PERSONAS = {"银狼"}
 
+# ── 游戏 ↔ 聊天 场景的 TTS device 自动切换（2026-09-22 用户拍板）──
+_SOVITS_DIR = r"D:\普瑞塞斯\GPT-SoVITS-1007-cu124"
+_TTS_RUNTIME_PY = _SOVITS_DIR + r"\runtime\python.exe"
+_TTS_YAML_CPU = "GPT_SoVITS/configs/tts_infer_silverwolf.yaml"
+_TTS_YAML_GPU = "GPT_SoVITS/configs/tts_infer_silverwolf_gpu.yaml"
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def find_api_v2_pid():
+    """找正在跑的 GPT-SoVITS api_v2 进程（cmdline 匹配；排除自身）"""
+    try:
+        import psutil
+        me = os.getpid()
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                if proc.info["pid"] == me:
+                    continue
+                cl = proc.info["cmdline"] or []
+                if any(isinstance(c, str) and "api_v2.py" in c for c in cl):
+                    return proc.info["pid"]
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def switch_tts_device(use_gpu: bool) -> bool:
+    """按场景重启 GPT-SoVITS 到对应 device（游戏模式联动）。
+
+    游戏开 → CPU 配置（显存全让给游戏）；游戏关 → GPU 配置（合成 2-5s→0.5-1s）。
+    服务没在跑 → False 不动作（用户下次手动启动时自选 yaml）。
+    重启期 10-30s 语音自动回退 edge-tts（调用方回退链已保证）。
+    """
+    if os.environ.get("PURESIS_TTS_AUTO_SWITCH", "1") != "1":
+        return False
+    pid = find_api_v2_pid()
+    if pid is None:
+        return False
+    import subprocess
+    import time as _t
+    try:
+        import psutil
+        proc = psutil.Process(pid)
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except Exception:
+            proc.kill()
+        _t.sleep(1.0)  # 端口释放
+    except Exception:
+        pass
+    yaml_rel = _TTS_YAML_GPU if use_gpu else _TTS_YAML_CPU
+    try:
+        subprocess.Popen(
+            [_TTS_RUNTIME_PY, "api_v2.py", "-a", "127.0.0.1", "-p", "9881",
+             "-c", yaml_rel],
+            cwd=_SOVITS_DIR,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        logger.info("TTS 已切换到 %s 配置并重启", "GPU" if use_gpu else "CPU")
+        return True
+    except Exception as e:
+        logger.warning("TTS 重启失败: %s", e)
+        return False
+
 _FT_GPT_WEIGHTS = f"{_FT_DIR}/silver_wolf-e4.ckpt"
 _FT_SOVITS_WEIGHTS = f"{_FT_DIR}/silver_wolf_e8_s1480.pth"
 

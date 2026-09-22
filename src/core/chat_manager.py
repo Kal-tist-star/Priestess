@@ -3131,6 +3131,26 @@ class ChatManager:
 
         self.is_game_mode = enabled
 
+        # TTS device 场景联动（2026-09-22 用户拍板）: 游戏开 → CPU 让显存;
+        # 游戏关 → GPU 提速合成。后台线程, 不阻塞 toggle。
+        import threading as _th
+        _th.Thread(target=self._switch_tts_for_game_mode, args=(enabled,),
+                   daemon=True).start()
+
+    def _switch_tts_for_game_mode(self, game_on: bool):
+        """游戏模式切换 → GPT-SoVITS device 重启(游戏 CPU / 聊天 GPU)"""
+        try:
+            import os as _os
+            if _os.environ.get('PURESIS_TTS_AUTO_SWITCH', '1') != '1':
+                return
+            cfg = self._get_config().config
+            if not getattr(cfg, 'tts_enabled', False):
+                return  # 语音输出没开, 不折腾服务
+            from ..services.gpt_sovits_service import switch_tts_device
+            switch_tts_device(use_gpu=not game_on)
+        except Exception as e:
+            logger.warning(f'TTS device 场景切换失败: {e}')
+
 
 
     # ---------------------------------------------------------
