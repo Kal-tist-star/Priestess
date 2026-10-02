@@ -29,7 +29,9 @@ def test_g1_knowledge_roundtrip_and_expiry(tmp_path, monkeypatch):
         lambda q, max_results=5: "搜索结果：\n• 三角洲行动新赛季「破晓」上线\n  新增干员与地图",)
     content = refresh_game_knowledge("三角洲行动")
     assert "破晓" in content
-    now = datetime(2026, 9, 22)
+    # 基准取自写盘时的真实时间戳 —— 别用硬编码日期
+    written = json.loads((tmp_path / "k.json").read_text(encoding="utf-8"))
+    now = datetime.fromisoformat(written["updated_at"])
     assert knowledge_is_stale("三角洲行动", now=now) is False
     assert "破晓" in load_game_knowledge("三角洲行动", now=now)
     # 7 天后过期
