@@ -1,0 +1,392 @@
+"""chat_manager 拆片 C1 —— 服务取件器（26 个 _get_* 懒加载 + _is_local 属性）
+
+拆分工程: docs/superpowers/plans/2026-10-03-chatmanager-split.md（批 1/7）。
+机制: 分片 mixin —— ChatManager 组合本片; 公开面零变化（唯一结构变化 = 多一个基类）。
+
+三条约定（后续各片同）:
+1. 本文件**不 import chat_manager**（防环）; 一切状态经 self 访问 —— 每人设 dict 缓存
+   仍住在 ChatManager.__init__（_emotion_trackers / _mood_engines / _dashboards …）。
+2. 搬移 = **逐字节**: 注释与空行节奏原样, 不做顺手清理。**唯一例外**: 函数级相对
+   导入的 `..` 加深一级为 `...`（本片住在 chat_parts/, 包层级比 chat_manager 深一层）。
+3. 服务类一律函数级懒导入（延迟导入避免打包问题）, 别提到模块级。
+"""
+
+
+class ServiceGettersMixin:
+
+    """服务取件器: 26 个 _get_*（每人设缓存 + 函数级懒导入）+ _is_local 属性
+
+    2026-10-03 自 chat_manager.py 逐字节迁入（拆分工程批 1/7）。
+    注意: _get_proactive 有副作用（内含 init_screen_service() 调用）—— 搬运未改行为。
+    """
+
+    def _get_memory(self):
+
+        """懒加载记忆服务（延迟导入避免打包问题）"""
+
+        try:
+
+            from ...services.memory_service import MemoryService
+
+            if not hasattr(self, '_mem'):
+
+                self._mem = MemoryService()
+
+            return self._mem
+
+        except Exception:
+
+            return None
+
+
+
+    @property
+
+    def _is_local(self) -> bool:
+
+        """当前是否使用本地模型"""
+
+        return self._get_config().config.default_provider == "local"
+
+
+
+    def _get_config(self):
+
+        """缓存 ConfigManager，避免每次调用都从磁盘解析 JSON"""
+
+        if self._cfg is None:
+
+            from ...models.config import ConfigManager
+
+            self._cfg = ConfigManager()
+
+        return self._cfg
+
+
+
+    # ---------------------------------------------------------
+
+    # 情感AI引擎懒加载
+
+    # ---------------------------------------------------------
+
+
+
+    def _get_emotion_analyzer(self):
+
+        if self._emotion_analyzer is None:
+
+            from ...services.emotion_analyzer import EmotionAnalyzer
+
+            self._emotion_analyzer = EmotionAnalyzer()
+
+        return self._emotion_analyzer
+
+
+
+    def _get_emotion_tracker(self, persona: str):
+
+        if persona not in self._emotion_trackers:
+
+            from ...services.emotion_tracker import EmotionTracker
+
+            self._emotion_trackers[persona] = EmotionTracker()
+
+        return self._emotion_trackers[persona]
+
+
+
+    def _get_mood_engine(self, persona: str):
+
+        if persona not in self._mood_engines:
+
+            from ...services.mood_engine import MoodEngine
+
+            self._mood_engines[persona] = MoodEngine(persona)
+
+        return self._mood_engines[persona]
+
+
+
+    def _get_relationship(self, persona: str):
+
+        if persona not in self._relationship_stages:
+
+            from ...services.relationship_stage import RelationshipStage
+
+            self._relationship_stages[persona] = RelationshipStage(persona)
+
+        return self._relationship_stages[persona]
+
+
+
+    def _get_episodic(self, persona: str):
+
+        if persona not in self._episodic_memories:
+
+            from ...services.episodic_memory import EpisodicMemory
+
+            self._episodic_memories[persona] = EpisodicMemory(persona)
+
+        return self._episodic_memories[persona]
+
+
+
+    def _get_proactive(self, persona: str):
+
+        if persona not in self._proactive_systems:
+
+            from ...services.proactive_system import ProactiveSystem
+
+            mood = self._get_mood_engine(persona)
+
+            episodic = self._get_episodic(persona)
+
+            self._proactive_systems[persona] = ProactiveSystem(
+                persona, mood, episodic,
+                screen_service=self.screen_service if self.init_screen_service() else None)
+
+        return self._proactive_systems[persona]
+
+
+
+    def _get_user_profile(self, persona: str):
+
+        if persona not in self._user_profiles:
+
+            from ...services.user_profile import UserProfile
+
+            self._user_profiles[persona] = UserProfile(persona)
+
+        return self._user_profiles[persona]
+
+
+
+    def _get_core_memory(self, persona: str):
+
+        if persona not in self._core_memories:
+
+            from ...services.core_memory import CoreMemoryBlocks
+
+            self._core_memories[persona] = CoreMemoryBlocks(persona)
+
+        return self._core_memories[persona]
+
+
+
+    def _get_life_sim(self, persona: str):
+
+        if persona not in self._life_sims:
+
+            from ...services.life_simulator import LifeSimulator
+
+            self._life_sims[persona] = LifeSimulator(persona)
+
+        return self._life_sims[persona]
+
+
+
+    def _get_insights_text(self, persona: str) -> str:
+
+        """反思洞察注入文本（批次 8A）—— 救活 add_ai_insight 死存储。
+
+        只取新鲜洞察（21 天内, cap 4, 见 get_recent_insights）；异常静默空串。
+
+        """
+
+        try:
+
+            mem = self._get_memory()
+
+            if not mem:
+
+                return ""
+
+            items = mem.get_recent_insights(persona)
+
+            if not items:
+
+                return ""
+
+            lines = [f"- {i.get('text', '')}" for i in items if i.get("text")]
+
+            if not lines:
+
+                return ""
+
+            return ("## 你最近的自我观察（之前反思时沉淀的，供参考不必复述）"
+                    + "\n" + "\n".join(lines))
+
+        except Exception:
+
+            return ""
+
+
+
+    def _get_quality_scorer(self, persona: str):
+
+        if persona not in self._quality_scorers:
+
+            from ...services.quality_scorer import QualityScorer
+
+            self._quality_scorers[persona] = QualityScorer(persona)
+
+        return self._quality_scorers[persona]
+
+
+
+    def _get_topic_chain(self, persona: str):
+
+        if persona not in self._topic_chains:
+
+            from ...services.topic_chain import TopicChain
+
+            self._topic_chains[persona] = TopicChain(persona)
+
+        return self._topic_chains[persona]
+
+
+
+    def _get_dashboard(self, persona: str):
+
+        if persona not in self._dashboards:
+
+            from ...services.emotion_dashboard import EmotionDashboard
+
+            self._dashboards[persona] = EmotionDashboard(persona)
+
+        return self._dashboards[persona]
+
+
+
+    def _get_milestone_service(self, persona: str):
+
+        if persona not in self._milestones:
+
+            from ...services.milestone_service import MilestoneService
+
+            self._milestones[persona] = MilestoneService(persona)
+
+        return self._milestones[persona]
+
+
+
+    def _get_rep_detector(self, persona: str):
+
+        if persona not in self._rep_detectors:
+
+            from ...services.repetition_detector import RepetitionDetector
+
+            self._rep_detectors[persona] = RepetitionDetector()
+
+        return self._rep_detectors[persona]
+
+
+
+    def _get_briefing(self, persona: str):
+
+        if persona not in self._briefings:
+
+            from ...services.daily_briefing import DailyBriefing
+
+            self._briefings[persona] = DailyBriefing(persona)
+
+        return self._briefings[persona]
+
+
+
+    def _get_correction_learner(self, persona: str):
+
+        if persona not in self._correction_learners:
+
+            from ...services.correction_learner import CorrectionLearner
+
+            self._correction_learners[persona] = CorrectionLearner(persona)
+
+        return self._correction_learners[persona]
+
+
+
+    def _get_rhythm_analyzer(self, persona: str):
+
+        if persona not in self._rhythm_analyzers:
+
+            from ...services.rhythm_analyzer import RhythmAnalyzer
+
+            self._rhythm_analyzers[persona] = RhythmAnalyzer(persona)
+
+        return self._rhythm_analyzers[persona]
+
+
+
+    def _get_emotion_anchor(self, persona: str):
+
+        if persona not in self._emotion_anchors:
+
+            from ...services.emotion_anchor import EmotionAnchor
+
+            self._emotion_anchors[persona] = EmotionAnchor(persona)
+
+        return self._emotion_anchors[persona]
+
+
+
+    def _get_persona_evolution(self, persona: str):
+
+        if persona not in self._persona_evolutions:
+
+            from ...services.persona_evolution import PersonaEvolution
+
+            self._persona_evolutions[persona] = PersonaEvolution(persona)
+
+        return self._persona_evolutions[persona]
+
+
+
+    def _get_personality_core(self, persona: str):
+
+        if persona not in self._personality_cores:
+
+            from ...services.personality_core import PersonalityCore
+
+            relationship = self._get_relationship(persona)
+
+            self._personality_cores[persona] = PersonalityCore(persona, relationship)
+
+        return self._personality_cores[persona]
+
+
+
+    def _get_conversation_mode(self, persona: str):
+
+        if persona not in self._conv_modes:
+
+            from ...services.conversation_mode import ConversationModeManager
+
+            self._conv_modes[persona] = ConversationModeManager(persona)
+
+        return self._conv_modes[persona]
+
+
+
+    def _get_inner_monologue(self):
+
+        if self._inner_monologue is None:
+
+            from ...services.inner_monologue import InnerMonologueGenerator
+
+            self._inner_monologue = InnerMonologueGenerator()
+
+        return self._inner_monologue
+
+
+
+    def _get_de_ai_processor(self):
+
+        if self._de_ai_processor is None:
+
+            from ...services.de_ai_processor import DeAIPostProcessor
+
+            self._de_ai_processor = DeAIPostProcessor()
+
+        return self._de_ai_processor

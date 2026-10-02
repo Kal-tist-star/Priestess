@@ -93,19 +93,49 @@ def test_g1_full_pipeline_reaches_all_trigger_blocks(tmp_path, monkeypatch):
 
 
 def test_g2_no_undefined_names_in_chat_manager(pyflakes_clean_chat_manager):
-    """chat_manager 静态无 undefined name(exchange_count 历史案底除外 —— 需单独裁决)"""
+    """chat_manager(+拆片) 静态无 undefined name(exchange_count 历史案底除外 —— 需单独裁决)"""
     # pyflakes 检查在 fixture 里跑; 这里只断言结果
     assert pyflakes_clean_chat_manager == []
 
 
-@pytest.fixture
-def pyflakes_clean_chat_manager():
+_PYFLAKES_TARGETS = ("src/core/chat_manager.py",
+                     "src/core/chat_parts/service_getters.py")
+
+
+def _run_pyflakes(targets, module="pyflakes"):
+    """共享运行器: pyflakes 没真跑成一律断言失败 —— 不许真空通过。
+
+    审查补漏(2026-10-03): 旧夹具只看 stdout 里"undefined name"标签, 而
+    pyflakes 缺失(`No module named ...`)或路径漂移(`No such file or
+    directory`)时 rc=1 且 stdout 0 字节 ⇒ 过滤结果恒空 ⇒ 门禁静默变绿。
+    现在三关: 模块在 / 路径在 / 正常退出(诊断只走 stdout, stderr 须空)。
+    """
+    import importlib.util
     import subprocess
     import sys
-    r = subprocess.run(
-        [sys.executable, "-m", "pyflakes", "src/core/chat_manager.py"],
-        capture_output=True, text=True, timeout=120,
-        cwd=".",
-    )
-    undefined = [l for l in r.stdout.splitlines() if "undefined name" in l]
-    return undefined
+    from pathlib import Path
+    assert importlib.util.find_spec(module) is not None, \
+        f"{module} 没装 —— 门禁测不了, 不许当通过"
+    missing = [p for p in targets if not Path(p).exists()]
+    assert not missing, f"pyflakes 目标不存在(路径漂移?): {missing}"
+    r = subprocess.run([sys.executable, "-m", module, *targets],
+                       capture_output=True, text=True, timeout=120,
+                       cwd=".")
+    assert r.stderr.strip() == "", f"pyflakes 没正常执行: {r.stderr[:300]}"
+    return r.stdout
+
+
+def test_pyflakes_runner_has_teeth():
+    """区分度自检: 模块缺失 / 路径漂移都必须红(旧夹具在这两种下静默绿)"""
+    with pytest.raises(AssertionError):
+        _run_pyflakes(["src/core/chat_manager.py"],
+                      module="pyflakes_missing_xyz")
+    with pytest.raises(AssertionError):
+        _run_pyflakes(["src/core/no_such_file_xyz.py"])
+
+
+@pytest.fixture
+def pyflakes_clean_chat_manager():
+    """拆分批(2026-10-03)起目标逐批扩面: chat_manager + chat_parts/**"""
+    out = _run_pyflakes(_PYFLAKES_TARGETS)
+    return [l for l in out.splitlines() if "undefined name" in l]
