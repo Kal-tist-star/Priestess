@@ -14,7 +14,7 @@ from PyQt6.QtCore import (
     Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QEvent,
 )
 from PyQt6.QtGui import (
-    QIcon, QPainter, QPixmap, QPainterPath, QPalette, QColor, QShortcut, QKeySequence,
+    QIcon, QPixmap, QPalette, QColor, QShortcut, QKeySequence,
 )
 
 from .styles import (
@@ -26,6 +26,7 @@ from .styles import (
 from .layout_breakpoints import RAIL_WIDTH
 from .sw_decor import NeonDivider, StatusDot, ParticleSystem, NeonBadge
 from .icons import IconProvider
+from .dpi import scale_pixmap, circular_pixmap
 from .toast import Toast
 from .chat_view import ChatView, CallState
 from .settings_panel import SettingsPanel
@@ -580,7 +581,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if avatar_path:
             px = QPixmap(avatar_path)
             if not px.isNull():
-                self._header_avatar._pixmap = px.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                # 按 dpr 铺物理像素(125% 下 36 逻辑像素要 45 物理像素), 几何不变
+                self._header_avatar._pixmap = scale_pixmap(
+                    px, 36, 36, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
             else:
                 self._header_avatar._pixmap = None
         else:
@@ -611,7 +614,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if deco_path:
             deco_px = QPixmap(deco_path)
             if not deco_px.isNull():
-                scaled = deco_px.scaled(100, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                scaled = scale_pixmap(deco_px, 100, 64)
                 self._header_deco.setPixmap(scaled)
                 self._header_deco.show()
             else:
@@ -1094,17 +1097,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if avatar_file:
             p = str(project_root() / "assets" / "avatars" / avatar_file)
             if os.path.exists(p):
-                px = QPixmap(p).scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                rp = QPixmap(44, 44)
-                rp.fill(Qt.GlobalColor.transparent)
-                pt = QPainter(rp)
-                pt.setRenderHint(QPainter.RenderHint.Antialiasing)
-                cp = QPainterPath()
-                cp.addEllipse(0, 0, 44, 44)
-                pt.setClipPath(cp)
-                pt.drawPixmap(0, 0, 44, 44, px)
-                pt.end()
-                avatar.setPixmap(rp)
+                # 圆形头像走 dpi.circular_pixmap：画布按物理像素开、QPainter 先
+                # scale(dpr) 再按**逻辑** 44 画 —— 两套坐标系各走各的才不会偏。
+                avatar.setPixmap(circular_pixmap(QPixmap(p), 44))
         if not avatar.pixmap() or avatar.pixmap().isNull():
             avatar.setText(persona_name[0])
             apply_px_font(avatar, 12, "sans")
@@ -2157,7 +2152,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         path = AvatarLabel.get_avatar_path(persona_name)
         px = QPixmap(path) if path else QPixmap()
         self._rail_avatar._pixmap = (
-            px.scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            scale_pixmap(px, 30, 30, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
             if not px.isNull() else None)
         self._rail_avatar.update()
 

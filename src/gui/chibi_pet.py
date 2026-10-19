@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import QLabel, QGraphicsOpacityEffect
 from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
 from PyQt6.QtGui import QPixmap
 from ..utils.path_utils import project_root as _project_root
+from .dpi import scale_pixmap
 
 
 # ── 淡入淡出 ──────────────────────────────────────────────────
@@ -162,10 +163,9 @@ class ChibiPet(QLabel):
             avatar_file = _AVATAR_FILES.get(persona_name, "")
             path = os.path.join(base, avatar_file)
             if os.path.exists(path):
-                px = QPixmap(path).scaled(
-                    self._size, self._size,
-                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
+                # 按 dpr 铺物理像素: 控件几何由 setFixedSize(size, size) 定死, 位图
+                # 只提供像素 —— 125% 下交 size 大小的位图会被 Qt 插值放大(发虚)。
+                px = scale_pixmap(QPixmap(path), self._size, self._size)
                 self._pixmaps["__avatar__"] = px
                 self.setPixmap(px)
                 self.show()
@@ -176,10 +176,7 @@ class ChibiPet(QLabel):
         for name in set(emap.values()):
             path = os.path.join(base, name)
             if os.path.exists(path):
-                px = QPixmap(path).scaled(
-                    self._size, self._size,
-                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
+                px = scale_pixmap(QPixmap(path), self._size, self._size)
                 self._pixmaps[name] = px
 
         if self._pixmaps:

@@ -43,13 +43,14 @@
 为什么缓存是模块级的
 ------------------
 一整套帧是 160 张 256×256，逐张平滑缩放一次约几十毫秒，**每秒重缩一遍会掉帧**。
-故按 (帧目录, 边长) 缓存缩放结果。键的基数很小（动画数 × 尺寸档数，实际 ≤ 5×2），
-不会无界增长。
+故按 (帧目录, 边长, dpr) 缓存缩放结果。键的基数很小（动画数 × 尺寸档数 × 屏幕缩放档，
+实际 ≤ 5×2×2），不会无界增长。
 """
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
+from .dpi import current_dpr, scale_pixmap
 
 
 def find_animations(model_dir):
@@ -72,8 +73,13 @@ _SCALED = {}
 
 
 def load_scaled(frames_dir, size):
-    """取某一套帧按 size 缩放后的列表（缓存）；一张都取不到就返回 []"""
-    key = (str(frames_dir), int(size))
+    """取某一套帧按 size 缩放后的列表（缓存）；一张都取不到就返回 []
+
+    缓存键含 dpr: 帧是按像素密度烤好的, 窗口挪到缩放不同的屏幕上要按新密度重取
+    （Qt6 起高 DPI 默认开, 125% 下 size=100 的帧需要 125 个物理像素）。
+    """
+    dpr = current_dpr()
+    key = (str(frames_dir), int(size), dpr)
     hit = _SCALED.get(key)
     if hit is not None:
         return hit
@@ -82,7 +88,7 @@ def load_scaled(frames_dir, size):
         pm = QPixmap(str(f))
         if pm.isNull():
             continue            # 单帧坏了不该让整只消失，跳过它继续
-        out.append(pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        out.append(scale_pixmap(pm, int(size), int(size), dpr=dpr))
     _SCALED[key] = out
     return out
 

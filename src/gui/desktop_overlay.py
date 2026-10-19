@@ -28,6 +28,7 @@ from PyQt6.QtGui import QPixmap, QColor, QFontMetrics
 
 from ..utils.path_utils import project_root
 from .chibi_pet import _AVATAR_FILES          # 头像文件名只存一份, 别在这里再抄一遍
+from .dpi import scale_pixmap
 from .design_tokens import FONT_SIZES
 from .pet_animation import FramePlayer
 from .styles import color_alpha, px_mono_font, resolved_tokens
@@ -440,11 +441,8 @@ class DesktopOverlay(QWidget):
         path = str(self.ASSETS_DIR / folder / filename)
 
         if os.path.exists(path):
-            pixmap = QPixmap(path)
-            scaled = pixmap.scaled(
-                self._pet_size, self._pet_size,
-                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
-            )
+            # 按 dpr 铺物理像素(125% 下 _pet_size 的逻辑尺寸要 1.25 倍的物理像素)
+            scaled = scale_pixmap(QPixmap(path), self._pet_size, self._pet_size)
             self._image_label.setPixmap(scaled)
         else:
             # ⚠️ 缺图必须**清空**: 原来这里没有 else, 于是加载失败时标签上留着上一位

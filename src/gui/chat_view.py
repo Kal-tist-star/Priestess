@@ -25,6 +25,7 @@ from .glass_decor import apply_glass
 from .sw_decor import PixelLabel, PixelButton, NeonRing
 from .bg_grid import BackgroundGrid
 from .chat_widgets import AvatarLabel, AiBubble, WaveformWidget
+from .dpi import scale_pixmap
 from .chibi_pet import ChibiPet
 from .radial_menu import RadialMenu
 
@@ -1085,9 +1086,13 @@ class ChatView(QWidget):
             px = QPixmap(spath)
             if not px.isNull():
                 sticker_size = 120
-                scaled = px.scaled(sticker_size, sticker_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                # 按 dpr 铺物理像素(Qt6 起高 DPI 默认开: 125% 下 120 逻辑像素要 150
+                # 物理像素, 交 120 的位图让 Qt 放大就是发虚)。setFixedSize 必须用
+                # **逻辑**尺寸 —— scaled.size() 现在是物理像素, 直接拿去定布局会把
+                # 贴纸放大 1.25 倍。
+                scaled = scale_pixmap(px, sticker_size, sticker_size)
                 sticker_label.setPixmap(scaled)
-                sticker_label.setFixedSize(scaled.size())
+                sticker_label.setFixedSize(scaled.deviceIndependentSize().toSize())
                 content_col.addWidget(sticker_label)
 
         # ── 组装 ──

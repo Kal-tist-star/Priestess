@@ -9,16 +9,27 @@ import math
 from PyQt6.QtCore import Qt, QRectF, QPointF
 from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QPixmap, QIcon
 from .styles import resolved_tokens
+from .dpi import current_dpr as _current_dpr      # 单一出口, 见 dpi.py 的说明
 
 
-def _make_icon(paint_fn, size=24) -> QIcon:
-    """将绘制函数转为 QIcon（多分辨率）"""
-    pix = QPixmap(size, size)
+def _make_icon(paint_fn, size=24, dpr=None) -> QIcon:
+    """将绘制函数转为 QIcon（按当前 DPR 渲染, 高 DPI 下不发虚）
+
+    dpr 可以显式传: 图标一旦生成就绑定了像素密度, 窗口拖到另一块缩放不同
+    的屏幕上时应当重画(IconProvider 的缓存键含 dpr, 见 `_get`)。
+    """
+    if dpr is None:
+        dpr = _current_dpr()
+    px_size = max(1, int(round(size * dpr)))
+    pix = QPixmap(px_size, px_size)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if dpr != 1.0:
+        p.scale(dpr, dpr)          # 逻辑坐标仍是 0..size, 物理像素按 dpr 铺开
     paint_fn(p, QRectF(0, 0, size, size))
     p.end()
+    pix.setDevicePixelRatio(dpr)
     return QIcon(pix)
 
 
@@ -334,7 +345,10 @@ class IconProvider:
         return cls._instance
 
     def _get(self, key, active=False):
-        cache_key = f"{key}_{active}_{self._size}"
+        # 缓存键含 dpr: 窗口挪到缩放不同的屏幕上时, 旧密度的位图会发虚,
+        # 靠 dpr 变化触发重画(main_window 的 refresh_theme 只清缓存不重算键)。
+        dpr = _current_dpr()
+        cache_key = f"{key}_{active}_{self._size}_{dpr:g}"
         if cache_key not in self._cache:
             paint_map = {
                 "chat": (_paint_chat, _paint_chat_active),
@@ -348,7 +362,7 @@ class IconProvider:
                 fn = _paint_plus
             else:
                 fn = paint_map[key][1] if active else paint_map[key][0]
-            self._cache[cache_key] = _make_icon(fn, self._size)
+            self._cache[cache_key] = _make_icon(fn, self._size, dpr)
         return self._cache[cache_key]
 
     def chat(self, active=False):       return self._get("chat", active)

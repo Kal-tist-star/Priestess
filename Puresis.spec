@@ -60,6 +60,11 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[_join('hooks', 'runtime_add_site_packages.py')],
     excludes=['onnxruntime', 'onnxruntime_gpu',
+              # Qt6 迁移后必须显式排除 PyQt5 全家: qasync 与 pyperclip 的源码里都有
+              # `import PyQt5` 分支, PyInstaller 的 modulegraph 不看运行期条件、
+              # 一律照扫, 扫到就执行 hook-PyQt5 —— 而 hook-PyQt6 已跑过, PyInstaller
+              # 遇到第二套 Qt 绑定会直接中止("multiple Qt bindings")。
+              'PyQt5', 'PyQt5.QtCore', 'PyQt5.QtGui', 'PyQt5.QtWidgets',
               'lightning', 'torch', 'torchaudio', 'torchvision', 'transformers',
               'tensorflow', 'keras', 'modelscope', 'matplotlib', 'pandas', 'scipy',
               'scikit-learn', 'jupyter', 'jedi', 'ipython', 'pip', 'nose', 'pytest',

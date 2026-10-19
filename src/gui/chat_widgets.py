@@ -13,6 +13,7 @@ from PyQt6.QtGui import (
 )
 
 from .styles import px_font, resolved_tokens
+from .dpi import scale_pixmap
 from ..utils.path_utils import project_root
 
 
@@ -100,9 +101,12 @@ class AvatarLabel(QLabel):
         if image_path:
             px = QPixmap(image_path)
             if not px.isNull():
-                self._pixmap = px.scaled(
-                    size, size,
-                    Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation,
+                # 按 dpr 铺物理像素: 头像最终由 paintEvent 的 drawPixmap 贴进 size 逻辑
+                # 方框里, 位图只有 size 个物理像素的话 Qt 得放大(125% 下发虚)。控件几何
+                # 仍由上面那行 setFixedSize(size + 6, ...) 决定, 不受这里影响。
+                self._pixmap = scale_pixmap(
+                    px, size, size,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 )
             else:
                 self._pixmap = None

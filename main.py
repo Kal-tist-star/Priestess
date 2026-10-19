@@ -28,6 +28,14 @@ import os
 import asyncio
 import tempfile
 from pathlib import Path
+
+# === 钉死 qasync 选哪套 Qt 绑定 ===
+# qasync 的探测顺序是 PyQt5 → PyQt6 → PySide2 → PySide6, 谁先 import 成功就用谁。
+# 本仓已全量迁到 PyQt6, 但开发机上 PyQt5 还在(第三方包依赖), 不钉死的话
+# 在 PyQt5 尚未被 import 的启动时序里可能抓到 PyQt5, 两套绑定共存会崩。
+# 打包侧同一问题见 Puresis.spec 的 excludes(PyInstaller 见 hook-PyQt5 会直接中止构建)。
+os.environ.setdefault("QT_API", "pyqt6")
+
 from PyQt6.QtWidgets import QApplication
 import qasync
 
