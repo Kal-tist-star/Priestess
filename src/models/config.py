@@ -25,6 +25,23 @@ THINKING_POLICY = {
     "test": "disabled",      # 连通性自检：5 token 预算下思考会吃光正文
 }
 
+# 思考强度分档（P2-5）。
+# 只在**思考开着**的场景有意义，否则整张表都是空转。
+# 依据：`reasoning_effort` 越高越费 token 也越慢，主对话用 high 已与线上现状一致，
+# 深度对话才值得上 max；关思考的场景写 low 只是为了让表完整、不制造"缺失键"歧义。
+THINKING_EFFORT_BY_SCENE = {
+    "compact": "low",
+    "call": "low",
+    "game": "low",
+    "base": "high",
+    "deep": "max",
+    "test": "low",
+}
+
+# 各家合法档位：Claude 的 output_config.effort 支持五档，
+# DeepSeek 的 reasoning_effort 只认 low/high/max（其余会被映射，如 medium→high）。
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 # 已下线 / 已废弃的模型名 → 现行替代。
 # 为什么要迁移而不是只改默认值：默认值只管**全新安装**，老机器读的是盘上那个值，
 # 一辈子碰不到新默认值。而 `gpt-3.5-turbo` 的官方关停日是 2026-10-23、

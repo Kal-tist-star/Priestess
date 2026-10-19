@@ -229,3 +229,46 @@ def test_requirements_pin_new_sdk_majors():
     text = req.read_text(encoding="utf-8")
     assert "anthropic>=1.15.0" in text
     assert "openai>=3.35.0" in text
+
+
+# ── P2-3: prompt cache 必须真的挂上去 ────────────────────────────────
+
+def test_claude_system_is_a_cached_block():
+    """人设 system prompt 每轮逐字节相同，是缓存最划算的对象。
+
+    anthropic 1.x 的 `system` 接受 `Union[str, Iterable[TextBlockParam]]`，
+    块里挂 `cache_control={"type": "ephemeral"}` 才建缓存断点。只传裸字符串
+    不会报错、但也不会命中缓存 —— 属于"以为在用其实没用"的静默失败，
+    所以这里断的是实际下发的形状，不是源码里有没有 cache_control 字样。
+    """
+    ac, msgs = _mk_claude(reply="嗯")
+    asyncio.run(ac._chat_with_claude(
+        [{"role": "user", "content": "hi"}], _persona(), 1000, thinking=False
+    ))
+
+    system = msgs.create_calls[0]["system"]
+    assert isinstance(system, list), "system 还是裸字符串，缓存断点没建"
+    assert len(system) == 1
+    block = system[0]
+    assert block["type"] == "text"
+    assert block["text"] == _persona().system_prompt
+    assert block["cache_control"] == {"type": "ephemeral"}
+
+
+def test_claude_stream_system_is_a_cached_block_too():
+    """流式与非流式是两条独立代码路径，缓存断点两边都要有。"""
+    ac, msgs = _mk_claude(texts=["你", "好"])
+    _drain_stream(ac)
+
+    system = msgs.stream_calls[0]["system"]
+    assert isinstance(system, list)
+    assert system[0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_claude_system_falls_back_to_str_when_persona_prompt_is_empty():
+    """空 system 不能包成空块 —— 上游会以 400 拒掉空 text 块。"""
+    ac, _ = _mk_claude(reply="嗯")
+    persona = _persona()
+    persona.system_prompt = ""
+
+    assert ac._claude_system(persona) == ""

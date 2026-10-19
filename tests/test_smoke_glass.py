@@ -47,6 +47,22 @@ def _pixel(widget, x, y):
     return QColor(widget.grab().toImage().pixel(x, y)).name()
 
 
+# 像素差的门槛: 单通道差 > 24 才算"不一样"
+#
+# Qt6 下 `setMenu()` / 重新 polish 会让抗锯齿边缘抖 1~7 级色差, 用 `!=` 严格比
+# 会在全量顺序里读到几百个"差异"(实测颜色对是 `#eae3f8 -> #eae3ff` 这种单通道
+# 7 级抖动), 把抖动误判成缺陷。这个 24 与 `_ink` 判定落墨同一个尺子。
+_INK_TOL = 24
+
+
+def _delta(c1, c2):
+    """两个 QColor 的最大单通道差"""
+    return max(abs(c1.red() - c2.red()),
+               abs(c1.green() - c2.green()),
+               abs(c1.blue() - c2.blue()),
+               abs(c1.alpha() - c2.alpha()))
+
+
 def _opaque_pixels(icon, size=20):
     """图标真正落墨的像素数
 
@@ -1481,6 +1497,12 @@ def test_rail_more_paints_no_platform_menu_indicator(main_window):
     "有没有多画东西"。Qt6 的 offscreen 会渲字 —— `setMenu()` 改的是内容区宽度,
     居中后的 `⋯` 因此横移 1px, 差分里混进 36 个**文字位移**像素(实测 over24=36,
     全落在字形笔画上, 与三角无关)。清空文字后同一对照差分为 0, 说明三角确实没画。
+
+    ⚠️ 差值门槛(与 `_ink` 同一把尺子): Qt6 下 `setMenu()` 会触发重新 polish, 抗锯齿
+    边缘会抖 1~7 级色差 —— 用 `!=` 严格比像素, 在全量顺序里会读到 470~551 个"差异"
+    (实测颜色对全是 `#eae3f8 -> #eae3ff` 这类单通道 7 级抖动), 把抖动误判成三角。
+    所以这里只认**单通道差 > 24** 的像素: 真三角(不写 `width: 0` 时)是 71 个 over24
+    像素、合成上 104 个, 抖动是 0 个, 两者分得开。
     """
     mw = main_window
     btn = mw._rail_more
@@ -1500,9 +1522,7 @@ def test_rail_more_paints_no_platform_menu_indicator(main_window):
     def _ink(img):
         bg = img.pixelColor(0, 0)
         return [(x, y) for y in range(img.height()) for x in range(img.width())
-                if max(abs(img.pixelColor(x, y).red() - bg.red()),
-                       abs(img.pixelColor(x, y).green() - bg.green()),
-                       abs(img.pixelColor(x, y).blue() - bg.blue())) > 24]
+                if _delta(img.pixelColor(x, y), bg) > _INK_TOL]
 
     # 取样期间清空文字(理由见 docstring 末段: Qt6 offscreen 会渲字, 清空后才只剩
     # 指示器这一项变量)。文字本身由别的用例管, 这里不影响判据。
@@ -1523,7 +1543,7 @@ def test_rail_more_paints_no_platform_menu_indicator(main_window):
         "整条 Rail 一个落墨像素都没有 —— 抓空了, 这份读数不算数"
     extra = [(x, y) for y in range(with_menu.height())
              for x in range(with_menu.width())
-             if with_menu.pixelColor(x, y) != without.pixelColor(x, y)]
+             if _delta(with_menu.pixelColor(x, y), without.pixelColor(x, y)) > _INK_TOL]
     assert not extra, (
         f"⋯ 上多画了 {len(extra)} 个像素(平台菜单三角), 落在 "
         f"x{min(p[0] for p in extra)}..{max(p[0] for p in extra)} "

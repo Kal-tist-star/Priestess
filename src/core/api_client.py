@@ -6,7 +6,7 @@ from typing import List
 from enum import Enum
 import anthropic
 import openai
-from ..models.config import THINKING_POLICY
+from ..models.config import THINKING_POLICY, THINKING_EFFORT_BY_SCENE
 from ..models.persona import Persona
 from ..utils.logger import get_logger
 
@@ -29,6 +29,10 @@ _SENTENCE_ENDS = ("。", "！", "？", ". ", "! ", "? ", ".\n", "!\n", "?\n", "\
 
 # 推理模型（思考模式下 temperature / penalty 会被拒或被忽略）前缀
 _REASONING_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+# Claude 的 output_config.effort 合法五档。场景表里若给了不在这五档里的值
+# （例如以后加了自定义档位），回落到 high 而不是把非法值发出去撞 400。
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def _is_reasoning_model(model: str) -> bool:
@@ -200,6 +204,7 @@ class APIClient:
             async for text in self._stream_claude_real(
                 messages, persona, max_tokens,
                 thinking=resolve_thinking_mode(scene, self._thinking_config()),
+                scene=scene,
             ):
                 yield text
         elif provider in (APIProvider.OPENAI, APIProvider.DEEPSEEK) and (
@@ -215,6 +220,7 @@ class APIClient:
                 client, model, oai_msgs, max_tokens, persona,
                 thinking=resolve_thinking_mode(scene, self._thinking_config()),
                 is_deepseek=(provider == APIProvider.DEEPSEEK),
+                scene=scene,
             ):
                 yield text
         else:
@@ -224,7 +230,21 @@ class APIClient:
         getter = getattr(self.config_manager, "config", None)
         return getattr(getter, "thinking_mode", "auto") if getter is not None else "auto"
 
-    def _thinking_kwargs(self, model: str, thinking: bool, is_deepseek: bool) -> dict:
+    def _thinking_effort(self, scene: str) -> str:
+        """本次调用的思考强度。
+
+        优先级：用户显式配置（thinking_effort != "auto"）> 场景表（P2-5）。
+        场景表的意义在于同一个进程里跑着三种预算完全不同的调用：主对话 8192、
+        通话 2000、压缩 200 —— 全局一个 "high" 会让短调用白烧钱。
+        """
+        cfg = getattr(self, "config_manager", None)
+        configured = getattr(getattr(cfg, "config", None), "thinking_effort", None)
+        if configured and configured != "auto":
+            return configured
+        return THINKING_EFFORT_BY_SCENE.get(scene, THINKING_EFFORT_BY_SCENE["base"])
+
+    def _thinking_kwargs(self, model: str, thinking: bool, is_deepseek: bool,
+                         scene: str = "base") -> dict:
         """构造「思考模式」相关请求参数。
 
         为什么单独抽出来：三家（Claude / OpenAI / DeepSeek）对思考的开关方式完全不同，
@@ -235,18 +255,18 @@ class APIClient:
             # DeepSeek 兼容 OpenAI 格式：thinking 必须走 extra_body
             kwargs = {"extra_body": {"thinking": {"type": "enabled" if thinking else "disabled"}}}
             if thinking:
-                cfg = getattr(self, "config_manager", None)
-                effort = getattr(getattr(cfg, "config", None), "thinking_effort", None) or "high"
-                kwargs["reasoning_effort"] = effort
+                # DeepSeek 的 reasoning_effort 只认 low/high/max；
+                # xhigh 之类是 Claude 的档位，这里按表取，不会越界。
+                kwargs["reasoning_effort"] = self._thinking_effort(scene)
             return kwargs
 
         if _is_reasoning_model(model):
             # gpt-5 / o 系列：思考是内建的，用 reasoning_effort 调档，不能关
-            return {"reasoning_effort": "low" if not thinking else "medium"}
+            return {"reasoning_effort": self._thinking_effort(scene) if thinking else "low"}
         return {}
 
     async def _stream_openai_real(self, client, model, oai_msgs, max_tokens, persona,
-                                  thinking=None, is_deepseek=False):
+                                  thinking=None, is_deepseek=False, scene="base"):
         """真正的流式：逐 chunk 通过 asyncio.Queue 从线程传入事件循环
 
         thinking:
@@ -265,7 +285,8 @@ class APIClient:
 
         # 采样参数：思考模式 / 推理模型下会被忽略甚至报错，一律不下发
         sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
-        extra = self._thinking_kwargs(model, bool(thinking), is_deepseek) if thinking is not None else {}
+        extra = (self._thinking_kwargs(model, bool(thinking), is_deepseek, scene)
+                 if thinking is not None else {})
 
         def _producer():
             try:
@@ -314,21 +335,52 @@ class APIClient:
         ):
             yield sentence
 
-    def _claude_kwargs(self, thinking: bool) -> dict:
+    def _claude_kwargs(self, thinking: bool, scene: str = "base") -> dict:
         """构造 Claude 请求的思考参数。
 
         ⚠️ **anthropic 1.x 彻底移除了 `temperature`**：`messages.create` / `messages.stream`
         的签名里已经没有这个参数（旧代码传它直接 TypeError）。这不是弃用警告，是硬删除。
         所以 Claude 分支**不再下发任何采样参数** —— 人设温度在 Claude 侧没有对应旋钮了，
         风格只能靠 system prompt 承载。
-        """
-        if thinking:
-            # adaptive 比 enabled+budget_tokens 稳：后者要求 budget >= 1024 且 < max_tokens，
-            # 而我们的 max_tokens 在通话/游戏档只有 1000-2000，边界很容易撞穿。
-            return {"thinking": {"type": "adaptive"}}
-        return {"thinking": {"type": "disabled"}}
 
-    async def _stream_claude_real(self, messages, persona, max_tokens, thinking=None):
+        思考强度不走 `thinking.budget_tokens`（那要求 >=1024 且 <max_tokens，
+        我们的短档位会撞穿），改走 `output_config.effort`（P2-5）。
+        """
+        if not thinking:
+            return {"thinking": {"type": "disabled"}}
+
+        # adaptive 比 enabled+budget_tokens 稳：后者要求 budget >= 1024 且 < max_tokens，
+        # 而我们的 max_tokens 在通话/游戏档只有 1000-2000，边界很容易撞穿。
+        kw = {"thinking": {"type": "adaptive"}}
+        effort = self._thinking_effort(scene)
+        if effort not in _CLAUDE_EFFORTS:
+            # 场景表里写的是通用档位（如 max），Claude 五档里有就近的就不传非法值
+            effort = "high"
+        kw["output_config"] = {"effort": effort}
+        return kw
+
+    def _claude_system(self, persona):
+        """把 system 包成带 cache_control 的块（P2-3 prompt cache）。
+
+        人设 system prompt 每轮**逐字节相同**，正是缓存最划算的对象：命中后
+        这部分输入按 0.1× 计费，且首 token 延迟也会降。anthropic 1.x 的
+        `system` 接受 `Union[str, Iterable[TextBlockParam]]`，块里可挂
+        `cache_control={"type": "ephemeral"}`。
+
+        DeepSeek 侧不这么做：它的上下文缓存是**服务端自动**的（无需 cache_control，
+        也没有这个字段），传了反而可能被拒。
+        """
+        text = getattr(persona, "system_prompt", "") or ""
+        if not text:
+            return text
+        return [{
+            "type": "text",
+            "text": text,
+            "cache_control": {"type": "ephemeral"},
+        }]
+
+    async def _stream_claude_real(self, messages, persona, max_tokens, thinking=None,
+                                  scene="base"):
         """真正的流式：Claude SDK 逐 chunk 输出"""
         import threading
         loop = asyncio.get_running_loop()
@@ -336,7 +388,7 @@ class APIClient:
         claude_msgs = [m for m in messages if m["role"] != "system"]
         if thinking is None:
             thinking = resolve_thinking_mode("base", self._thinking_config())
-        extra = self._claude_kwargs(bool(thinking))
+        extra = self._claude_kwargs(bool(thinking), scene)
 
         def _put(item):
             loop.call_soon_threadsafe(q.put_nowait, item)
@@ -346,7 +398,7 @@ class APIClient:
                 with self.claude_client.messages.stream(
                     model=self.config_manager.config.claude_model,
                     max_tokens=max_tokens,
-                    system=persona.system_prompt, messages=claude_msgs,
+                    system=self._claude_system(persona), messages=claude_msgs,
                     **extra,
                 ) as stream:
                     for text in stream.text_stream:
@@ -414,11 +466,11 @@ class APIClient:
                 if provider == APIProvider.LOCAL:
                     coro = self._chat_with_local(messages, persona, max_tokens)
                 elif provider == APIProvider.CLAUDE and self.claude_client:
-                    coro = self._chat_with_claude(messages, persona, max_tokens, thinking)
+                    coro = self._chat_with_claude(messages, persona, max_tokens, thinking, scene)
                 elif provider == APIProvider.OPENAI and self.openai_client:
-                    coro = self._chat_with_openai(messages, persona, max_tokens, thinking)
+                    coro = self._chat_with_openai(messages, persona, max_tokens, thinking, scene)
                 elif provider == APIProvider.DEEPSEEK and self.deepseek_client:
-                    coro = self._chat_with_deepseek(messages, persona, max_tokens, thinking)
+                    coro = self._chat_with_deepseek(messages, persona, max_tokens, thinking, scene)
                 else:
                     raise ValueError(f"API提供商 {provider} 不可用")
 
@@ -440,33 +492,36 @@ class APIClient:
 
         raise Exception(f"API调用失败: {str(last_error)}") from last_error
 
-    async def _chat_with_claude(self, messages, persona, max_tokens, thinking=None) -> str:
+    async def _chat_with_claude(self, messages, persona, max_tokens, thinking=None,
+                                scene="base") -> str:
         loop = asyncio.get_running_loop()
         claude_msgs = [{"role": m["role"], "content": m["content"]}
                        for m in messages if m["role"] != "system"]
         if thinking is None:
             thinking = resolve_thinking_mode("base", self._thinking_config())
-        extra = self._claude_kwargs(bool(thinking))
+        extra = self._claude_kwargs(bool(thinking), scene)
 
         def _sync():
             # anthropic 1.x 已删除 temperature（硬删除，不是弃用）
             resp = self.claude_client.messages.create(
                 model=self.config_manager.config.claude_model,
                 max_tokens=max_tokens,
-                system=persona.system_prompt, messages=claude_msgs,
+                system=self._claude_system(persona), messages=claude_msgs,
                 **extra,
             )
             return resp.content[0].text
 
         return await loop.run_in_executor(None, _sync)
 
-    async def _chat_with_openai(self, messages, persona, max_tokens, thinking=None) -> str:
+    async def _chat_with_openai(self, messages, persona, max_tokens, thinking=None,
+                                scene="base") -> str:
         loop = asyncio.get_running_loop()
         model = self.config_manager.config.openai_model
         oai_msgs = [{"role": "system", "content": persona.system_prompt}]
         oai_msgs.extend(messages)
         sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
-        extra = self._thinking_kwargs(model, bool(thinking), False) if thinking is not None else {}
+        extra = (self._thinking_kwargs(model, bool(thinking), False, scene)
+                 if thinking is not None else {})
 
         def _sync():
             kwargs = dict(model=model, max_tokens=max_tokens, messages=oai_msgs)
@@ -494,7 +549,8 @@ class APIClient:
             temperature=persona.temperature,
         )
 
-    async def _chat_with_deepseek(self, messages, persona, max_tokens, thinking=None) -> str:
+    async def _chat_with_deepseek(self, messages, persona, max_tokens, thinking=None,
+                                  scene="base") -> str:
         loop = asyncio.get_running_loop()
         model = self.config_manager.config.deepseek_model
         dk_msgs = [{"role": "system", "content": persona.system_prompt}]
@@ -504,7 +560,7 @@ class APIClient:
             thinking = resolve_thinking_mode("base", self._thinking_config())
         # 思考模式下这三项不报错也不生效，下发只会让人以为在调
         sampling_off = bool(thinking)
-        extra = self._thinking_kwargs(model, bool(thinking), True)
+        extra = self._thinking_kwargs(model, bool(thinking), True, scene)
 
         def _sync():
             kwargs = dict(model=model, max_tokens=max_tokens, messages=dk_msgs)

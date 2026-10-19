@@ -5,9 +5,13 @@
 #   python -m venv venv && venv\Scripts\activate
 #   pip install -r requirements.lock
 #
-# ⚠️ GPU 组合铁律: torch==2.5.1 + torchaudio==2.11.0+cu128 +
-#    torchvision==0.20.1+cpu（cu128 版 torchvision 会 import 即炸）
-#    +cpu wheel 安装: pip install torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+# ⚠️ GPU 组合(2026-10-20 更新): torch/torchaudio/torchvision 三件套必须是**同一个
+#    cuXXX 构建**, 混搭（如 torch cu128 + torchvision cpu）会让 torchaudio import 直接
+#    报 `OSError: [WinError 127] 找不到指定的程序`。
+#    本机实测组合: torch==2.5.1+cu124 + torchaudio==2.5.1+cu124 +
+#    torchvision==0.20.1+cu124, 安装源 https://download.pytorch.org/whl/cu124
+#    llama-cpp-python 也要装 CUDA 轮子才有 ggml-cuda.dll（CPU 轮子只带 ggml-cpu.dll）:
+#    pip install llama-cpp-python==0.3.36 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124
 #
 # 2026-10-19 更新(Qt6 批): PyQt5 5.15.11 → PyQt6 6.11.0(PyQt6-Qt6 6.11.2 /
 #   PyQt6-sip 13.13.0)。qasync 0.28.0 不变 —— 它原生探测 PyQt6, 无需换异步方案。
@@ -415,12 +419,12 @@ tiktoken==0.12.0
 tinycss2==1.4.0
 ToJyutping==3.2.0
 tokenizers==0.22.2
-torch==2.5.1
+torch==2.5.1+cu124
 torch-complex==0.4.4
 torch-einops-utils==0.0.30
-torchaudio==2.11.0+cu128
+torchaudio==2.5.1+cu124
 torchmetrics==1.9.0
-torchvision==0.20.1+cpu
+torchvision==0.20.1+cu124
 tornado==6.5.5
 tqdm==4.67.3
 traitlets==5.14.3

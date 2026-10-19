@@ -129,6 +129,27 @@ class SettingsPanel(QWidget):
             lambda: self._save_setting("api.openai_api_key", self._openai_key.text()))
         self._deepseek_key.editingFinished.connect(
             lambda: self._save_setting("api.deepseek_api_key", self._deepseek_key.text()))
+
+        # 模型名 / 端点：留空即清空配置值，加载时由 config.py 的默认值兜底
+        for _w, _key in (
+            (self._claude_model, "api.claude_model"),
+            (self._openai_model, "api.openai_model"),
+            (self._deepseek_model, "api.deepseek_model"),
+            (self._deepseek_vision_model, "api.deepseek_vision_model"),
+            (self._claude_base_url, "api.claude_base_url"),
+            (self._openai_base_url, "api.openai_base_url"),
+            (self._deepseek_base_url, "api.deepseek_base_url"),
+        ):
+            _w.editingFinished.connect(
+                lambda key=_key, w=_w: self._save_setting(key, w.text().strip()))
+
+        # 思考模式 / 强度（P2-5）：下拉框存的是配置里的字面值，不是显示文案
+        self._thinking_mode.currentIndexChanged.connect(
+            lambda i: self._save_setting(
+                "api.thinking_mode", {0: "auto", 1: "enabled", 2: "disabled"}[i]))
+        self._thinking_effort.currentIndexChanged.connect(
+            lambda i: self._save_setting(
+                "api.thinking_effort", {0: "auto", 1: "low", 2: "high", 3: "max"}[i]))
         self._tts_check.toggled.connect(
             lambda v: self._save_setting("voice.tts_enabled", v))
         self._gptsovits_check.toggled.connect(
@@ -181,10 +202,36 @@ class SettingsPanel(QWidget):
         self._openai_key.blockSignals(False)
         self._deepseek_key.blockSignals(False)
 
+        # 模型名 / 端点（P2-1 / P2-2）：直接显示配置里的当前值
+        for _w, _val in (
+            (self._claude_model, cfg.claude_model),
+            (self._openai_model, cfg.openai_model),
+            (self._deepseek_model, cfg.deepseek_model),
+            (self._deepseek_vision_model, cfg.deepseek_vision_model),
+            (self._claude_base_url, cfg.claude_base_url),
+            (self._openai_base_url, cfg.openai_base_url),
+            (self._deepseek_base_url, cfg.deepseek_base_url),
+        ):
+            _w.blockSignals(True)
+            _w.setText(_val or "")
+            _w.blockSignals(False)
+
+        # 思考模式 / 强度（P2-5）：配置值 → 下拉下标
+        mode_idx = {"auto": 0, "enabled": 1, "disabled": 2}.get(
+            (cfg.thinking_mode or "auto").lower(), 0)
+        self._thinking_mode.blockSignals(True)
+        self._thinking_mode.setCurrentIndex(mode_idx)
+        self._thinking_mode.blockSignals(False)
+
+        effort = (cfg.thinking_effort or "auto").lower()
+        effort_idx = {"low": 1, "high": 2, "max": 3}.get(effort, 0)
+        self._thinking_effort.blockSignals(True)
+        self._thinking_effort.setCurrentIndex(effort_idx)
+        self._thinking_effort.blockSignals(False)
+
         self._tts_check.blockSignals(True)
         self._tts_check.setChecked(cfg.tts_enabled)
         self._tts_check.blockSignals(False)
-
         self._gptsovits_check.blockSignals(True)
         self._gptsovits_check.setChecked(cfg.gpt_sovits_enabled)
         self._gptsovits_check.blockSignals(False)
@@ -470,6 +517,69 @@ class SettingsPanel(QWidget):
         self._deepseek_key.setPlaceholderText("sk-...")
         self._deepseek_key.setObjectName("GlassInput")
         self._add_form_row(card_lay, "DeepSeek API Key:", self._deepseek_key)
+
+        # ── 模型名（P2-1）──
+        # 之前三个模型名只能手改 config/settings.json，而改名是云端最常见的运维动作
+        # （旧名下线、换档位、换供应商），没有输入框就只能去翻文件。
+        # 留空 = 用 src/models/config.py 的默认值，所以退役/清空不会写坏配置。
+        self._claude_model = QLineEdit()
+        self._claude_model.setPlaceholderText("claude-sonnet-5-5")
+        self._claude_model.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "Claude 模型名:", self._claude_model,
+                           "留空用默认值；写错名不会崩，但服务端会拒")
+
+        self._openai_model = QLineEdit()
+        self._openai_model.setPlaceholderText("gpt-5.5")
+        self._openai_model.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "OpenAI 模型名:", self._openai_model)
+
+        self._deepseek_model = QLineEdit()
+        self._deepseek_model.setPlaceholderText("deepseek-v4-pro")
+        self._deepseek_model.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "DeepSeek 模型名:", self._deepseek_model,
+                           "对话用 v4-pro（不支持看图）；看图走下面这个")
+
+        self._deepseek_vision_model = QLineEdit()
+        self._deepseek_vision_model.setPlaceholderText("deepseek-flash")
+        self._deepseek_vision_model.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "DeepSeek 视觉模型名:", self._deepseek_vision_model,
+                           "图像理解只有 deepseek-flash 支持，别填 v4-pro")
+
+        # ── 端点（P2-2）──
+        # 兼容第三方网关 / 本地 vLLM / 中转站。留空走官方端点。
+        self._claude_base_url = QLineEdit()
+        self._claude_base_url.setPlaceholderText("https://api.anthropic.com")
+        self._claude_base_url.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "Claude 端点:", self._claude_base_url,
+                           "留空用官方地址；接中转站时填到根路径")
+
+        self._openai_base_url = QLineEdit()
+        self._openai_base_url.setPlaceholderText("https://api.openai.com/v1")
+        self._openai_base_url.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "OpenAI 端点:", self._openai_base_url)
+
+        self._deepseek_base_url = QLineEdit()
+        self._deepseek_base_url.setPlaceholderText("https://api.deepseek.com")
+        self._deepseek_base_url.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "DeepSeek 端点:", self._deepseek_base_url,
+                           "官方支持 OpenAI 与 Anthropic 两种兼容端点")
+
+        # ── 思考模式（P2-5）──
+        # 这是本项目延迟体感的最大变量：实测思考开首字 3.42s、关 0.69s（差 5 倍），
+        # 且它会静默吃掉短回复场景的预算（压缩档 200 token 下正文只剩 21 字符）。
+        # 内置策略按场景自动分档（见 config.py 的 THINKING_POLICY），
+        # 但"要不要思考"终究是口味问题，得让用户自己能扳。
+        self._thinking_mode = QComboBox()
+        self._thinking_mode.addItems(["自动（按场景）", "总是开启", "总是关闭"])
+        self._thinking_mode.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "思考模式:", self._thinking_mode,
+                           "自动 = 主对话开、游戏/通话/压缩/自检关；总是关闭可把首字延迟压到 0.7s 级")
+
+        self._thinking_effort = QComboBox()
+        self._thinking_effort.addItems(["自动（按场景）", "low", "high", "max"])
+        self._thinking_effort.setObjectName("GlassInput")
+        self._add_form_row(card_lay, "思考强度:", self._thinking_effort,
+                           "只在思考开启时生效；自动 = 主对话 high、深度对话 max、短场景 low")
 
         # ── 记忆管理入口（交付 B1）──
         self._memory_mgr_btn = QPushButton("记忆管理…")

@@ -36,8 +36,17 @@ def detect() -> HardwareInfo:
         if torch.cuda.is_available():
             gpu_brand = "NVIDIA"
             gpu_name = torch.cuda.get_device_name(0)
-            vram_total = torch.cuda.get_device_properties(0).total_mem / (1024**3)
-            vram_free = vram_total - torch.cuda.memory_allocated(0) / (1024**3)
+            # 注意属性名是 total_memory（不是 total_mem）：写错会抛 AttributeError
+            # 被下面的 except 吞掉，于是整条 torch 探测路径永远失效、只能靠
+            # nvidia-smi 兜底 —— 且兜底拿不到 memory_allocated，可用显存会虚高。
+            props = torch.cuda.get_device_properties(0)
+            vram_total = getattr(props, "total_memory",
+                                 getattr(props, "total_mem", 0)) / (1024**3)
+            try:
+                free_bytes, total_bytes = torch.cuda.mem_get_info(0)
+                vram_free = free_bytes / (1024**3)
+            except Exception:
+                vram_free = vram_total - torch.cuda.memory_allocated(0) / (1024**3)
     except Exception:
         pass
     

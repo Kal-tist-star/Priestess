@@ -4,7 +4,10 @@
 设计要点:
 · BGE-M3 dense 向量(CLS 归一化, 1024 维), 经 transformers AutoModel **直载** ——
   不用 FlagEmbedding(其导入链与共享环境的 torchvision 失配, 2026-09-21 实测);
-· 懒加载单例: 首次 encode 才载模型(2.3GB 权重, **CPU 推理**, 不与本地 LLM 抢显存);
+· 懒加载单例: 首次 encode 才载模型(2.3GB 权重); 设备由 `_pick_device()` 决定 ——
+  CUDA 可用就上卡(2026-10-19 起), 否则 CPU。旧版写死 CPU 的理由是"不与本地 LLM
+  抢显存", 代价是 8GB 卡上 2 句中文要 4.9s; 显存真的紧张时置
+  `PURESIS_EMBED_DEVICE=cpu` 可退回旧行为;
 · 可用性判定: 模型目录存在 + transformers 可导入, 任一不满足 ⇒ 语义路关闭,
   检索自动回落纯词法 —— 与旧版行为**逐字节一致**(memory_retriever 的降级契约);
 · 索引: 每角色一个 sidecar(`data/memories/{persona}_semidx.npz`, ids + dense),
@@ -21,6 +24,7 @@ import json
 from ..utils.path_utils import project_root
 
 _ENV_MODEL = "PURESIS_EMBED_MODEL"
+_ENV_DEVICE = "PURESIS_EMBED_DEVICE"
 _EMBED_BATCH = 16
 _DIM = 1024
 
@@ -28,6 +32,23 @@ _DIM = 1024
 def _model_dir():
     return (os.environ.get(_ENV_MODEL)
             or os.path.join(str(project_root()), "models", "bge-m3"))
+
+
+def _pick_device():
+    """推理设备: 显式设置优先, 否则有 CUDA 就用 CUDA, 没有回落 CPU。
+
+    ⚠️ 默认不再写死 "cpu": 旧版为了"不与本地 LLM 抢显存"硬绑 CPU, 结果是
+    8GB 卡上 2 句中文要 4.9s。现在改成按能力选, 想强制 CPU 仍可
+    `PURESIS_EMBED_DEVICE=cpu`。显存紧张时(本地 GGUF 与 VLM 同时驻留)
+    这个开关就是减压阀, 不需要改代码。"""
+    want = (os.environ.get(_ENV_DEVICE) or "").strip().lower()
+    if want in ("cpu", "cuda"):
+        return want
+    try:
+        import torch
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
 
 
 class SemanticEmbedder:
@@ -40,6 +61,7 @@ class SemanticEmbedder:
         self.model_dir = model_dir or _model_dir()
         self._tokenizer = None
         self._model = None
+        self._device = _pick_device()
 
     @classmethod
     def instance(cls, model_dir=None):
@@ -62,7 +84,7 @@ class SemanticEmbedder:
             from transformers import AutoModel, AutoTokenizer
             self._tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
             self._model = AutoModel.from_pretrained(self.model_dir)
-            self._model.to("cpu")
+            self._model.to(self._device)
             self._model.eval()
             torch.set_grad_enabled(False)
 
@@ -75,6 +97,11 @@ class SemanticEmbedder:
             batch = list(texts[i:i + _EMBED_BATCH])
             enc = self._tokenizer(batch, padding=True, truncation=True,
                                   max_length=512, return_tensors="pt")
+            # tokenizer 的 batch 永远在 CPU, 模型在 CUDA 时必须同步搬过去,
+            # 否则 forward 直接报 "Expected all tensors to be on the same device"
+            if self._device != "cpu":
+                enc = {k: (v.to(self._device) if hasattr(v, "to") else v)
+                       for k, v in enc.items()}
             out = self._model(**enc)
             cls = out.last_hidden_state[:, 0]
             cls = torch.nn.functional.normalize(cls, dim=-1)

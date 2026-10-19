@@ -56,6 +56,17 @@ def get_configured_str(key: str, env_key: str = None, default=None):
     return default
 
 
+def get_configured_int(key: str, env_key: str = None, default=0):
+    """get_configured_str 的整数版（同一覆盖链，字符串非法值静默回落 default）"""
+    raw = get_configured_str(key, env_key, None)
+    if raw is None:
+        return default
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def find_python() -> str:
     """查找系统 Python 解释器路径（兼容开发模式和打包后的 EXE）
 

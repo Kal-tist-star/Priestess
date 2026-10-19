@@ -11,6 +11,8 @@
 # ⚠️ 依赖版本组合（实测铁律, 版本错配会 import 即炸）:
 #   PyQt6 6.11 + qasync 0.28（qasync 原生探测 PyQt6，无需换异步方案）
 #   transformers>=5 拒载 .bin 权重（CVE-2025-32434）—— 模型需 safetensors 格式
+#   torch / torchaudio / torchvision 必须是同一个 cuXXX 构建（混搭 → torchaudio
+#   import 报 WinError 127）。本机用 cu124 三件套，见 requirements.lock 头部。
 # ═══════════════════════════════════════════════════════════════
 
 # ── 核心框架 ──
@@ -23,11 +25,15 @@ requests>=2.31.0
 numpy>=1.24.0
 
 # ── 本地大语言模型推理（GGUF + GPU 加速）──
+# 要 GPU 推理必须装 CUDA 轮子（CPU 轮子只带 ggml-cpu.dll，没有 ggml-cuda.dll）：
+#   pip install llama-cpp-python==0.3.36 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124
 llama-cpp-python>=0.3.0
 
 # ── 语义记忆（批次 2+）: BGE-M3 编码器 ──
 #    HF 直连不通走 ModelScope 镜像; transformers>=5 只认 safetensors
+#    CUDA 可用时自动上卡（PURESIS_EMBED_DEVICE=cpu 可强制退回 CPU）
 transformers>=4.36.0
+# CUDA 构建请从 https://download.pytorch.org/whl/cu124 取同一 cuXXX 的三件套
 torch>=2.0.0
 sqlalchemy>=2.0.0
 cryptography>=42.0.0

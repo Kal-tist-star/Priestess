@@ -1341,6 +1341,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     def _on_config_changed(self, key_path: str, value):
         """配置变更处理"""
+        if key_path.startswith("api."):
+            # 模型名 / 端点 / key 一改就得重建 SDK 客户端：它们是在
+            # APIClient.__init__ 里按当时的配置快照构造的，不重建则改了设置
+            # 也要重启才生效（旧版只有 key 有 update_api_keys 一条窄路，
+            # 模型名与 base_url 根本没有落地通道）。
+            try:
+                if hasattr(self, 'api_client') and self.api_client is not None:
+                    self.api_client._initialize_clients()
+            except Exception as e:
+                from ..utils.logger import get_logger
+                get_logger(__name__).warning(f"配置文件变更后重建客户端失败: {e}")
         if key_path == "ui.pet_outfits":
             # 设置面板改了换装偏好 ⇒ 浮层跟着换(与字号那条同一个漏斗)。**形状不对、
             # 或形状对但不含本角色那一格, 都是"没有偏好"而不是"偏好是默认档"** ——

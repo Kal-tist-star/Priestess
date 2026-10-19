@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """游戏画面视觉理解（批次 10 A 方案：她真正看见画面）
 
-管线: 观战事件触发 → 截屏 → Qwen2.5-VL-3B GGUF(纯 CPU, 4 线程) →
-中文战况描述 → 注入下一轮对话上下文。
+管线: 观战事件触发 → 截屏 → Qwen2.5-VL-3B GGUF → 中文战况描述 →
+注入下一轮对话上下文。
 
 性能契约（2026-09-22 用户拍板 A 全功能时的承诺）:
-· 零 GPU —— 全程 CPU 推理, 游戏显存不受影响;
+· 默认零 GPU —— `n_gpu_layers` 默认 0, 全程 CPU 推理, 游戏显存不受影响;
+  想让 VLM 上卡就配 `paths.game_vision_gpu_layers`(或 env
+  `PURESIS_GAME_VISION_GPU_LAYERS`) —— 与游戏本体抢显存的事交给用户权衡;
 · 事件触发式 —— 仅战况突变时推理一次, 60s 冷却兜底;
 · 线程让核 —— n_threads=4(i7-12650H 10 核 16 线程), 推理期间留核给游戏;
 · 推理阻塞监控线程 5-15s 可接受(事件已捕获, OCR 晚几轮无碍)。
@@ -20,7 +22,7 @@ import threading
 import time
 
 from ..utils.logger import get_logger
-from ..utils.path_utils import get_configured_str, project_root
+from ..utils.path_utils import get_configured_int, get_configured_str, project_root
 
 logger = get_logger(__name__)
 
@@ -84,11 +86,17 @@ class GameVisionService:
                 from llama_cpp.llama_chat_format import Qwen25VLChatHandler
                 t0 = time.time()
                 handler = Qwen25VLChatHandler(clip_model_path=self._mmproj_path)
+                # n_gpu_layers: CUDA 版 llama-cpp 才认; CPU 版传了也无害(被忽略)。
+                # 默认 0 是保守值 —— 游戏时显存要和游戏本体共存, 用户可在
+                # settings.json 用 paths.game_vision_gpu_layers 放开。
+                layers = get_configured_int(
+                    "game_vision_gpu_layers", "PURESIS_GAME_VISION_GPU_LAYERS", 0)
                 self._llm = Llama(
                     model_path=self._main_path,
                     chat_handler=handler,
                     n_ctx=2048,
                     n_threads=_N_THREADS,
+                    n_gpu_layers=layers,
                     verbose=False,
                 )
                 logger.info(f"视觉模型加载完成 ({time.time()-t0:.1f}s)")
