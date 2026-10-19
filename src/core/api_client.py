@@ -92,18 +92,21 @@ class APIClient:
             self._init_deepseek(deepseek_key)
 
     def _init_deepseek(self, api_key: str):
+        """DeepSeek 走 OpenAI 兼容端点。
+
+        为什么不试 `import deepseek`：PyPI 上的 `deepseek` 包全站只有 1.0.0 一个版本，
+        不是深度求索官方 SDK（官方只提供 OpenAI / Anthropic 两种兼容端点）。
+        旧代码先 try 它、失败才回落到 OpenAI 兼容 —— 一旦有人手装了那个包，
+        就会静默切换到一条没人验证过的实现路径上。所以干脆只留一条路。
+        """
         cfg = self.config_manager.config
+        kw = {
+            "api_key": api_key,
+            "base_url": cfg.deepseek_base_url or "https://api.deepseek.com",
+            "timeout": cfg.request_timeout,
+            "max_retries": cfg.max_retries,
+        }
         try:
-            import deepseek
-            self.deepseek_client = deepseek.DeepSeek(api_key=api_key)
-            logger.info("使用DeepSeek官方SDK")
-        except ImportError:
-            kw = {
-                "api_key": api_key,
-                "base_url": cfg.deepseek_base_url or "https://api.deepseek.com",
-                "timeout": cfg.request_timeout,
-                "max_retries": cfg.max_retries,
-            }
             self.deepseek_client = openai.OpenAI(**kw)
             logger.info("使用OpenAI兼容方式连接DeepSeek")
         except Exception as e:
@@ -194,7 +197,10 @@ class APIClient:
             async for text in self._stream_local_real(messages, persona, max_tokens):
                 yield text
         elif provider == APIProvider.CLAUDE and self.claude_client:
-            async for text in self._stream_claude_real(messages, persona, max_tokens):
+            async for text in self._stream_claude_real(
+                messages, persona, max_tokens,
+                thinking=resolve_thinking_mode(scene, self._thinking_config()),
+            ):
                 yield text
         elif provider in (APIProvider.OPENAI, APIProvider.DEEPSEEK) and (
             self.openai_client if provider == APIProvider.OPENAI else self.deepseek_client
@@ -308,12 +314,29 @@ class APIClient:
         ):
             yield sentence
 
-    async def _stream_claude_real(self, messages, persona, max_tokens):
+    def _claude_kwargs(self, thinking: bool) -> dict:
+        """构造 Claude 请求的思考参数。
+
+        ⚠️ **anthropic 1.x 彻底移除了 `temperature`**：`messages.create` / `messages.stream`
+        的签名里已经没有这个参数（旧代码传它直接 TypeError）。这不是弃用警告，是硬删除。
+        所以 Claude 分支**不再下发任何采样参数** —— 人设温度在 Claude 侧没有对应旋钮了，
+        风格只能靠 system prompt 承载。
+        """
+        if thinking:
+            # adaptive 比 enabled+budget_tokens 稳：后者要求 budget >= 1024 且 < max_tokens，
+            # 而我们的 max_tokens 在通话/游戏档只有 1000-2000，边界很容易撞穿。
+            return {"thinking": {"type": "adaptive"}}
+        return {"thinking": {"type": "disabled"}}
+
+    async def _stream_claude_real(self, messages, persona, max_tokens, thinking=None):
         """真正的流式：Claude SDK 逐 chunk 输出"""
         import threading
         loop = asyncio.get_running_loop()
         q = asyncio.Queue()
         claude_msgs = [m for m in messages if m["role"] != "system"]
+        if thinking is None:
+            thinking = resolve_thinking_mode("base", self._thinking_config())
+        extra = self._claude_kwargs(bool(thinking))
 
         def _put(item):
             loop.call_soon_threadsafe(q.put_nowait, item)
@@ -322,8 +345,9 @@ class APIClient:
             try:
                 with self.claude_client.messages.stream(
                     model=self.config_manager.config.claude_model,
-                    max_tokens=max_tokens, temperature=persona.temperature,
+                    max_tokens=max_tokens,
                     system=persona.system_prompt, messages=claude_msgs,
+                    **extra,
                 ) as stream:
                     for text in stream.text_stream:
                         _put(text)
@@ -390,7 +414,7 @@ class APIClient:
                 if provider == APIProvider.LOCAL:
                     coro = self._chat_with_local(messages, persona, max_tokens)
                 elif provider == APIProvider.CLAUDE and self.claude_client:
-                    coro = self._chat_with_claude(messages, persona, max_tokens)
+                    coro = self._chat_with_claude(messages, persona, max_tokens, thinking)
                 elif provider == APIProvider.OPENAI and self.openai_client:
                     coro = self._chat_with_openai(messages, persona, max_tokens, thinking)
                 elif provider == APIProvider.DEEPSEEK and self.deepseek_client:
@@ -416,16 +440,21 @@ class APIClient:
 
         raise Exception(f"API调用失败: {str(last_error)}") from last_error
 
-    async def _chat_with_claude(self, messages, persona, max_tokens) -> str:
+    async def _chat_with_claude(self, messages, persona, max_tokens, thinking=None) -> str:
         loop = asyncio.get_running_loop()
         claude_msgs = [{"role": m["role"], "content": m["content"]}
                        for m in messages if m["role"] != "system"]
+        if thinking is None:
+            thinking = resolve_thinking_mode("base", self._thinking_config())
+        extra = self._claude_kwargs(bool(thinking))
 
         def _sync():
+            # anthropic 1.x 已删除 temperature（硬删除，不是弃用）
             resp = self.claude_client.messages.create(
                 model=self.config_manager.config.claude_model,
-                max_tokens=max_tokens, temperature=persona.temperature,
+                max_tokens=max_tokens,
                 system=persona.system_prompt, messages=claude_msgs,
+                **extra,
             )
             return resp.content[0].text
 

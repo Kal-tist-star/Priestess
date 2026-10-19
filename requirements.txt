@@ -52,8 +52,9 @@ PyAudioWPatch>=0.2.12
 # ── 语音合成（edge-tts 免费高质量中文 TTS + 服务客户端）──
 edge-tts>=6.1.0
 
-# ── 云端 LLM（DeepSeek 直连）──
-deepseek>=1.0.0
+# ── 云端 LLM ──
+# ⚠️ 不要装 PyPI 上的 `deepseek` 包：全站只有 1.0.0 一个版本，不是深度求索官方 SDK。
+#    DeepSeek 官方只给 OpenAI / Anthropic 两种兼容端点，直接用 openai 包连即可。
 
 # ── 本地 ASR/训练脚本（可选：scripts/transcribe_silverwolf.py 用）──
 funasr>=1.1.0
@@ -65,7 +66,8 @@ soundfile>=0.12.0
 librosa>=0.10.0
 
 # ── 网络搜索 ──
-duckduckgo-search>=7.0.0
+# ⚠️ 不需要 duckduckgo-search：src/services/search_service.py 直接 urllib 抓 Bing。
+#    该包已改名 ddgs，留着只会让 fresh install 装一个没人 import 的依赖。
 
 # ── 工具（剪贴板读写，agent_tools 用）──
 pyperclip>=1.8.0
