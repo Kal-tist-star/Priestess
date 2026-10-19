@@ -1,21 +1,24 @@
 # ═══════════════════════════════════════════════════════════════
 # 普瑞赛斯 · 依赖声明（分层）
 #
-# 精确复现环境 → 用 requirements.lock（2026-09-21 全量冻结, 440 包,
-# 含实测可跑的 torch 组合）。本文件保留宽松语义供全新安装参考。
+# 精确复现环境 → 用 requirements.lock（全量冻结）。
+# 本文件保留宽松语义供全新安装参考。
 #
-# ⚠️ GPU 版本组合（2026-09-21 实测铁律, 版本错配会 import 即炸）:
-#   torch==2.5.1 + torchaudio==2.11.0+cu128 + torchvision==0.20.1+cpu
-#   （torchvision 必须 +cpu: cu128 版与 torch 2.5.1 的 nms 二进制失配）
-#   transformers==5.5.4 拒载 .bin 权重（CVE-2025-32434）—— 模型需 safetensors 格式
+# ⚠️ Python 最低版本是 **3.12**，不是 3.8：
+#   PEP 585 泛型（list[str]）124 处、PEP 604 联合（X | None）48 处；
+#   且 anthropic 1.x / openai 3.x 自身声明 Requires-Python >=3.10。
+#
+# ⚠️ 依赖版本组合（实测铁律, 版本错配会 import 即炸）:
+#   PyQt6 6.11 + qasync 0.28（qasync 原生探测 PyQt6，无需换异步方案）
+#   transformers>=5 拒载 .bin 权重（CVE-2025-32434）—— 模型需 safetensors 格式
 # ═══════════════════════════════════════════════════════════════
 
 # ── 核心框架 ──
-PyQt5>=5.15.0
-anthropic>=0.25.0
-openai>=1.12.0
+PyQt6>=6.11.0
+anthropic>=1.15.0
+openai>=3.35.0
 aiohttp>=3.9.0
-qasync>=0.25.0
+qasync>=0.28.0
 requests>=2.31.0
 numpy>=1.24.0
 

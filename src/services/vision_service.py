@@ -47,14 +47,17 @@ def _get_mime(path: Path) -> str:
     return mime_map.get(ext, "image/png")
 
 
-def _claude_vision(path: Path, api_key: str) -> str:
+def _claude_vision(path: Path, api_key: str, model: str = "") -> str:
     try:
         import anthropic
+        from ..models.config import ConfigManager
+        if not model:
+            model = ConfigManager().config.claude_model
         client = anthropic.Anthropic(api_key=api_key)
         b64 = _image_to_base64(path)
         mime = _get_mime(path)
         msg = client.messages.create(
-            model="claude-sonnet-4-20250514",
+            model=model,
             max_tokens=300,
             messages=[{
                 "role": "user",
@@ -73,14 +76,21 @@ def _claude_vision(path: Path, api_key: str) -> str:
         return ""
 
 
-def _openai_vision(path: Path, api_key: str) -> str:
+def _openai_vision(path: Path, api_key: str, model: str = "") -> str:
     try:
         from openai import OpenAI
-        client = OpenAI(api_key=api_key)
+        from ..models.config import ConfigManager
+        cfg = ConfigManager()
+        if not model:
+            model = cfg.config.openai_model
+        kw = {"api_key": api_key}
+        if cfg.config.openai_base_url:
+            kw["base_url"] = cfg.config.openai_base_url
+        client = OpenAI(**kw)
         b64 = _image_to_base64(path)
         mime = _get_mime(path)
         resp = client.chat.completions.create(
-            model="gpt-4o",
+            model=model,
             max_tokens=300,
             messages=[{
                 "role": "user",
@@ -120,7 +130,8 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
 
     Args:
         image_base64: base64 编码的图片数据
-        model: 使用的模型（可选）
+        model: 使用的模型（可选）。**只有支持图像理解的模型才能用**——传
+               `deepseek-v4-pro` 不会报错，只会返回空 content。
 
     Returns:
         图片内容描述
@@ -145,15 +156,20 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
         cfg = ConfigManager()
 
         # 尝试用 DeepSeek 视觉模型
+        # ⚠️ 这里必须用**视觉专用**模型名。DeepSeek 现行只有 deepseek-flash 支持
+        #    图像理解；deepseek-v4-pro 传图不报错但返回空 content。
+        #    历史上这里写的是 "deepseek-chat"（清单外别名，官方已下线），
+        #    所以模型名做成可配置，且在调用方不传时才回落到配置值。
         api_key = cfg.get_api_key("deepseek")
         if api_key:
             try:
-                client = openai.OpenAI(
-                    api_key=api_key,
-                    base_url="https://api.deepseek.com",
-                )
+                kw = {"api_key": api_key, "base_url": "https://api.deepseek.com"}
+                if cfg.config.deepseek_base_url:
+                    kw["base_url"] = cfg.config.deepseek_base_url
+                client = openai.OpenAI(**kw)
+                vision_model = model or getattr(cfg.config, "deepseek_vision_model", "deepseek-flash")
                 resp = client.chat.completions.create(
-                    model="deepseek-chat",  # DeepSeek V4 support vision
+                    model=vision_model,
                     max_tokens=300,
                     messages=[{
                         "role": "user",
@@ -163,10 +179,11 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
                         ],
                     }],
                 )
-                text = resp.choices[0].message.content.strip()
+                text = (resp.choices[0].message.content or "").strip()
                 if text:
-                    log.info(f"DeepSeek Vision: {text[:80]}")
+                    log.info(f"DeepSeek Vision({vision_model}): {text[:80]}")
                     return text
+                log.debug(f"DeepSeek Vision({vision_model}) 返回空内容 —— 该模型可能不支持图像理解")
             except Exception as e:
                 log.debug(f"DeepSeek Vision 失败: {e}")
 
@@ -174,9 +191,12 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
         api_key = cfg.get_api_key("openai")
         if api_key:
             try:
-                client = openai.OpenAI(api_key=api_key)
+                kw = {"api_key": api_key}
+                if cfg.config.openai_base_url:
+                    kw["base_url"] = cfg.config.openai_base_url
+                client = openai.OpenAI(**kw)
                 resp = client.chat.completions.create(
-                    model="gpt-4o-mini",
+                    model=cfg.config.openai_model,
                     max_tokens=300,
                     messages=[{
                         "role": "user",
@@ -186,7 +206,7 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
                         ],
                     }],
                 )
-                text = resp.choices[0].message.content.strip()
+                text = (resp.choices[0].message.content or "").strip()
                 if text:
                     log.info(f"OpenAI Vision: {text[:80]}")
                     return text

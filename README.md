@@ -71,8 +71,10 @@
 ## 安装指南
 
 ### 系统要求
-- Python 3.8 或更高版本
+- Python **3.12 或更高版本**（代码使用 PEP 585 泛型与 PEP 604 联合类型；
+  anthropic 1.x / openai 3.x 亦要求 >=3.10）
 - Windows 10/11（当前仅支持 Windows）
+- PyQt6 >= 6.11
 
 ### 安装步骤
 

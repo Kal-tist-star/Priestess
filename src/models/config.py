@@ -10,6 +10,73 @@ from dataclasses import dataclass, field
 # API 密钥加密（Windows 用 DPAPI，绑定当前用户账户，无明文密钥文件）
 ENABLE_ENCRYPTION = True
 
+# 思考模式分场景策略 —— "auto" 时按场景查这张表。
+# 依据（2026-10 实测，deepseek-v4-pro）：
+#   思考开 first_char=3.42s / 关=0.69s；GAME-1000 预算被 reasoning 吃掉 111-317 token；
+#   COMPACT-200 预算下 reasoning 274 字符、正文只剩 21 字符。
+# 原则：**短回复场景一律关**（预算会被思维链吃掉，且这些调用不是用户主对话）；
+#       **主对话不动**（当前线上就是思考开 high，改了会改人设表现）。
+THINKING_POLICY = {
+    "compact": "disabled",   # 内心独白/压缩，200 token
+    "call": "disabled",      # 通话模式，2000 token，首字延迟决定体感
+    "game": "disabled",      # 游戏模式，1000 token，要抢在玩家下个动作前说完
+    "base": "enabled",       # 主对话，保持现状
+    "deep": "enabled",       # 深度对话
+    "test": "disabled",      # 连通性自检：5 token 预算下思考会吃光正文
+}
+
+# 已下线 / 已废弃的模型名 → 现行替代。
+# 为什么要迁移而不是只改默认值：默认值只管**全新安装**，老机器读的是盘上那个值，
+# 一辈子碰不到新默认值。而 `gpt-3.5-turbo` 的官方关停日是 2026-10-23、
+# `claude-sonnet-4-20250514` 已不在 anthropic 1.x 的模型清单里 ——
+# 这类"盘上写着坟场名，代码默认值却是好的"是最难自查的一种落后。
+_RETIRED_MODELS = {
+    "claude": {
+        "claude-3-5-sonnet-20241022": "claude-sonnet-5-5",
+        "claude-3-5-sonnet-latest": "claude-sonnet-5-5",
+        "claude-3-5-haiku-20241022": "claude-haiku-4-5",
+        "claude-sonnet-4-20250514": "claude-sonnet-5-5",
+        "claude-opus-4-20250514": "claude-opus-5-5",
+    },
+    "openai": {
+        "gpt-3.5-turbo": "gpt-5.5",
+        "gpt-3.5-turbo-16k": "gpt-5.5",
+        "gpt-4": "gpt-5.5",
+        "gpt-4-turbo": "gpt-5.5",
+        "gpt-4o": "gpt-5.5",
+        "gpt-4o-mini": "gpt-5.4-mini",
+    },
+    "deepseek": {
+        "deepseek-chat": "deepseek-v4-pro",
+        "deepseek-reasoner": "deepseek-v4-pro",
+        # 视觉别名：这两个旧名已下线，现行视觉模型只有 flash
+        "deepseek-v4-flash": "deepseek-flash",
+        "deepseek-v4-flash-vision-exp": "deepseek-flash",
+    },
+}
+
+
+def _migrate_retired_models(data: Dict[str, Any]) -> tuple:
+    """把 settings.json 里已下线的模型名换成现行名。
+
+    返回 (新 dict, 是否有改动)。**逐字段处理**，不认识的名字原样保留 ——
+    用户可能填的是第三方兼容端点的私有模型名，不能一刀切。
+    """
+    api = data.get("api")
+    if not isinstance(api, dict):
+        return data, False
+
+    changed = False
+    for provider, mapping in _RETIRED_MODELS.items():
+        key = f"{provider}_model"
+        cur = api.get(key)
+        if isinstance(cur, str) and cur in mapping:
+            api[key] = mapping[cur]
+            changed = True
+
+    return data, changed
+
+
 # 环境变量优先读取的 API 密钥
 _ENV_API_KEYS = {
     "claude": ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"),
@@ -90,9 +157,22 @@ class AppConfig:
     openai_api_key: str = ""
     deepseek_api_key: str = ""
     default_provider: str = "claude"
-    claude_model: str = "claude-3-5-sonnet-20241022"
-    openai_model: str = "gpt-4o"
+    claude_model: str = "claude-sonnet-5-5"
+    openai_model: str = "gpt-5.5"
     deepseek_model: str = "deepseek-v4-pro"  # DeepSeek V4 Pro
+    # 视觉走 flash：v4-pro 不支持图像理解，实测传图返回空 content。
+    # 与对话模型解耦——否则"为了看图把对话模型换成 flash"会连带改变人设表现。
+    deepseek_vision_model: str = "deepseek-flash"
+
+    # 思考模式策略："auto" 按场景分档（见 THINKING_POLICY），"enabled"/"disabled" 强制。
+    # DeepSeek 思考模式默认开启且 effort=high，实测首字延迟 3.42s vs 关闭时 0.69s。
+    thinking_mode: str = "auto"
+    # 思考强度（仅 enabled 时下发）：minimal/low/medium/high/max
+    thinking_effort: str = "high"
+    # 自定义端点（第三方兼容服务/本地 vLLM）；空串 = 用官方端点
+    claude_base_url: str = ""
+    openai_base_url: str = ""
+    deepseek_base_url: str = ""
 
     # 聊天配置
     default_persona: str = "普瑞赛斯"
@@ -156,7 +236,13 @@ class AppConfig:
                 "default_provider": self.default_provider,
                 "claude_model": self.claude_model,
                 "openai_model": self.openai_model,
-                "deepseek_model": self.deepseek_model
+                "deepseek_model": self.deepseek_model,
+                "deepseek_vision_model": self.deepseek_vision_model,
+                "thinking_mode": self.thinking_mode,
+                "thinking_effort": self.thinking_effort,
+                "claude_base_url": self.claude_base_url,
+                "openai_base_url": self.openai_base_url,
+                "deepseek_base_url": self.deepseek_base_url
             },
             "chat": {
                 "default_persona": self.default_persona,
@@ -220,9 +306,15 @@ class AppConfig:
             openai_api_key=api.get("openai_api_key", ""),
             deepseek_api_key=api.get("deepseek_api_key", ""),
             default_provider=api.get("default_provider", "claude"),
-            claude_model=api.get("claude_model", "claude-3-5-sonnet-20241022"),
-            openai_model=api.get("openai_model", "gpt-4o"),
+            claude_model=api.get("claude_model", "claude-sonnet-5-5"),
+            openai_model=api.get("openai_model", "gpt-5.5"),
             deepseek_model=api.get("deepseek_model", "deepseek-v4-pro"),
+            deepseek_vision_model=api.get("deepseek_vision_model", "deepseek-flash"),
+            thinking_mode=api.get("thinking_mode", "auto"),
+            thinking_effort=api.get("thinking_effort", "high"),
+            claude_base_url=api.get("claude_base_url", ""),
+            openai_base_url=api.get("openai_base_url", ""),
+            deepseek_base_url=api.get("deepseek_base_url", ""),
 
             # 聊天配置
             default_persona=chat.get("default_persona", "普瑞赛斯"),
@@ -319,7 +411,17 @@ class ConfigManager:
             try:
                 with open(self.config_path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                    return AppConfig.from_dict(data)
+                    data, changed = _migrate_retired_models(data)
+                    cfg = AppConfig.from_dict(data)
+                    if changed:
+                        # 迁移结果要落盘，否则每次启动都要重算，而且用户
+                        # 在设置面板里看到的一直是坟场名。
+                        try:
+                            self.config = cfg
+                            self.save_config()
+                        except Exception as e:
+                            print(f"模型名迁移保存失败: {e}")
+                    return cfg
             except Exception as e:
                 print(f"加载配置文件失败: {e}")
 

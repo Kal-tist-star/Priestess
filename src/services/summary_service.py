@@ -99,6 +99,7 @@ class SummaryService:
             result = await api_client.chat(
                 messages=[{"role": "user", "content": summary_prompt}],
                 persona=analyst,
+                scene="compact",
             )
 
             if not result or len(result.strip()) < 5:

@@ -1,0 +1,131 @@
+# 普瑞赛斯现代化改造 · 需求清单（DRAFT，未放行）
+
+> 状态：**草案**。用户拍板范围后才转成 Implementation Plan。
+> 基线：分支 `ui-redesign` @ `ed6652b`，工作区干净；`pytest tests --collect-only` = **517 用例**。
+> 本文件所有"现状"都带文件:行号，可直接复核。
+
+---
+
+## 0. 一句话结论
+
+**代码是健康的（517 用例全绿），落后的是它脚下的地基**：三个模型的默认名已是坟场、DeepSeek 的思考模式默认开着而项目毫无感知、两个 SDK 落后一个大版本、Qt5 商业支持已终止。所以这次不是"重写"，是**换地基**——换的过程要保证 UI 一像素都不变、对话质量一句都不掉。
+
+---
+
+## 1. 现状基线（全部实测，可复核）
+
+| 维度 | 数字 |
+|---|---|
+| 代码规模 | `src/` 103 个 py 文件 / 28,449 行；`gui/` 23 文件 9,699 行、`services/` 59 文件 14,747 行、`core/` 8 文件 2,430 行 |
+| 最大单文件 | `src/core/chat_manager.py` 1,265 行（拆分批 1/7 已做，批 2–7 待放行） |
+| 测试 | 39 个测试文件 / **517 用例** / 其中 5 个巨型门禁占 700KB（`test_chat_glass.py` 247KB、`test_smoke_glass.py` 254KB） |
+| PyQt 引用 | 383 行 / **51 个文件**（Widgets 150、Core 128、Gui 92、Test 4） |
+| Qt.* 短枚举 | **277 处 / 33 文件**（src+scripts 228、tests 49） |
+| Qt5→Qt6 已知破坏点 | `exec_()` 24、`QFontMetrics.width` 16、`globalPos()` 5、`QAction`(从 QtWidgets 导入) 2、`QApplication.desktop` 1、`event.pos()` 1、`grabWindow` 2 |
+| 样式 | `setStyleSheet` 101 处 / 14 文件；无 `.qss` 文件；无 `.ui` 设计文件（全手写） |
+| 自绘 | `paintEvent` 15、`QPropertyAnimation` 18、`QGraphicsOpacityEffect` 9、透明窗口 7、无边框 7 |
+| 门禁耦合 | 玻璃测试内 `grab()` 86、`pixelColor` 64、宽高断言 32 |
+| 环境 | Python **3.12.0**（全局 site-packages，**无 venv、无 CI**）；GPU RTX 4060 Laptop 8GB 在，但 `torch 2.5.1+cpu`、`cuda.is_available()=False` |
+| 打包 | `普瑞赛斯.spec` / `Puresis.spec` / `build.bat`（PyInstaller，dev 模式跑） |
+| 线程模型 | `QThread` **0**、`threading.Thread` 24、`QTimer` 31、`pyqtSignal` 44、`asyncio.create_task` 5 |
+
+---
+
+## 2. 工作包
+
+### P0 · 不修就会静默变坏（不做任何架构改动）
+
+| # | 项 | 现状证据 | 做什么 | 量 |
+|---|---|---|---|---|
+| P0-1 | 模型默认名是坟场 | `src/models/config.py:93` `claude-3-5-sonnet-20241022`、`:94` `gpt-4o`、`:95` `deepseek-v4-pro`；`:223-225` from_dict 重复同一批；`settings.json` 实值 `gpt-3.5-turbo`（官方 2026-10-23 下线） | 默认值换代 + `settings.json` 迁移 + 启动时对 `/models` 做一次可用性告警（不阻断） | S |
+| P0-2 | 思考模式全程盲飞 | `src/core/api_client.py` 全文 `reasoning_content` **0 命中**；`:198-202` 流式只读 `delta.content` | 三处收口：①流式读 `reasoning_content`（可选展示"思考中"折叠行）②短回复场景（游戏 1000 / 通话 2000 / `chat_compact` 200）`extra_body={"thinking":{"type":"disabled"}}` ③请求层显式传 `reasoning_effort` | M |
+| P0-3 | 采样参数静默失效 | `src/models/persona.py:21-27` temperature 0.9 / presence 0.4 / frequency 0.3 / top_p 0.95，全部经 `api_client.py` 透传；DeepSeek 官方：思考模式下这三个参数**不报错也不生效** | 与 P0-2 同批：思考模式下不下发这三个参数（避免"以为在调"），并在日志里注明 | S |
+| P0-4 | 视觉链路名不副实 | `src/services/vision_service.py:156` `model="deepseek-chat"` + 注释「DeepSeek V4 support vision」；实测 `deepseek-chat`/`deepseek-flash` 能看图，`deepseek-v4-pro` 返回空 | 改 `deepseek-flash`，并把视觉模型名与主模型名解耦（视觉走 flash，对话走 pro） | S |
+| P0-5 | Python 版本声明失真 | `README.md:74`「Python 3.8 或更高」；实际 `requirements.lock` 里多个包 `Requires-Python >=3.10` | 声明改 3.12（本机实测版本），`requirements.txt` 同步 | XS |
+
+**P0 总计：约 1 批，全部低风险，不动 UI。**
+
+---
+
+### P1 · 地基换代（真正的"大工程"主体）
+
+#### P1-A 依赖与 SDK
+| # | 项 | 现状 | 做什么 | 风险 |
+|---|---|---|---|---|
+| A1 | anthropic 0.96 → 1.15 | 新 SDK **已移除 `temperature` 参数**（全包仅 2 处 tracing 残留）；`messages.create/stream`、`AsyncAnthropic` 都在 | 升版 + 删 `api_client.py:248/347` 的 temperature + 改用 `AsyncAnthropic` 原生流式 | 中（签名级破坏，已有新包静态比对结论） |
+| A2 | openai 2.31 → 3.35 | `chat.completions.create(stream=True)` 与全部采样参数在 3.x **仍可用**；`AsyncOpenAI` 在 | 升版 + 换 `AsyncOpenAI` | 低 |
+| A3 | 线程桥接可退役 | `api_client.py:179 _stream_openai_real` / `:234 _stream_claude_real` 都是「同步 SDK + threading.Thread + asyncio.Queue + call_soon_threadsafe」 | 两个 SDK 都有原生 AsyncClient，直接 `async for` 即可，删掉线程层（约 -60 行） | 中（改的是对话主链路） |
+| A4 | `asyncio.get_event_loop()` 6 处 | `api_client.py:340/355/386`、`local_llm.py:119/152`、`main_window.py:1849` | 换 `get_running_loop()` / 拆到协程内 | 低 |
+| A5 | 依赖可复现 | 全局 site-packages，**无 venv**，`requirements.lock` 440 包但含 `torchaudio==2.11.0+cu128` 与 `torchvision==0.20.1+cpu` 的错配组合 | 建 venv + 重新冻结一份与实际环境一致的 lock（或迁 uv） | 低（但一次成型要跑很久） |
+
+#### P1-B Qt5 → Qt6
+| # | 项 | 量 | 说明 |
+|---|---|---|---|
+| B1 | 依赖切换 | 1 行 | `PyQt5` → `PyQt6 6.11.0`（可装）；`qasync 0.28.0` 原生支持 PyQt6（探测序 PyQt5→PyQt6→PySide2→PySide6） |
+| B2 | 短枚举全限定 | 277 处 / 33 文件 | `Qt.NoBrush`→`Qt.BrushStyle.NoBrush` 之类，**可脚本化**（枚举名→作用域有固定映射表），但要逐条人工复核 |
+| B3 | 破坏性 API | ~50 处 | `exec_()` 24（Qt6 里 `exec_` 已删，必须 `exec()`）、`QFontMetrics.width` 16（→`horizontalAdvance`）、`globalPos` 5（→`globalPosition().toPoint()`）、`QAction` 2（QtGui→QtWidgets 已归位，需核）、`QApplication.desktop()` 1（→`QApplication.screens()`）、`event.pos()` 1、`grabWindow` 2 |
+| B4 | QSS 兼容 | 101 处 / 14 文件 | Qt6 的 QSS 子集更严，需逐条跑预览验证；`rgba()` 串插值契约（`design_tokens.py` 顶部已写明"QColor 不认 rgba() 串"）要复查 |
+| B5 | 高 DPI 重新校准 | 8 处 `styles.py` + 6 处 `design_tokens.py` + 25 处门禁 | Qt5 用 `AA_EnableHighDpiScaling`（项目当前 0 命中）；Qt6 **默认开启**缩放，项目是 px 字号 + `refresh_px_fonts()` 体系，**渲染会整体偏一档，必须重校准** |
+| B6 | 门禁迁移 | 279 行 PyQt5 引用 / 10 文件 + 像素断言 182 处 | 最大的隐性成本：`grab()` 86 / `pixelColor` 64 / 宽高 32 的期望值全部要在 Qt6 下重新标定 |
+| B7 | 打包 | 2 个 spec | PyInstaller 排除项/隐藏导入需重写 |
+
+#### P1-C 本地推理与 GPU
+| # | 项 | 现状 | 做什么 |
+|---|---|---|---|
+| C1 | CUDA 全链路未启用 | `torch 2.5.1+cpu`，GPU 存在但没用上；BGE-M3 语义检索 CPU 约 4.9s；`llama_cpp 0.3.35` 是 CPU wheel | torch 换 cu128 + llama-cpp-python 用 CUDA wheel 重装（需 VS Build Tools 或预编译源） |
+| C2 | 硬编码绝对路径 | `game_vision.py:27` `D:\普瑞塞斯\models\qwen2.5-vl-3b-gguf`、`gpt_sovits_service.py:40` `D:\普瑞塞斯\GPT-SoVITS-1007-cu124`，另 `scripts/` 6 处 | 收敛到 `path_utils.project_root()` + 配置项 |
+
+---
+
+### P2 · 能力对齐（有收益但要改对话行为，需你点头）
+
+| # | 项 | 说明 | 风险 |
+|---|---|---|---|
+| P2-1 | 模型名 UI 可配 | `settings_panel.py:451` 只有 provider 下拉 `["LOCAL","CLAUDE","OPENAI","DEEPSEEK"]`，三个模型名**无任何编辑控件** | 低 |
+| P2-2 | base_url 可配 | 现在三个客户端硬编码官方端点，`openai.OpenAI(...)` 4 处构造 | 低（能接第三方兼容端点/本地 vLLM） |
+| P2-3 | prompt cache | Anthropic `cache_control`；DeepSeek 有缓存命中价（0.02 vs 1 元/M） | 低（省钱，省很多） |
+| P2-4 | 原生 tool calling | 现在 `tools/function_call` **0 命中**，全靠自制轮子：`keyword_extractor` 342 + `emotion_analyzer` 320 + `de_ai_processor` 298 + `intent_engine` 174 + 三个 emotion 文件 432 | **高**（会改变人设表现，且 DeepSeek 带 tools 时必须回传历史 `reasoning_content`，否则 400） |
+| P2-5 | 思考强度分级 | `reasoning_effort` low/high/max 按场景分配（日常 low、深度对话 high） | 中（直接影响延迟与质量） |
+
+### P3 · 工程底座
+- P3-1 `chat_manager` 拆分批 2–7（已有计划，`docs/superpowers/plans/2026-10-03-chatmanager-split.md`）
+- P3-2 CI（现在 0 CI）：至少把 517 用例挂到推送钩子
+- P3-3 文档同步：`模块清单.md`、README 版本声明
+
+---
+
+## 3. 建议路线（若全做）
+
+```
+批 1  P0 全量（1 批）         ← 立刻见效：延迟降、模型名不再坟场、视觉修正
+批 2  A1+A2+A4 SDK 升版      ← anthropic temperature 已删，必须先改再升
+批 3  A3 异步化              ← 去线程桥接
+批 4  A5 venv + lock
+批 5  B1+B2+B3 迁移主体      ← Qt6 能跑起来
+批 6  B4+B5 样式与 DPI 校准  ← 一像素对齐
+批 7  B6 门禁重标定          ← 重新全绿
+批 8  B7 打包
+批 9+ P2 能力项（逐项放行）
+```
+
+**每批收尾一律：全量绿 + 提交 + 更新状态文档**（沿用项目现有纪律）。
+
+---
+
+## 4. 验收红线
+
+1. **517 用例必须全绿**（迁移期若必须临时放宽门禁，需你在批 5 单次授权，且批 7 必须补回）。
+2. **UI 像素零回归**：`scripts/preview_*.py` 8 个预览脚本前后截图逐像素对比（这是迁移期最硬的证据）。
+3. **对话质量不掉**：`tests/test_pairwise_probe.py` 配对探针 + 真人试聊各 20 轮。
+4. **延迟不升**：P0 做完后首字延迟应从 ~3.4s 降到 ~0.7s 量级（实测对照：思考开 3.42s / 关 0.69s）。
+
+---
+
+## 5. 待你拍板（详见对话中的提问）
+
+1. 范围：只做 P0，还是 P0+P1，还是全做（含 P2）？
+2. Qt 绑定：PyQt6 / PySide6 / 暂不动？
+3. 迁移期门禁：允许临时放宽，还是必须一步全绿？
+4. GPU/CUDA 要不要一起上？
+5. tool calling 要不要动（动了会改人设表现）？
+6. 节奏：逐批放行，还是一次做完再给你验？

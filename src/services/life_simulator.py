@@ -160,6 +160,7 @@ async def maybe_simulate(api_client, persona_manager, persona_name: str,
                                         mood_desc, recent_dialog),
             }],
             persona=analyst,
+            scene="compact",
         )
         fragment = parse_fragment(response or "")
         if not fragment:

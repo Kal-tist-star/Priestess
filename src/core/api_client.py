@@ -6,6 +6,7 @@ from typing import List
 from enum import Enum
 import anthropic
 import openai
+from ..models.config import THINKING_POLICY
 from ..models.persona import Persona
 from ..utils.logger import get_logger
 
@@ -26,6 +27,28 @@ PROVIDER_MAP = {
 # 英语句子终结符（不依赖换行符）
 _SENTENCE_ENDS = ("。", "！", "？", ". ", "! ", "? ", ".\n", "!\n", "?\n", "\n\n")
 
+# 推理模型（思考模式下 temperature / penalty 会被拒或被忽略）前缀
+_REASONING_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+
+def _is_reasoning_model(model: str) -> bool:
+    m = (model or "").lower()
+    return any(m.startswith(p) for p in _REASONING_MODEL_PREFIXES)
+
+
+def resolve_thinking_mode(scene: str, configured: str = "auto") -> bool:
+    """把「场景 + 配置」解析成本次调用是否开思考。
+
+    configured 取值："auto" 查 THINKING_POLICY；"enabled"/"disabled" 强制覆盖。
+    未知 configured 值一律按 auto 处理——配置是用户手改的，不能因此把主链路弄挂。
+    """
+    if configured == "enabled":
+        return True
+    if configured == "disabled":
+        return False
+    return THINKING_POLICY.get(scene, THINKING_POLICY["base"]) == "enabled"
+
+
 
 class APIClient:
     """API 客户端"""
@@ -39,21 +62,28 @@ class APIClient:
         self._initialize_clients()
 
     def _initialize_clients(self):
+        cfg = self.config_manager.config
         claude_key = self.config_manager.get_api_key("claude")
         if claude_key:
             try:
-                self.claude_client = anthropic.Anthropic(api_key=claude_key)
+                kw = {"api_key": claude_key}
+                if cfg.claude_base_url:
+                    kw["base_url"] = cfg.claude_base_url
+                self.claude_client = anthropic.Anthropic(**kw)
             except Exception as e:
                 logger.warning(f"初始化Claude客户端失败: {e}")
 
         openai_key = self.config_manager.get_api_key("openai")
         if openai_key:
             try:
-                self.openai_client = openai.OpenAI(
-                    api_key=openai_key,
-                    timeout=self.config_manager.config.request_timeout,
-                    max_retries=self.config_manager.config.max_retries,
-                )
+                kw = {
+                    "api_key": openai_key,
+                    "timeout": cfg.request_timeout,
+                    "max_retries": cfg.max_retries,
+                }
+                if cfg.openai_base_url:
+                    kw["base_url"] = cfg.openai_base_url
+                self.openai_client = openai.OpenAI(**kw)
             except Exception as e:
                 logger.warning(f"初始化OpenAI客户端失败: {e}")
 
@@ -62,16 +92,19 @@ class APIClient:
             self._init_deepseek(deepseek_key)
 
     def _init_deepseek(self, api_key: str):
+        cfg = self.config_manager.config
         try:
             import deepseek
             self.deepseek_client = deepseek.DeepSeek(api_key=api_key)
             logger.info("使用DeepSeek官方SDK")
         except ImportError:
-            self.deepseek_client = openai.OpenAI(
-                api_key=api_key, base_url="https://api.deepseek.com",
-                timeout=self.config_manager.config.request_timeout,
-                max_retries=self.config_manager.config.max_retries,
-            )
+            kw = {
+                "api_key": api_key,
+                "base_url": cfg.deepseek_base_url or "https://api.deepseek.com",
+                "timeout": cfg.request_timeout,
+                "max_retries": cfg.max_retries,
+            }
+            self.deepseek_client = openai.OpenAI(**kw)
             logger.info("使用OpenAI兼容方式连接DeepSeek")
         except Exception as e:
             logger.warning(f"初始化DeepSeek客户端失败: {e}")
@@ -113,24 +146,27 @@ class APIClient:
     # ================================================================
 
     async def chat_stream(self, messages, persona, provider=None,
-                          is_game_mode=False, is_call_mode=False):
+                          is_game_mode=False, is_call_mode=False, scene=None):
         if provider is None:
             provider = self._resolve_provider()
 
         max_tokens = persona.get_max_tokens_for_mode(
             is_game_mode=is_game_mode, is_call_mode=is_call_mode
         )
+        if scene is None:
+            scene = "call" if is_call_mode else ("game" if is_game_mode else "base")
 
         try:
-            async for sentence in self._stream_sentences(messages, persona, max_tokens, provider):
+            async for sentence in self._stream_sentences(messages, persona, max_tokens,
+                                                          provider, scene):
                 yield sentence
         except Exception as e:
             raise Exception(f"API调用失败: {str(e)}") from e
 
-    async def _stream_sentences(self, messages, persona, max_tokens, provider):
+    async def _stream_sentences(self, messages, persona, max_tokens, provider, scene="base"):
         buf = ""
         total_chars = 0
-        async for delta in self._stream_raw(messages, persona, max_tokens, provider):
+        async for delta in self._stream_raw(messages, persona, max_tokens, provider, scene):
             buf += delta
             total_chars += len(delta)
             while True:
@@ -153,7 +189,7 @@ class APIClient:
         else:
             logger.warning("[API] No content in response!")
 
-    async def _stream_raw(self, messages, persona, max_tokens, provider):
+    async def _stream_raw(self, messages, persona, max_tokens, provider, scene="base"):
         if provider == APIProvider.LOCAL:
             async for text in self._stream_local_real(messages, persona, max_tokens):
                 yield text
@@ -170,14 +206,49 @@ class APIClient:
             oai_msgs.extend([m for m in messages if m["role"] != "system"])
 
             async for text in self._stream_openai_real(
-                client, model, oai_msgs, max_tokens, persona
+                client, model, oai_msgs, max_tokens, persona,
+                thinking=resolve_thinking_mode(scene, self._thinking_config()),
+                is_deepseek=(provider == APIProvider.DEEPSEEK),
             ):
                 yield text
         else:
             raise ValueError(f"API提供商 {provider} 不可用于流式")
 
-    async def _stream_openai_real(self, client, model, oai_msgs, max_tokens, persona):
-        """真正的流式：逐 chunk 通过 asyncio.Queue 从线程传入事件循环"""
+    def _thinking_config(self) -> str:
+        getter = getattr(self.config_manager, "config", None)
+        return getattr(getter, "thinking_mode", "auto") if getter is not None else "auto"
+
+    def _thinking_kwargs(self, model: str, thinking: bool, is_deepseek: bool) -> dict:
+        """构造「思考模式」相关请求参数。
+
+        为什么单独抽出来：三家（Claude / OpenAI / DeepSeek）对思考的开关方式完全不同，
+        而 DeepSeek 的开关**只能**走 extra_body（直接当关键字参数传是无效的），
+        这条规则藏在文档里，写错不会报错、只会静默地一直开思考。
+        """
+        if is_deepseek:
+            # DeepSeek 兼容 OpenAI 格式：thinking 必须走 extra_body
+            kwargs = {"extra_body": {"thinking": {"type": "enabled" if thinking else "disabled"}}}
+            if thinking:
+                cfg = getattr(self, "config_manager", None)
+                effort = getattr(getattr(cfg, "config", None), "thinking_effort", None) or "high"
+                kwargs["reasoning_effort"] = effort
+            return kwargs
+
+        if _is_reasoning_model(model):
+            # gpt-5 / o 系列：思考是内建的，用 reasoning_effort 调档，不能关
+            return {"reasoning_effort": "low" if not thinking else "medium"}
+        return {}
+
+    async def _stream_openai_real(self, client, model, oai_msgs, max_tokens, persona,
+                                  thinking=None, is_deepseek=False):
+        """真正的流式：逐 chunk 通过 asyncio.Queue 从线程传入事件循环
+
+        thinking:
+            None  = 老行为（按模型自动判断：推理模型跳过采样参数）
+            True  = 开思考 —— **不下发** temperature/presence_penalty/frequency_penalty，
+                    因为思考模式下它们不报错也不生效，下发只会制造"以为在调"的假象
+            False = 关思考 —— 采样参数照常下发
+        """
         import threading
         loop = asyncio.get_running_loop()
         q = asyncio.Queue()
@@ -186,18 +257,24 @@ class APIClient:
             # asyncio.Queue 非线程安全，须经事件循环线程投递
             loop.call_soon_threadsafe(q.put_nowait, item)
 
+        # 采样参数：思考模式 / 推理模型下会被忽略甚至报错，一律不下发
+        sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
+        extra = self._thinking_kwargs(model, bool(thinking), is_deepseek) if thinking is not None else {}
+
         def _producer():
             try:
-                stream = client.chat.completions.create(
-                    model=model, max_tokens=max_tokens,
-                    temperature=persona.temperature, messages=oai_msgs, stream=True,
-                    timeout=30.0,
-                    presence_penalty=getattr(persona, 'presence_penalty', 0.4),
-                    frequency_penalty=getattr(persona, 'frequency_penalty', 0.3),
-                )
+                kwargs = dict(model=model, max_tokens=max_tokens,
+                              messages=oai_msgs, stream=True, timeout=30.0)
+                if not sampling_off:
+                    kwargs["temperature"] = persona.temperature
+                    kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
+                    kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
+                kwargs.update(extra)
+                stream = client.chat.completions.create(**kwargs)
                 for chunk in stream:
                     if chunk.choices:
-                        c = chunk.choices[0].delta.content
+                        delta = chunk.choices[0].delta
+                        c = getattr(delta, "content", None)
                         if c:
                             _put(c)
             except Exception as e:
@@ -292,17 +369,20 @@ class APIClient:
             return False
         return True
 
-    async def chat(self, messages, persona, provider=None, is_game_mode=False) -> str:
+    async def chat(self, messages, persona, provider=None, is_game_mode=False, scene=None) -> str:
         async with self._semaphore:
-            return await self._chat_inner(messages, persona, provider, is_game_mode)
+            return await self._chat_inner(messages, persona, provider, is_game_mode, scene)
 
-    async def _chat_inner(self, messages, persona, provider, is_game_mode) -> str:
+    async def _chat_inner(self, messages, persona, provider, is_game_mode, scene=None) -> str:
         if provider is None:
             provider = self._resolve_provider()
+        if scene is None:
+            scene = "game" if is_game_mode else "base"
 
         max_tokens = persona.get_max_tokens_for_mode(is_game_mode)
         max_retries = self.config_manager.config.max_retries
         timeout = self.config_manager.config.request_timeout or 30
+        thinking = resolve_thinking_mode(scene, self._thinking_config())
 
         last_error = None
         for attempt in range(max_retries):
@@ -312,9 +392,9 @@ class APIClient:
                 elif provider == APIProvider.CLAUDE and self.claude_client:
                     coro = self._chat_with_claude(messages, persona, max_tokens)
                 elif provider == APIProvider.OPENAI and self.openai_client:
-                    coro = self._chat_with_openai(messages, persona, max_tokens)
+                    coro = self._chat_with_openai(messages, persona, max_tokens, thinking)
                 elif provider == APIProvider.DEEPSEEK and self.deepseek_client:
-                    coro = self._chat_with_deepseek(messages, persona, max_tokens)
+                    coro = self._chat_with_deepseek(messages, persona, max_tokens, thinking)
                 else:
                     raise ValueError(f"API提供商 {provider} 不可用")
 
@@ -337,7 +417,7 @@ class APIClient:
         raise Exception(f"API调用失败: {str(last_error)}") from last_error
 
     async def _chat_with_claude(self, messages, persona, max_tokens) -> str:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         claude_msgs = [{"role": m["role"], "content": m["content"]}
                        for m in messages if m["role"] != "system"]
 
@@ -351,19 +431,22 @@ class APIClient:
 
         return await loop.run_in_executor(None, _sync)
 
-    async def _chat_with_openai(self, messages, persona, max_tokens) -> str:
-        loop = asyncio.get_event_loop()
+    async def _chat_with_openai(self, messages, persona, max_tokens, thinking=None) -> str:
+        loop = asyncio.get_running_loop()
+        model = self.config_manager.config.openai_model
         oai_msgs = [{"role": "system", "content": persona.system_prompt}]
         oai_msgs.extend(messages)
+        sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
+        extra = self._thinking_kwargs(model, bool(thinking), False) if thinking is not None else {}
 
         def _sync():
-            resp = self.openai_client.chat.completions.create(
-                model=self.config_manager.config.openai_model,
-                max_tokens=max_tokens, temperature=persona.temperature,
-                messages=oai_msgs,
-                presence_penalty=getattr(persona, 'presence_penalty', 0.4),
-                frequency_penalty=getattr(persona, 'frequency_penalty', 0.3),
-            )
+            kwargs = dict(model=model, max_tokens=max_tokens, messages=oai_msgs)
+            if not sampling_off:
+                kwargs["temperature"] = persona.temperature
+                kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
+                kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
+            kwargs.update(extra)
+            resp = self.openai_client.chat.completions.create(**kwargs)
             return resp.choices[0].message.content
 
         return await loop.run_in_executor(None, _sync)
@@ -382,19 +465,26 @@ class APIClient:
             temperature=persona.temperature,
         )
 
-    async def _chat_with_deepseek(self, messages, persona, max_tokens) -> str:
-        loop = asyncio.get_event_loop()
+    async def _chat_with_deepseek(self, messages, persona, max_tokens, thinking=None) -> str:
+        loop = asyncio.get_running_loop()
+        model = self.config_manager.config.deepseek_model
         dk_msgs = [{"role": "system", "content": persona.system_prompt}]
         dk_msgs.extend(messages)
 
+        if thinking is None:
+            thinking = resolve_thinking_mode("base", self._thinking_config())
+        # 思考模式下这三项不报错也不生效，下发只会让人以为在调
+        sampling_off = bool(thinking)
+        extra = self._thinking_kwargs(model, bool(thinking), True)
+
         def _sync():
-            resp = self.deepseek_client.chat.completions.create(
-                model=self.config_manager.config.deepseek_model,
-                max_tokens=max_tokens, temperature=persona.temperature,
-                messages=dk_msgs,
-                presence_penalty=getattr(persona, 'presence_penalty', 0.4),
-                frequency_penalty=getattr(persona, 'frequency_penalty', 0.3),
-            )
+            kwargs = dict(model=model, max_tokens=max_tokens, messages=dk_msgs)
+            if not sampling_off:
+                kwargs["temperature"] = persona.temperature
+                kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
+                kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
+            kwargs.update(extra)
+            resp = self.deepseek_client.chat.completions.create(**kwargs)
             return resp.choices[0].message.content
 
         return await loop.run_in_executor(None, _sync)
@@ -408,6 +498,10 @@ class APIClient:
 
         使用更低的token上限(200)，不加入游戏模式上下文。
         失败时返回空字符串（优雅降级）。
+
+        **必须关思考**：实测 200 token 预算下，思考模式的 reasoning 独占 274 字符、
+        正文只剩 21 字符 —— 等于这次调用完全白跑。所以 scene="compact" 在
+        THINKING_POLICY 里固定为 disabled。
         """
         import copy
         compact_persona = copy.copy(persona)
@@ -418,19 +512,32 @@ class APIClient:
             return await self.chat(
                 messages=messages,
                 persona=compact_persona,
-                is_game_mode=False
+                is_game_mode=False,
+                scene="compact",
             )
         except Exception:
             return ""
 
     async def test_connection(self, provider: APIProvider) -> bool:
+        """连通性自检。
+
+        ⚠️ 这里的 5 token 上限不是随手写的，而是**曾经能过、现在过不了**：
+        思考模式默认开启时，5 token 全被 reasoning 吃掉，`finish_reason=length`
+        且 content 为空 —— 旧实现判"不抛异常"就返回 True，等于这个自检永远绿灯。
+        所以：给足 64 token + 显式关思考 + 要求返回非空文本。
+        """
         try:
             test_persona = Persona(
                 name="test", description="test",
-                system_prompt="Reply with just 'OK'.", temperature=0.0, max_tokens=5,
+                system_prompt="Reply with just 'OK'.", temperature=0.0, max_tokens=64,
             )
-            await self.chat([{"role": "user", "content": "Hi"}], test_persona, provider)
-            return True
+            text = await self.chat(
+                [{"role": "user", "content": "Hi"}], test_persona, provider, scene="test"
+            )
+            ok = bool((text or "").strip())
+            if not ok:
+                logger.warning(f"[API] 连通性自检拿到空回复 (provider={provider.value})")
+            return ok
         except Exception:
             return False
 
@@ -447,11 +554,24 @@ class APIClient:
     def update_api_keys(self, claude_key=None, openai_key=None, deepseek_key=None):
         if claude_key is not None:
             self.config_manager.set_api_key("claude", claude_key)
-            self.claude_client = anthropic.Anthropic(api_key=claude_key) if claude_key else None
+            if claude_key:
+                kw = {"api_key": claude_key}
+                if self.config_manager.config.claude_base_url:
+                    kw["base_url"] = self.config_manager.config.claude_base_url
+                self.claude_client = anthropic.Anthropic(**kw)
+            else:
+                self.claude_client = None
 
         if openai_key is not None:
             self.config_manager.set_api_key("openai", openai_key)
-            self.openai_client = openai.OpenAI(api_key=openai_key) if openai_key else None
+            if openai_key:
+                kw = {"api_key": openai_key}
+                if self.config_manager.config.openai_base_url:
+                    kw["base_url"] = self.config_manager.config.openai_base_url
+                self.openai_client = openai.OpenAI(**kw)
+            else:
+                self.openai_client = None
+
 
         if deepseek_key is not None:
             self.config_manager.set_api_key("deepseek", deepseek_key)

@@ -65,7 +65,8 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2810  # 批 1 拆后实测; 每完成一批拆分下调到新实测值
+_LOC_PIN = 2814  # 批 1 拆后 2810；2026-10-19 P0 给两处后台调用补 scene= 参数 +4（功能性新增，
+#                 非拆分回退），此后仍只许下降；每完成一批拆分下调到新实测值
 
 
 def _class_body_defs(path, cls_name):

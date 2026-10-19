@@ -1909,10 +1909,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         image_desc = ""
         try:
             from ..services.vision_service import describe_image_base64
-            image_desc = describe_image_base64(
-                image_base64,
-                self.chat_manager._get_config().config.deepseek_model if self.chat_manager else "",
-            )
+            # 不传 deepseek_model —— 它是对话模型（v4-pro），不支持图像理解。
+            # 视觉模型由 vision_service 自己从配置的 deepseek_vision_model 取。
+            image_desc = describe_image_base64(image_base64)
         except Exception as e:
             logger.warning(f"图片识别失败: {e}")
 

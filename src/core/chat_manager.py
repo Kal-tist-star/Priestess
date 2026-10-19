@@ -2324,6 +2324,8 @@ class ChatManager(ServiceGettersMixin):
 
                 persona=analyst,
 
+                scene="compact",
+
             )
 
             if reflection and len(reflection.strip()) > 5:
@@ -2437,6 +2439,8 @@ class ChatManager(ServiceGettersMixin):
                 messages=[{"role": "user", "content": summary_prompt}],
 
                 persona=analyst,
+
+                scene="compact",
 
             )
 
