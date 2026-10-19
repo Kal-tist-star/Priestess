@@ -13,10 +13,10 @@ glass_decor.glass_qss 里, 由抽屉内容面的 apply_glass() 下发(本视图�
 已经是 sans 的标题**混族**; 现在同卡同族。家族这一处是**有意的观感变化**。
 """
 
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QScrollArea, QFrame, QProgressBar,
 )
-from PyQt5.QtCore import Qt
+from PyQt6.QtCore import Qt
 
 from ..services.memory_service import MemoryService
 from .styles import apply_px_font, resolved_tokens
@@ -60,15 +60,15 @@ class MemoryView(QWidget):
         scroll = QScrollArea()
         scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         container = QWidget()
         container.setObjectName("memContainer")
         container.setStyleSheet("#memContainer { background:transparent; }")
         scroll_layout = QVBoxLayout(container)
         scroll_layout.setSpacing(8)
-        scroll_layout.setAlignment(Qt.AlignTop)
+        scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         data = self.memory_service._load(self.persona_name)
 

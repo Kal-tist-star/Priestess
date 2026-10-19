@@ -8,9 +8,9 @@
     Toast.error(parent, "API 连接失败")
 """
 
-from PyQt5.QtWidgets import QWidget, QLabel, QHBoxLayout
-from PyQt5.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint
-from PyQt5.QtGui import QPainter, QColor, QPen, QFontMetrics
+from PyQt6.QtWidgets import QWidget, QLabel, QHBoxLayout
+from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint
+from PyQt6.QtGui import QPainter, QColor, QPen, QFontMetrics
 
 from .design_tokens import FONT_SIZES
 from .styles import px_mono_font, resolved_tokens
@@ -53,9 +53,9 @@ class ToastWidget(QWidget):
         self._opacity = 1.0
         self._closing = False
 
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
         self._build_ui()
         self._position_self()
@@ -99,7 +99,7 @@ class ToastWidget(QWidget):
             f"#ToastIcon {{ color: {self._accent}; background: transparent; "
             f"border: none; font-weight: 700; }}")
         icon_label.setFixedWidth(icon_w)
-        icon_label.setAlignment(Qt.AlignCenter)
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(icon_label)
 
         # 消息文字
@@ -131,7 +131,7 @@ class ToastWidget(QWidget):
             # 不可断的长串（无空格的 ASCII：路径 / hash / 长文件名）Qt **不折行**，
             # 上面那句只回一行高，标签把超出部分**静默裁掉**（实测 "A"*200 有 84%
             # 不可见）。退到省略号：至少让人看见"被截了"，而不是无声地少一截。
-            msg_label.setText(msg_fm.elidedText(self._message, Qt.ElideRight, avail))
+            msg_label.setText(msg_fm.elidedText(self._message, Qt.TextElideMode.ElideRight, avail))
         self.setFixedHeight(max(self.BASE_H, text_h + self.PAD_Y * 2))
 
     def _max_width(self) -> int:
@@ -199,7 +199,7 @@ class ToastWidget(QWidget):
         self._slide_anim.setDuration(200)
         self._slide_anim.setStartValue(start_pos)
         self._slide_anim.setEndValue(QPoint(self.x(), self.y()))
-        self._slide_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide_anim.start()
 
         # 开始消失计时
@@ -237,7 +237,7 @@ class ToastWidget(QWidget):
         透出桌面/别的程序（与微信二维码弹窗同一个坑）。
         """
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # 背景
         # ⚠️ 这里取到的必须是**不透明**色：QColor 解析不了令牌层那种 "rgba(r,g,b,a)"
@@ -245,7 +245,7 @@ class ToastWidget(QWidget):
         # (0,0,0,255)），画出来是**不透明黑**而不是"半透明的白纱"。令牌里其它面全是
         # rgba 写法，哪天 overlay_bg 改成 rgba，这里会静默变成黑块（门禁的 RGB 子句
         # 能红，但只断 alpha 的那种断法会漏掉）。
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(resolved_tokens()["overlay_bg"]))
         p.drawRoundedRect(self.rect(), self._radius, self._radius)
 
@@ -260,7 +260,7 @@ class ToastWidget(QWidget):
         border_color.setAlpha(40)
         pen = QPen(border_color, 1)
         p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(0, 0, self.width() - 1, self.height() - 1,
                           self._radius, self._radius)
 

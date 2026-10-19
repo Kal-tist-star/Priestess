@@ -31,9 +31,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QTimer, QtMsgType, qInstallMessageHandler, QEventLoop, qWarning
-from PyQt5.QtGui import QPixmap
-from PyQt5.QtWidgets import QApplication
+from PyQt6.QtCore import QTimer, QtMsgType, qInstallMessageHandler, QEventLoop, qWarning
+from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import QApplication
 
 DEFAULT_FRAME_DIR = ROOT.parent / "ark_models_out" / "frames" / "kalts_default" / "Relax"
 
@@ -84,7 +84,7 @@ def run_phase(widget, frames, fps, mode):
         QTimer.singleShot(int(1000 / fps), tick)
 
     QTimer.singleShot(0, tick)
-    loop.exec_()
+    loop.exec()
     return keys, shots, list(MESSAGES)
 
 

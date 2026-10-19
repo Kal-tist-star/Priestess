@@ -28,9 +28,9 @@
 
 import math
 import random
-from PyQt5.QtWidgets import QWidget, QLabel, QPushButton, QFrame
-from PyQt5.QtCore import Qt, QTimer, QPointF, QRectF
-from PyQt5.QtGui import (
+from PyQt6.QtWidgets import QWidget, QLabel, QPushButton, QFrame
+from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF
+from PyQt6.QtGui import (
     QPainter, QColor, QPen, QPolygonF, QPalette, QRadialGradient, QLinearGradient,
     QBrush, QPainterPath,
 )
@@ -50,8 +50,8 @@ class ParticleSystem(QWidget):
         self._particles = []
         self._count = count
         self._paused = False
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         self._init_particles()
 
@@ -102,7 +102,7 @@ class ParticleSystem(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         for particle in self._particles:
             c = QColor(particle["color"])
@@ -110,7 +110,7 @@ class ParticleSystem(QWidget):
             if alpha <= 0:
                 continue
             c.setAlpha(alpha)
-            painter.setPen(Qt.NoPen)
+            painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(c))
             size = particle["size"]
             painter.drawEllipse(QRectF(
@@ -138,7 +138,7 @@ class PixelDivider(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         pen = QPen(self._color, 1)
         painter.setPen(pen)
         w = self.width()
@@ -192,7 +192,7 @@ class NeonDivider(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
         base = self.accent_color()
         for y, a_end, a_mid, s0, s1 in DIVIDER_LINES:
@@ -271,7 +271,7 @@ class StatusDot(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         cx, cy = self.width() / 2, self.height() / 2
         r = 5.0 if self._status != "game" else 6.0
@@ -282,7 +282,7 @@ class StatusDot(QWidget):
             opacity = 0.4 + 0.6 * self._pulse_value
             c = QColor(color)
             c.setAlphaF(opacity)
-            painter.setPen(Qt.NoPen)
+            painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(c)
             scale = 0.8 + 0.4 * self._pulse_value
             draw_r = r * scale
@@ -294,7 +294,7 @@ class StatusDot(QWidget):
             gradient = QRadialGradient(cx, cy, r + 4)
             gradient.setColorAt(0.0, QColor(0, 229, 255, 60))
             gradient.setColorAt(1.0, QColor(0, 229, 255, 0))
-            painter.setPen(Qt.NoPen)
+            painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(gradient))
             painter.drawEllipse(int(cx - r - 4), int(cy - r - 4), int((r + 4) * 2), int((r + 4) * 2))
 
@@ -312,17 +312,17 @@ class StatusDot(QWidget):
                 gradient = QRadialGradient(cx, cy, r + 3)
                 gradient.setColorAt(0.0, QColor(0, 255, 136, 50))
                 gradient.setColorAt(1.0, QColor(0, 255, 136, 0))
-                painter.setPen(Qt.NoPen)
+                painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QBrush(gradient))
                 painter.drawEllipse(int(cx - r - 3), int(cy - r - 3), int((r + 3) * 2), int((r + 3) * 2))
 
-            painter.setPen(Qt.NoPen)
+            painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(color)
             painter.drawEllipse(int(cx - r), int(cy - r), int(r * 2), int(r * 2))
 
         if self._hover:
             painter.setPen(QPen(color.lighter(150), 1))
-            painter.setBrush(Qt.NoBrush)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(
                 int(cx - r - 2), int(cy - r - 2),
                 int((r + 2) * 2), int((r + 2) * 2),
@@ -359,7 +359,7 @@ class PixelButton(QPushButton):
     def __init__(self, text="", parent=None, bold=False):
         super().__init__(text, parent)
         self._hover = False
-        self.setCursor(Qt.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         # 字号: 旧代码是 _try_mono_font(10) —— 第二个参数是 **pt**, 本机 120 DPI
         # 下按 120/72 换算 ≈16.7px; 设计意图是 10px。P3C-7 换到 px 出口,
         # **P6 补齐登记** —— 光换尺子不够: px_mono_font 在构造那一刻就把像素值
@@ -387,7 +387,7 @@ class PixelButton(QPushButton):
         没有契约祖先时这里是调色板默认值 —— 与模块 docstring 的约定一致: 本件
         **需要认领契约**, 无契约时无样式。
         """
-        return self.palette().color(QPalette.ButtonText)
+        return self.palette().color(QPalette.ColorRole.ButtonText)
 
     def enterEvent(self, event):
         self._hover = True
@@ -412,10 +412,10 @@ class PixelButton(QPushButton):
             return
         p = QPainter(self)
         try:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             glow = self.glow_color()         # 与描边同源(契约 → 调色板)
             glow.setAlpha(20)
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(glow)
             p.drawRoundedRect(QRectF(-2, -2, self.width() + 4, self.height() + 4), 8, 8)
         finally:
@@ -483,7 +483,7 @@ class GlowCard(QFrame):
 
         t = theme()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         hex_size = 18
         border_color = QColor(t.primary)
@@ -523,7 +523,7 @@ class NeonBadge(QLabel):
     def __init__(self, text="", color="#00e5ff", parent=None):
         super().__init__(text, parent)
         self._color = color
-        self.setAlignment(Qt.AlignCenter)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setFixedHeight(22)
         # "mono_legacy" 不是笔误 —— 本件原走 `_try_mono_font`, 候选表比 MONO_FAMILIES
         # 少一个 "Cascadia Code" 且**从不缩放**。那个 ⚠️ 明写着别合并两端; P6 保留
@@ -576,7 +576,7 @@ class GlowBorderWidget(QWidget):
             return
 
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         glow_alpha = int(15 + 30 * (math.sin(self._phase) + 1) / 2)
 
@@ -586,7 +586,7 @@ class GlowBorderWidget(QWidget):
             c.setAlpha(max(0, glow_alpha - i * 8))
             pen = QPen(c, 1)
             p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
+            p.setBrush(Qt.BrushStyle.NoBrush)
             margin = i + 1
             p.drawRoundedRect(
                 self.rect().adjusted(margin, margin, -margin, -margin),
@@ -649,7 +649,7 @@ class NeonRing(QWidget):
         """
         p = QPainter(self)
         try:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             tok = resolved_tokens()
 
             cx, cy = self.width() // 2, self.height() // 2
@@ -658,7 +658,7 @@ class NeonRing(QWidget):
             # 跟踪环
             bg_pen = QPen(self.track_color(), 2)
             p.setPen(bg_pen)
-            p.setBrush(Qt.NoBrush)
+            p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
 
             # 旋转弧: 角色专属色的强调渐变(令牌 emphasis_stops, 已按模式折叠)
@@ -667,7 +667,7 @@ class NeonRing(QWidget):
             grad.setColorAt(0.0, QColor(arc0))
             grad.setColorAt(1.0, QColor(arc1))
             arc_pen = QPen(QBrush(grad), 3)
-            arc_pen.setCapStyle(Qt.RoundCap)
+            arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(arc_pen)
             p.drawArc(cx - r, cy - r, r * 2, r * 2, self._angle * 16, 120 * 16)
         finally:
@@ -689,7 +689,7 @@ class NeonCorner(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         pen = QPen(self._color, 1.5)
         painter.setPen(pen)
         s = self._size

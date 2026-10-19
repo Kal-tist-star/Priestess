@@ -5,9 +5,9 @@ import math
 import weakref
 from typing import Optional
 
-from PyQt5.QtWidgets import QWidget, QLabel, QTextBrowser
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import (
+from PyQt6.QtWidgets import QWidget, QLabel, QTextBrowser
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import (
     QColor, QPainter, QPainterPath, QPixmap,
     QBrush, QPen, QRadialGradient,
 )
@@ -59,7 +59,7 @@ class AvatarLabel(QLabel):
           Python 引用**时才会走到。属防御性(与 glass_drawer.widget_alive 同口径),
           非本缺陷的必需项; 留着是因为"谁持有引用"不由这里决定。
         """
-        from PyQt5 import sip
+        from PyQt6 import sip
         cls._shared_phase += 0.08
         if cls._shared_phase > 6.28:
             cls._shared_phase = 0.0
@@ -96,13 +96,13 @@ class AvatarLabel(QLabel):
         self._ring_color = ring_color
         self._active = False
         self.setFixedSize(size + 6, size + 6)
-        self.setAlignment(Qt.AlignCenter)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if image_path:
             px = QPixmap(image_path)
             if not px.isNull():
                 self._pixmap = px.scaled(
                     size, size,
-                    Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation,
                 )
             else:
                 self._pixmap = None
@@ -143,7 +143,7 @@ class AvatarLabel(QLabel):
         """
         p = QPainter(self)
         try:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             cx, cy = self.width() // 2, self.height() // 2
             r = self._size // 2
 
@@ -155,7 +155,7 @@ class AvatarLabel(QLabel):
             gradient = QRadialGradient(cx, cy, r + 4)
             gradient.setColorAt(0.6, glow_color)
             gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(gradient))
             p.drawEllipse(cx - r - 4, cy - r - 4, (r + 4) * 2, (r + 4) * 2)
 
@@ -174,7 +174,7 @@ class AvatarLabel(QLabel):
                 # 换算 ≈13.3px, 而设计意图是 8px, 大了 1.67 倍(与气泡/时间戳同一个
                 # 缺陷, P3C-2c)。家族沿用原选择(无衬线)。
                 p.setFont(px_font(r // 2))
-                p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignCenter, self._text)
+                p.drawText(cx - r, cy - r, r * 2, r * 2, Qt.AlignmentFlag.AlignCenter, self._text)
 
             # 霓虹圆环 —— 令牌层角色色; 激活态更亮更粗
             p.setClipping(False)
@@ -184,7 +184,7 @@ class AvatarLabel(QLabel):
             ring_color = QColor(self.ring_color())
             ring_color.setAlpha(ring_alpha)
             p.setPen(QPen(ring_color, 2.5 if self._active else 1.5))
-            p.setBrush(Qt.NoBrush)
+            p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(cx - r - 1, cy - r - 1, (r + 1) * 2, (r + 1) * 2)
         finally:
             p.end()
@@ -275,7 +275,7 @@ class WaveformWidget(QWidget):
         """
         p = QPainter(self)
         try:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
             w = self.width()
             h = self.height()
@@ -299,7 +299,7 @@ class WaveformWidget(QWidget):
 
                 # 当前柱
                 color = QColor(r, g, b, 200)
-                p.setPen(Qt.NoPen)
+                p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(color)
                 rect_h = bar_h * 2
                 p.drawRoundedRect(x, cy - bar_h, int(bar_w), rect_h, 3, 3)

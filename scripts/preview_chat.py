@@ -82,9 +82,9 @@ if os.environ.get("QT_QPA_PLATFORM") != "windows":
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
-from PyQt5.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPixmap
-from PyQt5.QtWidgets import QApplication, QLabel, QWidget
+from PyQt6.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
+from PyQt6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication, QLabel, QWidget
 
 from src.gui import styles            # 模块级: _make_sticker(≈L172) 的 px_font 靠它。
 # ⚠️ 这句以前只"出现"在模块 docstring 的围栏代码块里(≈L112), 运行时没导入 ⇒ 一渲染
@@ -170,7 +170,7 @@ def _make_sticker(path: Path) -> Path:
     px = QPixmap(160, 160)
     px.fill(QColor(0, 0, 0, 0))
     p = QPainter(px)
-    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     p.setBrush(QColor("#ff2d78"))
     p.setPen(QColor("#ffffff"))
     p.drawRoundedRect(4, 4, 152, 152, 24, 24)
@@ -178,7 +178,7 @@ def _make_sticker(path: Path) -> Path:
     f.setBold(True)
     p.setFont(f)
     p.setPen(QColor("#ffffff"))
-    p.drawText(px.rect(), Qt.AlignCenter, "贴纸")
+    p.drawText(px.rect(), Qt.AlignmentFlag.AlignCenter, "贴纸")
     p.end()
     assert px.save(str(path)), f"贴纸没写出来: {path}"
     return path
@@ -190,7 +190,7 @@ def _pump(app, ms):
     """真的跑一段事件循环 —— 布局激活、首帧渲染都要它(processEvents 不够)"""
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def _stop_timers(widget):
@@ -234,7 +234,7 @@ _RGBA_RE = re.compile(
 def _parse_color(color_str: str):
     """令牌色 → (r, g, b, a)
 
-    ⚠️ 不能交给 QColor: PyQt5 的 QColor 不认 'rgba(255,255,255,0.06)' 这种 CSS
+    ⚠️ 不能交给 QColor: QColor 不认 'rgba(255,255,255,0.06)' 这种 CSS
     写法 —— isValid() 为 False 且 fail-silent 地退化成 (0,0,0,255)。
     """
     m = _RGBA_RE.fullmatch(color_str.strip())
@@ -374,7 +374,7 @@ def _report(view, img, bg_label, mode) -> tuple:
     # ⑦ 深色白板探测(P3A-5 的缺陷签名): 1/4 降采样后数亮底占比
     if mode == "dark":
         small = img.scaled(max(img.width() // 4, 1), max(img.height() // 4, 1),
-                           Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                           Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
         box = _hist(small, QRect(QPoint(0, 0), small.size()))
         light = sum(n for hex_, n in box.items()
                     if sum(w * v for w, v in zip((299, 587, 114), _parse_color(hex_)[:3])) / 1000 > 204)
@@ -473,7 +473,7 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path, sticker: Path):
     lin.setColorAt(0.0, QColor(lg.bg_gradient_start))
     lin.setColorAt(1.0, QColor(lg.bg_gradient_end))
     p.fillRect(canvas.rect(), QBrush(lin))
-    content.render(p, QPoint(0, 0), flags=QWidget.DrawChildren)
+    content.render(p, QPoint(0, 0), flags=QWidget.RenderFlag.DrawChildren)
     p.end()
     img = canvas.toImage()
 
@@ -485,7 +485,7 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path, sticker: Path):
     view.hide()
     _stop_timers(view)
     view.deleteLater()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     _release_shared_state()
     return out, grad
 
@@ -519,7 +519,7 @@ def build_overview(saved: dict):
                      margin * 2 + rows * (cell_h + cap_h) + (rows - 1) * gap)
     canvas.fill(QColor("#101418"))
     p = QPainter(canvas)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
     try:
         for r, key in enumerate(ALL_PERSONAS):
             for c, mode in enumerate(MODES):
@@ -529,8 +529,8 @@ def build_overview(saved: dict):
                 x = margin + c * (cell_w + gap)
                 y = margin + r * (cell_h + cap_h + gap)
                 p.drawPixmap(x, y, cell_w, cell_h,
-                             QPixmap(str(path)).scaled(cell_w, cell_h, Qt.KeepAspectRatio,
-                                                       Qt.SmoothTransformation))
+                             QPixmap(str(path)).scaled(cell_w, cell_h, Qt.AspectRatioMode.KeepAspectRatio,
+                                                       Qt.TransformationMode.SmoothTransformation))
                 p.setPen(QColor("#e6edf3"))
                 p.drawText(x + 2, y + cell_h + 18,
                            f"{resolve_accent(key).label} · {'浅色' if mode == 'light' else '深色'}")

@@ -17,7 +17,7 @@ import time
 import threading
 import numpy as np
 from pathlib import Path
-from PyQt5.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 
 
 class AudioRoutingService(QObject):

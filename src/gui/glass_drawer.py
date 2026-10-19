@@ -16,8 +16,8 @@ QPropertyAnimation", 宽度各写各的(330/420/340), titlebar 高度也各写�
 """
 from typing import NamedTuple
 
-from PyQt5.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt
-from PyQt5.QtWidgets import QWidget
+from PyQt6.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt
+from PyQt6.QtWidgets import QWidget
 
 # 单一来源, 不要再写死 46。P3A-6 起只作"常量锚点是错的"这条说明的参照与
 # test_glass_drawer 的单一来源检查用, 生产路径不再消费它(锚点走实测)。
@@ -59,7 +59,7 @@ def widget_alive(obj) -> bool:
     hasattr 守卫是挡不住的(P3A-4 质量审查实测): 切主题会 dispose() 掉开着的抽屉,
     之后再调 _refresh_* 时属性名都还在。调用方拿不到对象时传 None, 本函数返回 False。
     """
-    from PyQt5 import sip
+    from PyQt6 import sip
     return obj is not None and not sip.isdeleted(obj)
 
 
@@ -146,7 +146,7 @@ class GlassDrawer(QObject):
         # 自定义 QWidget 子类不设这个属性时, QSS 的 background 根本不绘制。
         # glass_decor 的 CONTAINER_NAMES 只覆盖容器契约, GlassDrawerSurface 在
         # OBJECT_NAMES 里拿不到那条不变量, 只能在这里补。
-        self._content.setAttribute(Qt.WA_StyledBackground, True)
+        self._content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.backdrop = _Backdrop(self, host)
 
     # ── 状态 ──────────────────────────────────────────
@@ -181,7 +181,7 @@ class GlassDrawer(QObject):
             # GC 连 C++ 对象一起销毁, 滑入会"纹丝不动"(既有面板都靠 _xxx_anim
             # 保引用)。close() 同样存了 self._anim。
             self._anim = self._animate(g.start_x, g.end_x, g.start_y, SLIDE_IN_MS,
-                                       QEasingCurve.OutCubic)
+                                       QEasingCurve.Type.OutCubic)
         else:
             self._content.move(g.end_x, g.end_y)
         self._open = True
@@ -202,7 +202,7 @@ class GlassDrawer(QObject):
         # 起点取"当前位置": 滑入到一半就点遮罩时, 恒用 g.end_x 会让内容先瞬移
         # 到全开位再滑走(旧实现 main_window/history_panel 也是用 panel.pos())。
         self._anim = self._animate(self._content.pos().x(), g.start_x, g.start_y,
-                                   SLIDE_OUT_MS, QEasingCurve.InCubic,
+                                   SLIDE_OUT_MS, QEasingCurve.Type.InCubic,
                                    on_done=self._finish_close)
 
     def close_now(self):

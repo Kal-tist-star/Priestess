@@ -20,11 +20,11 @@
 import os
 import random
 import time
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QLabel, QMenu, QVBoxLayout, QGraphicsDropShadowEffect,
 )
-from PyQt5.QtCore import Qt, QPoint, QTimer, pyqtSignal
-from PyQt5.QtGui import QPixmap, QColor, QFontMetrics
+from PyQt6.QtCore import Qt, QPoint, QTimer, pyqtSignal
+from PyQt6.QtGui import QPixmap, QColor, QFontMetrics
 
 from ..utils.path_utils import project_root
 from .chibi_pet import _AVATAR_FILES          # 头像文件名只存一份, 别在这里再抄一遍
@@ -166,13 +166,13 @@ class DesktopOverlay(QWidget):
 
         # 窗口属性
         self.setWindowFlags(
-            Qt.FramelessWindowHint |
-            Qt.Tool |
-            Qt.WindowStaysOnTopHint |
-            Qt.SubWindow
+            Qt.WindowType.FramelessWindowHint |
+            Qt.WindowType.Tool |
+            Qt.WindowType.WindowStaysOnTopHint |
+            Qt.WindowType.SubWindow
         )
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
         self._init_ui()           # 里面会 _update_image("idle") —— 此刻还没装动画, 先走静态图
         self._init_menu()
@@ -220,7 +220,7 @@ class DesktopOverlay(QWidget):
         self._image_label = QLabel()
         self._image_label.setObjectName("PetImage")   # 内联表一律 #objectName 限定
         self._image_label.setFixedSize(self._pet_size, self._pet_size)
-        self._image_label.setAlignment(Qt.AlignCenter)
+        self._image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._image_label.setStyleSheet("#PetImage { background: transparent; }")
         self._update_image("idle")
 
@@ -235,7 +235,7 @@ class DesktopOverlay(QWidget):
         # 名字标签
         self._name_label = QLabel(self._persona)
         self._name_label.setObjectName("PetName")     # 内联表一律 #objectName 限定
-        self._name_label.setAlignment(Qt.AlignCenter)
+        self._name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         name_font = px_mono_font(FONT_SIZES["body"])
         self._name_label.setFont(name_font)
         # ⚠️ 高度**由这个字体自己的行高给**, 别写死数字(原来是 setFixedHeight(18)):
@@ -289,7 +289,7 @@ class DesktopOverlay(QWidget):
                 self._outfit_group = None
             return
 
-        from PyQt5.QtWidgets import QActionGroup
+        from PyQt6.QtGui import QActionGroup
         if self._outfit_menu is None:
             self._outfit_menu = QMenu("👗 换装", self._menu)
             # 与 _menu 同名: 样式表是按 **objectName** 下发的, 而子菜单弹出时是独立
@@ -443,7 +443,7 @@ class DesktopOverlay(QWidget):
             pixmap = QPixmap(path)
             scaled = pixmap.scaled(
                 self._pet_size, self._pet_size,
-                Qt.KeepAspectRatio, Qt.SmoothTransformation,
+                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
             )
             self._image_label.setPixmap(scaled)
         else:
@@ -696,19 +696,19 @@ class DesktopOverlay(QWidget):
     # ── 鼠标事件 ──
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
             self._moved = False
-            self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._poke()                     # 按住也算"有人在"(睡着时不会半路又睡回去)
             self.clicked.emit()
-        elif event.button() == Qt.RightButton:
-            self._menu.exec_(event.globalPos())
+        elif event.button() == Qt.MouseButton.RightButton:
+            self._menu.exec(event.globalPosition().toPoint())
 
     def mouseMoveEvent(self, event):
         if not self._dragging:
             return
-        target = event.globalPos() - self._drag_pos
+        target = event.globalPosition().toPoint() - self._drag_pos
         if target == self.pos():
             return                           # 按住没挪窝: 这还算"戳", 见 mouseReleaseEvent
         self._moved = True
@@ -728,7 +728,7 @@ class DesktopOverlay(QWidget):
             self.poke()                      # 只是戳了一下, 没拖动 ⇒ 演一遍互动
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton:
             self.double_clicked.emit()
 
     def enterEvent(self, event):

@@ -22,9 +22,9 @@ import ast
 import os
 
 import pytest
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor, QPixmap
-from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton,
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPixmap
+from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton,
                              QWidget)
 
 from src.gui.design_tokens import FONT_SIZES
@@ -129,7 +129,7 @@ def _build_loadmore(sheets, named):
     lay = QHBoxLayout(host)
     lay.setContentsMargins(0, 8, 0, 8)
     btn = QPushButton("↑ 加载更早的 12 条消息")
-    btn.setCursor(Qt.PointingHandCursor)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setFont(px_mono_font(FONT_SIZES["sub"]))
     if named:
         btn.setObjectName("loadMoreBtn")

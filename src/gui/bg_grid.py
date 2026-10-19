@@ -7,9 +7,9 @@
 """
 
 import math
-from PyQt5.QtWidgets import QWidget
-from PyQt5.QtCore import Qt, QTimer, QPointF
-from PyQt5.QtGui import QPainter, QColor, QPen, QPainterPath, QBrush
+from PyQt6.QtWidgets import QWidget
+from PyQt6.QtCore import Qt, QTimer, QPointF
+from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QBrush
 
 from .styles import resolved_tokens
 
@@ -37,7 +37,7 @@ class BackgroundGrid(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._mode = MODE_HEX
         self._drift_offset = 0.0
         self._drift_x = 0.0
@@ -91,7 +91,7 @@ class BackgroundGrid(QWidget):
         """
         p = QPainter(self)
         try:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
             if self._drift_enabled:
                 p.translate(self._drift_x, self._drift_y)
@@ -183,7 +183,7 @@ class BackgroundGrid(QWidget):
         spacing = 24
         dot_r = 1.2
 
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(color))
 
         vr = getattr(self, '_visible_rect', None)

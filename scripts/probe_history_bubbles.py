@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QLabel
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QLabel
 
 TARGET = sys.argv[1] if len(sys.argv) > 1 else "d199160d-36c5-4b2a-bb56-a139f88a28ac"  # 银狼 675 条
 
@@ -75,7 +75,7 @@ for lab in labels:
     # 开了 wordWrap 时按换行后的实际需要高算(用 fm.height() 会把换行档误判成裁切)。
     if lab.wordWrap():
         need_w = min(fm.horizontalAdvance(text), avail_w)
-        need_h = fm.boundingRect(0, 0, max(avail_w, 1), 10000, Qt.TextWordWrap, text).height()
+        need_h = fm.boundingRect(0, 0, max(avail_w, 1), 10000, Qt.TextFlag.TextWordWrap, text).height()
     else:
         need_w, need_h = fm.horizontalAdvance(text), fm.height()
     if avail_w < need_w - 0.5 or avail_h < need_h - 0.5:

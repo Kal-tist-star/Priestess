@@ -9,9 +9,9 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QLabel, QPushButton, QLineEdit, QCheckBox)
-from PyQt5.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QPalette
 
 
 def main():
@@ -45,7 +45,7 @@ def main():
 
     # 离屏平台默认浅色底, 深色令牌会因此不可见: 用令牌页面底色填充预览底
     pal = w.palette()
-    pal.setColor(QPalette.Window, QColor(styles.resolved_tokens()["bg_start"]))
+    pal.setColor(QPalette.ColorRole.Window, QColor(styles.resolved_tokens()["bg_start"]))
     w.setPalette(pal)
     w.setAutoFillBackground(True)
 

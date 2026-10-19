@@ -9,14 +9,14 @@
 """
 
 import math
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QStackedWidget, QFrame,
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QSlider,
     QSizePolicy, QScrollArea, QMessageBox,
 )
-from PyQt5.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
-from PyQt5.QtGui import QColor, QPainter, QPen, QPainterPath
+from PyQt6.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
+from PyQt6.QtGui import QColor, QPainter, QPen, QPainterPath
 
 from .styles import apply_px_font, resolved_tokens
 
@@ -92,7 +92,7 @@ class SettingsPanel(QWidget):
         # (26px 宽的键减去 32px 内容区就没了)。P7 实测: 这条**是 no-op** ——
         # padding 之和超出控件尺寸时 Qt 直接忽略整条, 与显式写 0 逐像素相同
         # (26×26 与 100×60 上 ✕ 的墨迹都是 24px/8×7)。删掉, 零观感变化。
-        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.close_requested.emit)
         hlay.addWidget(close_btn)
         right_lay.addWidget(header)
@@ -244,11 +244,11 @@ class SettingsPanel(QWidget):
         lbl = QLabel(label_text)
         lbl.setObjectName("GlassSectionTitle")
         lbl.setWordWrap(True)
-        lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+        lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         row_lay.addWidget(lbl)
 
         # 控件
-        widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         row_lay.addWidget(widget)
 
         # 提示
@@ -256,7 +256,7 @@ class SettingsPanel(QWidget):
             h = QLabel(hint)
             h.setWordWrap(True)
             h.setObjectName("GlassSettingHint")
-            h.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+            h.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             row_lay.addWidget(h)
 
         parent_layout.addWidget(container)
@@ -284,7 +284,7 @@ class SettingsPanel(QWidget):
         card_lay = self._add_group_card(lay)
 
         # GPU Layers — 标签 + 滑块行
-        self._gpu_slider = QSlider(Qt.Horizontal)
+        self._gpu_slider = QSlider(Qt.Orientation.Horizontal)
         self._gpu_slider.setRange(0, 50)
         self._gpu_slider.setValue(33)
         self._gpu_slider.setObjectName("GlassSlider")
@@ -296,7 +296,7 @@ class SettingsPanel(QWidget):
         self._gpu_val = QLabel("33")
         self._gpu_val.setObjectName("GlassSectionTitle")
         self._gpu_val.setFixedWidth(28)
-        self._gpu_val.setAlignment(Qt.AlignCenter)
+        self._gpu_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._gpu_slider.valueChanged.connect(lambda v: self._gpu_val.setText(str(v)))
         gpu_row.addWidget(self._gpu_val)
         gpu_w = QWidget()
@@ -347,7 +347,7 @@ class SettingsPanel(QWidget):
         scroll = QScrollArea()
         scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         host = QWidget()
         self.persona_cards_layout = QVBoxLayout(host)
         self.persona_cards_layout.setContentsMargins(0, 0, 0, 0)
@@ -454,19 +454,19 @@ class SettingsPanel(QWidget):
                            "LOCAL为本地模型，其他为云端API")
 
         self._claude_key = QLineEdit()
-        self._claude_key.setEchoMode(QLineEdit.Password)
+        self._claude_key.setEchoMode(QLineEdit.EchoMode.Password)
         self._claude_key.setPlaceholderText("sk-ant-api03-...")
         self._claude_key.setObjectName("GlassInput")
         self._add_form_row(card_lay, "Claude API Key:", self._claude_key)
 
         self._openai_key = QLineEdit()
-        self._openai_key.setEchoMode(QLineEdit.Password)
+        self._openai_key.setEchoMode(QLineEdit.EchoMode.Password)
         self._openai_key.setPlaceholderText("sk-proj-...")
         self._openai_key.setObjectName("GlassInput")
         self._add_form_row(card_lay, "OpenAI API Key:", self._openai_key)
 
         self._deepseek_key = QLineEdit()
-        self._deepseek_key.setEchoMode(QLineEdit.Password)
+        self._deepseek_key.setEchoMode(QLineEdit.EchoMode.Password)
         self._deepseek_key.setPlaceholderText("sk-...")
         self._deepseek_key.setObjectName("GlassInput")
         self._add_form_row(card_lay, "DeepSeek API Key:", self._deepseek_key)
@@ -490,7 +490,7 @@ class SettingsPanel(QWidget):
                 QMessageBox.information(self, "记忆管理", "父窗口未就绪，请稍后再试。")
                 return
             dlg = MemoryManagerDialog(pm, parent=self)
-            dlg.exec_()
+            dlg.exec()
         except Exception as e:
             QMessageBox.warning(self, "记忆管理", f"打开失败: {e}")
 
@@ -539,7 +539,7 @@ class SettingsPanel(QWidget):
         self._anim.setDuration(SLIDE_IN_MS)
         self._anim.setStartValue(QPoint(parent_rect.right(), top))
         self._anim.setEndValue(QPoint(target_x, top))
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.start()
         self._expanded = True
 
@@ -554,7 +554,7 @@ class SettingsPanel(QWidget):
         self._anim.setDuration(SLIDE_OUT_MS)
         self._anim.setStartValue(self.pos())
         self._anim.setEndValue(QPoint(pr.right(), top))
-        self._anim.setEasingCurve(QEasingCurve.InCubic)
+        self._anim.setEasingCurve(QEasingCurve.Type.InCubic)
         self._anim.finished.connect(self.hide)
         self._anim.start()
         self._expanded = False
@@ -567,7 +567,7 @@ class SettingsPanel(QWidget):
         super().paintEvent(event)
         tok = resolved_tokens()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = QColor(tok["primary"])
         c.setAlpha(6)
         pen = QPen(c)

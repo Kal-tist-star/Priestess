@@ -1,9 +1,9 @@
 """UI 增强模块 — 快捷键参考面板"""
 
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialog, QScrollArea,
 )
-from PyQt5.QtCore import Qt
+from PyQt6.QtCore import Qt
 
 from .styles import theme, apply_px_font, color_alpha
 
@@ -43,8 +43,8 @@ class ShortcutPanel(QDialog):
         super().__init__(parent)
         self.setWindowTitle("⌨ 快捷键参考")
         self.setMinimumSize(400, 350)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         t = theme()
         layout = QVBoxLayout(self)
@@ -89,7 +89,7 @@ class ShortcutPanel(QDialog):
                     border-radius: 6px; padding: 3px 10px; min-width: 100px;
                     }}
                 """)
-                key_label.setAlignment(Qt.AlignCenter)
+                key_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 row.addWidget(key_label)
 
                 desc_label = QLabel(desc)
@@ -128,6 +128,6 @@ class ShortcutPanel(QDialog):
         """)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape:
             self.close()
         super().keyPressEvent(event)

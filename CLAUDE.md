@@ -1,6 +1,6 @@
 # 普瑞赛斯 (Puresis) — 项目指令
 
-PyQt5 桌面 AI 聊天伴侣。多角色人设 + 语音 + 屏幕感知 + 游戏模式 + 深/浅双主题。
+PyQt6 桌面 AI 聊天伴侣。多角色人设 + 语音 + 屏幕感知 + 游戏模式 + 深/浅双主题。
 本文件只放**约束、命令、结构**；设计与历史材料在别处（下一节）。
 （2026-09-12 瘦身：原 16k 字符里的样例代码与通用论述已搬到 `docs/superpowers/legacy/claude-md-samples.md`
  —— 那些内容每轮都注入却**已与仓库不符**，留着会误导。）
@@ -16,8 +16,9 @@ PyQt5 桌面 AI 聊天伴侣。多角色人设 + 语音 + 屏幕感知 + 游戏�
 
 ## 环境
 
-- Python 3.8+；依赖 `pip install -r requirements.txt`
-- PyQt5（GUI）/ anthropic + openai（两家 API，DeepSeek 走 OpenAI 兼容口）/ qasync（事件循环）
+- Python 3.12+（PEP 585 泛型与 PEP 604 联合类型已在用；anthropic 1.x / openai 3.x 亦要求
+  `Requires-Python >=3.10`）；依赖 `pip install -r requirements.txt`
+- PyQt6（GUI）/ anthropic 1.x + openai 3.x（两家 API，DeepSeek 走 OpenAI 兼容口）/ qasync（事件循环）
 
 ## 常用命令（都已验证可用）
 

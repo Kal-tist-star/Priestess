@@ -33,9 +33,9 @@ os.environ.pop("QT_QPA_PLATFORM", None)          # 明确要真屏幕
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEventLoop, QTimer
-from PyQt5.QtGui import QColor, QImage, QPainter
-from PyQt5.QtWidgets import QApplication
+from PyQt6.QtCore import QEventLoop, QTimer
+from PyQt6.QtGui import QColor, QImage, QPainter
+from PyQt6.QtWidgets import QApplication
 
 # ⚠️ CELL 必须**等于** pet_size: 取 132 会把 120px 的抓帧**放大**, 看着发虚,
 # 让人误以为是帧本身糊 —— 那是拼图的假象, 不是素材的问题。
@@ -45,13 +45,13 @@ CELL, PAD, HDR, GUT = 120, 6, 16, 96
 def pump(app, ms):
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def ink_center(img):
     """一张抓帧里非透明像素的包围盒 (w, h) 与中心 (cx, cy); 全透明返回全零"""
     import numpy as np
-    im = img.convertToFormat(QImage.Format_ARGB32)
+    im = img.convertToFormat(QImage.Format.Format_ARGB32)
     h, w = im.height(), im.width()
     px = np.frombuffer(im.constBits().asarray(h * w * 4), dtype=np.uint8)
     ys, xs = np.nonzero(px.reshape(h, w, 4)[:, :, 3] > 0)
@@ -158,7 +158,7 @@ def outfits_mode(app, persona, out):
     # ── 拼对照图: 每行一套外观, 列是 [Relax ×2, Sit ×2] ──
     W = GUT + 4 * (CELL + PAD) + PAD
     H = HDR + len(sheet_rows) * (CELL + PAD + HDR) + PAD
-    sheet = QImage(W, H, QImage.Format_ARGB32)
+    sheet = QImage(W, H, QImage.Format.Format_ARGB32)
     sheet.fill(QColor("#2b2b33"))
     pt = QPainter(sheet)
     pt.setPen(QColor("#ffffff"))
@@ -251,7 +251,7 @@ def main():
     cols = 8
     rows = (len(shots) + cols - 1) // cols
     sheet = QImage(cols * (CELL + PAD) + PAD, rows * (CELL + PAD + HDR) + PAD,
-                   QImage.Format_ARGB32)
+                   QImage.Format.Format_ARGB32)
     sheet.fill(QColor("#2b2b33"))
     pt = QPainter(sheet)
     pt.setPen(QColor("#ffffff"))

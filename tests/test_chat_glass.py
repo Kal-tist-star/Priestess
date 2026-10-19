@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sys
+from contextlib import contextmanager
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,7 +17,7 @@ import pytest
 
 @pytest.fixture(scope="module")
 def qapp():
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
@@ -62,8 +63,8 @@ def chat(qapp, tmp_path, monkeypatch):
     yield view
     view.close()
     view.deleteLater()
-    from PyQt5.QtCore import QEvent
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    from PyQt6.QtCore import QEvent
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     # 类级共享状态不挂在窗口上, 必须显式停掉(照 test_smoke_glass 的口径)。
     # P3B 审查四组对照实测: **停表才是承重项** —— 只 clear 表不停表仍会 segfault,
     # 而把 _tick_all 改成完全不碰 Qt 也照样崩, 所以崩因是"遗留定时器持续活动扰乱了
@@ -104,8 +105,8 @@ def test_at_top_renders_stickers(chat, tmp_path, monkeypatch):
     `_add_message_at_top` 调了 parse_stickers 拿到路径, 但下面没有任何渲染
     代码 → 向上滚动加载的历史消息贴纸全部丢失。
     """
-    from PyQt5.QtGui import QColor, QPixmap
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QColor, QPixmap
+    from PyQt6.QtWidgets import QLabel
     from src.services import sticker_service
 
     # 造一张真贴纸, 并让 parse_stickers 返回它
@@ -130,7 +131,7 @@ def test_at_top_renders_stickers(chat, tmp_path, monkeypatch):
 
 def _row_signature(row_widget):
     """一条消息行的结构指纹: 控件类名 + objectName, 按树序"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     return [(type(w).__name__, w.objectName())
             for w in [row_widget] + row_widget.findChildren(QWidget)]
 
@@ -165,8 +166,8 @@ def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
     同一异常是 exit 127 静默死 —— 见 tests/conftest.py 顶部那段更正)。
     """
     import weakref
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
     from src.gui.chat_widgets import AvatarLabel
 
     chat._add_message("user", "一条消息", "银狼")     # 建出头像
@@ -174,7 +175,7 @@ def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
     assert AvatarLabel._instances, "没建出头像, 本测试失去意义"
 
     chat.clear_messages()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)   # 真的删掉 C++ 对象
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # 真的删掉 C++ 对象
 
     # 直接调 _tick_all —— 定时器回调里抛异常在生产会 abort, 这里必须不抛
     AvatarLabel._tick_all()
@@ -193,7 +194,7 @@ def test_dead_avatars_do_not_break_the_shared_timer(chat, qapp):
 
 def _bubble_of(chat, role):
     """取最后一条消息里指定角色的气泡控件"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     want = "GlassUserBubble" if role == "user" else "GlassAiBubble"
     found = chat.findChildren(QWidget, want)
     assert found, f"没有认领 {want} 的气泡"
@@ -201,7 +202,7 @@ def _bubble_of(chat, role):
 
 
 def _px(widget, x, y):
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     return QColor(widget.grab().toImage().pixel(x, y)).name()
 
 
@@ -272,7 +273,7 @@ def test_ai_bubble_border_is_the_persona_accent(chat):
 
 def test_timestamp_claims_the_contract(chat):
     """时间戳走 #GlassBubbleTime 契约, 不再内联取旧 Theme"""
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     chat._add_message("assistant", "带时间戳的消息", "银狼")
     chat.grab()
     times = chat.findChildren(QLabel, "GlassBubbleTime")
@@ -380,7 +381,7 @@ def test_code_block_text_is_readable(qapp):
 
 def _row_bubble(row_widget):
     """取消息行里的气泡控件 —— 它身上带着 _msg_content/_msg_role"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     for w in row_widget.findChildren(QWidget):
         if hasattr(w, "_msg_content"):
             return w
@@ -425,11 +426,11 @@ _RGBA_RE = re.compile(
 def _parse_color(color_str):
     """令牌色 → (r, g, b, a)
 
-    ⚠️ 不能交给 QColor 解析: PyQt5 的 QColor 不认 'rgba(255,255,255,0.06)'
+    ⚠️ 不能交给 QColor 解析: QColor 不认 'rgba(255,255,255,0.06)'
     这种 CSS 写法 —— 实测 isValid() 为 False 且 fail-silent 地退化成
     (0,0,0,255), 拿它合成会得到纯黑, 断言假红。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     m = _RGBA_RE.fullmatch(color_str.strip())
     if m:
         r, g, b, a = m.groups()
@@ -441,7 +442,7 @@ def _parse_color(color_str):
 
 def _composite_over(top, backdrop):
     """把 `top`(可半透明)按 source-over 压到不透明 `backdrop` 上 → '#rrggbb'"""
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     r, g, b, a = _parse_color(top)
     dr, dg, db, _ = _parse_color(backdrop)
     return QColor(*[round((v * a + dv * (255 - a)) / 255.0)
@@ -467,7 +468,7 @@ def test_ai_bubble_background_composites_the_card_token(chat):
     """
     from src.gui import styles
     from src.gui.design_tokens import resolve
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
 
     try:
         styles.set_persona_accent("silver_wolf")
@@ -533,7 +534,7 @@ def test_chat_text_fonts_are_px_from_one_source(chat, qapp):
          单独探针复核 ④ 同样红(pixelSize()=-1 pointSize()=16)——
          两处都是 setPointSize 的确定信号, 不依赖字体库
     """
-    from PyQt5.QtWidgets import QLabel, QWidget
+    from PyQt6.QtWidgets import QLabel, QWidget
     from src.gui import styles
     from src.gui.design_tokens import FONT_SIZES, scaled_px
     from src.gui.glass_decor import apply_glass
@@ -603,8 +604,8 @@ def test_chat_stream_chrome_fonts_are_px(chat, qapp):
                             hint 档是"不抢正文"的说明文字专用档, 给按钮偏小
     """
     from datetime import datetime, timedelta
-    from PyQt5.QtTest import QTest
-    from PyQt5.QtWidgets import QLabel, QPushButton
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QLabel, QPushButton
     from src.gui import styles
     from src.gui.design_tokens import FONT_SIZES, scaled_px
 
@@ -663,7 +664,7 @@ def _separator_texts(view):
     只认分隔线那条 QLabel 的形态: "今天/昨天/N天前 HH:MM" 或 "YYYY-MM-DD HH:MM"
     —— 气泡下方的时间戳是裸 "HH:MM"、加载更多按钮是 "↑ 加载更早的…", 都不会命中。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     out = []
     for i in range(view.msg_layout.count()):
         item = view.msg_layout.itemAt(i)
@@ -797,7 +798,7 @@ def test_avatar_glyph_uses_px_exit(qapp):
     也不在 QSS 里 —— 只能从 paintEvent 里断言: 挂钩 chat_widgets.px_font 看它被
     怎么调。(字形画不出来 —— 离屏平台没有字体, 所以断的是**调用口径**而非墨迹。)
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     from src.gui import chat_widgets, styles
     from src.gui.chat_widgets import AvatarLabel
     from src.gui.design_tokens import scaled_px
@@ -986,7 +987,7 @@ def test_font_size_setting_reaches_the_titlebar(main_window):
     不是"有没有用某个出口": 本仓 ⑯ 的教训 —— 断取值来源、不断当前值, 一个恰好
     相等的硬写能骗过任何值比对。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
 
     logo = main_window.findChild(QLabel, "titleBarLogo")
     assert logo is not None, \
@@ -1001,7 +1002,7 @@ def test_font_size_setting_reaches_the_titlebar(main_window):
 
 def _registered_px_widgets(root):
     """树里所有带 `_pxFontDesign` 的控件(登记式下发的全部成员)"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.styles import _PX_FONT_DESIGN
     return [w for w in root.findChildren(QWidget) if w.property(_PX_FONT_DESIGN)]
 
@@ -1065,7 +1066,7 @@ def test_no_font_pinned_widget_outside_the_registry(main_window):
     ⚠️ 判据是 `pixelSize() > 0` 而不是"有没有调过 setFont": 前者是**可观测状态**
     (QSS polish 覆写出来的也算), 后者是"源码里长什么样" —— 本仓的规矩是断行为。
     """
-    from PyQt5.QtWidgets import QLabel, QWidget
+    from PyQt6.QtWidgets import QLabel, QWidget
     from src.gui.styles import _PX_FONT_DESIGN
 
     allowed = {name for name, _why in _PX_UNREGISTERED_OK}
@@ -1349,7 +1350,7 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     · 本段的作用只有一个: 让这类站点不成比例地**静默**结束 —— 登记 ≠ 无罪, 而
       "登记了、另有 QSS 写同一个属性"是**确定性**的形同虚设。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.styles import _PX_FONT_DESIGN
 
     # ── 按需构造的补偿(**必须建在 reg/sheets 之前** —— 变异自检抓出来的两个洞:
@@ -1369,11 +1370,11 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     # 没有受害者 —— F3 第一轮变异自检里 M2/M4 就是这么存活的)。扫码弹窗的 `exec_()`
     # 会挂死离屏会话 ⇒ 沿用本仓既有替身写法(见 test_qr_dialog_uses_tokens_and_
     # qualified_selectors); 两个对话框都不 show ⇒ 不进像素。
-    from PyQt5.QtGui import QCloseEvent
-    from PyQt5.QtWidgets import QDialog, QMessageBox
+    from PyQt6.QtGui import QCloseEvent
+    from PyQt6.QtWidgets import QDialog, QMessageBox
     from src.gui.ui_enhancements import ShortcutPanel
     ShortcutPanel(main_window)
-    monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+    monkeypatch.setattr(QDialog, "exec", lambda self: 0)
     main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr-f3")
     # 再把**四个 QMessageBox 确认框**也建出来(删会话 / 新建 / 清空 + 主窗口 `closeEvent` 的退出确认)。
     # 只读复核过: 这四个站点**都不调 apply_px_font**, 字体只由自己的 QSS 下发(`QMessageBox QLabel {
@@ -1382,7 +1383,7 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     # 三个确认框沿用既有用例的手法(exec_ 换空实现); `closeEvent` 得走真方法, 给一个真的
     # QCloseEvent —— 直接调它**关不掉**窗口(关窗走 close()), 替身返回 0 ⇒ clickedButton() 是
     # None ⇒ 走 `else: event.ignore()`。
-    monkeypatch.setattr(QMessageBox, "exec_", lambda self: 0)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     main_window._delete_session("no-such-session", None)
     main_window._confirm_new_session()
     main_window._clear_all_messages()
@@ -1467,7 +1468,7 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     # 四个植入件两正两负 —— 少了负控, 一个"凡是有 font-weight 就报"的过宽判据照样过。
     _host = ([w for w in reg if w.styleSheet()] or reg)[0]
     _base = next(c.__name__ for c in type(_host).__mro__
-                 if c.__module__ == "PyQt5.QtWidgets")
+                 if c.__module__ == "PyQt6.QtWidgets")
     assert _scan([(_host, "planted", "font-weight: 600;")], owned, reg), (
         "planted 的**裸声明**没被抓住 —— F3 那条路(自带表按作用域算)退化了, "
         "角色卡那 5 处会静默漏掉")
@@ -1503,7 +1504,7 @@ def test_registered_bold_survives_a_font_refresh(main_window):
     站点、且**没有 QSS 第二写入者**(2026-09-15 后全仓 `bold=True` 已十余处; 有
     QSS 的那种实测 QSS 反而是赢家, 见 test_qss_never_writes_a_registered_px_font)。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     from src.gui import styles
 
     plate = [w for w in main_window.settings_panel.findChildren(QLabel)
@@ -1653,7 +1654,7 @@ def test_qss_font_sites_follow_the_base_font_size(main_window, qapp, monkeypatch
     点名就得维护一张"哪个框用哪一档"的表, 加一处字号忘改表就静默漏测。
     """
     import re
-    from PyQt5.QtWidgets import QDialog, QListWidget, QMessageBox, QPushButton
+    from PyQt6.QtWidgets import QDialog, QListWidget, QMessageBox, QPushButton
     from src.gui import styles
     from src.gui.design_tokens import scaled_px
 
@@ -1679,9 +1680,9 @@ def test_qss_font_sites_follow_the_base_font_size(main_window, qapp, monkeypatch
 
         def _spy(self):
             sheets.append(self.styleSheet())
-            return QMessageBox.No              # 三个都不真执行
+            return QMessageBox.StandardButton.No              # 三个都不真执行
 
-        monkeypatch.setattr(QMessageBox, "exec_", _spy)
+        monkeypatch.setattr(QMessageBox, "exec", _spy)
         main_window._delete_session("no-such-session", None)
         main_window._confirm_new_session()
         main_window._clear_all_messages()
@@ -1693,7 +1694,7 @@ def test_qss_font_sites_follow_the_base_font_size(main_window, qapp, monkeypatch
             assert got, f"第 {i+1} 个确认框一条 px 字号都没有: {qss[:120]!r}"
             nums += [(f"msgbox{i+1}", int(v)) for v in got]
 
-        monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+        monkeypatch.setattr(QDialog, "exec", lambda self: 0)
         main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr")
         dlg = [d for d in main_window.findChildren(QDialog)
                if d.windowTitle() == "微信扫码登录"][-1]
@@ -1794,11 +1795,45 @@ def _px_in(view, widget, dx, dy):
     半透明契约色(深色档 bg_card/bg_input 是 6% 白纱)**必须**在整帧里取样:
     单抓控件时它衬在未初始化的底上(P3B-4 实测量到过 #0f0f0f), 合成基准就错了。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor
     img = view.grab().toImage()
     p = widget.mapTo(view, QPoint(dx, dy))
     return QColor(img.pixel(p.x(), p.y())).name()
+
+
+@contextmanager
+def _pointer_hover(view, widget):
+    """把 QSS 的 :hover **真的**翻到 widget 身上 —— Qt6 起合成事件不再驱动它
+
+    Qt5 时代离屏测试发一个 `QEvent(Enter)` 就能翻(`QWidget::event()` 置
+    `WA_UnderMouse`, QStyleSheetStyle 就看这个位)。**Qt6.11 实测收紧了**: 同一段
+    代码发 `sendEvent(Enter)` 纹丝不动 —— 控件隐藏时不翻; 先 `show()` 再发也不翻;
+    加 `setAttribute(WA_UnderMouse)` / `unpolish+polish` / `setActiveWindow` 全都不
+    翻(六种组合全试过)。唯一有效的是走**真指针通道** `QTest.mouseMove`: 指针真
+    进到控件上, QStyleSheetStyle 才会把 `State_MouseOver` 交给 paint。
+
+    代价: 指针事件要求窗口已映射, 所以这里临时 show() 一次, 退出时先把鼠标移开
+    (让 hover 复位), 再恢复原来的可见性 —— 本 fixture 造的是**隐藏**的 ChatView,
+    别让 show() 漏给下一条用例。
+    """
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    was_visible = view.isVisible()
+    if not was_visible:
+        view.show()
+        QApplication.processEvents()
+    try:
+        QTest.mouseMove(widget, widget.rect().center())
+        QApplication.processEvents()
+        yield
+    finally:
+        QTest.mouseMove(view, QPoint(2, 2))
+        QApplication.processEvents()
+        if not was_visible:
+            view.hide()
+            QApplication.processEvents()
 
 
 def test_input_row_claims_the_contracts(chat):
@@ -1944,17 +1979,16 @@ def test_send_button_hover_contrast_shortfall_is_registered(chat):
       · 登记了的档**涨**回 3.0 以上 ⇒ 也红(该把它从表里摘掉 —— 否则表就成了
         "反正写着呢"的垃圾桶)。
 
-    离屏没有鼠标, 发一个 Enter 事件就能把 :hover 翻过去(与
-    `test_send_button_hover_uses_the_primary_recipe` 同一手法; 那条钉**配方**,
-    这条钉**对比度登记**)。
+    离屏测试里翻 :hover 要走**真指针**(`_pointer_hover`): Qt6 起合成 Enter 事件
+    已经推不动 QSS 的 :hover(见该 helper 的注释)。手法与
+    `test_send_button_hover_uses_the_primary_recipe` 相同; 那条钉**配方**,
+    这条钉**对比度登记**。
 
     ⚠️ 实测值只在**本 fixture** 上有意义: 裸 ChatView 的抓帧底是调色板 Window 色
     #efefef, 而真主窗口的底是深色玻璃 —— 同一个配方两边合出来的底不同(实测深色档
     hover 在真主窗口是 银狼 2.98 / 普瑞赛斯 3.52 / 流萤 5.63 / 凯尔希 4.95,
     在这里是 2.40 / 1.98 / 1.25 / 1.44)。**两张表不能互相推**, 换 fixture 就得重量。
     """
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QApplication
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS, contrast_ratio
     seen_below = set()
@@ -1969,16 +2003,13 @@ def test_send_button_hover_contrast_shortfall_is_registered(chat):
                 b = chat.send_btn
                 rest = _px_in(chat, b, b.width() // 2, b.height() // 2)
 
-                QApplication.sendEvent(b, QEvent(QEvent.Enter))
-                QApplication.processEvents()
-                chat.grab()
-                hov = _px_in(chat, b, b.width() // 2, b.height() // 2)
-                assert hov != rest, f"{mode}/{persona}: Enter 没把 :hover 翻过去"
+                with _pointer_hover(chat, b):
+                    chat.grab()
+                    hov = _px_in(chat, b, b.width() // 2, b.height() // 2)
+                assert hov != rest, f"{mode}/{persona}: 指针进到按钮上也没翻 :hover"
                 ratio = contrast_ratio(t["primary"], hov)
                 if ratio < 3.0:
                     seen_below.add((mode, persona))
-                QApplication.sendEvent(b, QEvent(QEvent.Leave))
-                QApplication.processEvents()
 
         assert seen_below == _SEND_HOVER_BELOW_3, (
             f"hover 低对比的档对不上登记表:\n"
@@ -2086,12 +2117,12 @@ def test_persona_accent_has_one_funnel():
 
 def _dispose_menu(menu, qapp):
     """菜单是顶层窗口 + 带运行中的动画组, 必须显式收干净(照 chat fixture 的口径)"""
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
     if menu._anim_group is not None:
         menu._anim_group.stop()
     menu.hide()
     menu.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _nonfatal_excepthook():
@@ -2155,7 +2186,7 @@ def test_radial_menu_items_follow_the_persona(chat, qapp):
     已知残余(不在本用例覆盖): 菜单**开着时**切角色不会即时跟随(见 popup 的边界说明)。
     """
     import sys
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     from src.gui import styles
     from src.gui.radial_menu import RadialMenu
     real_hook = None
@@ -2219,7 +2250,7 @@ def test_radial_menu_paints_without_raising(chat, qapp, caplog):
     """菜单**渲染**过程不得抛异常 —— 样式表字符串对不上, 只有"画得出来"管这条
 
     真缺陷(源自更早的 7752165, **不是** P3C-3 引入): paintEvent 里
-    `pen.setWidth(1.5)` —— PyQt5 的 QPen.setWidth 是 **int** 槽, 传 float 抛
+    `pen.setWidth(1.5)` —— QPen.setWidth 是 **int** 槽(PyQt5/Qt6 一样), 传 float 抛
     TypeError。三层后果: ①它抛在 p.setPen(pen) 之前 → 中心圆的描边**永远画不出来**
     (笔还停在上一次的 Qt.NoPen); ②展开动画期间**每帧**刷一条未捕获异常;
     ③它会留下一个**未收尾的 QPainter**(详见 radial_menu.paintEvent 的 try/finally)。
@@ -2239,8 +2270,8 @@ def test_radial_menu_paints_without_raising(chat, qapp, caplog):
     """
     import logging
     import sys
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QApplication
     from src.gui.radial_menu import RadialMenu
 
     spy = _ErrorSpy()
@@ -2288,8 +2319,8 @@ def test_avatar_label_paints_without_raising(qapp, caplog):
     """
     import logging
     import sys
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QApplication
     from src.gui.chat_widgets import AvatarLabel
 
     spy = _ErrorSpy()
@@ -2314,7 +2345,7 @@ def test_avatar_label_paints_without_raising(qapp, caplog):
         if av is not None:
             av.hide()
             av.deleteLater()
-            qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+            qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         AvatarLabel._instances.clear()
         if AvatarLabel._shared_timer is not None:
             AvatarLabel._shared_timer.stop()
@@ -2329,8 +2360,8 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
     压在实际的输入行容器上, 墨 = primary(契约里的 color, 由 test_glass_decor 的
     规则级门禁钉住)。
 
-    离屏没有鼠标, 但发一个 Enter 事件就能把 :hover 翻过去(实测: 翻后像素与式子的
-    期望**逐通道相等**)。
+    离屏测试里翻 :hover 要用**真指针**(`_pointer_hover`) —— Qt6 起合成 Enter 事件
+    推不动 QSS 的 :hover(实测: 翻后像素与式子的期望**逐通道相等**)。
 
     ⋯/◇ 两只不在这条里断像素, 理由是**本 fixture 没有深底**(不是"两档差 ≈1/255"
     那种含糊说法): 裸 ChatView 是顶层控件, 抓帧的底是调色板 Window 色 #efefef,
@@ -2339,8 +2370,6 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
     tests/test_chat_theme_switch.py::test_icon_keys_hover_is_token_derived。
     规则级门禁(底 bg_hover / 墨 primary / 边 primary)在 test_glass_decor 里。
     """
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QApplication
     from src.gui import styles
     b = chat.send_btn
     try:
@@ -2353,20 +2382,17 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
         assert _max_channel_delta(base, t["primary"]) <= 2, \
             f"前置: 发送键常态底 {base} 就不是角色色 {t['primary']}"
 
-        QApplication.sendEvent(b, QEvent(QEvent.Enter))
-        QApplication.processEvents()
-        chat.grab()
-        mid = b.mapTo(chat.input_container, b.rect().center()).y()
-        backdrop = _px_in(chat, chat.input_container, 6, mid)
-        want = _composite_over(t["primary_glow"], backdrop)
-        got = _px_in(chat, b, b.width() // 2, b.height() // 2)
-        assert got != base, "Enter 事件没能把 :hover 翻过去(本用例失去意义)"
+        with _pointer_hover(chat, b):
+            chat.grab()
+            mid = b.mapTo(chat.input_container, b.rect().center()).y()
+            backdrop = _px_in(chat, chat.input_container, 6, mid)
+            want = _composite_over(t["primary_glow"], backdrop)
+            got = _px_in(chat, b, b.width() // 2, b.height() // 2)
+        assert got != base, "指针进到按钮上也没能翻 :hover(本用例失去意义)"
         assert _max_channel_delta(got, want) <= 2, (
             f"hover 底 {got} != primary_glow({t['primary_glow']}) 压在容器底 "
             f"{backdrop} 上的合成值 {want}")
     finally:
-        QApplication.sendEvent(b, QEvent(QEvent.Leave))
-        QApplication.processEvents()
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
         chat.refresh_theme()
@@ -2380,7 +2406,7 @@ def test_input_row_children_composite_their_tokens(chat):
     再比 —— 自校准, 不猜它身后是调色板还是渐变(容器自身也是半透明的)。
     取样条取容器自己的左内边距(12px, 无子控件), 与子控件中心同一 y。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     from src.gui import styles
     try:
         styles.set_persona_accent("silver_wolf")
@@ -2415,7 +2441,7 @@ def test_char_count_states_come_from_the_contract(chat):
     旧代码是往控件上写内联样式表且硬编码 #ff2d78, 与 refresh_theme() 写的常规色
     互为**两个写入者**(P4 登记 10): 切主题时超限态会被按回常规色。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
     from src.gui import styles
     try:
         styles.set_theme_mode("dark")
@@ -2426,7 +2452,7 @@ def test_char_count_states_come_from_the_contract(chat):
         def ink():
             assert not chat.char_count.styleSheet(), \
                 "字数统计又写回内联样式表了(两个写入者会再分叉)"
-            return chat.char_count.palette().color(QPalette.WindowText).name()
+            return chat.char_count.palette().color(QPalette.ColorRole.WindowText).name()
 
         chat.input_field.setPlainText("x" * 10)
         chat.grab()
@@ -2591,17 +2617,17 @@ def test_enter_sends_message(chat, qapp, mods, 应发送, 应留字):
     伴随文本里多一个 '\\n' —— 断言要把这两件事一起钉住, 只查发件数会漏掉
     "事件被吞了但也没换行"这种形态。
     """
-    from PyQt5.QtCore import QEvent, Qt
-    from PyQt5.QtGui import QKeyEvent
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication
 
-    modifier = {"ctrl": Qt.ControlModifier, "shift": Qt.ShiftModifier}.get(mods, Qt.NoModifier)
+    modifier = {"ctrl": Qt.KeyboardModifier.ControlModifier, "shift": Qt.KeyboardModifier.ShiftModifier}.get(mods, Qt.KeyboardModifier.NoModifier)
     sent = []
     chat.message_sent.connect(lambda t: sent.append(t))
 
     chat.input_field.setPlainText("测试文本")
     QApplication.sendEvent(chat.input_field,
-                           QKeyEvent(QEvent.KeyPress, Qt.Key_Return, modifier))
+                           QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, modifier))
     qapp.processEvents()
 
     left = chat.input_field.toPlainText()
@@ -2624,33 +2650,43 @@ def test_event_filter_survives_construction_window(chat):
     (PyQt 把它打到 stderr; 没装自定义钩子的宿主下会直接带走进程 —— 口径见
     tests/conftest.py 顶部那段 P3C-9 更正)。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
 
     real = chat.input_field
     del chat.input_field                    # 复现"那一刻": 属性还没建立
     try:
         assert chat.eventFilter(chat.call_status_label,
-                                QEvent(QEvent.Paint)) is False
+                                QEvent(QEvent.Type.Paint)) is False
     finally:
         chat.input_field = real
 
 
 def test_call_status_click_still_aborts_speaking(chat, qapp):
     """合并 eventFilter 时最容易顺手删掉的一支: 朗读中点状态标签 = 中止朗读"""
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
     from src.gui.chat_view import CallState
+
+    def _press():
+        # Qt6 里**不能**发裸 ``QEvent(QEvent.Type.MouseButtonPress)``: 过滤器放行后
+        # 事件进到 QWidget.event(), 那边按类型静态转成 QMouseEvent -> access violation
+        # (实测整进程 -1073741819)。必须造真的 QMouseEvent, 且坐标是 QPointF
+        # (Qt6 的 QMouseEvent 构造只收 QPointF, 收 QPoint 会 TypeError)。
+        return QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(2, 2), QPointF(2, 2),
+                           Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                           Qt.KeyboardModifier.NoModifier)
 
     aborts = []
     chat.speak_stop_requested.connect(lambda: aborts.append(1))
 
     chat.call_state = CallState.IDLE
-    QApplication.sendEvent(chat.call_status_label, QEvent(QEvent.MouseButtonPress))
+    QApplication.sendEvent(chat.call_status_label, _press())
     qapp.processEvents()
     assert aborts == [], "没在朗读却发出了中止信号"
 
     chat.call_state = CallState.SPEAKING
-    QApplication.sendEvent(chat.call_status_label, QEvent(QEvent.MouseButtonPress))
+    QApplication.sendEvent(chat.call_status_label, _press())
     qapp.processEvents()
     assert aborts == [1], "朗读中点击状态标签没能中止朗读(eventFilter 被合并时丢了这支)"
 
@@ -2692,8 +2728,8 @@ def main_window(qapp, tmp_path, monkeypatch):
     (P4 登记项 7 要把这几份沙箱抽成 tests/_mw_sandbox.py —— 落地时这份并过去。)
     """
     import json
-    from PyQt5.QtCore import QEvent, QTimer
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QEvent, QTimer
+    from PyQt6.QtWidgets import QApplication
     from src.core import chat_manager as _chat_manager
     from src.gui import main_window as _mw
     from src.models.config import ConfigManager as _ConfigManager
@@ -2750,7 +2786,7 @@ def main_window(qapp, tmp_path, monkeypatch):
         from src.gui.toast import ToastWidget
         ToastWidget._active_toasts.clear()
         win.deleteLater()
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     finally:
         from src.gui import styles as _styles
         _styles.set_theme("night")
@@ -2759,10 +2795,10 @@ def main_window(qapp, tmp_path, monkeypatch):
 
 def _pump(app, ms):
     """真的跑一段事件循环 —— 淡出/淡入与抽屉开合只在事件循环里推进"""
-    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt6.QtCore import QEventLoop, QTimer
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def _press(win, key, modifier=None):
@@ -2780,10 +2816,10 @@ def _press(win, key, modifier=None):
     所以断言**不能**写成 `win.isActiveWindow()` —— 它既不是真门槛, 又会在 Toast
     弹出之后假红(第一版就是这么写的, 本组用例当场红给它看)。
     """
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtTest import QTest
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
     assert win.isVisible(), "窗口没显示 —— 窗口级 QShortcut 收不到这次按键(实测)"
-    QTest.keyClick(win, key, Qt.NoModifier if modifier is None else modifier)
+    QTest.keyClick(win, key, Qt.KeyboardModifier.NoModifier if modifier is None else modifier)
 
 
 def _abort_spy(win):
@@ -2803,18 +2839,18 @@ def test_ctrl_1_to_4_switches_persona_in_list_order(main_window, qapp):
     明令"不许硬编码角色名"("列表短于 4 个"这条路由末尾那段越界用例覆盖: 实现是
     **早退空操作**, 不是"按可用数量截断"—— 措辞按事实写)。
     """
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
     from src.gui import design_tokens as _dt
     from src.gui import styles
 
     personas = main_window.persona_manager.get_all_personas()
     assert len(personas) >= 2, "前置: 至少要有两个角色"
-    keys = (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4)
+    keys = (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4)
     switched = False
 
     for i, name in enumerate(p.name for p in personas[:4]):
         before = main_window.chat_manager.current_session.persona_id
-        _press(main_window, keys[i], Qt.ControlModifier)
+        _press(main_window, keys[i], Qt.KeyboardModifier.ControlModifier)
         if before != name:
             assert main_window.chat_manager.current_session.persona_id == before, \
                 f"Ctrl+{i + 1} 像是同步切完的 —— 切换该走 _animate_persona_transition(淡出后落库)"
@@ -2865,20 +2901,20 @@ def test_rapid_ctrl_digits_land_on_the_last_one(main_window, qapp):
       ③ session / 标题栏标签 / 令牌层(角色色)三者一致 —— 半截皮就是这三者里
          有谁没跟上。
     """
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
     from src.gui import design_tokens as _dt
     from src.gui import styles
 
     personas = main_window.persona_manager.get_all_personas()
-    keys = (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4)
+    keys = (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4)
     cur = main_window.chat_manager.current_session.persona_id
     others = [(i, p.name) for i, p in enumerate(personas) if p.name != cur]
     assert len(others) >= 2, "前置: 至少两个不是当前角色的角色"
     (i1, first), (i2, second) = others[0], others[1]
     assert i2 < 4, "前置: 第二个目标得在 Ctrl+1..4 范围内"
 
-    _press(main_window, keys[i1], Qt.ControlModifier)
-    _press(main_window, keys[i2], Qt.ControlModifier)     # 淡出途中, 不 pump
+    _press(main_window, keys[i1], Qt.KeyboardModifier.ControlModifier)
+    _press(main_window, keys[i2], Qt.KeyboardModifier.ControlModifier)     # 淡出途中, 不 pump
     _pump(qapp, 1000)                                     # 两次动画都得跑完
 
     assert main_window.chat_manager.current_session.persona_id == second, \
@@ -2896,7 +2932,7 @@ def test_esc_stops_speaking_and_leaves_the_drawer_alone(main_window, qapp):
     判据是 chat_view.call_state(计划 Step 1 的"优先/否则"是**二选一**): 朗读中的
     Esc 只发 speak_stop_requested, 收抽屉留给下一次 Esc/点遮罩。
     """
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
     from src.gui.chat_view import CallState
 
     aborts = _abort_spy(main_window)
@@ -2905,7 +2941,7 @@ def test_esc_stops_speaking_and_leaves_the_drawer_alone(main_window, qapp):
     assert main_window._persona_drawer.is_open, "前置: 角色抽屉没开起来"
 
     main_window.chat_view.set_call_state(CallState.SPEAKING)
-    _press(main_window, Qt.Key_Escape)
+    _press(main_window, Qt.Key.Key_Escape)
     _pump(qapp, 200)
 
     assert aborts == [1], "朗读中按 Esc 没中止朗读(仍只走收抽屉那条)"
@@ -2915,7 +2951,7 @@ def test_esc_stops_speaking_and_leaves_the_drawer_alone(main_window, qapp):
 
 def test_esc_closes_the_open_drawer_when_not_speaking(main_window, qapp):
     """Esc 三态之二: 不在朗读、抽屉开着 → 收掉抽屉(与点遮罩同一条路)"""
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
     from src.gui.chat_view import CallState
 
     aborts = _abort_spy(main_window)
@@ -2924,7 +2960,7 @@ def test_esc_closes_the_open_drawer_when_not_speaking(main_window, qapp):
     _pump(qapp, 400)
     assert main_window._persona_drawer.is_open, "前置: 角色抽屉没开起来"
 
-    _press(main_window, Qt.Key_Escape)
+    _press(main_window, Qt.Key.Key_Escape)
     _pump(qapp, 400)
 
     assert not main_window._persona_drawer.is_open, "开着抽屉时按 Esc 没收抽屉"
@@ -2938,7 +2974,7 @@ def test_esc_with_nothing_open_still_returns_to_chat(main_window, qapp):
 
     这里拿设置面板当可观察量: 它是 _on_nav_chat 里除抽屉外唯一会被收掉的东西。
     """
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
     from src.gui.chat_view import CallState
 
     aborts = _abort_spy(main_window)
@@ -2947,7 +2983,7 @@ def test_esc_with_nothing_open_still_returns_to_chat(main_window, qapp):
     qapp.processEvents()
     assert main_window.settings_panel.is_expanded, "前置: 设置面板没展开"
 
-    _press(main_window, Qt.Key_Escape)
+    _press(main_window, Qt.Key.Key_Escape)
     qapp.processEvents()
 
     assert not main_window.settings_panel.is_expanded, \
@@ -2960,20 +2996,20 @@ def test_ctrl_p_toggles_the_persona_drawer(main_window, qapp):
 
     旧行为恒开 —— 连按两次第二次毫无反馈(抽屉一直开着)。
     """
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
 
-    _press(main_window, Qt.Key_P, Qt.ControlModifier)
+    _press(main_window, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier)
     _pump(qapp, 400)
     d = getattr(main_window, "_persona_drawer", None)
     assert d is not None and d.is_open, "Ctrl+P 没打开角色抽屉"
 
-    _press(main_window, Qt.Key_P, Qt.ControlModifier)
+    _press(main_window, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier)
     _pump(qapp, 400)
     assert not d.is_open, "开着再按 Ctrl+P 没关掉(还是恒开那条 lambda)"
     assert not main_window._rail_avatar.active, "抽屉收了, 但头像位还留着一个激活态"
 
     # 第三天按下要能再开(关的那半若把状态写坏, 这里会红)
-    _press(main_window, Qt.Key_P, Qt.ControlModifier)
+    _press(main_window, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier)
     _pump(qapp, 400)
     again = getattr(main_window, "_persona_drawer", None)
     assert again is not None and again.is_open, "关掉之后 Ctrl+P 再也打不开了"
@@ -3267,7 +3303,7 @@ def test_tool_keys_claim_the_checked_contract(chat):
     就成了 change-detector), 再按 alpha 压到"同一帧里量到的"容器填充上比。
     离屏平台没有字体 → 圆心只可能是底, 不是墨迹; 而字形键中心本来也不该有边框。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     from src.gui import styles
 
     checkable = ("mic", "call", "game", "pet")
@@ -3369,7 +3405,7 @@ def test_menu_pos_flips_instead_of_leaving_the_screen():
     末尾两条是**不变量**断言: 锚点扫过屏内屏外一大片, 圆盘必须始终完整落在可用区
     (含贴边) —— 变异(把 ② 的两处"整块放得下"判据删掉)会在这里红。
     """
-    from PyQt5.QtCore import QPoint, QRect, QSize
+    from PyQt6.QtCore import QPoint, QRect, QSize
     from src.gui.radial_menu import menu_pos
 
     size = QSize(300, 300)
@@ -3426,9 +3462,9 @@ def test_overflow_menu_stays_on_screen_and_esc_closes_it(main_window, qapp):
         所以取消路径有 Qt 与本地各一份, 单删一份不断 —— 这条如实记下, 别把 ③ 当
         成"本地那一支"的门禁。
     """
-    from PyQt5.QtCore import QPoint, Qt
-    from PyQt5.QtTest import QTest
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
 
     win = main_window
     avail = QApplication.primaryScreen().availableGeometry()
@@ -3451,7 +3487,7 @@ def test_overflow_menu_stays_on_screen_and_esc_closes_it(main_window, qapp):
             f"圆盘出界: geometry={menu.geometry()} 可用区={avail}(锚点 {anchor})")
         assert QApplication.activePopupWidget() is menu, (
             "菜单没进入 Qt 的弹出态 —— 那样点外部不会关(见 RadialMenu.__init__)")
-        QTest.keyClick(menu, Qt.Key_Escape)
+        QTest.keyClick(menu, Qt.Key.Key_Escape)
         qapp.processEvents()
         assert not menu.isVisible(), "Esc 没能关掉菜单(用户点不到项就走不掉)"
     finally:
@@ -3483,8 +3519,8 @@ def test_radial_menu_item_outline_is_visible_in_dark(qapp):
 
     变异: item_qss 的描边 alpha 改回 30 → 本用例红(1.30 < 3.0)。
     """
-    from PyQt5.QtCore import QEvent, QPoint
-    from PyQt5.QtGui import QColor, QPixmap
+    from PyQt6.QtCore import QEvent, QPoint
+    from PyQt6.QtGui import QColor, QPixmap
     from src.gui import styles
     from src.gui.radial_menu import RadialMenu
 
@@ -3523,7 +3559,7 @@ def test_radial_menu_item_outline_is_visible_in_dark(qapp):
             menu._anim_group.stop()
             menu.hide()
             menu.deleteLater()
-            qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+            qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             menu = None
     finally:
         if menu is not None:
@@ -3648,7 +3684,7 @@ def test_message_column_is_centred_and_capped(chat):
     spec §4.2 的读数留在消费侧, 纯函数那侧钉住"消费的是它"——改纯函数不改这里(或
     反过来)都会红。变异: 把 CHAT_MAX_WIDTH 改成别的值 → 下面的字面断言先红。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     from src.gui import layout_breakpoints as lb
 
     assert lb.CHAT_MAX_WIDTH == 900, "spec §4.2 的限宽口径变了(本门禁的期望值要随之更新)"
@@ -3702,9 +3738,9 @@ def test_scroll_viewport_is_transparent_behind_the_message_column(chat):
     门禁对它无反应。这不是判据失效 —— "纯几何层不该赌环境调色板恰好透明"这条理由
     只有裸视图能变成读数(换宿主/换平台时它是实打实的白板)。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor, QImage
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor, QImage
+    from PyQt6.QtWidgets import QWidget
 
     marker = QColor("#ff00ff")
     # ⚠️ 视口必须**比限宽宽**, 否则消息列铺满视口、"列外"那个取样点就没了(下面
@@ -3712,9 +3748,9 @@ def test_scroll_viewport_is_transparent_behind_the_message_column(chat):
     # 刚好不再满足它 —— 撑到 1400 恢复前提, 与限宽的具体取值解耦。
     chat.resize(1400, 600)
     chat.grab()                       # 先渲染一帧: 布局与 polish 归位
-    img = QImage(chat.size(), QImage.Format_ARGB32_Premultiplied)
+    img = QImage(chat.size(), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(marker)
-    chat.render(img, flags=QWidget.DrawChildren)
+    chat.render(img, flags=QWidget.RenderFlag.DrawChildren)
 
     vp = chat.scroll.viewport()
     left = chat.msg_container.mapTo(vp, QPoint(0, 0)).x()
@@ -3872,7 +3908,7 @@ def test_call_and_thinking_ink_follow_the_tokens(chat):
     上的解析值"(实测: 契约里的 color 会写进控件的 WindowText, 祖先重下发后跟着
     变) —— 它比"样式表字符串里含某个色号"强: 证明的是**送达**。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS
     try:
@@ -3886,7 +3922,7 @@ def test_call_and_thinking_ink_follow_the_tokens(chat):
                 want = styles.resolved_tokens()["primary"]
                 for attr in ("call_status_label", "thinking_label"):
                     w = getattr(chat, attr)
-                    got = w.palette().color(QPalette.WindowText).name()
+                    got = w.palette().color(QPalette.ColorRole.WindowText).name()
                     assert got == want, (
                         f"{mode}/{persona}: {attr} 的墨色 {got} != 令牌 primary {want}")
                 inks[persona] = want
@@ -3908,7 +3944,7 @@ def test_stop_button_is_the_persona_accent(chat):
     (hover 光晕不进这条: 聊天区里它总叠在契约 :hover 的背景上, 两层混在一起断不了
      —— 单独由 test_pixel_button_glow_uses_the_palette_ink 隔离断。)
     """
-    from PyQt5.QtGui import QColor, QPalette
+    from PyQt6.QtGui import QColor, QPalette
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS
     try:
@@ -3925,7 +3961,7 @@ def test_stop_button_is_the_persona_accent(chat):
                 top = QColor(img.pixel(b.width() // 2, 0)).name()
                 assert _max_channel_delta(top, want) <= 2, \
                     f"{mode}/{persona}: STOP 描边 {top} != 角色色 {want}"
-                ink = b.palette().color(QPalette.ButtonText).name()
+                ink = b.palette().color(QPalette.ColorRole.ButtonText).name()
                 assert ink == want, \
                     f"{mode}/{persona}: STOP 墨色 {ink} != 角色色 {want}"
     finally:
@@ -3940,34 +3976,45 @@ def test_pixel_button_glow_uses_the_palette_ink(qapp):
 
     P3C-7e 的改法: `glow_color()` 读 `palette().color(ButtonText)` —— 契约把
     #GlassStopBtn 的 color 写进那里, 于是光晕与描边**同源**、不可能漂移。
-    隔离测法(裸件 + 手工设 ButtonText + 透明底): 光晕压在预填底色上的中心像素
+    隔离测法(裸件 + 手工设 ButtonText + 透明底): 光晕压在预填底色上的取样点像素
     恰好 = 该色 20/255 的合成值(实测逐通道相等)。这样"光晕色源"被单独钉住 ——
     聊天区里它总叠在契约的 :hover 背景上, 混着断不出色源。
     改回 `resolved_tokens()["primary"]` 立刻红: 手工设的 #123456 与令牌色不同。
+
+    ⚠️ 两处 Qt6 口径修正, 都是"旧前提悄悄失效"而不是光晕本身变了:
+      · **取样点从正中挪到 (6,15)**: Qt6 的离屏平台**会**渲字(旧口径"离屏零字体"
+        已不成立), "■ STOP" 的字形正好盖住几何中心, 取到的是墨色 #123456。
+      · **show() 之后先补一次 Leave**: Qt6 里窗口一 show 就带进 Enter(`_hover`
+        已经是 True), 不先复位的话"未 hover 的常态"根本不存在。
+    光晕本身走的是 `PixelButton._hover` 自绘, 与 QSS 的 :hover 无关, 所以这条
+    **不需要** `_pointer_hover` 那条真指针通道。
     """
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtGui import QColor, QPalette
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QColor, QPalette
+    from PyQt6.QtWidgets import QApplication
     from src.gui.sw_decor import PixelButton
     b = PixelButton("■ STOP")
     b.setStyleSheet("background: transparent; border: none;")   # 消掉原生底, 只剩自绘层
     pal = b.palette()
-    pal.setColor(QPalette.ButtonText, QColor("#123456"))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor("#123456"))
     b.setPalette(pal)
     b.resize(120, 30)
     b.show()
     qapp.processEvents()
+    QApplication.sendEvent(b, QEvent(QEvent.Type.Leave))
+    qapp.processEvents()
+    assert not b._hover, "show() 之后没能回到常态, 本用例的前提(未 hover)不成立"
     assert b.glow_color().name() == "#123456", \
         "光晕色源不是控件调色板(又回去推令牌了?)"
     base = _render_on_marker(b, 120, 30)
-    assert QColor(base.pixel(60, 15)).name() == _MARKER, \
-        "未 hover 时按钮中心不是透明的 —— 本用例的前提(隔离自绘层)不成立"
-    QApplication.sendEvent(b, QEvent(QEvent.Enter))
+    assert QColor(base.pixel(6, 15)).name() == _MARKER, \
+        "未 hover 时按钮左侧还是透明的 —— 本用例的前提(隔离自绘层)不成立"
+    QApplication.sendEvent(b, QEvent(QEvent.Type.Enter))
     QApplication.processEvents()
     img = _render_on_marker(b, 120, 30)
-    got = QColor(img.pixel(60, 15)).name()
+    got = QColor(img.pixel(6, 15)).name()
     want = _composite("#123456", _MARKER, 20)
-    QApplication.sendEvent(b, QEvent(QEvent.Leave))
+    QApplication.sendEvent(b, QEvent(QEvent.Type.Leave))
     qapp.processEvents()
     assert _max_channel_delta(got, want) <= 2, (
         f"hover 光晕 {got} != 调色板墨色 20/255 压底色的合成值 {want}")
@@ -3975,7 +4022,7 @@ def test_pixel_button_glow_uses_the_palette_ink(qapp):
 
 def _composite(fg_hex, bg_hex, alpha):
     """fg 以 alpha/255 压到 bg 上的合成值(照 QPainter 的 source-over 口径)"""
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     fg, bgc = QColor(fg_hex), QColor(bg_hex)
     return "#%02x%02x%02x" % tuple(
         round(getattr(fg, chan)() * alpha / 255
@@ -3994,13 +4041,13 @@ def _render_on_marker(widget, w, h, marker=_MARKER):
     flags=0: 不画窗口底(否则画布先被窗口背景盖一层, 预填色就没了)。返回整幅
     QImage, 由调用方取点(取样点按各控件的几何算, 见各用例)。
     """
-    from PyQt5.QtGui import QColor, QImage
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtGui import QColor, QImage
+    from PyQt6.QtWidgets import QWidget
     widget.resize(w, h)
     widget.grab()                       # 渲染一帧: 布局/polish 归位
-    img = QImage(widget.size(), QImage.Format_ARGB32_Premultiplied)
+    img = QImage(widget.size(), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(QColor(marker))
-    widget.render(img, flags=QWidget.RenderFlags(0))
+    widget.render(img, flags=QWidget.RenderFlag(0))
     return img
 
 
@@ -4016,7 +4063,7 @@ def test_waveform_bars_follow_the_persona(chat):
     30fps 重绘是既有行为, 本用例只把 _bars/_level 钉成确定值(否则取样点会随
     random 抖动) —— 断的是颜色, 不是动画。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS
     w = chat.waveform_widget
@@ -4075,7 +4122,7 @@ def test_bg_grid_tint_follows_the_tokens(chat):
     回 5(qt_div_255(5*236)=5); 覆盖率再掉一点就有效 α=4 ⇒ 两通道各差 1 —— 那种假红
     不该由门禁承担(跟踪环那条没有这个问题: 实测全覆盖, 仍逐字节断)。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     from src.gui import styles
     from src.gui.bg_grid import MODE_DOT, TINT_ALPHA
     from src.gui.design_tokens import ACCENTS
@@ -4130,7 +4177,7 @@ def test_loading_ring_arc_follows_the_tokens(chat):
     取样点 9 点钟方向(裸露的环): 弧从 3 点钟起画 120°(视觉上向上的那半边), 所以
     9 点钟那格是纯跟踪环 ⇒ 恰好 = text_hint 以 α50 压到**预填底色**上的合成值。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS
     from src.gui.sw_decor import RING_TRACK_ALPHA
@@ -4343,8 +4390,8 @@ def test_user_bubble_height_is_ours_not_the_layouts(chat):
     按**值**断而不是按 ≥: 夹具里布局会把这个 label 拉高(实测 143px), 不自己定高
     就必然红 —— 这条守的就是"高度是我们给的"。
     """
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QLabel
 
     chat._add_message("user", "你好", "银狼")
     # ⚠️ 这条必须**真的超过**限宽 640-24=616px(≈48 个全角字)才会走换行档 ——
@@ -4360,7 +4407,7 @@ def test_user_bubble_height_is_ours_not_the_layouts(chat):
         f"单行用户气泡高 {short.height()}px != 字体高 {fm.height()} + padding 20 —— "
         f"高度又交给布局了(布局在 polish 前给的是不含 padding 的 sizeHint)")
     assert long.wordWrap(), "这条本该走换行档(否则下面那半条断言是空转)"
-    need = fm.boundingRect(0, 0, long.width() - 24, 10000, Qt.TextWordWrap, long._msg_content).height()
+    need = fm.boundingRect(0, 0, long.width() - 24, 10000, Qt.TextFlag.TextWordWrap, long._msg_content).height()
     assert long.height() - 20 >= need, (
         f"换行档用户气泡内容区 {long.height() - 20}px < 文本需要 {need}px")
 
@@ -4404,7 +4451,7 @@ def test_pet_fade_out_does_not_reflow_the_input_row(chat, qapp):
     这条钉的就是那个取舍 —— 谁把 `hide()` 加回淡出收尾(或把效果器摘了), 这里变红。
     变异: `_fade_out` 收尾接 `self.hide()` → 红。
     """
-    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt6.QtCore import QEventLoop, QTimer
     from src.gui import chibi_pet as cp
 
     pet = chat.chibi_label
@@ -4419,7 +4466,7 @@ def test_pet_fade_out_does_not_reflow_the_input_row(chat, qapp):
     def pump(ms):
         loop = QEventLoop()
         QTimer.singleShot(ms, loop.quit)
-        loop.exec_()
+        loop.exec()
 
     pet._fade_out()
     pump(cp.FADE_OUT_MS + 250)

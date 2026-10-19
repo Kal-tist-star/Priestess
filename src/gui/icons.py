@@ -6,17 +6,17 @@
 
 import math
 
-from PyQt5.QtCore import Qt, QRectF, QPointF
-from PyQt5.QtGui import QPainter, QPen, QColor, QPainterPath, QPixmap, QIcon
+from PyQt6.QtCore import Qt, QRectF, QPointF
+from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QPixmap, QIcon
 from .styles import resolved_tokens
 
 
 def _make_icon(paint_fn, size=24) -> QIcon:
     """将绘制函数转为 QIcon（多分辨率）"""
     pix = QPixmap(size, size)
-    pix.fill(Qt.transparent)
+    pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     paint_fn(p, QRectF(0, 0, size, size))
     p.end()
     return QIcon(pix)
@@ -30,10 +30,10 @@ def _paint_chat(p: QPainter, r: QRectF):
     """聊天气泡 — 圆角矩形 + 左下小三角"""
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     m = 3.0
     body = QRectF(r.x() + m, r.y() + m, r.width() - 2 * m, r.height() - 2 * m - 3)
@@ -47,7 +47,7 @@ def _paint_chat(p: QPainter, r: QRectF):
     tri.lineTo(bx + 4, by + 4)
     tri.lineTo(bx + 8, by)
     tri.closeSubpath()
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(tri)
 
 
@@ -55,8 +55,8 @@ def _paint_chat_active(p: QPainter, r: QRectF):
     """聊天气泡 — 实心"""
     t = resolved_tokens()
     pen = QPen(QColor(t["primary"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.setBrush(QColor(t["primary"]).darker(300))
 
@@ -71,7 +71,7 @@ def _paint_chat_active(p: QPainter, r: QRectF):
     tri.lineTo(bx + 4, by + 4)
     tri.lineTo(bx + 8, by)
     tri.closeSubpath()
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(tri)
 
 
@@ -79,9 +79,9 @@ def _paint_history(p: QPainter, r: QRectF):
     """时钟 — 圆形 + 时针分针"""
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     cx, cy = r.center().x(), r.center().y()
     radius = min(r.width(), r.height()) / 2 - 3
@@ -97,14 +97,14 @@ def _paint_history_active(p: QPainter, r: QRectF):
     """时钟 — 实心"""
     t = resolved_tokens()
     pen = QPen(QColor(t["primary"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
 
     cx, cy = r.center().x(), r.center().y()
     radius = min(r.width(), r.height()) / 2 - 3
     p.setBrush(QColor(t["primary"]).darker(300))
     p.drawEllipse(QPointF(cx, cy), radius, radius)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     p.drawLine(QPointF(cx, cy), QPointF(cx, cy - radius * 0.45))
     p.drawLine(QPointF(cx, cy), QPointF(cx + radius * 0.35, cy))
@@ -114,9 +114,9 @@ def _paint_persona(p: QPainter, r: QRectF):
     """用户 — 圆形头 + 弧形身体"""
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     cx = r.center().x()
     head_r = min(r.width(), r.height()) / 5
@@ -136,16 +136,16 @@ def _paint_persona_active(p: QPainter, r: QRectF):
     """用户 — 实心"""
     t = resolved_tokens()
     pen = QPen(QColor(t["primary"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     cx = r.center().x()
     head_r = min(r.width(), r.height()) / 5
     head_y = r.y() + head_r + 3
     p.setBrush(QColor(t["primary"]).darker(300))
     p.drawEllipse(QPointF(cx, head_y), head_r, head_r)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     body_top = head_y + head_r + 2
     body_bottom = r.bottom() - 2
@@ -159,9 +159,9 @@ def _paint_data(p: QPainter, r: QRectF):
     """柱状图 — 三根不同高度的柱"""
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     bw = (r.width() - 10) / 3
     bottom = r.bottom() - 2
@@ -176,7 +176,7 @@ def _paint_data_active(p: QPainter, r: QRectF):
     """柱状图 — 实心"""
     t = resolved_tokens()
     pen = QPen(QColor(t["primary"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
 
     bw = (r.width() - 10) / 3
@@ -187,7 +187,7 @@ def _paint_data_active(p: QPainter, r: QRectF):
         bh = (r.height() - 6) * h_ratio
         p.setBrush(QColor(t["primary"]).darker(300))
         p.drawRoundedRect(QRectF(bx, bottom - bh, bw - 1, bh), 2, 2)
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
 
 
 def _paint_memory(p: QPainter, r: QRectF):
@@ -198,10 +198,10 @@ def _paint_memory(p: QPainter, r: QRectF):
     """
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     s = min(r.width(), r.height())
     m = s * 0.16          # 外边距
@@ -224,10 +224,10 @@ def _paint_memory_active(p: QPainter, r: QRectF):
     """层叠卡片 — 主色描边(active 口径: 主色, 与其它 active 图标一致)"""
     t = resolved_tokens()
     pen = QPen(QColor(t["primary"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     s = min(r.width(), r.height())
     m = s * 0.16
@@ -247,9 +247,9 @@ def _paint_settings(p: QPainter, r: QRectF):
     """齿轮 — 圆形 + 四根辐条"""
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     cx, cy = r.center().x(), r.center().y()
     inner_r = min(r.width(), r.height()) / 4 - 1
@@ -271,7 +271,7 @@ def _paint_settings_active(p: QPainter, r: QRectF):
     """齿轮 — 实心"""
     t = resolved_tokens()
     pen = QPen(QColor(t["primary"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
 
     cx, cy = r.center().x(), r.center().y()
@@ -280,7 +280,7 @@ def _paint_settings_active(p: QPainter, r: QRectF):
 
     p.setBrush(QColor(t["primary"]).darker(300))
     p.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     for angle in [0, 90, 180, 270]:
         rad = math.radians(angle)
@@ -295,9 +295,9 @@ def _paint_plus(p: QPainter, r: QRectF):
     """加号 — 十字在圆内"""
     t = resolved_tokens()
     pen = QPen(QColor(t["text_hint"]), 2)
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     cx, cy = r.center().x(), r.center().y()
     radius = min(r.width(), r.height()) / 2 - 3

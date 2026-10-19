@@ -67,9 +67,9 @@ if os.environ.get("QT_QPA_PLATFORM") != "windows":
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
-from PyQt5.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPixmap
-from PyQt5.QtWidgets import QApplication, QWidget
+from PyQt6.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
+from PyQt6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication, QWidget
 
 OUT_DIR = ROOT / ".superpowers" / "preview"
 
@@ -120,7 +120,7 @@ def _pump(app, ms):
     """真的跑一段事件循环 —— 布局激活、首帧渲染都要它(processEvents 不够)"""
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def _stop_timers(widget):
@@ -161,7 +161,7 @@ _RGBA_RE = re.compile(
 def _parse_color(color_str: str):
     """令牌色 → (r, g, b, a)
 
-    ⚠️ 不能交给 QColor: PyQt5 的 QColor 不认 'rgba(255,255,255,0.06)' 这种 CSS
+    ⚠️ 不能交给 QColor: QColor 不认 'rgba(255,255,255,0.06)' 这种 CSS
     写法 —— isValid() 为 False 且 fail-silent 地退化成 (0,0,0,255)。
     """
     m = _RGBA_RE.fullmatch(str(color_str).strip())
@@ -223,7 +223,7 @@ def _report(view, img, crop, band, mode, win_w) -> list:
     返回**逐条一行**的列表(不是 preview_chat 那种一行大拼接): 本脚本的读数比它多
     一倍, 挤一行没人看。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
 
     from src.gui import styles
     from src.gui.design_tokens import contrast_ratio
@@ -255,7 +255,7 @@ def _report(view, img, crop, band, mode, win_w) -> list:
     # ③ 发送键: 面取众数(该是**实心**角色色), 墨取调色板(契约 color → ButtonText)
     sb = view.send_btn
     face, share = _dom(_hist(img, _crop_rect(view, crop, sb, 3), 1))
-    ink = sb.palette().color(QPalette.ButtonText).name()
+    ink = sb.palette().color(QPalette.ColorRole.ButtonText).name()
     ratio = contrast_ratio(ink, face)
     lines.append(f"发送键 面 {face}({share:.0%})/令牌 primary {t['primary']} "
                  f"Δ{_delta(face, t['primary'])} 墨 {ink}/{t['emphasis_text']} "
@@ -277,7 +277,7 @@ def _report(view, img, crop, band, mode, win_w) -> list:
                  f" Δ{_delta(got_field, want_field)}")
     if _delta(got_field, want_field) > 3:
         bad.append(f"输入框面 {got_field} != 合成值 {want_field}")
-    hint_ink = view.char_count.palette().color(QPalette.WindowText).name()
+    hint_ink = view.char_count.palette().color(QPalette.ColorRole.WindowText).name()
     lines.append(f"字数统计 墨 {hint_ink}/令牌 text_hint {t['text_hint']}")
     if hint_ink != t["text_hint"]:
         bad.append(f"字数统计墨 {hint_ink} != text_hint {t['text_hint']}")
@@ -302,7 +302,7 @@ def _report(view, img, crop, band, mode, win_w) -> list:
     # ⑦ 深色白板探测(P3A-5/P3C-5 的缺陷签名): 1/4 降采样后数亮底占比
     if mode == "dark":
         small = img.scaled(max(img.width() // 4, 1), max(img.height() // 4, 1),
-                           Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                           Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
         box = _hist(small, QRect(QPoint(0, 0), small.size()))
         light = sum(n for hex_, n in box.items()
                     if sum(w * v for w, v in zip((299, 587, 114), _parse_color(hex_)[:3])) / 1000 > 204)
@@ -366,7 +366,7 @@ def render_combo(app, persona_key: str, mode: str, band: str, tmp: Path):
     lin.setColorAt(1.0, QColor(lg.bg_gradient_end))
     p.fillRect(canvas.rect(), QBrush(lin))
     # ⚠️ flags 必须是 DrawChildren(默认 flags 会先按调色板 Window 色铺一遍 ⇒ 白板)
-    view.render(p, QPoint(0, 0), flags=QWidget.DrawChildren)
+    view.render(p, QPoint(0, 0), flags=QWidget.RenderFlag.DrawChildren)
     p.end()
     img = canvas.toImage().copy(crop)          # 裁成"上下文带 + 输入行"
 
@@ -379,7 +379,7 @@ def render_combo(app, persona_key: str, mode: str, band: str, tmp: Path):
     view.hide()
     _stop_timers(view)
     view.deleteLater()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     _release_shared_state()
     return out
 
@@ -407,7 +407,7 @@ def build_overview(saved: dict):
                      margin * 2 + rows * (cell_h + cap_h) + (rows - 1) * gap)
     canvas.fill(QColor("#101418"))
     p = QPainter(canvas)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
     try:
         for r, mode in enumerate(MODES):
             for c, (band, win_w) in enumerate(BANDS):
@@ -416,8 +416,8 @@ def build_overview(saved: dict):
                     continue
                 x = margin + c * (cell_w + gap)
                 y = margin + r * (cell_h + cap_h + gap)
-                pix = QPixmap(str(path)).scaled(cell_w, cell_h, Qt.KeepAspectRatio,
-                                                Qt.SmoothTransformation)
+                pix = QPixmap(str(path)).scaled(cell_w, cell_h, Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation)
                 p.drawPixmap(x, y + (cell_h - pix.height()) // 2, pix)
                 p.setPen(QColor("#e6edf3"))
                 # ⚠️ 窄档在交付形态下**不可达**(主窗口 setMinimumSize(900, 600)) ——

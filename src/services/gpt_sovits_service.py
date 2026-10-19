@@ -12,7 +12,7 @@ import os
 import threading
 
 import requests
-from PyQt5.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..utils.logger import get_logger
 from ..utils.path_utils import project_root, get_configured_str

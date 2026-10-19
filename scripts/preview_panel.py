@@ -20,8 +20,8 @@ import tempfile
 os.environ.setdefault("QT_QPA_PLATFORM", "windows")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt5.QtWidgets import QApplication, QWidget
-from PyQt5.QtGui import QColor, QPalette
+from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtGui import QColor, QPalette
 
 PANELS = ["model", "persona", "voice", "appearance", "cloud"]
 CANVAS_W, CANVAS_H = 900, 660
@@ -47,7 +47,7 @@ def main():
     canvas = QWidget()
     canvas.resize(CANVAS_W, CANVAS_H)
     pal = canvas.palette()
-    pal.setColor(QPalette.Window,
+    pal.setColor(QPalette.ColorRole.Window,
                  QColor(styles.resolved_tokens()["bg_start"]))
     canvas.setPalette(pal)
     canvas.setAutoFillBackground(True)

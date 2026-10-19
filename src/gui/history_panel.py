@@ -2,12 +2,12 @@
 
 import json
 
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QFrame,
 )
-from PyQt5.QtCore import Qt, QTimer, QSize
-from PyQt5.QtGui import QPalette, QColor
+from PyQt6.QtCore import Qt, QTimer, QSize
+from PyQt6.QtGui import QPalette, QColor
 # P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
 # 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
 from .styles import (apply_px_font, chat_font_px, color_alpha,
@@ -48,7 +48,7 @@ class HistoryPanelMixin:
         旧的青 —— 同一屏两套色。标题走 #GlassDrawerTitle 契约(色 = 令牌 primary),
         其余取令牌同色系。
         """
-        from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QLabel, QPushButton
+        from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QLabel, QPushButton
         t = resolved_tokens()
         p = t["primary"]
         icons = IconProvider.instance(HISTORY_HEADER_ICON_PX)
@@ -82,7 +82,7 @@ class HistoryPanelMixin:
         new_btn.setFixedSize(28, 28)
         new_btn.setIcon(icons.plus())
         new_btn.setIconSize(QSize(HISTORY_HEADER_ICON_PX, HISTORY_HEADER_ICON_PX))
-        new_btn.setCursor(Qt.PointingHandCursor)
+        new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         new_btn.setToolTip("新建会话")
         new_btn.setObjectName("histNewBtn")
         new_btn.setStyleSheet(f"""
@@ -97,7 +97,7 @@ class HistoryPanelMixin:
         clear_btn.setFixedSize(28, 28)
         clear_btn.setIcon(icons.settings())
         clear_btn.setIconSize(QSize(HISTORY_HEADER_ICON_PX, HISTORY_HEADER_ICON_PX))
-        clear_btn.setCursor(Qt.PointingHandCursor)
+        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_btn.setToolTip("清空聊天记录")
         err = t["error"]
         clear_btn.setObjectName("histClearBtn")
@@ -112,7 +112,7 @@ class HistoryPanelMixin:
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(28, 28)
         apply_px_font(close_btn, 12, "sans")
-        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setObjectName("histCloseBtn")
         close_btn.setStyleSheet(f"""
             QPushButton#histCloseBtn {{
@@ -152,7 +152,7 @@ class HistoryPanelMixin:
             }}
         """)
         session_list.itemDoubleClicked.connect(self._on_history_item_clicked)
-        session_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         session_list.customContextMenuRequested.connect(self._on_history_context_menu)
         layout.addWidget(session_list, 1)
         # 内容面的底/边框/圆角由 #GlassDrawerSurface 契约提供
@@ -176,12 +176,12 @@ class HistoryPanelMixin:
             time_str = updated.strftime("%m/%d %H:%M") if updated else ""
             display = f"[{persona}] {title}\n  {msg_count}条消息 · {time_str}"
             item = QListWidgetItem(display)
-            item.setData(Qt.UserRole, s.get("id", ""))
+            item.setData(Qt.ItemDataRole.UserRole, s.get("id", ""))
             self._history_list.addItem(item)
 
     def _on_history_item_clicked(self, item):
         """双击切换到选中的会话"""
-        session_id = item.data(Qt.UserRole)
+        session_id = item.data(Qt.ItemDataRole.UserRole)
         if not session_id:
             return
         session = self.chat_manager.storage.load_session(session_id)
@@ -202,7 +202,7 @@ class HistoryPanelMixin:
         item = self._history_list.itemAt(pos)
         if not item:
             return
-        session_id = item.data(Qt.UserRole)
+        session_id = item.data(Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
         menu.setStyleSheet(get_menu_style())
 
@@ -215,7 +215,7 @@ class HistoryPanelMixin:
         export_action = menu.addAction("◆ 导出会话")
         export_action.triggered.connect(lambda: self._export_session(session_id))
 
-        menu.exec_(self._history_list.mapToGlobal(pos))
+        menu.exec(self._history_list.mapToGlobal(pos))
 
     def _delete_session(self, session_id, item):
         """删除会话
@@ -228,27 +228,27 @@ class HistoryPanelMixin:
             return
         dialog = QMessageBox(self)
         dialog.setWindowTitle("确认删除")
-        dialog.setIcon(QMessageBox.Warning)
+        dialog.setIcon(QMessageBox.Icon.Warning)
         dialog.setText("确定要删除这个会话吗？")
         dialog.setInformativeText("此操作不可撤销。")
-        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        dialog.setDefaultButton(QMessageBox.No)
-        dialog.button(QMessageBox.Yes).setText("删除")
-        dialog.button(QMessageBox.No).setText("取消")
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.button(QMessageBox.StandardButton.Yes).setText("删除")
+        dialog.button(QMessageBox.StandardButton.No).setText("取消")
         # #8 后半(对话框皮批次): 非契约件的内联表每一段选择器都必须被
         # #objectName 锚定(门禁 test_smoke_glass) —— `QMessageBox QLabel` 这种裸
         # 后代在本子树内等价 `*{...}`。labels 的处理见样式表上方注释。
-        dialog.button(QMessageBox.Yes).setObjectName("histDelDlgYes")
-        dialog.button(QMessageBox.No).setObjectName("histDelDlgNo")
+        dialog.button(QMessageBox.StandardButton.Yes).setObjectName("histDelDlgYes")
+        dialog.button(QMessageBox.StandardButton.No).setObjectName("histDelDlgNo")
         dialog.setObjectName("histDelDlg")
         # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测), 字号由根规则
         # font-size 沿 QWidget 字体继承链下发(实测成立) —— labels 不点名不上表。
         # ⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint
         # 度量(行高 19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 必须零触碰。
         _pal = dialog.palette()
-        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
         for _lab in dialog.findChildren(QLabel):
             _lab.setPalette(_pal)
         dialog.setStyleSheet(f"""
@@ -274,8 +274,8 @@ class HistoryPanelMixin:
                 background: {color_alpha(t['error'], 8)};
             }}
         """)
-        reply = dialog.exec_()
-        if reply == QMessageBox.Yes:
+        reply = dialog.exec()
+        if reply == QMessageBox.StandardButton.Yes:
             self.chat_manager.storage.delete_session(session_id)
             # 如果删除的是当前会话，创建新会话
             if self.chat_manager.current_session and self.chat_manager.current_session.id == session_id:
@@ -288,7 +288,7 @@ class HistoryPanelMixin:
 
     def _export_session(self, session_id):
         """导出会话为文件"""
-        from PyQt5.QtWidgets import QFileDialog
+        from PyQt6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getSaveFileName(
             self, "导出会话", "", "Markdown (*.md);;JSON (*.json);;文本 (*.txt)"
         )
@@ -317,28 +317,28 @@ class HistoryPanelMixin:
 
         dialog = QMessageBox(self)
         dialog.setWindowTitle("新建会话")
-        dialog.setIcon(QMessageBox.Question)
+        dialog.setIcon(QMessageBox.Icon.Question)
         dialog.setText(f"确定要创建新的会话吗？")
         info_parts = [f"当前角色：{persona_name}", f"当前会话消息数：{msg_count} 条"]
         dialog.setInformativeText("\n".join(info_parts) + "\n\n当前会话将被保存，新会话将使用相同角色。")
-        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        dialog.setDefaultButton(QMessageBox.No)
-        dialog.button(QMessageBox.Yes).setText("创建新会话")
-        dialog.button(QMessageBox.No).setText("取消")
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.button(QMessageBox.StandardButton.Yes).setText("创建新会话")
+        dialog.button(QMessageBox.StandardButton.No).setText("取消")
 
         # #8 后半(对话框皮批次): 同 _delete_session 的改法 —— 内部 QLabel 逐只
         # 认领名字; :default/hover 伪类不参与选择器分段, 逗号组每段带 # 即合规。
-        dialog.button(QMessageBox.Yes).setObjectName("histNewDlgYes")
-        dialog.button(QMessageBox.No).setObjectName("histNewDlgNo")
+        dialog.button(QMessageBox.StandardButton.Yes).setObjectName("histNewDlgYes")
+        dialog.button(QMessageBox.StandardButton.No).setObjectName("histNewDlgNo")
         dialog.setObjectName("histNewDlg")
         # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测), 字号由根规则
         # font-size 沿 QWidget 字体继承链下发(实测成立) —— labels 不点名不上表。
         # ⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint
         # 度量(行高 19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 必须零触碰。
         _pal = dialog.palette()
-        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
         for _lab in dialog.findChildren(QLabel):
             _lab.setPalette(_pal)
         dialog.setStyleSheet(f"""
@@ -369,7 +369,7 @@ class HistoryPanelMixin:
                 color: {p};
             }}
         """)
-        return dialog.exec_() == QMessageBox.Yes
+        return dialog.exec() == QMessageBox.StandardButton.Yes
 
     def _new_session_from_history(self):
         """从历史面板创建新会话（带确认）"""
@@ -418,26 +418,26 @@ class HistoryPanelMixin:
 
         dialog = QMessageBox(self)
         dialog.setWindowTitle("清空聊天记录")
-        dialog.setIcon(QMessageBox.Warning)
+        dialog.setIcon(QMessageBox.Icon.Warning)
         dialog.setText("确定要清空所有聊天记录吗？")
         dialog.setInformativeText(f"当前会话共有 {msg_count} 条消息。\n此操作不可撤销！")
-        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        dialog.setDefaultButton(QMessageBox.No)
-        dialog.button(QMessageBox.Yes).setText("全部清空")
-        dialog.button(QMessageBox.No).setText("取消")
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.button(QMessageBox.StandardButton.Yes).setText("全部清空")
+        dialog.button(QMessageBox.StandardButton.No).setText("取消")
 
         # #8 后半(对话框皮批次): 同 _delete_session 的改法。
-        dialog.button(QMessageBox.Yes).setObjectName("histClearDlgYes")
-        dialog.button(QMessageBox.No).setObjectName("histClearDlgNo")
+        dialog.button(QMessageBox.StandardButton.Yes).setObjectName("histClearDlgYes")
+        dialog.button(QMessageBox.StandardButton.No).setObjectName("histClearDlgNo")
         dialog.setObjectName("histClearDlg")
         # 标签颜色走 palette 下发(QSS color 不沿树继承, 实测), 字号由根规则
         # font-size 沿 QWidget 字体继承链下发(实测成立) —— labels 不点名不上表。
         # ⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName **本身**就改变其 sizeHint
         # 度量(行高 19→13, 框高 142→130, 与样式表内容无关) ⇒ labels 必须零触碰。
         _pal = dialog.palette()
-        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
         for _lab in dialog.findChildren(QLabel):
             _lab.setPalette(_pal)
         dialog.setStyleSheet(f"""
@@ -464,7 +464,7 @@ class HistoryPanelMixin:
             }}
         """)
 
-        if dialog.exec_() != QMessageBox.Yes:
+        if dialog.exec() != QMessageBox.StandardButton.Yes:
             return
 
         # 清空消息

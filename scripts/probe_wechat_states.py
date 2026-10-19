@@ -34,9 +34,9 @@ for p in (str(ROOT), str(ROOT / "scripts")):
 
 import preview_main as P                       # noqa: E402  复用沙箱/事件循环/合成底
 
-from PyQt5.QtCore import QPoint, QRect, Qt     # noqa: E402
-from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPixmap   # noqa: E402
-from PyQt5.QtWidgets import QApplication, QDialog, QLabel          # noqa: E402
+from PyQt6.QtCore import QPoint, QRect, Qt     # noqa: E402
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPixmap   # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel          # noqa: E402
 
 # 驱动顺序 = 用户实际会撞见的顺序(启动 → 扫码 → 连上 → 过期/报错 → 停止)
 # (条上的 wxState, 控制器认的 status, detail)。status=None ⇒ 本地态, 直接 _set_state
@@ -145,7 +145,7 @@ def run_mode(app, persona_key, mode, tmp):
     ctrl = win._wechat_ctrl
     real_dialog = ctrl._show_qr_dialog            # 出图期间不许弹模态框
     ctrl._show_qr_dialog = lambda url: None
-    QDialog.exec_ = lambda self: 0                # 双保险: 模态框在无人值守时会挂死
+    QDialog.exec = lambda self: 0                # 双保险: 模态框在无人值守时会挂死
 
     rows, table = [], []
     for state, status, detail in DRIVE:
@@ -183,7 +183,7 @@ def run_mode(app, persona_key, mode, tmp):
         txt = "%s\nno-ink(空断)" % state if not e else \
               "%s  %.2f:1\nink %s" % (state, e["ratio"], e["ink"])
         p.drawText(4, i * h + 14, pad - 8, h - 4,
-                   Qt.TextWordWrap | Qt.AlignVCenter, txt)
+                   Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignVCenter, txt)
     p.end()
     out = P.OUT_DIR / f"wechat_states_{mode}.png"
     strip.save(str(out))

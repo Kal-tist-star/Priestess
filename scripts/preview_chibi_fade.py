@@ -67,9 +67,9 @@ if os.environ.get("QT_QPA_PLATFORM") != "windows":
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEventLoop, QRect, Qt, QTimer          # noqa: E402
-from PyQt5.QtGui import QColor, QImage, QPainter                # noqa: E402
-from PyQt5.QtWidgets import QApplication, QWidget               # noqa: E402
+from PyQt6.QtCore import QEventLoop, QRect, Qt, QTimer          # noqa: E402
+from PyQt6.QtGui import QColor, QImage, QPainter                # noqa: E402
+from PyQt6.QtWidgets import QApplication, QWidget               # noqa: E402
 
 from src.gui import chibi_pet as cp                             # noqa: E402
 from src.gui.chibi_pet import ChibiPet                          # noqa: E402
@@ -83,7 +83,7 @@ def pump(app, ms):
     scripts/preview_pet.py)"""
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def ink(host, pet):
@@ -122,7 +122,7 @@ def sig(img):
     (实测: 银狼"默认"与"开心"在 _SILVERWOLF_MAP 里指向**同一个文件**, 而拿墨迹
     判只会说"没换" —— 碰巧蒙对; 换成两张不同的图它照样可能说"没换")。
     """
-    im = img.convertToFormat(QImage.Format_ARGB32)
+    im = img.convertToFormat(QImage.Format.Format_ARGB32)
     return hash(bytes(im.constBits().asstring(im.byteCount())))
 
 
@@ -198,7 +198,7 @@ def build_sheet(rows_a, rows_b, out):
     cols = max(len(rows_a), len(rows_b))
     w = GUT + cols * (PET + PAD) + PAD
     h = HDR + 2 * (PET + PAD + HDR) + PAD
-    sheet = QImage(w, h, QImage.Format_ARGB32)
+    sheet = QImage(w, h, QImage.Format.Format_ARGB32)
     sheet.fill(QColor(BG))
     pt = QPainter(sheet)
     pt.setPen(QColor("#e6edf3"))
@@ -209,8 +209,8 @@ def build_sheet(rows_a, rows_b, out):
         pt.drawText(6, y0 + PET // 2, name)
         for i, (label, img, ink_v, *_rest) in enumerate(rows):
             x0 = GUT + i * (PET + PAD)
-            pt.drawImage(x0, y0, img.scaled(PET, PET, Qt.IgnoreAspectRatio,
-                                            Qt.SmoothTransformation))
+            pt.drawImage(x0, y0, img.scaled(PET, PET, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                            Qt.TransformationMode.SmoothTransformation))
             # 淡出档那格**本来就该是空的** —— 不写一句, 看图的人只会以为"图没出来"
             # (2026-09-16: 这一格就是这么被读错的)。只在**确实是空**时才写: 真没淡下去
             # (墨迹 > 2)时**不画**, 免得替一个失败画面背书 —— 那种情况看终端读数的判词。
@@ -218,9 +218,9 @@ def build_sheet(rows_a, rows_b, out):
             if "淡出" in label and ink_v <= 2:
                 pt.setPen(QColor("#8b949e"))
                 pt.drawText(QRect(x0, y0 + PET // 2 - 15, PET, 14),
-                            Qt.AlignHCenter, "已淡出")
+                            Qt.AlignmentFlag.AlignHCenter, "已淡出")
                 pt.drawText(QRect(x0, y0 + PET // 2 + 1, PET, 14),
-                            Qt.AlignHCenter, "空 = 通过")
+                            Qt.AlignmentFlag.AlignHCenter, "空 = 通过")
                 pt.setPen(QColor("#e6edf3"))
     pt.end()
     out.parent.mkdir(parents=True, exist_ok=True)

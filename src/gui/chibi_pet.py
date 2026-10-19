@@ -1,9 +1,9 @@
 """桌宠组件 — 聊天区情绪反应，支持多角色切换"""
 import os
 import re
-from PyQt5.QtWidgets import QLabel, QGraphicsOpacityEffect
-from PyQt5.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
-from PyQt5.QtGui import QPixmap
+from PyQt6.QtWidgets import QLabel, QGraphicsOpacityEffect
+from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
+from PyQt6.QtGui import QPixmap
 from ..utils.path_utils import project_root as _project_root
 
 
@@ -118,8 +118,8 @@ class ChibiPet(QLabel):
         self._hide_timer.timeout.connect(self._fade_out)
 
         self.setFixedSize(size, size)
-        self.setAlignment(Qt.AlignCenter)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def set_persona(self, persona_name: str):
         """切换角色"""
@@ -164,7 +164,7 @@ class ChibiPet(QLabel):
             if os.path.exists(path):
                 px = QPixmap(path).scaled(
                     self._size, self._size,
-                    Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
                 )
                 self._pixmaps["__avatar__"] = px
                 self.setPixmap(px)
@@ -178,7 +178,7 @@ class ChibiPet(QLabel):
             if os.path.exists(path):
                 px = QPixmap(path).scaled(
                     self._size, self._size,
-                    Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
                 )
                 self._pixmaps[name] = px
 
@@ -273,8 +273,8 @@ class ChibiPet(QLabel):
         anim.setDuration(ms)
         anim.setStartValue(start)
         anim.setEndValue(end)
-        anim.setEasingCurve(QEasingCurve.OutCubic if end > start
-                            else QEasingCurve.InCubic)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic if end > start
+                            else QEasingCurve.Type.InCubic)
 
         def _done():
             # 先摘引用再拆效果器: 留着 `self._fade_anim` 指着已拆的 C++ 对象,

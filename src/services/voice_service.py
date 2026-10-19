@@ -33,7 +33,7 @@ def _set_shared_vosk_model(model):
     with _shared_vosk_lock:
         _shared_vosk_model = model
 import numpy as np
-from PyQt5.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 from .audio_player import AudioPlayer
 from ..utils.path_utils import project_root
 

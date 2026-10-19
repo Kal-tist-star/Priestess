@@ -9,12 +9,12 @@
 """
 
 import math
-from PyQt5.QtWidgets import QWidget, QPushButton, QApplication
-from PyQt5.QtCore import (
+from PyQt6.QtWidgets import QWidget, QPushButton, QApplication
+from PyQt6.QtCore import (
     Qt, QPoint, QSize, QRect, QPropertyAnimation, QEasingCurve,
     QParallelAnimationGroup,
 )
-from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QRadialGradient
+from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QRadialGradient
 from .styles import resolved_tokens, apply_px_font, color_alpha
 
 
@@ -151,7 +151,7 @@ class RadialMenuItem(QPushButton):
         super().__init__(icon, parent)
         self._label = label
         self.setFixedSize(48, 48)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(label)
         # 字号走 px 口径(P3C-3): 旧代码是 mono_font(16) —— 它的第二个参数是 **pt**,
         # 本机 120 DPI 下按 120/72 换算, 菜单项字形比正文还大。设计值 16 保持不动
@@ -185,9 +185,9 @@ class RadialMenu(QWidget):
         # 而不是自己过滤: 少一套"谁来摘掉过滤器"的生命周期。
         # Tool 被去掉是**有意的**: 窗口类型是位域, Popup(0x9) 与 Tool(0xb) 混用
         # 语义不明; 两者都不进任务栏, 观感没变。
-        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFixedSize(MENU_SIZE, MENU_SIZE)
 
         self._items = []
@@ -264,7 +264,7 @@ class RadialMenu(QWidget):
                                      CASCADE_MAX_MS))
             pos_anim.setStartValue(QPoint(cx - 24, cy - 24))
             pos_anim.setEndValue(QPoint(target_x, target_y))
-            pos_anim.setEasingCurve(QEasingCurve.OutBack)
+            pos_anim.setEasingCurve(QEasingCurve.Type.OutBack)
 
             self._anim_group.addAnimation(pos_anim)
 
@@ -287,7 +287,7 @@ class RadialMenu(QWidget):
 
         p = QPainter(self)
         try:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
             # 每次重绘都按当前令牌取值 → 切角色/切主题跟着走(与旧代码取 theme() 的
             # 时机相同, 只是换了来源)
@@ -299,7 +299,7 @@ class RadialMenu(QWidget):
             gradient.setColorAt(0.5, QColor(color_alpha(tok["overlay_bg"], 50)))
             gradient.setColorAt(1, QColor(0, 0, 0, 0))
             p.setBrush(QBrush(gradient))
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.drawEllipse(10, 10, 280, 280)
 
             # 中心按钮
@@ -330,7 +330,7 @@ class RadialMenu(QWidget):
         看得见, 而不是靠读者知道 Qt 的那个隐含分支; ②标志万一被改回去(比如有人
         为了别的原因换掉 Qt.Popup), 取消路径不会跟着一起消失。
         """
-        if event.key() == Qt.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape:
             self.hide()
         super().keyPressEvent(event)
 

@@ -9,6 +9,10 @@
 #    torchvision==0.20.1+cpu（cu128 版 torchvision 会 import 即炸）
 #    +cpu wheel 安装: pip install torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
 #
+# 2026-10-19 更新(Qt6 批): PyQt5 5.15.11 → PyQt6 6.11.0(PyQt6-Qt6 6.11.2 /
+#   PyQt6-sip 13.13.0)。qasync 0.28.0 不变 —— 它原生探测 PyQt6, 无需换异步方案。
+#   PyQt5 三件套已从本表移除: 仓内已无任何 `from PyQt5` 导入。
+#
 # 2026-10-19 更新: anthropic 1.15.0 + openai 3.35.1。
 #   两个 SDK 从 httpx 换到了 httpx2（包名就叫 httpx2，不是 httpx 的大版本号），
 #   因此 httpx 0.28.1 与 httpx2 2.14.0 在本机是**并存**的：
@@ -322,9 +326,9 @@ PyPika==0.51.1
 pypinyin==0.55.0
 pypiwin32==223
 pyproject_hooks==1.2.0
-PyQt5==5.15.11
-PyQt5-Qt5==5.15.2
-PyQt5_sip==12.18.0
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.2
+PyQt6-sip==13.13.0
 pyreadline3==3.5.4
 PyRect==0.2.0
 PyScreeze==1.0.1

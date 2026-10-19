@@ -28,7 +28,7 @@ import os
 import asyncio
 import tempfile
 from pathlib import Path
-from PyQt5.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication
 import qasync
 
 from src.services.hardware_profile import detect as detect_hardware

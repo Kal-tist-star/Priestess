@@ -46,7 +46,7 @@ def test_geometry_accepts_measured_anchors(qapp):
     3px 与 main_layout 左右各 2px 的边距: 实测会压住角色头部最后 3px、盖掉图标栏
     右缘 2px。主窗口因此传真实控件位置(实测 123 / 48)。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer, drawer_geometry
 
     g = drawer_geometry(1200, 750, 330, 48, 123)
@@ -93,14 +93,14 @@ def test_three_panels_share_one_geometry_rule(qapp):
 
 @pytest.fixture(scope="module")
 def qapp():
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
 
 def test_drawer_open_close_moves_content(qapp):
     """开合把内容控件移到几何算出来的位置上, 并报告自身状态"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -127,7 +127,7 @@ def test_animated_open_starts_off_screen(qapp):
     QPropertyAnimation.start() 会把属性立刻置为 startValue, 所以此刻应落在起点,
     终点由动画在事件循环里推进。测试不推进动画, 因此断言的是起点。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -142,9 +142,9 @@ def test_animated_open_starts_off_screen(qapp):
 
 def test_backdrop_click_closes(qapp):
     """点遮罩关闭 —— 覆盖式抽屉的必要交互(spec §4.1)"""
-    from PyQt5.QtGui import QMouseEvent
-    from PyQt5.QtCore import QPoint, Qt
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -154,8 +154,8 @@ def test_backdrop_click_closes(qapp):
     d.open(animate=False)
     assert d.is_open
 
-    ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPoint(5, 5),
-                     Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, QPointF(5, 5),
+                     Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     d.backdrop.mousePressEvent(ev)
     assert not d.is_open
     host.close()
@@ -163,10 +163,10 @@ def test_backdrop_click_closes(qapp):
 
 def _run_loop(app, ms):
     """真的跑一段事件循环 —— 动画只在事件循环里推进, processEvents 不够"""
-    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt6.QtCore import QEventLoop, QTimer
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def test_animated_open_actually_completes(qapp):
@@ -175,7 +175,7 @@ def test_animated_open_actually_completes(qapp):
     审查员实测: 不保引用时 QPropertyAnimation 被 sip 当场回收, 位移 = 0,
     而全量测试依旧全绿(因为其它动画测试只断言起点)。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -195,7 +195,7 @@ def test_animated_close_slides_back_and_hides(qapp):
     不保引用时 finished 永不触发 → 抽屉与遮罩永久留在屏幕上(状态已 is_open=False,
     与实际不符), 这是比"滑不回去"更严重的后果。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -217,7 +217,7 @@ def test_open_shows_content_and_backdrop(qapp):
     下 open() 里的 content.show() 是冗余的, 删掉也全绿。生产顺序(Task 4)是
     host 已显示之后才建/重建内容, 必须靠 open() 自己 show 出来。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -238,7 +238,7 @@ def test_close_is_idempotent(qapp):
     删掉 close() 的早退 → 第二次 close() 会重建动画, 把正在滑出的内容从
     当前位置硬拽回终点(先弹回全开再滑走), 所以必须断言动画对象没被换掉。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -262,7 +262,7 @@ def test_close_is_idempotent(qapp):
 
 def test_relayout_follows_host_in_both_states(qapp):
     """relayout 跟随 host 尺寸: 展开态贴终点, 收起态停起点且保持隐藏"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -287,7 +287,7 @@ def test_relayout_follows_host_in_both_states(qapp):
 
 
 def test_content_property_returns_the_content(qapp):
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); content = QWidget(host)
@@ -321,7 +321,7 @@ def test_backdrop_leaves_the_rail_clickable(qapp):
     _on_nav_settings 本身写了"先收其他面板再开自己"以支持一次点击直达;
     遮罩若盖住图标栏就把它废掉了。顺带也让图标栏区域的窗口拖拽不被吞。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -354,7 +354,7 @@ def test_construction_leaves_content_hidden(qapp):
     内容若先于 host.show() 建好, Qt 的显示级联会连它一起显示出来 —— 抽屉
     还关着, 聊天区就先漏出一块内容面。调用方不该被要求"记得 hide()"。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -373,13 +373,13 @@ def test_content_gets_styled_background_attribute(qapp):
     background 会被静默丢弃(合成路径实测 #efefef), 而控件自己的 grab()
     仍显示正确颜色 —— 纯像素断言会被骗过, 只能直接查属性。
     """
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); content = QWidget(host)
     d = GlassDrawer(host, content, width=330, left=LEFT, top=TOP)
-    assert content.testAttribute(Qt.WA_StyledBackground)
+    assert content.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
 
 
 def test_close_slides_from_current_position(qapp):
@@ -389,7 +389,7 @@ def test_close_slides_from_current_position(qapp):
     (46)再往左滑 —— 前一段动画白看。旧实现(main_window / history_panel)也是
     用 self._panel.pos() 作起点的。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -412,7 +412,7 @@ def test_relayout_does_not_jump_mid_animation(qapp):
     Task 4 的 resizeEvent → relayout() 是活路径, 窗口一拖就抖。位置交给动画
     自己推进, relayout 只更新尺寸; 收起态才需要按新几何回到起点。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -443,9 +443,9 @@ def test_dispose_removes_backdrop_and_content(qapp):
     只 deleteLater() 抽屉的话, 每点一次导航就多留一个全窗隐形遮罩(实测 4 次
     重建累积 4 个), 会话内无限增长。
     """
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -458,7 +458,7 @@ def test_dispose_removes_backdrop_and_content(qapp):
 
     d.dispose()
     d.dispose()                    # 重复调用必须安全
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     assert host.findChildren(QWidget, "GlassDrawerBackdrop") == [], "遮罩仍挂在 host 上"
     assert sip.isdeleted(bd), "遮罩的 C++ 对象没被销毁"
@@ -470,11 +470,11 @@ def test_public_methods_survive_deleted_content(qapp):
     """内容被销毁后, 四个公开方法必须安全早退而不是抛异常
 
     危险路径: resizeEvent → relayout() 是在 Qt 虚拟函数里调的, 未捕获的
-    RuntimeError 会让 PyQt5 直接 abort 整个进程(Task 4 每次重建内容都会遇到)。
+    RuntimeError 会让 PyQt 直接 abort 整个进程(Task 4 每次重建内容都会遇到)。
     """
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -483,7 +483,7 @@ def test_public_methods_survive_deleted_content(qapp):
     host.show()
     d.open(animate=False)
     content.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert sip.isdeleted(content), "前置条件: 内容已被销毁"
 
     d.open(animate=False)          # 四个都不许抛
@@ -495,9 +495,9 @@ def test_public_methods_survive_deleted_content(qapp):
 
 def test_dispose_survives_already_deleted_content(qapp):
     """内容已被销毁时 dispose() 也必须安全(它内部会碰 content)"""
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -506,12 +506,12 @@ def test_dispose_survives_already_deleted_content(qapp):
     host.show()
     d.open(animate=False)
     content.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert sip.isdeleted(content)
 
     d.dispose()                    # 不许抛
     d.dispose()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     host.close()
 
 
@@ -522,9 +522,9 @@ def test_close_now_hides_backdrop_after_content_deleted(qapp):
     吞噬层: 点它只会走 _Backdrop.mousePressEvent → close() → 早退, 聊天区
     直到下次开合前都是死的。
     """
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -534,7 +534,7 @@ def test_close_now_hides_backdrop_after_content_deleted(qapp):
     d.open(animate=False)
     assert d.backdrop.isVisible()
     content.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert sip.isdeleted(content), "前置条件: 内容已被销毁"
 
     d.close_now()                  # 不许抛
@@ -550,9 +550,9 @@ def test_close_hides_backdrop_after_content_deleted(qapp):
     仍命中 GlassDrawerBackdrop, is_open 也永远报 True, "点空白关闭"失效且聊天区
     收不到鼠标事件 —— 只有 close_now()/dispose() 能解。
     """
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer
 
     host = QWidget(); host.resize(1200, 750)
@@ -562,7 +562,7 @@ def test_close_hides_backdrop_after_content_deleted(qapp):
     d.open(animate=False)
     assert d.is_open and d.backdrop.isVisible()
     content.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert sip.isdeleted(content), "前置条件: 内容已被销毁"
 
     d.close()                      # 不许抛
@@ -580,7 +580,7 @@ def test_anchors_are_required_not_defaulted():
     TypeError(而不是静默画出一个压住角色头部的抽屉)。
     """
     import pytest
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_drawer import GlassDrawer, _Backdrop, drawer_geometry
 
     with pytest.raises(TypeError):

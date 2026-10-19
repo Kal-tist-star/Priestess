@@ -48,8 +48,8 @@
 """
 from pathlib import Path
 
-from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QPixmap
 
 
 def find_animations(model_dir):
@@ -82,7 +82,7 @@ def load_scaled(frames_dir, size):
         pm = QPixmap(str(f))
         if pm.isNull():
             continue            # 单帧坏了不该让整只消失，跳过它继续
-        out.append(pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        out.append(pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
     _SCALED[key] = out
     return out
 
@@ -107,7 +107,7 @@ class FramePlayer(QObject):
         self._i = 0
         self._size = 0
         self._timer = QTimer(self)
-        self._timer.setTimerType(Qt.PreciseTimer)   # 默认 Coarse 会把 24fps 抖成 15~40
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)   # 默认 Coarse 会把 24fps 抖成 15~40
         self._timer.timeout.connect(self._tick)
 
     # ── 状态 ──

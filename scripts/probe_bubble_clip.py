@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QTextBrowser, QLabel
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QTextBrowser, QLabel
 
 from src.gui.chat_view import ChatView
 from src.gui.glass_decor import apply_glass
@@ -55,7 +55,7 @@ def check_user(lab, text):
     avail = lab.width() - 24                      # 契约 padding 12+12
     need_w = fm.horizontalAdvance(text)
     wrap_w = max(avail, 1)
-    need_h = fm.boundingRect(0, 0, wrap_w, 10000, Qt.TextWordWrap, text).height()
+    need_h = fm.boundingRect(0, 0, wrap_w, 10000, Qt.TextFlag.TextWordWrap, text).height()
     ok = avail >= min(need_w, wrap_w) and lab.height() - 20 >= need_h
     print(f"  USER {lab.width():>4}x{lab.height():<4} 文本需要 {need_w}x{need_h} "
           f"(可用宽 {avail}) {'OK' if ok else '❌ 被裁'}")

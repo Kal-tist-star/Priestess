@@ -24,7 +24,7 @@ import pytest
 
 @pytest.fixture(scope="module")
 def qapp():
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
@@ -58,13 +58,13 @@ def _cleanup_toasts():
 
 def _dispose(w, qapp):
     """顶层窗口收尾: 停子定时器 + deleteLater + 真的派发 DeferredDelete"""
-    from PyQt5.QtCore import QEvent, QTimer
+    from PyQt6.QtCore import QEvent, QTimer
     try:
         w.hide()
         for t in w.findChildren(QTimer):
             t.stop()
         w.deleteLater()
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     except Exception:
         pass
 
@@ -149,7 +149,7 @@ def _assert_sheets_are_scoped(root, ctx, qapp):
     后者过严(把合规的 `QLabel#ToastMsg` 判成违规), 两个方向的自检见
     `test_scoped_selector_criterion_itself`。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     bad = []
     for w in [root] + root.findChildren(QWidget):
         sheet = w.styleSheet()
@@ -246,8 +246,8 @@ def test_toast_sits_on_an_opaque_overlay_base(qapp):
     """
     from collections import Counter
 
-    from PyQt5.QtGui import QColor
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui import styles
     from src.gui.toast import ToastWidget
@@ -355,8 +355,8 @@ def test_toast_centers_and_stops_at_the_parent_bottom_inset(qapp):
     坐标用(`x = 父宽 - 宽 - 20`、`y = 50` 就 move) —— 那种写法在原点上的窗口照样
     绿, 只有挪开原点才现形。所以本判据的父窗摆在宿主 (300,200) 里。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui.toast import ToastWidget
 
@@ -435,8 +435,8 @@ def test_toast_measures_with_the_font_that_draws_the_text(qapp, monkeypatch):
     于是这里断**来源**: 拿替身记下每个 QFontMetrics 是**用什么字体**建的、
     又**量了哪段文字**, 再要求它们与 msg_label 身上的字体逐项相同。
     """
-    from PyQt5.QtGui import QFontMetrics
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QFontMetrics
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import toast as _toast
     from src.gui.design_tokens import FONT_SIZES
@@ -497,8 +497,8 @@ def test_toast_wraps_instead_of_truncating(qapp, base):
     判据取**内区高 ≥ 标签在真实可用宽上需要的行高**, 并跨字号基准断同一个不等式
     (行高随字号缩放, 单档只能盖住那一档)。
     """
-    from PyQt5.QtGui import QFontMetrics
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QFontMetrics
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import styles
     from src.gui.toast import ToastWidget
@@ -547,7 +547,7 @@ def test_toast_width_is_clamped_to_its_parent(qapp):
     所以判据是**对任意父窗宽都成立的不等式**, 不是某一个宽度下的取值 ——
     只测 300px 那一档, 永远碰不到地板值。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui.toast import ToastWidget
 
@@ -597,7 +597,7 @@ def test_toast_accent_comes_from_the_persona_token(qapp):
     断"取值从哪来": 四种类型各取哪一格由**语义**定(信息=角色色, 其余各归其语义键),
     期望值从令牌层现取, 不写死色号。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import styles
     from src.gui.toast import ToastWidget
@@ -641,8 +641,8 @@ def test_toast_signals_when_a_line_cannot_be_broken(qapp):
     —— 实测 "A"*200 在 424px 宽上有 84% 不可见, 连省略号都没有。这种情形退到省略号:
     至少让人**看见**它被截了(旧代码那种"一律砍成 400px"的观感, 只该在这种情况下出现)。
     """
-    from PyQt5.QtGui import QFontMetrics
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QFontMetrics
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui.toast import ToastWidget
 
@@ -741,8 +741,8 @@ def test_pet_fade_actually_renders_and_holds_invisible(qapp):
     变异(逐条必须变红): 换回 windowOpacity / 动画不挂 self / 淡出也
     `setGraphicsEffect(None)` / 淡出收尾改回 `hide()`。
     """
-    from PyQt5.QtWidgets import QWidget, QGraphicsOpacityEffect
-    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QWidget, QGraphicsOpacityEffect
+    from PyQt6.QtCore import QEventLoop, QTimer
     from src.gui import chibi_pet as cp
     from src.gui.chibi_pet import ChibiPet
 
@@ -759,7 +759,7 @@ def test_pet_fade_actually_renders_and_holds_invisible(qapp):
     def pump(ms):
         loop = QEventLoop()
         QTimer.singleShot(ms, loop.quit)
-        loop.exec_()
+        loop.exec()
 
     def ink():
         """父控件渲染图上, 桌宠矩形内的最大墨迹 —— 合成是**线性**的
@@ -820,7 +820,7 @@ def test_pet_fade_actually_renders_and_holds_invisible(qapp):
 
 def _pet_on_a_host(qapp):
     """起一只真·进布局的桌宠(父控件已 show) —— 两个淡出用例共用的架子"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.chibi_pet import ChibiPet
     host = QWidget()
     host.resize(300, 300)
@@ -833,10 +833,10 @@ def _pet_on_a_host(qapp):
 
 
 def _pump(ms):
-    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt6.QtCore import QEventLoop, QTimer
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def test_pet_comes_back_after_fading_out(qapp):
@@ -856,7 +856,7 @@ def test_pet_comes_back_after_fading_out(qapp):
     变异(逐条必须变红): 删掉 `_is_dimmed()` 那一支 / 把那一支改成无条件
     `_fade_in()`(后者由本用例最后一段守: 每来一条同情绪消息就闪一下)。
     """
-    from PyQt5.QtWidgets import QGraphicsOpacityEffect
+    from PyQt6.QtWidgets import QGraphicsOpacityEffect
     from src.gui import chibi_pet as cp
 
     _host, pet = _pet_on_a_host(qapp)
@@ -912,7 +912,7 @@ def test_pet_switch_persona_cancels_the_pending_fade_out(qapp):
     不会响。这里不真等 5 秒 —— 全量测试里每多 5 秒都是税, 而"停表"这件事本身就是
     那个信号源被拆掉的可观测后果。
     """
-    from PyQt5.QtWidgets import QGraphicsOpacityEffect
+    from PyQt6.QtWidgets import QGraphicsOpacityEffect
     from src.gui import chibi_pet as cp
 
     _host, pet = _pet_on_a_host(qapp)
@@ -966,7 +966,7 @@ def test_fading_does_not_leak_animations_on_the_pet(qapp):
 
     变异(必须变红): 删掉任一处 `deleteLater()`。
     """
-    from PyQt5.QtCore import QPropertyAnimation
+    from PyQt6.QtCore import QPropertyAnimation
     from src.gui import chibi_pet as cp
 
     _host, pet = _pet_on_a_host(qapp)
@@ -1013,7 +1013,7 @@ def test_pet_overlay_name_follows_the_persona_and_fits_its_font(qapp):
     变异: px_mono_font → mono_font(pt) / setFixedHeight 写回常数 / set_persona 里
     去掉名字与图那两行 —— 三条各自都得变红。
     """
-    from PyQt5.QtGui import QColor, QFontMetrics
+    from PyQt6.QtGui import QColor, QFontMetrics
 
     from src.gui import styles
     from src.gui.design_tokens import FONT_SIZES
@@ -1136,7 +1136,7 @@ def test_pet_overlay_window_is_tall_enough_for_its_layout(qapp, base):
 
 def test_pet_overlay_inline_sheets_are_objectname_scoped(qapp):
     """浮层子树里的内联表也必须逐条 #objectName 限定(名字/菜单/图三张表)"""
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui.desktop_overlay import DesktopOverlay
 

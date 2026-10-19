@@ -5,13 +5,17 @@
 """
 
 import os
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QApplication,
-    QSystemTrayIcon, QMenu, QMessageBox, QShortcut, QFrame, QGraphicsOpacityEffect,
+    QSystemTrayIcon, QMenu, QMessageBox, QFrame, QGraphicsOpacityEffect,
     QScrollArea,
 )
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize
-from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath, QPalette, QColor
+from PyQt6.QtCore import (
+    Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QEvent,
+)
+from PyQt6.QtGui import (
+    QIcon, QPainter, QPixmap, QPainterPath, QPalette, QColor, QShortcut, QKeySequence,
+)
 
 from .styles import (
     theme, apply_px_font, set_theme, get_menu_style,
@@ -196,8 +200,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.setWindowTitle("PURESIS")
         self.setGeometry(80, 80, 1200, 750)
         self.setMinimumSize(900, 600)
-        self.setWindowFlags(Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         # 主容器
         central = QWidget()
@@ -275,22 +279,22 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         QTimer.singleShot(5000, self._update_realtime_info)
 
         # Ctrl+T 快捷键切换主题
-        QShortcut(Qt.CTRL + Qt.Key_T, self, self._toggle_theme)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_T), self, self._toggle_theme)
         # Ctrl+H 快捷键切换历史 —— 必须走 _on_nav_history 而不是 btn.toggle():
         # QAbstractButton.toggle() 只发 toggled 不发 clicked, 旧写法按下去只会把
         # 按钮勾上, 抽屉根本不建、图标也还是 inactive 那份(_reset_nav_except 没跑)。
-        QShortcut(Qt.CTRL + Qt.Key_H, self,
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_H), self,
                   lambda: self._on_nav_history(self._nav_buttons["history"]))
         # Ctrl+N 新建会话
-        QShortcut(Qt.CTRL + Qt.Key_N, self, self._new_session_from_sidebar)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_N), self, self._new_session_from_sidebar)
         # Ctrl+F 搜索消息
-        QShortcut(Qt.CTRL + Qt.Key_F, self, self.chat_view._show_search)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_F), self, self.chat_view._show_search)
         # Ctrl+K 快捷键参考
-        QShortcut(Qt.CTRL + Qt.Key_K, self, self._show_shortcut_panel)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_K), self, self._show_shortcut_panel)
         # Ctrl+P 角色切换 —— P3A-3 起 Rail 的角色入口是头像位(不再是 _nav_buttons["persona"],
         # 旧写法在新键集下会 KeyError), 直接走同一条路径: 开角色抽屉。
         # P3C-6 起是 **toggle**(计划决策 4): 旧版恒开, 抽屉开着时再按一次毫无反馈。
-        QShortcut(Qt.CTRL + Qt.Key_P, self, self._toggle_persona_drawer)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_P), self, self._toggle_persona_drawer)
         # Ctrl+1..4 直切第 1..4 个角色 —— 顺序**只以 PersonaManager 的列表为准**
         # (与角色抽屉 _refresh_persona_list 同一个来源), 不硬编码角色名。
         # 与 Ctrl+P 的分工: Ctrl+P 是"把列表摆出来"(浏览), Ctrl+1..4 是"直接换人"
@@ -302,22 +306,22 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # tests/test_chat_glass.py::test_shortcut_panel_entries_are_backed_... 按
         # "QShortcut 键位实参里的 Qt.Key_*"核面板条目, 循环里键名藏在 enumerate 的
         # 元组里(实参是变量 `digit`, 门禁扫不到); 顺带也免了 lambda 捕获循环变量。
-        QShortcut(Qt.CTRL + Qt.Key_1, self, lambda: self._switch_persona_by_index(0))
-        QShortcut(Qt.CTRL + Qt.Key_2, self, lambda: self._switch_persona_by_index(1))
-        QShortcut(Qt.CTRL + Qt.Key_3, self, lambda: self._switch_persona_by_index(2))
-        QShortcut(Qt.CTRL + Qt.Key_4, self, lambda: self._switch_persona_by_index(3))
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_1), self, lambda: self._switch_persona_by_index(0))
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_2), self, lambda: self._switch_persona_by_index(1))
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_3), self, lambda: self._switch_persona_by_index(2))
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_4), self, lambda: self._switch_persona_by_index(3))
         # Ctrl+Shift+Delete 清空聊天记录
-        QShortcut(Qt.CTRL + Qt.SHIFT + Qt.Key_Delete, self, self._clear_all_messages)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Modifier.SHIFT | Qt.Key.Key_Delete), self, self._clear_all_messages)
         # Ctrl+G 切换游戏模式 —— P3C-4 起 game_mode_button 是**输入行里的行内键**
         # (原先是不挂在任何布局里的隐藏代理键), 但取值路径不变: 它仍是 chat_view 的
         # 属性。这一行按 bound method 取(不带括号) → 属性改名/搬走就是启动期
         # AttributeError; 别顺手换成名字相近的 game_chat_btn(那只是游戏聊天标志)。
         # 结构由 tests/test_chat_glass.py::test_ctrl_g_points_at_a_live_inline_game_key
         # 钉住。
-        QShortcut(Qt.CTRL + Qt.Key_G, self, self.chat_view.game_mode_button.toggle)
+        QShortcut(QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_G), self, self.chat_view.game_mode_button.toggle)
         # Esc —— 朗读中中止朗读, 否则回聊天(收掉全部抽屉, 与点遮罩同一条路径)。
         # 分支在 _on_esc 里显式写(判 call_state), 不靠信号连接顺序碰运气。
-        self._esc_shortcut = QShortcut(Qt.Key_Escape, self, self._on_esc)
+        self._esc_shortcut = QShortcut(Qt.Key.Key_Escape, self, self._on_esc)
 
     def _create_titlebar(self):
         # 本函数**不再读旧 `Theme`**(P4-3 收口后条内色值的唯一出口是
@@ -394,7 +398,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             btn.setObjectName(obj_name)
             btn.setFixedSize(38, 30)
             apply_px_font(btn, 11, "mono", bold=True)   # 字重原由契约给, 见上
-            btn.setCursor(Qt.PointingHandCursor)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(slot)
             layout.addWidget(btn)
 
@@ -407,7 +411,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         sidebar = QWidget()
         sidebar.setObjectName("GlassRail")
         sidebar.setFixedWidth(RAIL_WIDTH)
-        sidebar.setAttribute(Qt.WA_StyledBackground, True)
+        sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(5, 10, 5, 8)
@@ -419,10 +423,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 头像环用角色专属色(令牌层), 不用旧主题的 neon_cyan
         self._rail_avatar = AvatarLabel("", resolved_tokens()["primary"], 30)
         self._rail_avatar.setObjectName("GlassRailItem")
-        self._rail_avatar.setCursor(Qt.PointingHandCursor)
+        self._rail_avatar.setCursor(Qt.CursorShape.PointingHandCursor)
         self._rail_avatar.setToolTip("角色")
         self._rail_avatar.mousePressEvent = lambda e: self._on_nav_persona(None)
-        layout.addWidget(self._rail_avatar, 0, Qt.AlignHCenter)
+        layout.addWidget(self._rail_avatar, 0, Qt.AlignmentFlag.AlignHCenter)
 
         nav_items = [("history", "历史"), ("memory", "记忆"), ("settings", "设置")]
 
@@ -431,7 +435,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         for key, tooltip in nav_items:
             btn = QPushButton()
             btn.setFixedSize(36, 36)
-            btn.setCursor(Qt.PointingHandCursor)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(tooltip)
             btn.setCheckable(True)
             btn.setObjectName("GlassRailItem")
@@ -444,14 +448,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             elif key == "settings":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_settings(b))
             self._nav_buttons[key] = btn
-            layout.addWidget(btn, 0, Qt.AlignHCenter)
+            layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
 
         layout.addStretch()
 
         # ⋯ 溢出: 数据仪表盘 + 新建会话(spec §4.1「⋯ 收纳低频入口」)
         self._rail_more = QPushButton("⋯")
         self._rail_more.setFixedSize(36, 36)
-        self._rail_more.setCursor(Qt.PointingHandCursor)
+        self._rail_more.setCursor(Qt.CursorShape.PointingHandCursor)
         self._rail_more.setToolTip("更多")
         self._rail_more.setObjectName("GlassRailItem")
         apply_px_font(self._rail_more, 14, "sans")
@@ -470,7 +474,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         more_menu.addAction("数据仪表盘", lambda: self._on_nav_data(None))
         more_menu.addAction("新建会话", self._new_session_from_sidebar)
         self._rail_more.setMenu(more_menu)
-        layout.addWidget(self._rail_more, 0, Qt.AlignHCenter)
+        layout.addWidget(self._rail_more, 0, Qt.AlignmentFlag.AlignHCenter)
 
         return sidebar
 
@@ -555,7 +559,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 右：装饰全身边缘图
         self._header_deco = QLabel()
         self._header_deco.setFixedSize(100, 64)
-        self._header_deco.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+        self._header_deco.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         self._header_deco.setObjectName("personaHeaderDeco")
         self._header_deco.setStyleSheet("#personaHeaderDeco { background: transparent; border: none; }")
         layout.addWidget(self._header_deco)
@@ -576,7 +580,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if avatar_path:
             px = QPixmap(avatar_path)
             if not px.isNull():
-                self._header_avatar._pixmap = px.scaled(36, 36, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self._header_avatar._pixmap = px.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
             else:
                 self._header_avatar._pixmap = None
         else:
@@ -607,7 +611,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if deco_path:
             deco_px = QPixmap(deco_path)
             if not deco_px.isNull():
-                scaled = deco_px.scaled(100, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled = deco_px.scaled(100, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 self._header_deco.setPixmap(scaled)
                 self._header_deco.show()
             else:
@@ -785,23 +789,23 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         return max(0, self.height() - top + 8)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton:
             # 点击设置面板外部时自动收起面板
             if self.settings_panel.is_expanded:
-                click_pos = event.pos()
+                click_pos = event.position().toPoint()
                 panel_geo = self.settings_panel.geometry()
                 if not panel_geo.contains(click_pos):
                     self.settings_panel.slide_out()
             # 三个抽屉的"点空白收起"由各自的遮罩负责(GlassDrawer._Backdrop),
             # 事件根本到不了这里 —— 遮罩点击还会经 eventFilter 走 _on_nav_chat
-            if event.y() < 36:
-                self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
+            if event.position().y() < 36:
+                self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
                 self._set_dragging(True)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._drag_pos is not None and event.buttons() == Qt.LeftButton:
-            self.move(event.globalPos() - self._drag_pos)
+        if self._drag_pos is not None and event.buttons() == Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -813,7 +817,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     def changeEvent(self, event):
         """窗口激活时同步微信端新消息"""
         super().changeEvent(event)
-        if event.type() == event.ActivationChange and self.isActiveWindow():
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             if hasattr(self, 'chat_view'):
                 self.chat_view.sync_if_needed()
 
@@ -945,8 +949,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
     def eventFilter(self, obj, event):
         """遮罩被点 = 回聊天(Esc 同路径)"""
-        from PyQt5.QtCore import QEvent
-        if (event.type() == QEvent.MouseButtonPress
+        from PyQt6.QtCore import QEvent
+        if (event.type() == QEvent.Type.MouseButtonPress
                 and obj in self._drawer_backdrops):
             self._on_nav_chat(None)
         return super().eventFilter(obj, event)
@@ -992,7 +996,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
-        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setObjectName("personaDrawerClose")
         close_btn.setStyleSheet(f"#personaDrawerClose {{ color:{t['text_secondary']};background:transparent;border:none;border-radius:8px; }}")
         close_btn.clicked.connect(self._hide_persona_panel)
@@ -1015,7 +1019,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         scroll = QScrollArea()
         scroll.setObjectName("GlassScroll")
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._persona_scroll_content = QWidget()
         self._persona_scroll_content.setObjectName("personaScrollContent")
         self._persona_scroll_content.setStyleSheet("#personaScrollContent { background:transparent; }")
@@ -1048,7 +1052,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
         # 外层：透明容器 + 鼠标点击
         outer = QWidget()
-        outer.setCursor(Qt.PointingHandCursor)
+        outer.setCursor(Qt.CursorShape.PointingHandCursor)
         outer.mousePressEvent = lambda e, pn=persona_name: self._on_persona_card_clicked(pn)
 
         outer_layout = QHBoxLayout(outer)
@@ -1086,15 +1090,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 头像
         avatar = QLabel()
         avatar.setFixedSize(48, 48)
-        avatar.setAlignment(Qt.AlignCenter)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if avatar_file:
             p = str(project_root() / "assets" / "avatars" / avatar_file)
             if os.path.exists(p):
-                px = QPixmap(p).scaled(44, 44, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                px = QPixmap(p).scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                 rp = QPixmap(44, 44)
-                rp.fill(Qt.transparent)
+                rp.fill(Qt.GlobalColor.transparent)
                 pt = QPainter(rp)
-                pt.setRenderHint(QPainter.Antialiasing)
+                pt.setRenderHint(QPainter.RenderHint.Antialiasing)
                 cp = QPainterPath()
                 cp.addEllipse(0, 0, 44, 44)
                 pt.setClipPath(cp)
@@ -1244,13 +1248,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         fade_out.setDuration(PERSONA_FADE_OUT_MS)
         fade_out.setStartValue(1.0)
         fade_out.setEndValue(0.0)
-        fade_out.setEasingCurve(QEasingCurve.OutCubic)
+        fade_out.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         fade_in = QPropertyAnimation(effect, b"opacity")
         fade_in.setDuration(PERSONA_FADE_IN_MS)
         fade_in.setStartValue(0.0)
         fade_in.setEndValue(1.0)
-        fade_in.setEasingCurve(QEasingCurve.OutCubic)
+        fade_in.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self._persona_fade_out = fade_out
         self._persona_fade_in = fade_in
@@ -1363,7 +1367,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """显示快捷键参考面板"""
         from .ui_enhancements import ShortcutPanel
         panel = ShortcutPanel(self)
-        panel.exec_()
+        panel.exec()
 
     # ── 记忆抽屉 ────────────────────────────────────
 
@@ -1434,7 +1438,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
-        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setObjectName("dataDrawerClose")
         close_btn.setStyleSheet(f"#dataDrawerClose {{ color:{t['text_secondary']};background:transparent;border:none;border-radius:8px; }}")
         close_btn.clicked.connect(self._hide_data_panel)
@@ -2142,7 +2146,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         path = AvatarLabel.get_avatar_path(persona_name)
         px = QPixmap(path) if path else QPixmap()
         self._rail_avatar._pixmap = (
-            px.scaled(30, 30, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            px.scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
             if not px.isNull() else None)
         self._rail_avatar.update()
 
@@ -2288,7 +2292,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self.tray_icon.show()
 
     def _on_tray_activated(self, reason):
-        if reason == QSystemTrayIcon.DoubleClick:
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.show_and_raise()
 
     def show_and_raise(self):
@@ -2317,12 +2321,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         dialog.setWindowTitle("退出确认")
         dialog.setText("您希望如何处理？")
         dialog.setInformativeText("隐藏到托盘：程序继续在后台运行\n退出程序：完全关闭应用")
-        dialog.setIcon(QMessageBox.Question)
+        dialog.setIcon(QMessageBox.Icon.Question)
 
         # 自定义按钮
-        tray_btn = dialog.addButton("隐藏到托盘", QMessageBox.AcceptRole)
-        exit_btn = dialog.addButton("退出程序", QMessageBox.DestructiveRole)
-        cancel_btn = dialog.addButton("取消", QMessageBox.RejectRole)
+        tray_btn = dialog.addButton("隐藏到托盘", QMessageBox.ButtonRole.AcceptRole)
+        exit_btn = dialog.addButton("退出程序", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_btn = dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
         # #8 后半(对话框皮批次): 根/三只自建按钮/内部 QLabel(Qt 自建, findChildren
         # 逐只点名)全部认领名字 —— `QLabel`/`QPushButton` 裸类型在本子树内等价 `*{...}`。
         tray_btn.setObjectName("exitAskBtnTray")
@@ -2333,9 +2337,9 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 无 font-size, 根规则不加字号。⚠️ 实测坑: 给 Qt 自建 QLabel setObjectName
         # **本身**就改变其 sizeHint 度量 ⇒ labels 必须零触碰。
         _pal = dialog.palette()
-        _pal.setColor(QPalette.Active, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Inactive, QPalette.WindowText, QColor(t["text_primary"]))
-        _pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
+        _pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(t["text_primary"]))
         for _lab in dialog.findChildren(QLabel):
             _lab.setPalette(_pal)
 
@@ -2359,7 +2363,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             }}
         """)
 
-        dialog.exec_()
+        dialog.exec()
         clicked = dialog.clickedButton()
 
         if clicked == tray_btn:

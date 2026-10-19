@@ -8,8 +8,8 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
-from PyQt5.QtCore import QObject, pyqtSignal, QTimer
-from PyQt5.QtWidgets import QSystemTrayIcon
+from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtWidgets import QSystemTrayIcon
 
 
 class NotificationType(Enum):
@@ -144,13 +144,13 @@ class NotificationService(QObject):
             return
 
         # 根据类型设置图标
-        icon_type = QSystemTrayIcon.Information
+        icon_type = QSystemTrayIcon.MessageIcon.Information
         if notification.type == NotificationType.WARNING:
-            icon_type = QSystemTrayIcon.Warning
+            icon_type = QSystemTrayIcon.MessageIcon.Warning
         elif notification.type == NotificationType.ERROR:
-            icon_type = QSystemTrayIcon.Critical
+            icon_type = QSystemTrayIcon.MessageIcon.Critical
         elif notification.type == NotificationType.SUCCESS:
-            icon_type = QSystemTrayIcon.Information
+            icon_type = QSystemTrayIcon.MessageIcon.Information
 
         # 显示通知
         self.tray_icon.showMessage(

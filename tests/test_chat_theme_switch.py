@@ -32,6 +32,7 @@ tmp chats.db + 四个启动回调 monkeypatch + 停子定时器)。本文件**�
 import os
 import re
 import sys
+from contextlib import contextmanager
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,7 +42,7 @@ import pytest
 
 @pytest.fixture(scope="module")
 def qapp():
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
@@ -104,9 +105,9 @@ def _dispose_window(win, qapp):
 
     不能调 close(): closeEvent 会弹模态 QMessageBox, 离屏下把测试会话挂死。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
     from src.gui import styles as _styles
-    from PyQt5.QtCore import QTimer
+    from PyQt6.QtCore import QTimer
     try:
         win.hide()
         winner = getattr(win, "pet_overlay", None)
@@ -129,7 +130,7 @@ def _dispose_window(win, qapp):
             AvatarLabel._shared_timer = None
         win.deleteLater()
         # 必须真的派发 DeferredDelete —— 没有事件循环时 processEvents() 不处理它
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     except Exception:
         pass
     # 全局主题/角色色归位, 别把浅色漏给后面的测试文件(令牌层是进程级单例)
@@ -145,7 +146,7 @@ def _build_window(qapp):
     _sandbox 逐个换成空实现(findChildren(QTimer) 只停得掉挂在窗口下的子定时器,
     **管不到 QTimer.singleShot 的静态定时器**)。
     """
-    from PyQt5.QtCore import QTimer
+    from PyQt6.QtCore import QTimer
     from src.gui import main_window as _mw
 
     win = _mw.MainWindow()
@@ -181,13 +182,13 @@ def light_config_window(qapp, tmp_path, monkeypatch):
 
 def _px(win, x, y):
     """窗口坐标 (x, y) 的像素 —— 走 grab() 的**渲染结果**, 不是控件属性"""
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     return QColor(win.grab().toImage().pixel(x, y)).name()
 
 
 def _pump(win):
     """让一次主题切换真的画出来(改样式表只是脏了, 不重绘就量不到)"""
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     QApplication.processEvents()
     win.grab()
     QApplication.processEvents()
@@ -197,6 +198,29 @@ def _center(win, widget):
     """控件在窗口坐标系里的**活**几何中心(布局一动它就跟着走)"""
     c = widget.mapTo(win, widget.rect().center())
     return (c.x(), c.y())
+
+
+@contextmanager
+def _pointer_hover(win, widget):
+    """把 QSS 的 :hover **真的**翻到 widget 身上 —— Qt6 起合成事件不再驱动它
+
+    Qt5 时代离屏测试发一个 `QEvent(Enter)` 就能翻: `QWidget::event()` 置
+    `WA_UnderMouse`, QStyleSheetStyle 只看这个位。**Qt6.11 实测收紧了** —— 同一段
+    代码发 `sendEvent(Enter)` 纹丝不动(控件隐藏时不翻; 已 show 也不翻; 补
+    `setAttribute(WA_UnderMouse)` / `unpolish+polish` / `setActiveWindow` 全部无效,
+    六种组合都试过)。唯一有效的是走**真指针通道** `QTest.mouseMove`: 指针真的进到
+    控件上, QStyleSheetStyle 才把 `State_MouseOver` 交给 paint。
+
+    本文件的 main_window fixture 本来就会 `show()`, 所以这里只要移进去/移出来。
+    退出时把指针移到窗口左上角(那里没有按钮), 免得 hover 脏了下一条用例。
+    """
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtTest import QTest
+    try:
+        QTest.mouseMove(widget, widget.rect().center())
+        yield
+    finally:
+        QTest.mouseMove(win, QPoint(2, 2))
 
 
 # 固定采样点(1200x750 的默认窗口几何下量得, 见 main_window.init_ui 的 setGeometry)。
@@ -218,9 +242,9 @@ _RGBA_RE = re.compile(
 
 
 def _parse_color(color_str):
-    """令牌色 → (r, g, b, a)。不能交给 QColor: PyQt5 不认 'rgba(255,255,255,0.06)'
+    """令牌色 → (r, g, b, a)。不能交给 QColor: QColor 不认 'rgba(255,255,255,0.06)'
     这种 CSS 写法, 会 fail-silent 地退化成 (0,0,0,255)(合成会得到纯黑, 断言假红)。"""
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     m = _RGBA_RE.fullmatch(color_str.strip())
     if m:
         r, g, b, a = m.groups()
@@ -232,7 +256,7 @@ def _parse_color(color_str):
 
 def _composite_over(top, backdrop):
     """把 top(可半透明)按 source-over 压到不透明 backdrop 上 → '#rrggbb'"""
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     r, g, b, a = _parse_color(top)
     dr, dg, db, _ = _parse_color(backdrop)
     return QColor(*[round((v * a + dv * (255 - a)) / 255.0)
@@ -254,7 +278,7 @@ def _composite_over_int_alpha(top, backdrop, alpha):
     色**(小数形式在 QSS 里并不等于那个小数)。两者混用会算出被 QColor 夹到 255 的假期
     望色 —— 那种假期望色既可能假红, 也可能让真缺陷蒙过去。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     c, d = QColor(top), QColor(backdrop)
     a = alpha / 255.0
     return QColor(*[round(v * a + dv * (1 - a))
@@ -287,8 +311,8 @@ def _gradient_at(win, x, y, angle):
     那个旧期望在浅色档差 6/通道、深色档差 3/通道 —— 两条都超出容差 2, 所以
     "退回内联旧皮肤"这个变异是红的。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor
     from src.gui import styles
     from src.gui.design_tokens import gradient_line
     tok = styles.resolved_tokens()
@@ -310,7 +334,7 @@ def _central_gradient_at(win, y):
     180°(竖直)下 t 只剩 v 那一项、与 x 无关 ⇒ 本函数对既有调用点的取值**逐字不变**;
     留它只是省得那 7 处采样点各自写一遍 x(以及各自再挑一个角度来传)。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     from src.gui.design_tokens import BG_ANGLE
     cw = win.centralWidget()
     o = cw.mapTo(win, QPoint(0, 0))
@@ -339,7 +363,7 @@ def _container_fill(win, y):
     取样条取容器的左内边距(12px, 里面没有子控件) —— 输入行那几件的契约色就压在
     这一层上, 所以它是"同一帧里量到的底", 不必猜它身后是调色板还是渐变。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     c = win.chat_view.input_container
     p = c.mapTo(win, QPoint(6, 0))
     return _px(win, p.x(), y)
@@ -457,7 +481,7 @@ def _pet_rect(win):
     2026-09-16 那条间歇红的证据正是这一幕: 失败帧里桌宠左移了约 8px 压住
     CONTAINER_PT, 症状却长成"颜色莫名其妙不对"。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     pet = getattr(getattr(win, "chat_view", None), "chibi_label", None)
     if pet is None or not pet.isVisible():
         return None
@@ -724,9 +748,10 @@ def test_icon_keys_hover_is_token_derived(main_window):
     P3C-1 的口径复核登记过"按钮 hover 态(发送键/⋯键/图片键走另一组渐变)未纳入期望
     值, Task 3/4 动输入行时按同一口径补": 发送键那只在 test_chat_glass(实心, 底不
     依赖背景), 这里补 ⋯/◇ 两只(半透明, 得靠深底才断得出)。
+
+    hover 靠 `_pointer_hover` 走**真指针**: Qt6 起合成 Enter 事件推不动 QSS 的
+    :hover(见该 helper 的注释)。
     """
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QApplication
     from src.gui import styles
     tk = styles.resolved_tokens()
     cv = main_window.chat_view
@@ -734,10 +759,9 @@ def test_icon_keys_hover_is_token_derived(main_window):
     for name, btn in (("⋯菜单键", cv.tool_menu_btn), ("图片键", cv.image_btn)):
         x, y = _center(main_window, btn)
         base = _px(main_window, x, y)
-        QApplication.sendEvent(btn, QEvent(QEvent.Enter))
-        _pump(main_window)
-        hover = _px(main_window, x, y)
-        QApplication.sendEvent(btn, QEvent(QEvent.Leave))
+        with _pointer_hover(main_window, btn):
+            _pump(main_window)
+            hover = _px(main_window, x, y)
         _pump(main_window)
         backdrop = _container_fill(main_window, y)
         want_base = _composite_over(tk["bg_card"], backdrop)
@@ -745,7 +769,7 @@ def test_icon_keys_hover_is_token_derived(main_window):
         if _max_channel_delta(base, want_base) > 2:
             bad.append(f"{name} 常态 {base} != bg_card 压在容器底上的 {want_base}")
         if hover == base:
-            bad.append(f"{name} 的 Enter 事件没翻动 :hover(本用例失去意义)")
+            bad.append(f"{name} 的指针进到按钮上也没翻动 :hover(本用例失去意义)")
         if _max_channel_delta(hover, want_hover) > 2:
             bad.append(f"{name} hover {hover} != bg_hover 压在容器底 "
                        f"{backdrop} 上的 {want_hover}")
@@ -761,14 +785,16 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
     **为什么必须落像素, 而不是"断 QSS 字符串"就够了** —— 质量审查实测三条能全绿蒙
     过去的变异: 整条删掉 `#titleBarMin:hover` 规则、把 ⚙ 的 hover `background` 换成
     transparent、把三只键的基色一起改红。断字符串只看得见声明, 看不见这些。
-    也不接受"离屏造不出 hover"这个理由: Enter 事件在本平台**是**稳定可复现的(仓里已
-    有四处同款技法, 见上面 ⋯/◇ 那条与 test_chat_glass 的发送键), 实测连测三次像素
-    完全一致。唯一让步是 hover 的**字形墨色** —— 离屏零字体, 且 `:hover` 的 `color`
-    不写进调色板(实测 Enter 前后 ButtonText 完全相同), 那半面留在
+    也不接受"离屏造不出 hover"这个理由: 走真指针 `_pointer_hover` 在本平台**是**
+    稳定可复现的, 实测连测三次像素完全一致。唯一让步是 hover 的**字形墨色** ——
+    `:hover` 的 `color` 不写进调色板(实测进/出前后 ButtonText 完全相同), 那半面留在
     test_smoke_glass::titlebar_accented_widgets_have_no_inline_sheet 里断字符串。
+
+    ⚠️ Qt6 口径: 合成 Enter 事件不再驱动 QSS 的 :hover(六种组合实测全无效), 所以
+    这里改成 `QTest.mouseMove` 走真指针 —— 见 `_pointer_hover` 的注释。
     """
-    from PyQt5.QtCore import QEvent, QPoint
-    from PyQt5.QtWidgets import QApplication, QPushButton
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QPushButton
 
     from src.gui import styles
 
@@ -789,14 +815,13 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
             x, y = tl.x() + btn.width() // 2, tl.y() + 3   # 偏上 3px: 避开字形
             bar_bg = _bar_fill(main_window, y)             # 纱压出来的**像素**, 不是纱本身
             base = _px(main_window, x, y)
-            QApplication.sendEvent(btn, QEvent(QEvent.Enter))
-            _pump(main_window)
-            hover = _px(main_window, x, y)
-            QApplication.sendEvent(btn, QEvent(QEvent.Leave))
+            with _pointer_hover(main_window, btn):
+                _pump(main_window)
+                hover = _px(main_window, x, y)
             _pump(main_window)
             want = _composite_over_int_alpha(tk[key], bar_bg, 10)
             if hover == base:
-                bad.append(f"{mode}/{obj_name} 的 Enter 事件没翻动 :hover"
+                bad.append(f"{mode}/{obj_name} 的指针进到按钮上也没翻动 :hover"
                            f"(本用例失去意义)")
             elif _max_channel_delta(hover, want) > 2:
                 bad.append(f"{mode}/{obj_name} hover {hover} != 令牌 {key} 的 "
@@ -998,7 +1023,7 @@ def _wc_ratio(fg, bg):
 
 
 def _wx_label(win):
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     lbl = win._titlebar.findChild(QLabel, "titleBarWechat")
     assert lbl is not None, "标题栏里没有认领 #titleBarWechat"
     return lbl
@@ -1006,8 +1031,8 @@ def _wx_label(win):
 
 def _wx_ink(win):
     """#titleBarWechat **解析后**的墨色(QSS 的 color 落在 WindowText 上)"""
-    from PyQt5.QtGui import QColor, QPalette
-    return QColor(_wx_label(win).palette().color(QPalette.WindowText)).name()
+    from PyQt6.QtGui import QColor, QPalette
+    return QColor(_wx_label(win).palette().color(QPalette.ColorRole.WindowText)).name()
 
 
 def test_wechat_status_ink_follows_the_token_layer(main_window):
@@ -1257,10 +1282,10 @@ def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch)
     exec_ 换成空实现 —— 模态框在离屏会话里会挂死(同 _dispose_window 的注记)。
     """
     import re
-    from PyQt5.QtWidgets import QDialog, QPushButton, QWidget
+    from PyQt6.QtWidgets import QDialog, QPushButton, QWidget
     from src.gui import styles
 
-    monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+    monkeypatch.setattr(QDialog, "exec", lambda self: 0)
     main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr")
 
     dialogs = [d for d in main_window.findChildren(QDialog)
@@ -1478,7 +1503,7 @@ def test_settings_panel_puts_its_hints_in_the_contract(main_window, qapp):
     import re
     from pathlib import Path
 
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui import styles
     from src.gui.glass_decor import OBJECT_NAMES
@@ -1573,7 +1598,7 @@ def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
          态下照样绿。
     """
     import re
-    from PyQt5.QtGui import QFontDatabase, QFontMetrics
+    from PyQt6.QtGui import QFontDatabase, QFontMetrics
     from src.gui import styles
     from src.gui.design_tokens import DESIGN_BASE_PX
     from src.gui.sw_decor import NeonBadge
@@ -1688,7 +1713,7 @@ def test_main_window_keeps_toasts_clear_of_the_input_row(main_window, qapp):
     **区分度自检**(不是可选的): 先证明"退回常量就一定会压住" —— 否则本判据分不出
     「钩子生效」与「钩子被删」, 删掉钩子照样绿。
     """
-    from PyQt5.QtCore import QCoreApplication, QEvent, QPoint
+    from PyQt6.QtCore import QCoreApplication, QEvent, QPoint
     from src.gui.toast import ToastWidget
 
     win = main_window
@@ -1734,7 +1759,7 @@ def test_main_window_keeps_toasts_clear_of_the_input_row(main_window, qapp):
         if t is not None:
             t.hide()
             t.deleteLater()
-            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
@@ -1939,7 +1964,7 @@ def test_qr_dialog_sits_on_an_opaque_overlay_base(main_window, monkeypatch):
     断三层: ①令牌本身不透明(解析出的第 4 位满) ②弹窗**真身**的像素 == 它
     ③它是顶层窗口("底下没有层"才是本用例成立的前提, 别哪天把它塞进某个容器里)。
     """
-    from PyQt5.QtWidgets import QDialog
+    from PyQt6.QtWidgets import QDialog
 
     from src.gui import styles
 
@@ -1950,7 +1975,7 @@ def test_qr_dialog_sits_on_an_opaque_overlay_base(main_window, monkeypatch):
     ctrl = main_window._wechat_ctrl
     real = ctrl._show_qr_dialog
     # 模态框在无人值守时会挂死 —— monkeypatch 会自动还原, 别手写 try/finally 改 Qt 类
-    monkeypatch.setattr(QDialog, "exec_", lambda self: 0)
+    monkeypatch.setattr(QDialog, "exec", lambda self: 0)
     try:
         real("https://example.invalid/qr")
     finally:
@@ -1962,7 +1987,7 @@ def test_qr_dialog_sits_on_an_opaque_overlay_base(main_window, monkeypatch):
     assert dlg.isWindow(), f"扫码弹窗不是顶层窗口({dlg.parentWidget()}) —— 本用例的前提没了"
     dlg.show()
     _pump(main_window)
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     img = dlg.grab().toImage()
     # 弹窗底**不透明**, 所以 grab() 单独渲染它就是最终像素(半透明底才会退化, 见下)
     got = QColor(img.pixel(img.width() // 2, 8)).name()   # 上边距里, 避开任何子控件
@@ -1989,7 +2014,7 @@ def test_neon_divider_takes_the_persona_accent_at_low_alpha(main_window):
     alpha 压出来的(换回青色/品红/任何别的色相残差立刻变大); alpha 落在低透明度区间
     ⇒ 它是一条"看得见但不刺眼"的线。实测拟合值记在下面两条断言里。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
 
     from src.gui import styles
 
@@ -2090,7 +2115,7 @@ def test_neon_divider_follows_the_theme_axis_too(main_window):
     变异: 把 `accent_color()` 改成构造期烘一次、缓存起来 —— fixture 在深色档构造,
     缓存值正好等于深色档的 primary ⇒ 上面那条与全量都照样绿, **只有本条红**。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -2160,12 +2185,12 @@ def test_pet_overlay_follows_the_theme_and_persona(main_window):
     也照样出图, 像素上根本看不见(本文件 neon_divider 那条记的是同一个坑)。所以断
     **样式表内容必须等于当前令牌那个色** —— 断的是"重发没重发", 不是"画没画"。
     """
-    from PyQt5.QtCore import Qt
+    from PyQt6.QtCore import Qt
 
     from src.gui import styles
 
     ov = main_window.pet_overlay
-    assert ov._menu.windowFlags() & Qt.Popup,         "前提失效: 菜单不是弹出式顶层窗口 —— '底下没有可叠的层'这条理由就不成立了"
+    assert ov._menu.windowFlags() & Qt.WindowType.Popup,         "前提失效: 菜单不是弹出式顶层窗口 —— '底下没有可叠的层'这条理由就不成立了"
     assert styles.resolved_tokens()["mode"] == "dark", "本用例前提: 起点是深色档"
 
     main_window._update_persona_ui("流萤")
@@ -2211,7 +2236,7 @@ def test_the_sample_points_stay_clear_of_the_input_row_chibi(main_window):
     的那句话从"颜色不对"换成"你量到桌宠了"。**采样点今天一个都不在桌宠上**也是判据
     —— 否则这条护栏自己会变成假红制造机。
     """
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
 
     main_window._update_persona_ui("银狼")
     _pump(main_window)

@@ -21,7 +21,7 @@ import pytest
 
 @pytest.fixture(scope="module")
 def qapp():
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
@@ -43,7 +43,7 @@ def panel(qapp, tmp_path):
 
 
 def _pixel(widget, x, y):
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     return QColor(widget.grab().toImage().pixel(x, y)).name()
 
 
@@ -97,7 +97,7 @@ def test_panel_claims_every_contract(panel):
     归聊天区输入行) —— 下面按名字钉面板那两只, 不用 `| set(CONTAINER_NAMES)`
     一把梭: 那会让"别处新增一只容器契约"变成面板测试的红灯。
     """
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_decor import OBJECT_NAMES
 
     claimed = {w.objectName() for w in panel.findChildren(QWidget)}
@@ -776,7 +776,7 @@ def test_settings_form_rows_are_not_cards(panel):
     变异: `_add_form_row` 里加回 `setObjectName("GlassCard")` ⇒ 第 1 段红;
     加回 `setStyleSheet("padding: 8px;")` ⇒ 第 2 段红。
     """
-    from PyQt5.QtWidgets import QLabel, QWidget
+    from PyQt6.QtWidgets import QLabel, QWidget
     from src.gui.glass_decor import OBJECT_NAMES, glass_qss
     from src.gui.styles import resolved_tokens
 
@@ -1087,8 +1087,8 @@ def test_drawer_paints_its_own_opaque_background(panel, mode):
 @pytest.mark.parametrize("mode", ["dark", "light"])
 def test_card_is_distinguishable_from_container(panel, mode):
     """卡片必须与它所在的容器层可区分(浅色曾同为 #ffffff, 差值 = 0)"""
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QWidget
     from src.gui import styles
     styles.set_theme_mode(mode)
     panel.apply_theme()
@@ -1164,14 +1164,14 @@ def test_container_widgets_are_styled_background_aware(panel):
     所以像素断言抓不住它。但 P3 若把容器换成自定义子类就会重踩全透的坑,
     故这里直接钉住属性本身, 而不是依赖"当前恰好能画出来"。
     """
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QWidget
     from src.gui.glass_decor import CONTAINER_NAMES
 
-    assert panel.testAttribute(Qt.WA_StyledBackground), "抽屉根节点未设 WA_StyledBackground"
+    assert panel.testAttribute(Qt.WidgetAttribute.WA_StyledBackground), "抽屉根节点未设 WA_StyledBackground"
     for name in CONTAINER_NAMES:
         for w in panel.findChildren(QWidget, name):
-            assert w.testAttribute(Qt.WA_StyledBackground), \
+            assert w.testAttribute(Qt.WidgetAttribute.WA_StyledBackground), \
                 f"容器契约控件 {name} 未设 WA_StyledBackground"
 
 
@@ -1245,7 +1245,7 @@ def main_window(qapp, tmp_path, monkeypatch):
     收尾改为 hide + 停子定时器 + 停屏服务线程 + deleteLater。
     """
     import json
-    from PyQt5.QtCore import QEvent, QTimer
+    from PyQt6.QtCore import QEvent, QTimer
     from src.core import chat_manager as _chat_manager
     from src.gui import main_window as _mw
     from src.models.config import ConfigManager as _ConfigManager
@@ -1317,7 +1317,7 @@ def main_window(qapp, tmp_path, monkeypatch):
         win.deleteLater()
         # 必须真的派发 DeferredDelete —— 没有事件循环时 processEvents() 不处理它,
         # 每个冒烟测试都会漏掉一整棵 MainWindow(实测 sip.isdeleted(win) 仍为 False)
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     except Exception:
         pass
 
@@ -1428,7 +1428,7 @@ def test_rail_is_46px_and_claims_contract(main_window):
     键集里没有 "chat": Rail 不再有聊天按钮(回聊天走遮罩/Esc, P3A-4 接线),
     "persona" 也不再是按钮 —— 角色入口是头像, 所以这里同时钉住键集。
     """
-    from PyQt5.QtCore import QSize
+    from PyQt6.QtCore import QSize
     from src.gui.layout_breakpoints import RAIL_WIDTH
     from src.gui.main_window import RAIL_ICON_PX
 
@@ -1472,10 +1472,15 @@ def test_rail_more_paints_no_platform_menu_indicator(main_window):
       · **不押坐标** —— 落点由平台样式算(实测 `subcontrol-position` 一改就差 24px),
         钉死坐标会把"样式换了落点"读成缺陷;
       · **不断 QSS 文本** —— 那只证明"规则写了什么"(工作纪律 2);
-      · **不依赖文字** —— 本机 offscreen 不渲字, `⋯` 本身不落墨; 正因如此, 按钮
-        矩形里多出来的任何一像素**只可能**是指示器(真机多一层字也照样成立)。
+      · **不依赖文字** —— 取样期间把按钮文字清空(见下), 于是按钮矩形里多出来的
+        任何一像素**只可能**是指示器。
     与"有没有菜单"无关的那部分两边完全一致, 所以这条也顺带钉住了"别为了遮三角
     把按钮整个改样"。
+
+    ⚠️ Qt6 口径: Qt5 时代 offscreen 不渲字, `⋯` 本来就不落墨, 所以差分能直接比
+    "有没有多画东西"。Qt6 的 offscreen 会渲字 —— `setMenu()` 改的是内容区宽度,
+    居中后的 `⋯` 因此横移 1px, 差分里混进 36 个**文字位移**像素(实测 over24=36,
+    全落在字形笔画上, 与三角无关)。清空文字后同一对照差分为 0, 说明三角确实没画。
     """
     mw = main_window
     btn = mw._rail_more
@@ -1499,12 +1504,19 @@ def test_rail_more_paints_no_platform_menu_indicator(main_window):
                        abs(img.pixelColor(x, y).green() - bg.green()),
                        abs(img.pixelColor(x, y).blue() - bg.blue())) > 24]
 
-    with_menu = _shot()
+    # 取样期间清空文字(理由见 docstring 末段: Qt6 offscreen 会渲字, 清空后才只剩
+    # 指示器这一项变量)。文字本身由别的用例管, 这里不影响判据。
+    _text = btn.text()
+    btn.setText("")
     try:
-        btn.setMenu(None)
-        without = _shot()
+        with_menu = _shot()
+        try:
+            btn.setMenu(None)
+            without = _shot()
+        finally:
+            btn.setMenu(menu)
     finally:
-        btn.setMenu(menu)
+        btn.setText(_text)
 
     assert with_menu.size() == without.size(), "两次抓图尺寸不一致"
     assert _ink(with_menu), \
@@ -1528,7 +1540,7 @@ def test_rail_icons_keep_one_size_after_nav_reset(main_window):
     重建 provider, 缓存整体丢弃。
     availableSizes() 查的是 QIcon 里实际装了哪个尺寸的位图, 显示层缩放骗不过它。
     """
-    from PyQt5.QtCore import QSize
+    from PyQt6.QtCore import QSize
     from src.gui.main_window import RAIL_ICON_PX
 
     main_window._reset_nav_except("history")
@@ -1550,7 +1562,7 @@ def test_rail_more_menu_entries_are_live(main_window):
     """
     actions = main_window._rail_more.menu().actions()
     assert [a.text() for a in actions] == ["数据仪表盘", "新建会话"]
-    # 注意: 不要断言 callable(action) —— PyQt5 的 QAction 实测不可调用(callable 为
+    # 注意: 不要断言 callable(action) —— QAction 实测不可调用(PyQt5/Qt6 都一样, callable 为
     # False), 触发只能走 trigger()。这里改为断言两项都可用。
     assert all(a.isEnabled() for a in actions)
 
@@ -1660,18 +1672,18 @@ _DRAWERS = (("_persona_drawer", "_on_nav_persona", 330),
 
 def _pump(app, ms):
     """真的跑一段事件循环 —— 开合动画只在事件循环里推进(processEvents 不够)"""
-    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt6.QtCore import QEventLoop, QTimer
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def _click(widget, app):
     """给控件发一次真实的按下事件(遮罩的 eventFilter 也是这样被走到的)"""
-    from PyQt5.QtCore import QPoint, Qt
-    from PyQt5.QtGui import QMouseEvent
-    ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPoint(5, 5),
-                     Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, QPointF(5, 5),
+                     Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     app.sendEvent(widget, ev)
 
 
@@ -1679,7 +1691,7 @@ def _realize(win, app):
     """真正显示窗口并跑一轮事件循环 —— 布局没激活时子控件几何全是 0,
     mapTo 算出来的锚点没有意义(实测: 未 show 时 personaHeader.y() == 0)。
     顺带激活窗口, 好让 QTest 的按键走得到窗口级快捷键。"""
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     win.show()
     app.processEvents()
     QApplication.setActiveWindow(win)
@@ -1784,14 +1796,14 @@ def test_drawer_rebuild_disposes_the_old_one(main_window, qapp):
     遮罩的父是 host 而非抽屉: 只 deleteLater 内容的话, 每点一次导航就遗留一个
     (46, 0, W, H) 的隐形遮罩 + 一个 GlassDrawer(实测 4 次重建后旧对象 3/3 仍存活)。
     """
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QWidget
 
     old = None
     for _ in range(4):
         main_window._on_nav_history(None)
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         if old is not None:
             assert sip.isdeleted(old), "上一只历史抽屉的内容没被销毁"
         old = main_window._history_drawer.content
@@ -1945,7 +1957,7 @@ def test_avatar_ring_comes_from_the_token_layer(qapp):
     构造参数只影响填充: 环色写在 paintEvent 里, 于是 Rail 换到普瑞赛斯(紫)之后,
     头像环还是霓虹青, 且没有任何路径会刷新它。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     from src.gui import styles
     from src.gui.chat_widgets import AvatarLabel
     from src.gui.design_tokens import ACCENTS
@@ -2013,7 +2025,7 @@ def _spy_animation_starts(monkeypatch):
     `Toast.info` 就带一条 200ms 的滑入(`toast._slide_anim`), 不分组就会把它
     算进"切换路径"里, 门禁从此常年假红。
     """
-    from PyQt5.QtCore import QPropertyAnimation
+    from PyQt6.QtCore import QPropertyAnimation
     started = []
     real_start = QPropertyAnimation.start
 
@@ -2557,7 +2569,7 @@ def test_motion_duration_scanner_has_discrimination(tmp_path):
     pkg = tmp_path / "src" / "gui"
     pkg.mkdir(parents=True)
     (pkg / "planted.py").write_text(
-        "from PyQt5.QtCore import QPropertyAnimation\n"
+        "from PyQt6.QtCore import QPropertyAnimation\n"
         "BAD_LITERAL = 999\n"
         "CAP = 400\n"
         "BASE = 100\n"
@@ -2773,7 +2785,7 @@ def test_window_opacity_scanner_has_discrimination(tmp_path):
     pkg = tmp_path / "src" / "gui"
     pkg.mkdir(parents=True)
     (pkg / "planted.py").write_text(
-        "from PyQt5.QtCore import QPropertyAnimation\n"
+        "from PyQt6.QtCore import QPropertyAnimation\n"
         "\n"
         "\n"
         "class Planted:\n"
@@ -2833,8 +2845,8 @@ def _settings_cards(win):
 
 def _card_bar_color(card, panel):
     """卡片左侧色条的像素 —— 选中 = 角色色实心条, 未选中 = 透明(透出面板底)"""
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor
     bar = card.layout().itemAt(0).widget()
     assert bar is not None and bar.height() > 0, \
         "卡片左色条没有几何 —— 角色页没布局(前置: 页面没真的展开/切过去?)"
@@ -2873,9 +2885,9 @@ def test_settings_persona_page_does_not_show_the_palette_fallback(main_window, q
     读法是**对照**读法: 取未选中卡的透明色条列, 与同一行上滚动区**外侧**的页边距
     像素比 —— 两处都应当透出同一层表面。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QApplication
 
     _settings_persona_page(main_window, qapp)
     panel = main_window.settings_panel
@@ -2908,8 +2920,8 @@ def test_settings_persona_cards_follow_the_theme(main_window, qapp):
     settings_panel 在 _propagate_theme 里只走 apply_theme()(契约重下发), **内联**
     的那几色不会跟着变 —— 不重灌的话切到浅色档后, 那几行卡片还是深色底。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor
     from src.gui import styles
 
     _settings_persona_page(main_window, qapp)
@@ -3064,11 +3076,11 @@ def test_ctrl_h_opens_the_history_drawer(main_window, qapp):
     但抽屉根本没建、图标还是 inactive 那份(_reset_nav_except 没跑)。P3A-3 修过的
     Ctrl+P 是同一个坑。
     """
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtTest import QTest
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
 
     _realize(main_window, qapp)
-    QTest.keyClick(main_window, Qt.Key_H, Qt.ControlModifier)
+    QTest.keyClick(main_window, Qt.Key.Key_H, Qt.KeyboardModifier.ControlModifier)
     _pump(qapp, 400)
 
     d = getattr(main_window, "_history_drawer", None)
@@ -3291,7 +3303,7 @@ def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
     deleted`。当前 UI 手势不可达(卡片随内容一起被删), 但记忆抽屉的 refresher 是
     同一个陷阱 —— 必须用 sip.isdeleted / 控件是否还在做真守卫。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
 
     refreshers = {"_persona_drawer": "_refresh_persona_list",
                   "_data_drawer": "_refresh_data_panel",
@@ -3302,7 +3314,7 @@ def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
         assert getattr(main_window, attr, None) is not None, attr
 
         main_window._on_theme_switch("day")        # _propagate_theme 会 dispose 所有抽屉
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         assert not hasattr(main_window, attr), f"{attr} 没被主题切换拆掉"
 
         getattr(main_window, refreshers[attr])()   # 旧实现: RuntimeError
@@ -3316,8 +3328,8 @@ def _drawer_viewport_probe(main_window, attr):
     的 16px 边距, 正好在视口之外, 于是"视口按调色板 Base 画成 #efefef"这个缺陷
     整个漏掉了(规格审查实测: 深色抽屉 82% 面积 #efefef, 正文对比度 1.04:1)。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtWidgets import QAbstractScrollArea
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QAbstractScrollArea
 
     content = getattr(main_window, attr).content
     scroll = content.findChild(QAbstractScrollArea, "GlassScroll") \
@@ -3344,8 +3356,8 @@ def test_drawer_viewport_paints_the_contract_not_the_palette_base(main_window, q
     也从"内联旧主题 #1a1035"改成认领 #GlassScroll。
     (函数名里的 palette_base 是 P3A-5 的旧叫法, 保留以免改名增加无谓 churn。)
     """
-    from PyQt5.QtGui import QColor
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QApplication
     from src.gui import styles
     from src.gui.design_tokens import contrast_ratio
 
@@ -3400,7 +3412,7 @@ def test_memory_refresher_actually_rereads_the_persona(main_window, qapp, tmp_pa
     断言刷新后视图里真的出现它(视图真的重读了那个角色的记忆文件)。
     """
     import json
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
 
     marker = "砂箱事实-7f3a"
     mem = tmp_path / "memories"
@@ -3438,9 +3450,9 @@ def _label_ink(widget, role):
     ButtonText, QLabel → WindowText), 取它既能拿到"真的落到控件上"的值, 又与
     字体渲染无关(本机 ff 平台的字形像素受抗锯齿影响, 纯墨像素可能只有几个)。
     """
-    from PyQt5.QtGui import QPalette
-    pal = {QPalette.ButtonText: QPalette.ButtonText,
-           QPalette.WindowText: QPalette.WindowText}[role]
+    from PyQt6.QtGui import QPalette
+    pal = {QPalette.ColorRole.ButtonText: QPalette.ColorRole.ButtonText,
+           QPalette.ColorRole.WindowText: QPalette.ColorRole.WindowText}[role]
     return widget.palette().color(pal).name()
 
 
@@ -3452,7 +3464,7 @@ def _face_under(win, widget, img, inset=3):
     (rgba(255,255,255,0.06) 叠出来是 #292143), 不是任何单个令牌值。
     """
     import collections
-    from PyQt5.QtCore import QPoint
+    from PyQt6.QtCore import QPoint
     r = widget.geometry()
     # 必须 mapTo(win, QPoint(0,0)) —— geometry() 是**父坐标**下的矩形, 拿它当
     # 控件局部坐标去 mapTo 会把偏移算两遍(实测落到窗口外, 取回一个无效像素色,
@@ -3465,7 +3477,7 @@ def _face_under(win, widget, img, inset=3):
     for y in range(tl.y() + inset, tl.y() + r.height() - inset):
         for x in range(tl.x() + inset, tl.x() + r.width() - inset):
             box[img.pixel(x, y)] += 1
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
     return QColor(box.most_common(1)[0][0]).name()
 
 
@@ -3478,8 +3490,8 @@ def test_rail_text_is_readable_on_its_own_background(main_window, qapp):
     三个导航键是纯图标无文字, 所以门禁必须至少命中一个带文字的控件, 否则它
     就是空跑的 —— ⋯ 的文字是 Rail 上唯一的文字。
     """
-    from PyQt5.QtGui import QPalette
-    from PyQt5.QtWidgets import QPushButton
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QPushButton
     from src.gui import styles
     from src.gui.design_tokens import contrast_ratio
 
@@ -3498,7 +3510,7 @@ def test_rail_text_is_readable_on_its_own_background(main_window, qapp):
                     if not btn.text():
                         continue
                     hits += 1
-                    ink = _label_ink(btn, QPalette.ButtonText)
+                    ink = _label_ink(btn, QPalette.ColorRole.ButtonText)
                     bg = _face_under(main_window, btn, img)
                     ratio = contrast_ratio(ink, bg)
                     assert ratio >= 3.0, \
@@ -3518,7 +3530,7 @@ def test_history_header_icons_are_drawn_at_their_display_size(main_window, qapp)
     显示 18 有 36 个纯墨像素, 原生 22 显示 18 则是 **0 个纯墨**(全被抗锯齿糊掉)。
     availableSizes() 查的是 QIcon 里实际装了哪个尺寸的位图, 显示层缩放骗不过它。
     """
-    from PyQt5.QtWidgets import QPushButton
+    from PyQt6.QtWidgets import QPushButton
 
     _realize(main_window, qapp)
     main_window._on_nav_history(None)
@@ -3540,8 +3552,8 @@ def test_open_drawers_follow_the_persona_accent(main_window, qapp):
     修法两件一起: chrome 改认领 #GlassDrawerTitle 契约(色 = 令牌 primary) +
     切角色重开还开着的抽屉(内容是按角色烘出来的, 不重开就跟不上)。
     """
-    from PyQt5.QtGui import QPalette
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QLabel
     from src.gui import styles
 
     _realize(main_window, qapp)
@@ -3556,7 +3568,7 @@ def test_open_drawers_follow_the_persona_accent(main_window, qapp):
             assert lbl is not None, \
                 f"{attr} 里没有 #GlassDrawerTitle 标题 —— 四只抽屉的口径不一致"
             want = styles.resolved_tokens()["primary"]
-            got = _label_ink(lbl, QPalette.WindowText)
+            got = _label_ink(lbl, QPalette.ColorRole.WindowText)
             assert got == want, \
                 f"{attr} 切角色后标题色 {got} != 新角色 primary {want}(还留着旧角色的色)"
     finally:
@@ -3571,7 +3583,7 @@ def test_new_session_from_sidebar_hides_every_drawer(main_window, qapp, monkeypa
     _hide_other_drawers docstring 要根除的"加一只抽屉要改五处"。
     确认框必须挡掉: _confirm_new_session() 走 QMessageBox.exec_(), 一弹就把测试挂死。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
 
     _realize(main_window, qapp)
     monkeypatch.setattr(type(main_window), "_confirm_new_session", lambda self: True)
@@ -3581,7 +3593,7 @@ def test_new_session_from_sidebar_hides_every_drawer(main_window, qapp, monkeypa
         assert getattr(main_window, attr).is_open, f"前置: {attr} 没开"
 
         main_window._new_session_from_sidebar()
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         for other, _o, _ww in _DRAWERS:
             d = getattr(main_window, other, None)
             if d is not None:
@@ -3704,7 +3716,7 @@ def test_clear_all_messages_opens_the_confirm_dialog(main_window, qapp, monkeypa
     点下去都毫无反应(静默, 没有报错弹窗)。所以这里断言 exec_ 真的被调到, 再让
     用户点"是", 断言消息真的被清掉并落库。
     """
-    from PyQt5.QtWidgets import QMessageBox
+    from PyQt6.QtWidgets import QMessageBox
 
     _realize(main_window, qapp)
     session = main_window.chat_manager.current_session
@@ -3714,8 +3726,8 @@ def test_clear_all_messages_opens_the_confirm_dialog(main_window, qapp, monkeypa
     monkeypatch.setattr(main_window.chat_manager.storage, "save_session",
                         lambda s: saved.append(s))
     asked = []
-    monkeypatch.setattr(QMessageBox, "exec_",
-                        lambda self: (asked.append(self), QMessageBox.Yes)[1])
+    monkeypatch.setattr(QMessageBox, "exec",
+                        lambda self: (asked.append(self), QMessageBox.StandardButton.Yes)[1])
 
     main_window._clear_all_messages()
 
@@ -3730,7 +3742,7 @@ def test_delete_session_confirm_is_tokenized(main_window, qapp, monkeypatch):
     复审: `_delete_session` 用的是 `QMessageBox.question(...)` 静态入口, 拿不到
     实例也就发不下样式表, 深色档会走系统原生配色, 与另两个对话框不同源。
     """
-    from PyQt5.QtWidgets import QMessageBox
+    from PyQt6.QtWidgets import QMessageBox
     from src.gui import styles
 
     _realize(main_window, qapp)
@@ -3740,9 +3752,9 @@ def test_delete_session_confirm_is_tokenized(main_window, qapp, monkeypatch):
 
     def _spy(self):
         seen["qss"] = self.styleSheet()
-        return QMessageBox.No                  # 不真删
+        return QMessageBox.StandardButton.No                  # 不真删
 
-    monkeypatch.setattr(QMessageBox, "exec_", _spy)
+    monkeypatch.setattr(QMessageBox, "exec", _spy)
     main_window._delete_session("no-such-session", None)
     assert seen, "删除确认框没弹出来"
     assert f"background: {t['bg_card']}" in seen["qss"], \
@@ -3760,8 +3772,8 @@ def test_exit_confirm_is_tokenized(main_window, qapp, monkeypatch):
     每次的 hover 色都必须等于**那一刻**的 `resolved_tokens()["primary"]`。
     旧写法两次都出 #00e5ff ⇒ 两次相同 ⇒ 红。
     """
-    from PyQt5.QtGui import QCloseEvent
-    from PyQt5.QtWidgets import QMessageBox
+    from PyQt6.QtGui import QCloseEvent
+    from PyQt6.QtWidgets import QMessageBox
     from src.gui import styles
 
     try:
@@ -3775,9 +3787,9 @@ def test_exit_confirm_is_tokenized(main_window, qapp, monkeypatch):
 
             def _spy(self):
                 seen["qss"] = self.styleSheet()
-                return QMessageBox.No       # 三个自定义键都不是它 ⇒ 落 else: event.ignore()
+                return QMessageBox.StandardButton.No       # 三个自定义键都不是它 ⇒ 落 else: event.ignore()
 
-            monkeypatch.setattr(QMessageBox, "exec_", _spy)
+            monkeypatch.setattr(QMessageBox, "exec", _spy)
             main_window.closeEvent(QCloseEvent())
 
             assert seen, f"{slug}: 退出确认框没弹出来(路径在半路抛异常)"
@@ -3818,8 +3830,8 @@ def test_exit_confirm_buttons_do_what_they_say(main_window, qapp, monkeypatch):
     一起换掉, 直接调 `closeEvent`, 把"用户点了哪只键"喂进去 —— 于是被断言的
     仍是**真实**的那段分支代码, 不是复制品。
     """
-    from PyQt5.QtGui import QCloseEvent
-    from PyQt5.QtWidgets import QMessageBox, QPushButton
+    from PyQt6.QtGui import QCloseEvent
+    from PyQt6.QtWidgets import QMessageBox, QPushButton
 
     hole = {"label": None}
 
@@ -3828,9 +3840,9 @@ def test_exit_confirm_buttons_do_what_they_say(main_window, qapp, monkeypatch):
         assert hole["label"] in btns, \
             f"确认框里没有 {hole['label']!r} 这只键(现有 {sorted(btns)})"
         hole["btns"] = btns
-        return QMessageBox.No
+        return QMessageBox.StandardButton.No
 
-    monkeypatch.setattr(QMessageBox, "exec_", _spy)
+    monkeypatch.setattr(QMessageBox, "exec", _spy)
     monkeypatch.setattr(QMessageBox, "clickedButton",
                         lambda self: hole["btns"][hole["label"]])
 
@@ -3859,7 +3871,7 @@ def test_new_session_from_sidebar_resets_the_rail(main_window, qapp, monkeypatch
     记忆键还勾着、头像位还高亮 —— 与正统"全收"入口 _on_nav_chat 的口径不一致
     (那条路径会 _reset_nav_except("chat"))。四种开法各验一次。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
 
     _realize(main_window, qapp)
     monkeypatch.setattr(type(main_window), "_confirm_new_session", lambda self: True)
@@ -3871,7 +3883,7 @@ def test_new_session_from_sidebar_resets_the_rail(main_window, qapp, monkeypatch
             main_window.settings_panel.is_expanded, f"前置: {opener} 没打开任何东西"
 
         main_window._new_session_from_sidebar()
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         for attr, _o, _w in _DRAWERS:
             d = getattr(main_window, attr, None)
             if d is not None:
@@ -3922,7 +3934,7 @@ def _cascade_tree(qapp, mid_qss):
 
     契约色取**当前令牌**(不写死角色/模式); target 是认领控件(有 objectName)。
     """
-    from PyQt5.QtWidgets import QLabel, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
     from src.gui import styles
     contract = styles.resolved_tokens()["primary"]
@@ -3946,10 +3958,10 @@ def _cascade_tree(qapp, mid_qss):
 
 
 def _cascade_dispose(root, qapp):
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
     root.hide()
     root.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _center_px_on_marker(widget, marker=_CASCADE_MARKER):
@@ -3961,11 +3973,11 @@ def _center_px_on_marker(widget, marker=_CASCADE_MARKER):
     (与 tests/test_chat_glass.py 的 _render_on_marker 同名不同约: 那个返回整幅
      QImage 且会改控件尺寸, 这个返回一个色号字符串、不动尺寸 —— 改名对齐事实。)
     """
-    from PyQt5.QtGui import QColor, QImage
-    from PyQt5.QtWidgets import QWidget
-    img = QImage(widget.size(), QImage.Format_ARGB32_Premultiplied)
+    from PyQt6.QtGui import QColor, QImage
+    from PyQt6.QtWidgets import QWidget
+    img = QImage(widget.size(), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(QColor(marker))
-    widget.render(img, flags=QWidget.RenderFlags(0))
+    widget.render(img, flags=QWidget.RenderFlag(0))
     return QColor(img.pixel(widget.width() // 2, widget.height() // 2)).name()
 
 
@@ -4002,7 +4014,7 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
     画布(裸声明把契约背景压成透明 ⇒ 标记原样透出)。期望值一律从两条来源现算,
     不写死"应该等于哪个色号"。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
 
     try:
         for name, mid_tpl, who in _CASCADE_ROWS:
@@ -4010,7 +4022,7 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
             root, tgt, contract = _cascade_tree(qapp, mid_qss)
             try:
                 want = _CASCADE_MID if who == "中间层" else contract
-                got = tgt.palette().color(QPalette.WindowText).name()
+                got = tgt.palette().color(QPalette.ColorRole.WindowText).name()
                 assert got == want, (
                     f"{name}: 墨色 {got}, 期望{who}的 {want} —— 判据变了, 先复核 "
                     f"qstylesheetstyle 的合并规则")
@@ -4036,8 +4048,8 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
         finally:
             _cascade_dispose(root, qapp)
     finally:
-        from PyQt5.QtCore import QEvent
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        from PyQt6.QtCore import QEvent
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 # ── P4-1: 角色卡取色改走令牌层(两套色板并存的最后一处主要现场) ──────────────
@@ -4051,8 +4063,8 @@ def test_persona_card_accent_is_the_token_accent(main_window, qapp, persona_name
     并存, 于是同一个角色在卡片上与在气泡/发送键上**不是一个颜色**。
     变异: 把 accent 改回 info["color"] → 本条红(深色档 #00e5ff != #6f7bff)。
     """
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QColor
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4161,7 +4173,7 @@ def test_persona_header_badge_follows_the_token_accent(main_window, qapp, person
     见 _label_ink), 而不是字形像素 —— 本机 ff 平台字形受抗锯齿影响, 纯墨像素太少。
     变异: 把 accent 改回 info["color"] → 本条红。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4174,7 +4186,7 @@ def test_persona_header_badge_follows_the_token_accent(main_window, qapp, person
             assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
             main_window._update_persona_ui(persona_name)
             qapp.processEvents()
-            got = _label_ink(main_window._header_style_badge, QPalette.WindowText)
+            got = _label_ink(main_window._header_style_badge, QPalette.ColorRole.WindowText)
             want = resolve(persona_name, mode)["primary"]
             assert got == want, (
                 f"{mode} 档 {persona_name} 头部标签 {got} != 令牌层主色 {want} "
@@ -4209,7 +4221,7 @@ def test_persona_header_badge_follows_a_theme_switch(main_window, qapp, persona_
     (质量审查实测的盲区)。
     变异: 删掉 _refresh_theme_surfaces 里那段 set_color → 本条红。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4220,11 +4232,11 @@ def test_persona_header_badge_follows_a_theme_switch(main_window, qapp, persona_
         main_window._update_persona_ui(persona_name)
         qapp.processEvents()
         badge = main_window._header_style_badge
-        dark = _label_ink(badge, QPalette.WindowText)
+        dark = _label_ink(badge, QPalette.ColorRole.WindowText)
 
         main_window._on_theme_switch("day")            # 只动主题, 不重下发角色
         qapp.processEvents()
-        light = _label_ink(badge, QPalette.WindowText)
+        light = _label_ink(badge, QPalette.ColorRole.WindowText)
 
         want_dark = resolve(persona_name, "dark")["primary"]
         want_light = resolve(persona_name, "light")["primary"]
@@ -4250,7 +4262,7 @@ def test_persona_header_avatar_fallback_uses_the_token_accent(main_window, qapp,
     变异: 去掉 _update_persona_header 里 `_bg_color = accent` 那行 → 浅色档红
     (构造期那发停在深色档的值)。
     """
-    from PyQt5.QtGui import QColor
+    from PyQt6.QtGui import QColor
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4289,7 +4301,7 @@ def test_data_card_bases_come_from_the_token_layer(main_window, qapp):
     (P4-1 在角色卡上修过同一个坑 —— **QLabel 继承自 QFrame**, 所以旧写法真的把左色条
     与描边漏在每个条目文字的左缘上, 不是"侥幸没穿帮")。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import styles
     from src.gui.styles import resolved_tokens, theme
@@ -4326,8 +4338,8 @@ def test_data_drawer_cards_use_the_token_accent(main_window, qapp):
     不变。判据落在**像素**上: 卡的 `border-left: 3px solid accent`, x=1 必落在边框里。
     变异: accent 改回 info["color"] → 深色档红(#00e5ff != #6f7bff)。
     """
-    from PyQt5.QtGui import QColor
-    from PyQt5.QtWidgets import QFrame
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QFrame
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4408,7 +4420,7 @@ def _contrast_ratio(fg: str, bg: str) -> float:
 
 
 def _titlebar_button(win, obj_name):
-    from PyQt5.QtWidgets import QPushButton
+    from PyQt6.QtWidgets import QPushButton
     btn = win._titlebar.findChild(QPushButton, obj_name)
     assert btn is not None, f"标题栏里没有 {obj_name}(objectName 被改掉了?)"
     return btn
@@ -4422,7 +4434,7 @@ def test_titlebar_accented_widgets_have_no_inline_sheet(main_window, qapp):
     变异: 给 logo 挂回内联 `color: #00e5ff` → 本条红; ✕ 的 hover 改回
     theme().neon_pink → 本条红。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import styles
 
@@ -4485,11 +4497,11 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
     这条同时钉"取色来源"与"可读性底线" —— 换回旧 Theme、或换成任何更暗的一支都会红。
     变异: `tok['text_hint']` → `t.text_hint` → 本条红(两档都不达标)。
     """
-    from PyQt5.QtGui import QPalette
+    from PyQt6.QtGui import QPalette
 
     from src.gui import styles
 
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
 
     _realize(main_window, qapp)
     bad = []
@@ -4525,8 +4537,8 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
                               ("titleBarWechat", "text_hint")):
                 w = main_window._titlebar.findChild(QLabel, name) or \
                     _titlebar_button(main_window, name)
-                role = (QPalette.ButtonText if w.inherits("QPushButton")
-                        else QPalette.WindowText)
+                role = (QPalette.ColorRole.ButtonText if w.inherits("QPushButton")
+                        else QPalette.ColorRole.WindowText)
                 ink = _label_ink(w, role)
                 if ink != tok[key]:
                     bad.append(f"{mode}: {name} 墨色 {ink} != 令牌 {key} "
@@ -4556,8 +4568,8 @@ def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name)
     变异: _refresh_theme_surfaces 改回只设条样式(不调 _refresh_titlebar) → 本条
     在徽记那半变红; 条上 #titleBarLogo 的色写死 #00e5ff → 也在本条变红。
     """
-    from PyQt5.QtGui import QPalette
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4571,13 +4583,13 @@ def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name)
         main_window._update_persona_ui(persona_name)
         qapp.processEvents()
         logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
-        got_logo_dark = _label_ink(logo, QPalette.WindowText)
-        got_badge_dark = _label_ink(main_window._titlebar_version_badge, QPalette.WindowText)
+        got_logo_dark = _label_ink(logo, QPalette.ColorRole.WindowText)
+        got_badge_dark = _label_ink(main_window._titlebar_version_badge, QPalette.ColorRole.WindowText)
 
         main_window._on_theme_switch("day")      # 只动主题, 不重下发角色
         qapp.processEvents()
-        got_logo_light = _label_ink(logo, QPalette.WindowText)
-        got_badge_light = _label_ink(main_window._titlebar_version_badge, QPalette.WindowText)
+        got_logo_light = _label_ink(logo, QPalette.ColorRole.WindowText)
+        got_badge_light = _label_ink(main_window._titlebar_version_badge, QPalette.ColorRole.WindowText)
 
         assert got_logo_dark == want_dark, f"深色档 ◆ {got_logo_dark} != {want_dark}"
         assert got_logo_light == want_light, (
@@ -4599,8 +4611,8 @@ def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
     Rail、输入行、角色头部都换好了, 条上还亮着上一个角色的色(P3C-3 同款病)。
     变异: 删掉 _update_persona_ui 里的 self._refresh_titlebar() → 本条红。
     """
-    from PyQt5.QtGui import QPalette
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QLabel
 
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS, resolve
@@ -4622,12 +4634,12 @@ def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
         qapp.processEvents()
         logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
         badge = main_window._titlebar_version_badge
-        assert _label_ink(logo, QPalette.WindowText) == want_here, "前置: 起点就不是当前角色色"
+        assert _label_ink(logo, QPalette.ColorRole.WindowText) == want_here, "前置: 起点就不是当前角色色"
 
         main_window._update_persona_ui(other)
         qapp.processEvents()
-        got_logo = _label_ink(logo, QPalette.WindowText)
-        got_badge = _label_ink(badge, QPalette.WindowText)
+        got_logo = _label_ink(logo, QPalette.ColorRole.WindowText)
+        got_badge = _label_ink(badge, QPalette.ColorRole.WindowText)
         assert got_logo == want_other, f"切角色后 ◆ 仍是 {got_logo}, 应为 {want_other}"
         assert got_badge == want_other, f"切角色后 v4 徽记仍是 {got_badge}, 应为 {want_other}"
     finally:

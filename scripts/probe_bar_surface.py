@@ -25,9 +25,9 @@ for p in (str(ROOT), str(ROOT / "scripts")):
         sys.path.insert(0, p)
 
 import preview_main as P                                    # noqa: E402
-from PyQt5.QtCore import Qt, QRect                          # noqa: E402
-from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap    # noqa: E402
-from PyQt5.QtWidgets import QApplication, QWidget             # noqa: E402
+from PyQt6.QtCore import Qt, QRect                          # noqa: E402
+from PyQt6.QtGui import QColor, QFont, QPainter, QPixmap    # noqa: E402
+from PyQt6.QtWidgets import QApplication, QWidget             # noqa: E402
 
 CROP_H = 190          # 覆盖 条(42) + 分隔线(3) + 角色头部(78) + 一点聊天区
 PAD = 210             # 左侧注记栏
@@ -104,7 +104,7 @@ def run_mode(app, persona_key, mode, tmp):
     for i, (label, pane, bk, hk) in enumerate(shots):
         p.drawImage(PAD, i * CROP_H, pane)
         p.drawText(6, i * CROP_H + 16, PAD - 12, CROP_H - 8,
-                   Qt.TextWordWrap | Qt.AlignTop,
+                   Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop,
                    "%s\n条 %s\n头 %s" % (label, bk, hk))
         p.setPen(QColor("#8b949e"))
         p.drawLine(0, i * CROP_H, strip.width(), i * CROP_H)

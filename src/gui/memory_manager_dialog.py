@@ -6,8 +6,8 @@
 多角色接口化: 角色列表来自 PersonaManager, 未来桌宠等新接入方注册
 persona 后自动出现在下拉里 —— 服务层(MemoryAdminService)按 persona 参数化。
 """
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import (
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
     QListWidget, QPushButton, QMessageBox, QAbstractItemView,
 )
@@ -51,12 +51,12 @@ class MemoryManagerDialog(QDialog):
 
         # ── 提示行 ──
         self._hint = QLabel("删除会立即生效且不可恢复；删除后她将不再记得对应内容。")
-        self._hint.setAlignment(Qt.AlignLeft)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self._hint)
 
         # ── 条目列表 ──
         self._list = QListWidget()
-        self._list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         layout.addWidget(self._list, stretch=1)
 
         # ── 按钮行 ──
@@ -99,13 +99,13 @@ class MemoryManagerDialog(QDialog):
             time = r.get("time", "")
             suffix = f"  ·  {time[:19]}" if time else ""
             self._list.addItem(f"{text}{suffix}")
-            self._list.item(self._list.count() - 1).setData(Qt.UserRole, r.get("id"))
+            self._list.item(self._list.count() - 1).setData(Qt.ItemDataRole.UserRole, r.get("id"))
 
     def _selected_id(self):
         item = self._list.currentItem()
         if item is None:
             return None
-        return item.data(Qt.UserRole)
+        return item.data(Qt.ItemDataRole.UserRole)
 
     def _delete_selected(self):
         entry_id = self._selected_id()
@@ -116,8 +116,8 @@ class MemoryManagerDialog(QDialog):
             self, "删除确认",
             f"确定删除这条{cat_label}吗？\n\n「{self._list.currentItem().text()[:80]}」\n\n"
             "删除后不可恢复，她将不再记得该内容。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if confirm != QMessageBox.Yes:
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if confirm != QMessageBox.StandardButton.Yes:
             return
         ok, detail = self._admin.delete_entry(self._persona(), self._category(), entry_id)
         if ok:
@@ -132,8 +132,8 @@ class MemoryManagerDialog(QDialog):
             self, "清空确认",
             f"确定清空「{self._persona()}」的全部{cat_label}（共 {n} 条）吗？\n\n"
             "此操作不可恢复。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if confirm != QMessageBox.Yes:
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if confirm != QMessageBox.StandardButton.Yes:
             return
         ok, detail = self._admin.clear_category(self._persona(), self._category())
         if ok:

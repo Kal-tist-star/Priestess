@@ -71,8 +71,8 @@ def test_constants_are_spec_values():
 def test_module_has_zero_imports():
     """模块必须零 import —— 这是它存在的理由(纯 stdlib, 无需 QApplication 可测)
 
-    运行时查 sys.modules 不可靠(PyQt5 已装且其它测试会导入它), 故用 AST 钉死。
-    实测: 插入 `from PyQt5.QtCore import Qt` 后全量测试依旧全绿, 只能这样抓。
+    运行时查 sys.modules 不可靠(PyQt 已装且其它测试会导入它), 故用 AST 钉死。
+    实测: 插入 `from PyQt6.QtCore import Qt` 后全量测试依旧全绿, 只能这样抓。
     """
     import ast
     path = os.path.join(_ROOT, "src", "gui", "layout_breakpoints.py")

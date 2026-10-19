@@ -401,12 +401,13 @@ QWidget#settingsPanel {{
 /* B6: `⋯`(Rail 溢出键 —— main_window 里全仓唯一一处 setMenu)右下角那个**平台默认**
    的菜单三角。它画在按钮下沿、还越出按钮矩形一格, spec §5 的图标栏只有「悬停/
    选中」两态, 没有这件。契约层没有它的设计, 整条抹掉。
-   ⚠️ 只写 `image: none` 就够, 别顺手补 `width: 0` —— 实测(离屏, 真窗口 _rail_more)
-   抹掉后那 20 个像素一个不剩; 平台仍报 PM_MenuButtonIndicator=12, 但**并不挤内容**:
-   拿 icon 当量尺, 在「纯图标」与「图文混排」两条分支各量一次, 质心 Δx 都是 0.0
-   (字在离屏平台不渲, 所以只能拿位图当尺 —— 而 `⋯` 走的正是图文混排那条)。
-   补 width/height 今天是个**空操作**, 只会多一句没人能验证的声明。 */
-#GlassRailItem::menu-indicator {{ image: none; }}
+   ⚠️ Qt6 起 `image: none` **不够了**: PyQt5/Qt5 下抹掉后一个像素不剩, 但 Qt6 仍会
+   留一圈平台三角(实测真窗口 _rail_more: setMenu 前后差分 507 像素, 落在 x5..40
+   y10..601), 必须同时补 `width: 0` 才能归零(image: none + width: 0 → 差分 0)。
+   这是 Qt5→Qt6 的行为反转, 旧注释里"补 width: 0 是空操作"的结论已作废。
+   setMenu() 本身不改变按钮几何(fixed 36x36 的 size/sizeHint 前后一致) —— 三角是
+   **画上去的**, 所以只能从样式层抹, 不能靠布局挤。 */
+#GlassRailItem::menu-indicator {{ image: none; width: 0; }}
 /* ── 抽屉 chrome 标题(◆ 历史 / ◆ 切换角色 / ◆ 数据仪表盘 / 记忆页标题) ──
    P3A-6: 四只抽屉的标题原先各写各的旧主题色(t.neon_cyan, 与角色无关), 切角色后
    Rail 换了色而抽屉标题恒为旧霓虹青 —— 同一屏两套色。契约统一取令牌 primary,
@@ -496,9 +497,9 @@ def apply_glass(widget):
     调一次本函数 —— 设置面板的 slide_in() 已如此。
     函数内 import 是刻意的: 让 glass_qss 保持零 Qt 依赖, 可无 QApplication 测试。
     """
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtGui import QColor, QPalette
-    from PyQt5.QtWidgets import QLineEdit, QTextEdit, QWidget
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor, QPalette
+    from PyQt6.QtWidgets import QLineEdit, QTextEdit, QWidget
     from . import styles as _styles
     t = _styles.resolved_tokens()
     # 自定义 QWidget 子类不设这个属性时, 样式表里的 background 根本不会绘制
@@ -507,10 +508,10 @@ def apply_glass(widget):
     # 容器契约里命名的子控件也一并补上: 今天 panelHeader 恰好是裸 QWidget 实例
     # (Qt 自己会画 QSS 背景, 不设也正常), 但 P3 若换成自定义 QWidget 子类做容器,
     # 不设就会重踩上面这个全透的坑。属预防性设置, 由 test_smoke_glass 钉住不变量。
-    widget.setAttribute(Qt.WA_StyledBackground, True)
+    widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     for name in CONTAINER_NAMES:
         for w in widget.findChildren(QWidget, name):
-            w.setAttribute(Qt.WA_StyledBackground, True)
+            w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     # 字号缩放由**下发点**算(不向调用方要口径): 与 styles.chat_font_px() 同源,
     # 否则契约侧字号与控件/markdown 侧各说各话(P3C-2 的"三套尺子")。
     widget.setStyleSheet(glass_qss(t, _styles.get_base_font_size() / DESIGN_BASE_PX))
@@ -523,5 +524,5 @@ def apply_glass(widget):
     for cls in (QLineEdit, QTextEdit):
         for w in widget.findChildren(cls):
             pal = w.palette()
-            pal.setColor(QPalette.PlaceholderText, QColor(t["text_hint"]))
+            pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(t["text_hint"]))
             w.setPalette(pal)

@@ -14,10 +14,10 @@
 import threading
 import traceback
 
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QApplication,
 )
-from PyQt5.QtCore import Qt
+from PyQt6.QtCore import Qt
 
 from .styles import resolved_tokens, apply_px_font, chat_font_px
 
@@ -188,7 +188,7 @@ class WeChatController:
         link_label.setWordWrap(True)
         link_label.setStyleSheet(
             f'#wxQrLink {{ color: {tok["text_primary"]}; background: transparent; }}')
-        link_label.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
+        link_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         layout.addWidget(link_label)
 
         btn_layout = QHBoxLayout()
@@ -233,4 +233,4 @@ class WeChatController:
         btn_layout.addWidget(close_btn)
 
         layout.addLayout(btn_layout)
-        dialog.exec_()
+        dialog.exec()

@@ -13,7 +13,7 @@
 
 from dataclasses import dataclass
 import logging
-from PyQt5.QtGui import QFont, QFontDatabase, QColor
+from PyQt6.QtGui import QFont, QFontDatabase, QColor
 
 
 # ============================================================
@@ -336,7 +336,7 @@ def px_mono_font(design_px: int) -> QFont:
     风格提示 —— 与 mono_font 的选择口径一致, 故这批控件换皮前后**只有字号**
     从 pt 变 px, 家族不变(P3C-2b 裁定: 用户报的是"太大", 不是"想换字体")。
     """
-    return _px_font(MONO_FAMILIES, "Courier New", design_px, QFont.Monospace)
+    return _px_font(MONO_FAMILIES, "Courier New", design_px, QFont.StyleHint.Monospace)
 
 
 # ============================================================
@@ -374,8 +374,8 @@ _PX_FONT_BOLD = "_pxFontBold"
 #   设置都到不了它; 那一条在本轮被修掉。
 _PX_KINDS = {
     "sans": (SANS_FAMILIES, "sans-serif", None),
-    "mono": (MONO_FAMILIES, "Courier New", QFont.Monospace),
-    "mono_legacy": (_MONO_LEGACY_FAMILIES, "Courier New", QFont.Monospace),
+    "mono": (MONO_FAMILIES, "Courier New", QFont.StyleHint.Monospace),
+    "mono_legacy": (_MONO_LEGACY_FAMILIES, "Courier New", QFont.StyleHint.Monospace),
 }
 
 
@@ -449,7 +449,7 @@ def refresh_px_fonts(root=None) -> None:
     findChildren 管不到它的定时器")。
     root 给定则只走那棵子树 —— 测试用它, 免得量到别的用例漏下的控件。
     """
-    from PyQt5.QtWidgets import QApplication, QWidget
+    from PyQt6.QtWidgets import QApplication, QWidget
     if root is not None:
         widgets = [root] + root.findChildren(QWidget)
     else:
@@ -471,7 +471,7 @@ def refresh_px_fonts(root=None) -> None:
 # ============================================================
 
 def color_alpha(hex_color: str, alpha: int) -> str:
-    """将 #RRGGBB 转为 rgba(r,g,b,a) 字符串（PyQt5兼容）"""
+    """将 #RRGGBB 转为 rgba(r,g,b,a) 字符串（QColor 不吃的 CSS 写法, 见下方）"""
     c = QColor(hex_color)
     return f"rgba({c.red()},{c.green()},{c.blue()},{alpha})"
 

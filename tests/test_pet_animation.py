@@ -28,7 +28,7 @@ import pytest
 
 @pytest.fixture(scope="module")
 def qapp():
-    from PyQt5.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
@@ -54,7 +54,7 @@ def make_frames(root, model, anim, colors):
     纯色是为了让"现在显示的是第几帧"能用**一个像素**读出来 —— 比 cacheKey 那种
     身份断言更贴"画出来了什么"。
     """
-    from PyQt5.QtGui import QColor, QPixmap
+    from PyQt6.QtGui import QColor, QPixmap
     d = root / model / anim
     d.mkdir(parents=True, exist_ok=True)
     for i, c in enumerate(colors):
@@ -93,7 +93,7 @@ def test_player_advances_and_paints_each_frame(qapp, tmp_path):
 
     防的是"表在跑但没画"这种假活 —— 只看 is_playing() 是看不出来的。
     """
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     from src.gui.pet_animation import FramePlayer
 
     d = make_frames(tmp_path, "m", "Relax", [RED, GREEN, BLUE])
@@ -114,7 +114,7 @@ def test_player_advances_and_paints_each_frame(qapp, tmp_path):
 
 def test_player_emits_finished_for_non_loop(qapp, tmp_path):
     """非循环动画播完发 finished 并停表; 循环动画不发"""
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     from src.gui.pet_animation import FramePlayer
 
     make_frames(tmp_path, "m", "Interact", [RED, GREEN])
@@ -141,7 +141,7 @@ def test_player_emits_finished_for_non_loop(qapp, tmp_path):
 
 def test_player_does_not_restart_same_animation(qapp, tmp_path):
     """重复播同一个动画**不清零** —— 否则鼠标每次划进划出都把待机动作打断重来"""
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     from src.gui.pet_animation import FramePlayer
 
     make_frames(tmp_path, "m", "Relax", [RED, GREEN, BLUE])
@@ -160,7 +160,7 @@ def test_player_does_not_restart_same_animation(qapp, tmp_path):
 
 def test_player_missing_animation_returns_false(qapp, tmp_path):
     """动画名不存在 / 一帧都读不出来 ⇒ False(调用方据此回落), 不抛异常"""
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     from src.gui.pet_animation import FramePlayer, find_animations
 
     make_frames(tmp_path, "m", "Relax", [RED])
@@ -178,7 +178,7 @@ def test_player_missing_animation_returns_false(qapp, tmp_path):
 
 def test_player_retarget_keeps_animation_and_progress(qapp, tmp_path):
     """尺寸档变了重新取帧, 但**保持当前动画与进度**(不是重头播)"""
-    from PyQt5.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel
     from src.gui.pet_animation import FramePlayer
 
     make_frames(tmp_path, "m", "Relax", [RED, GREEN, BLUE])
@@ -220,7 +220,7 @@ def test_overlay_falls_back_to_static_image_without_frames(qapp, tmp_path):
     这条是本文件里最要紧的一条: 素材缺失是**常态**(不是异常), 回落必须原样
     退回改动前的行为, 不能白屏、不能抛异常。
     """
-    from PyQt5.QtGui import QColor, QPixmap
+    from PyQt6.QtGui import QColor, QPixmap
     from src.gui.chibi_pet import _AVATAR_FILES
 
     # 只造静态头像, **不造**任何帧目录
@@ -432,12 +432,12 @@ def _make_ink_frames(root, model, anim, box, size=8, color=RED):
 
     与 make_frames 的区别是"墨只占一块" —— 造"墨不在正中"的帧要它。
     """
-    from PyQt5.QtGui import QColor, QPainter, QPixmap
-    from PyQt5.QtCore import Qt as _Qt
+    from PyQt6.QtGui import QColor, QPainter, QPixmap
+    from PyQt6.QtCore import Qt as _Qt
     d = root / model / anim
     d.mkdir(parents=True, exist_ok=True)
     pm = QPixmap(size, size)
-    pm.fill(_Qt.transparent)
+    pm.fill(_Qt.GlobalColor.transparent)
     p = QPainter(pm)
     x0, y0, x1, y1 = box
     p.fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1, QColor(color))
@@ -527,11 +527,11 @@ def test_every_rendered_outfit_shares_one_scale():
 def _ink_union(frames):
     """一组帧里**非透明像素**的并集包围盒 (x0, y0, x1, y1); 一帧都没画就是 None"""
     import numpy as np
-    from PyQt5.QtGui import QImage
+    from PyQt6.QtGui import QImage
     x0 = y0 = 1 << 30
     x1 = y1 = -1
     for f in frames:
-        im = QImage(str(f)).convertToFormat(QImage.Format_ARGB32)
+        im = QImage(str(f)).convertToFormat(QImage.Format.Format_ARGB32)
         h, w = im.height(), im.width()
         # ARGB32 在小端机上的字节序是 B,G,R,A ⇒ 第 4 个通道就是 alpha。
         # 阈值必须是 **> 0**(任何沾到一点的像素都算), 不能抄 render.js 那个 > 8 ——
@@ -799,11 +799,11 @@ def _age(pet, seconds):
 
 def _mouse(kind, pos=(100, 100)):
     """造一个真的 QMouseEvent —— 走**真事件处理函数**, 不直接调内部方法"""
-    from PyQt5.QtCore import QEvent, QPointF
-    from PyQt5.QtGui import QMouseEvent
-    from PyQt5.QtCore import Qt as _Qt
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtCore import Qt as _Qt
     g = QPointF(*pos)
-    return QMouseEvent(kind, g, g, _Qt.LeftButton, _Qt.LeftButton, _Qt.NoModifier)
+    return QMouseEvent(kind, g, g, _Qt.MouseButton.LeftButton, _Qt.MouseButton.LeftButton, _Qt.KeyboardModifier.NoModifier)
 
 
 def _rest_pet(qapp, tmp_path):
@@ -964,15 +964,15 @@ def test_overlay_dragging_walks_and_release_settles(qapp, tmp_path):
     走的是**真事件处理函数**(mousePressEvent/mouseMoveEvent/mouseReleaseEvent),
     直接调内部方法就测不到"事件有没有接上"。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
     pet = _rest_pet(qapp, tmp_path)
     try:
-        pet.mousePressEvent(_mouse(QEvent.MouseButtonPress))
-        pet.mouseMoveEvent(_mouse(QEvent.MouseMove, (150, 140)))   # 真的挪了
+        pet.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
+        pet.mouseMoveEvent(_mouse(QEvent.Type.MouseMove, (150, 140)))   # 真的挪了
         assert pet._player.name == pet.ANIM_MOVE, "拎着走了却没播 Move"
         assert pet._player.is_playing()
 
-        pet.mouseReleaseEvent(_mouse(QEvent.MouseButtonRelease))
+        pet.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
         assert pet._player.name == pet.ANIM_IDLE, "松手没落回闲置档"
     finally:
         pet.deleteLater()
@@ -984,14 +984,14 @@ def test_overlay_press_without_moving_counts_as_a_poke(qapp, tmp_path):
     没有它的话, "把每一次按下都当拖动"照样绿 —— 而那样单击就只闪一下 Move、
     永远看不到互动动作。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
     pet = _rest_pet(qapp, tmp_path)
     try:
-        pet.mousePressEvent(_mouse(QEvent.MouseButtonPress))
-        pet.mouseMoveEvent(_mouse(QEvent.MouseMove))               # 同一位置: 没挪窝
+        pet.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
+        pet.mouseMoveEvent(_mouse(QEvent.Type.MouseMove))               # 同一位置: 没挪窝
         assert pet._player.name == pet.ANIM_IDLE, "没挪窝却播了走动"
 
-        pet.mouseReleaseEvent(_mouse(QEvent.MouseButtonRelease))
+        pet.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
         assert pet._player.name == pet.ANIM_INTERACT, "单击没演互动动作"
     finally:
         pet.deleteLater()
@@ -1012,11 +1012,11 @@ def test_overlay_keeps_walking_when_the_idle_ladder_asks_for_a_rest(qapp, tmp_pa
     RED/BLUE, 而 Sit 是 GREEN、Sleep 是 YELLOW —— 只看名字的话"名字没换、图上
     已经躺下了"照样绿。
     """
-    from PyQt5.QtCore import QEvent
+    from PyQt6.QtCore import QEvent
     pet = _rest_pet(qapp, tmp_path)
     try:
-        pet.mousePressEvent(_mouse(QEvent.MouseButtonPress))
-        pet.mouseMoveEvent(_mouse(QEvent.MouseMove, (150, 140)))   # 真的挪了 ⇒ 在走
+        pet.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
+        pet.mouseMoveEvent(_mouse(QEvent.Type.MouseMove, (150, 140)))   # 真的挪了 ⇒ 在走
         assert pet._player.name == pet.ANIM_MOVE
 
         _age(pet, pet.SLEEP_AFTER + 1)          # 闲置时钟早就够睡了
@@ -1266,7 +1266,7 @@ def test_outfit_menu_lists_only_available_outfits_and_ticks_by_key(qapp, tmp_pat
 
     勾选必须按 key 认(不是"列表第 0 项") —— 当前那档不是第一项时, 按位置勾会勾错行。
     """
-    from PyQt5.QtWidgets import QActionGroup
+    from PyQt6.QtGui import QActionGroup
     make_frames(tmp_path, "pet/A", "Relax", [RED])
     make_frames(tmp_path, "pet/B", "Relax", [BLUE])          # 只有两档有帧
     table = {"凯尔希": (("default", "默认", "pet/A"),

@@ -8,12 +8,12 @@ import os
 from datetime import datetime
 from enum import Enum
 
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QScrollArea, QFrame,
     QLabel, QSizePolicy, QGraphicsDropShadowEffect, QMenu, QApplication,
 )
-from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QEvent
-from PyQt5.QtGui import QColor, QPixmap
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent
+from PyQt6.QtGui import QColor, QPixmap
 
 from .styles import (
     resolved_tokens, px_font, px_mono_font, px_family_font, get_menu_style,
@@ -80,7 +80,7 @@ class ChatView(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setObjectName("GlassScroll")
         self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self.msg_container = QWidget()
         # 不给消息容器写内联样式表(P3B-4): 它自己声明的属性(如 background)会压过
@@ -166,7 +166,7 @@ class ChatView(QWidget):
         # setFont(px_mono_font(...)), 那是烘焙式, 拨字号到不了它)。
         self.call_status_label = PixelLabel("", size=10, bold=True)
         self.call_status_label.setObjectName("GlassCallStatus")
-        self.call_status_label.setAlignment(Qt.AlignCenter)
+        self.call_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.call_status_label.hide()
         self.call_status_label.installEventFilter(self)  # 朗读中点击可中止
         layout.addWidget(self.call_status_label)
@@ -181,7 +181,7 @@ class ChatView(QWidget):
         # 按下时的底从实心 primary 变成 #000000)。
         # 判据是"中间层声明了契约也声明的属性, 且选择器匹配到子孙"。
         self.thinking_row = QWidget()
-        self.thinking_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.thinking_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         thinking_layout = QHBoxLayout(self.thinking_row)
         thinking_layout.setContentsMargins(28, 3, 28, 3)
 
@@ -223,7 +223,7 @@ class ChatView(QWidget):
         # 档位仍与契约同源(sub / hint), 见 test_bubble_fonts_scale_from_one_source。
         self.input_container = QFrame()
         self.input_container.setObjectName("inputContainer")
-        self.input_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.input_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         ia = QHBoxLayout(self.input_container)
         ia.setContentsMargins(12, 6, 12, 6)
@@ -240,7 +240,7 @@ class ChatView(QWidget):
         self.input_field.setMaximumHeight(110)
         self.input_field.setMinimumHeight(48)
         self.input_field.setAcceptRichText(False)
-        self.input_field.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.input_field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.input_field.installEventFilter(self)
         ia.addWidget(self.input_field, 1)
 
@@ -253,7 +253,7 @@ class ChatView(QWidget):
         self.char_count = QLabel("")
         self.char_count.setObjectName("GlassInputHint")
         self.char_count.setFont(px_family_font("mono"))
-        self.char_count.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+        self.char_count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         ia.addWidget(self.char_count)
 
         # ── 图片按钮 ──
@@ -265,7 +265,7 @@ class ChatView(QWidget):
         self.image_btn = QPushButton("◇")
         self.image_btn.setObjectName("GlassIconBtn")
         self.image_btn.setFont(px_family_font("mono"))
-        self.image_btn.setCursor(Qt.PointingHandCursor)
+        self.image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.image_btn.setFixedSize(40, 40)
         self.image_btn.setToolTip("发送图片")
         self.image_btn.clicked.connect(self._pick_image)
@@ -317,7 +317,7 @@ class ChatView(QWidget):
         self.send_btn = QPushButton("↑")
         self.send_btn.setObjectName("GlassSendBtn")
         self.send_btn.setFont(px_family_font("mono"))
-        self.send_btn.setCursor(Qt.PointingHandCursor)
+        self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_btn.setFixedSize(48, 40)
         self.send_btn.clicked.connect(self._send)
         ia.addWidget(self.send_btn)
@@ -467,7 +467,7 @@ class ChatView(QWidget):
         btn = QPushButton(glyph)
         btn.setObjectName("GlassIconBtn")
         btn.setFont(px_family_font("mono"))
-        btn.setCursor(Qt.PointingHandCursor)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFixedSize(36, 36)
         btn.setToolTip(tip)
         btn.setCheckable(checkable)
@@ -614,7 +614,7 @@ class ChatView(QWidget):
         """
         # ① 朗读中点击状态标签 → 请求中止朗读
         if (obj is self.call_status_label
-                and event.type() == QEvent.MouseButtonPress
+                and event.type() == QEvent.Type.MouseButtonPress
                 and self.call_state == CallState.SPEAKING):
             self.speak_stop_requested.emit()
             return True
@@ -625,9 +625,9 @@ class ChatView(QWidget):
         # self.input_field` 会抛 AttributeError(实测构造一次连撞数条, 被日志
         # 记成"未捕获的异常"; test_chat_glass 里那条 construction_window 用例钉住)。
         field = getattr(self, "input_field", None)
-        if field is not None and obj is field and event.type() == QEvent.KeyPress:
-            if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-                if event.modifiers() & Qt.ShiftModifier:
+        if field is not None and obj is field and event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                     return False  # 放行 → QTextEdit 自己插换行
                 self._send()
                 return True
@@ -635,7 +635,7 @@ class ChatView(QWidget):
 
     def _pick_image(self):
         """选择图片文件"""
-        from PyQt5.QtWidgets import QFileDialog
+        from PyQt6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getOpenFileName(
             self, "选择图片", "",
             "图片文件 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"
@@ -973,7 +973,7 @@ class ChatView(QWidget):
             # 里的 px, 于是气泡宽出一大截(用户实测: "你好"26px 的字装在 101px 的
             # 气泡里)。P3C-2
             bubble.setFont(px_font(FONT_SIZES["sub"]))
-            bubble.setTextFormat(Qt.PlainText)
+            bubble.setTextFormat(Qt.TextFormat.PlainText)
             bubble.setObjectName("GlassUserBubble")     # 角色色渐变 + bubble_me_text
 
             # 宽**和**高都在这儿自算 —— 两个方向都不能赌布局给的 sizeHint:
@@ -991,7 +991,7 @@ class ChatView(QWidget):
                 # 换行档按**同样的字距**自己排一遍取高度(boundingRect 给的是紧框,
                 # 与 QLabel 实际用的行距可能差 1px, 故留 2px 余量)
                 need_h = fm.boundingRect(0, 0, MAX_BUBBLE - PAD_LR, 10000,
-                                         Qt.TextWordWrap, display_content).height()
+                                         Qt.TextFlag.TextWordWrap, display_content).height()
                 bubble.setFixedHeight(need_h + PAD_V + 2)
             else:
                 bubble.setWordWrap(False)
@@ -1010,8 +1010,8 @@ class ChatView(QWidget):
             bubble = AiBubble()
             bubble.setOpenExternalLinks(True)
             bubble.setReadOnly(True)
-            bubble.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            bubble.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             # 像素字号: 下面量自然宽度用的 nowrap span 没有自带 font-size, 它继承的
             # 就是这个控件字体 —— 用 pt 会按 21.7px 量出比实际渲染(契约 13px)宽
             # 约 1.5 倍的气泡(P3C-2, 与用户气泡同一个口径)
@@ -1049,7 +1049,7 @@ class ChatView(QWidget):
             content_col.addWidget(bubble)
 
         # 右键菜单
-        bubble.setContextMenuPolicy(Qt.CustomContextMenu)
+        bubble.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         bubble._msg_role = role
         bubble._msg_content = content
         # 原实现里 QTextBrowser 与 QLabel 两个分支代码逐字相同, 合并
@@ -1081,11 +1081,11 @@ class ChatView(QWidget):
             sticker_label = QLabel()
             sticker_label.setObjectName("chatStickerLabel")
             sticker_label.setStyleSheet("#chatStickerLabel { background: transparent; border: none; }")
-            sticker_label.setAlignment(Qt.AlignLeft)
+            sticker_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
             px = QPixmap(spath)
             if not px.isNull():
                 sticker_size = 120
-                scaled = px.scaled(sticker_size, sticker_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled = px.scaled(sticker_size, sticker_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 sticker_label.setPixmap(scaled)
                 sticker_label.setFixedSize(scaled.size())
                 content_col.addWidget(sticker_label)
@@ -1099,7 +1099,7 @@ class ChatView(QWidget):
         avatar_layout.addStretch()
 
         inner = QWidget()
-        inner.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        inner.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         inner_layout = QHBoxLayout(inner)
         inner_layout.setContentsMargins(0, 0, 0, 0)
         inner_layout.setSpacing(4)
@@ -1113,9 +1113,9 @@ class ChatView(QWidget):
 
         row_layout.addWidget(inner)
         if role == "user":
-            row_layout.setAlignment(Qt.AlignRight)
+            row_layout.setAlignment(Qt.AlignmentFlag.AlignRight)
         else:
-            row_layout.setAlignment(Qt.AlignLeft)
+            row_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         if at_top:
             self.msg_layout.insertWidget(0, row)
@@ -1155,7 +1155,7 @@ class ChatView(QWidget):
         bm_action = menu.addAction(bm_text)
         bm_action.triggered.connect(lambda: self._toggle_bookmark(bm_id, bubble._msg_content, bubble._msg_role))
 
-        menu.exec_(bubble.mapToGlobal(pos))
+        menu.exec(bubble.mapToGlobal(pos))
 
     def _resend_message(self, content):
         """重新发送用户消息"""
@@ -1259,7 +1259,7 @@ class ChatView(QWidget):
 
     def _show_search(self):
         """消息搜索 — 高亮匹配的消息"""
-        from PyQt5.QtWidgets import QInputDialog
+        from PyQt6.QtWidgets import QInputDialog
         text, ok = QInputDialog.getText(self, "搜索消息", "关键词：")
         if not ok or not text.strip():
             return
@@ -1331,7 +1331,7 @@ class ChatView(QWidget):
         btn_layout.setContentsMargins(0, 8, 0, 8)
 
         btn = QPushButton(f"↑ 加载更早的 {remaining} 条消息")
-        btn.setCursor(Qt.PointingHandCursor)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         # 取 sub 档: 它是**可点击控件**(要可读性与点击目标), 与消息正文同档;
         # hint 档是"不抢正文"的说明文字专用档, 给按钮用会偏小。P3C-2b
         btn.setFont(px_mono_font(FONT_SIZES["sub"]))
@@ -1422,7 +1422,7 @@ class ChatView(QWidget):
             self.waveform_widget.show()
             self.call_status_label.show()
             self.call_status_label.setText("朗读中 · 点击停止")
-            self.call_status_label.setCursor(Qt.PointingHandCursor)
+            self.call_status_label.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def sync_if_needed(self):
         """检查数据库是否有新消息（微信端写入的），有则刷新显示

@@ -41,9 +41,9 @@ if os.environ.get("QT_QPA_PLATFORM") != "windows":
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEvent, QEventLoop, QTimer, Qt
-from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PyQt5.QtWidgets import QApplication
+from PyQt6.QtCore import QEvent, QEventLoop, QTimer, Qt
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PyQt6.QtWidgets import QApplication
 
 OUT_DIR = ROOT / ".superpowers" / "preview"
 
@@ -141,8 +141,8 @@ def _make_sticker(path: Path) -> Path:
     px = QPixmap(240, 240)
     px.fill(QColor(0, 0, 0, 0))
     p = QPainter(px)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setPen(Qt.NoPen)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#ffffff"))
     p.drawRoundedRect(0, 0, 240, 240, 28, 28)
     heart = QPainterPath()
@@ -164,7 +164,7 @@ def _pump(app, ms):
     """真的跑一段事件循环 —— 布局激活、首帧渲染都要它(processEvents 不够)"""
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def _flatten(pix: QPixmap, bg: QColor) -> QPixmap:
@@ -244,7 +244,7 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path, sticker: Path,
 
     win.hide()
     win.deleteLater()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     _release_shared_state()
     return out
 

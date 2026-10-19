@@ -103,9 +103,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "windows")   # 要文字就得上真实
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
-from PyQt5.QtGui import QColor, QPainter, QPixmap
-from PyQt5.QtWidgets import QApplication
+from PyQt6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
+from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication
 
 OUT_DIR = ROOT / ".superpowers" / "preview"
 
@@ -165,7 +165,7 @@ def _pump(app, ms):
     """真的跑一段事件循环 —— 布局激活、首帧渲染都要它(processEvents 不够)"""
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def _flatten(pix: QPixmap, bg: QColor) -> QPixmap:
@@ -188,7 +188,7 @@ def _drawer_viewport_point(win, attr):
     P3A-5 的探针取的是内容面左下角, 那是布局的 16px 边距、正好在视口之外, 于是
     "视口按调色板 Base 画成 #efefef"整个漏掉了(深色抽屉 82% 面积白板)。
     """
-    from PyQt5.QtWidgets import QAbstractScrollArea
+    from PyQt6.QtWidgets import QAbstractScrollArea
     content = getattr(win, attr).content
     scroll = (content.findChild(QAbstractScrollArea, "GlassScroll")
               or content.findChild(QAbstractScrollArea))
@@ -207,8 +207,8 @@ def _rail_report(img, win, tokens):
     栏里。Rail 上只有 ⋯ 有文字, 所以"有字"那一路必须按调色板查墨色, 不能只看面。
     """
     import collections
-    from PyQt5.QtGui import QPalette
-    from PyQt5.QtWidgets import QWidget
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QWidget
     from src.gui.design_tokens import contrast_ratio
     out = []
     for w in win._sidebar.findChildren(QWidget):
@@ -225,7 +225,7 @@ def _rail_report(img, win, tokens):
         face = QColor(box.most_common(1)[0][0]).name()
         name = w.objectName() or type(w).__name__
         if hasattr(w, "text") and w.text():
-            ink = w.palette().color(QPalette.ButtonText).name()
+            ink = w.palette().color(QPalette.ColorRole.ButtonText).name()
             out.append(f"{name}(有字) 墨 {ink} 面 {face} {contrast_ratio(ink, face):.2f}:1")
         else:
             out.append(f"{name} 面 {face} "
@@ -324,7 +324,7 @@ def _readability(img, tokens, win, drawer_pt=None) -> str:
     # 白板探测: 深色档下大片亮底 = 视口/背景没吃到契约底(P3A-5 的缺陷签名)
     if tokens["mode"] == "dark":
         small = img.scaled(img.width() // 4, img.height() // 4,
-                           Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                           Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
         light = total = 0
         for y in range(small.height()):
             for x in range(small.width()):
@@ -403,7 +403,7 @@ def render_combo(app, persona_key: str, mode: str, tmp: Path) -> dict:
     win.hide()
     _quiesce(win)
     win.deleteLater()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     _release_shared_state()
     return out
 
@@ -433,8 +433,8 @@ def build_overview(app, saved: dict, modes=("dark", "light")):
                      margin * 2 + rows * (cell_h + cap_h) + (rows - 1) * gap)
     canvas.fill(QColor("#101418"))
     p = QPainter(canvas)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     personas = ["silver_wolf", "flare"]
     try:
         for r, key in enumerate(personas):
@@ -445,8 +445,8 @@ def build_overview(app, saved: dict, modes=("dark", "light")):
                 x = margin + c * (cell_w + gap)
                 y = margin + r * (cell_h + cap_h + gap)
                 p.drawPixmap(x, y, cell_w, cell_h,
-                             QPixmap(str(path)).scaled(cell_w, cell_h, Qt.IgnoreAspectRatio,
-                                                       Qt.SmoothTransformation))
+                             QPixmap(str(path)).scaled(cell_w, cell_h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                       Qt.TransformationMode.SmoothTransformation))
                 p.setPen(QColor("#e6edf3"))
                 p.drawText(x + 2, y + cell_h + 18,
                            f"{resolve_accent(key).label} · {'浅色' if mode == 'light' else '深色'}")

@@ -38,9 +38,9 @@ os.environ.pop("QT_QPA_PLATFORM", None)          # 明确要真屏幕(C 那条)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEventLoop, QPoint, Qt, QTimer
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import QApplication
+from PyQt6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QApplication
 
 INS = 6          # 内区取样边距: 躲开 1px 边框、4px padding 与 8px 圆角(圆角外没画东西)
 TOL = 24         # 众数色到令牌的容差(预乘格式回转有 ±1 的舍入)
@@ -49,7 +49,7 @@ TOL = 24         # 众数色到令牌的容差(预乘格式回转有 ±1 的舍�
 def pump(app, ms):
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
-    loop.exec_()
+    loop.exec()
 
 
 def hex_rgb(s):

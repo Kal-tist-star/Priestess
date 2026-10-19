@@ -203,6 +203,48 @@ def _font_exit_names_must_be_bound():
             "请补 import 或改回正确名字:\n  " + "\n  ".join(bad), returncode=1)
 
 # ══════════════════════════════════════════════════════════
+#  QApplication 必须活满整个会话(Qt6 迁移时登记)
+# ══════════════════════════════════════════════════════════
+# 症状: Qt6 下把 `test_chat_theme_switch.py` 和 `test_toast_pet_surfaces.py`
+#   放同一个 pytest 进程里跑, 后者的 4 个淡入淡出用例全红 —— 但单独跑
+#   `pytest tests/test_toast_pet_surfaces.py` 是 23 passed。红的方式很怪:
+#   `QPropertyAnimation.state()` 报 `Running`, 而 `currentTime()` 恒为 0、
+#   finished 永不发射(`_fade_anim` 不回收、opacity 卡在 0.3);
+#   同一进程里连**裸** QPropertyAnimation(无 parent、无样式)也一样不推进,
+#   而 `QTimer` 照常触发。
+#
+# 根因(实测): 每个测试文件各有一个 `scope="module"` 的 `qapp` fixture, 都是
+#   `QApplication.instance() or QApplication([])`。模块收尾时那个强引用归零,
+#   PyQt 就把 C++ QApplication 析构掉(用插件在 setup/teardown 打点可看到
+#   实例地址在文件边界处变化、中间出现 `None`), 下一个模块再新建一个。Qt6
+#   的统一动画计时器(QUnifiedTimer)是按 QApplication 生命期挂的, app 换一个
+#   之后新建的动画能 `start()`、能进 Running, 但计时器再不走时间。
+#   对照实验: 用插件在 sessionstart 里握住 QApplication 不放,
+#   `theme_switch + toast_pet` 两组从 4 failed 变成 51 passed。
+#
+# 修法: 在这里用 session 级 autouse fixture 把 app 造出来并**一直握住**,
+#   模块级 `qapp` 变成 `QApplication.instance()` 的只读借用, 生命周期不再随
+#   文件结束而断。不改各个测试文件里的 `qapp`(它们本来就先用 instance())。
+_QT_APP = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _qt_app_lives_for_the_whole_session():
+    """整个会话共用一个 QApplication, 且由本 fixture 持有强引用
+
+    作用域必须盖过所有模块级 `qapp`: 只要这里松手, 模块收尾又可能把它析构,
+    动画计时器就再断一次。非 Qt 用例($找不到 QApplication 的纯逻辑文件)不付
+    代价 —— 构造一个 offscreen QApplication 是毫秒级, 而且本仓大部分文件都要它。
+    """
+    global _QT_APP
+    from PyQt6.QtWidgets import QApplication
+    _QT_APP = QApplication.instance() or QApplication([])
+    yield _QT_APP
+    # 故意不 del: 会话结束后进程即退, 这里把引用交还给解释器收尾即可;
+    # 若在 sessionfinish 前后析构, Qt 侧还会再经历一次"app 没了"的状态。
+
+
+# ══════════════════════════════════════════════════════════
 #  配对探针按需开关(12c 后半, 2026-09-21)
 # ══════════════════════════════════════════════════════════
 # tests/test_pairwise_probe.py 的同进程渲染探针要真开窗抓帧(windows 平台),
