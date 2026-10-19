@@ -8,8 +8,9 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 
-sys.path.insert(0, r"D:\普瑞塞斯\ai_chat_companion")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QLabel

@@ -20,11 +20,15 @@ import threading
 import time
 
 from ..utils.logger import get_logger
-from ..utils.path_utils import get_configured_str
+from ..utils.path_utils import get_configured_str, project_root
 
 logger = get_logger(__name__)
 
-_MODEL_DIR_DEFAULT = r"D:\普瑞塞斯\models\qwen2.5-vl-3b-gguf"
+# 模型目录默认值按项目根推导，不写死盘符：
+# ai_chat_companion 的仓库根是 <仓库父目录>/ai_chat_companion，VLM 权重放在
+# 父目录的 models/ 下（体积大、不进 git）。换机/换盘时只要保持这个相对布局即可，
+# 或用 settings.json paths.game_vision_model_dir 覆盖。
+_MODEL_DIR_DEFAULT = str(project_root().parent / "models" / "qwen2.5-vl-3b-gguf")
 _MAIN_GGUF = "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf"
 MMPROJ_GGUF = "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf"
 _N_THREADS = 4          # 线程让核: 给游戏留主核

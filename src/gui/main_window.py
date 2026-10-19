@@ -1845,12 +1845,18 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         try:
             from ..services.realtime_info import get_realtime_service
             rt = get_realtime_service()
-            # 使用主事件循环运行异步更新
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
+            # 用 get_running_loop 而不是 get_event_loop：3.12 起后者在没有运行中的
+            # 循环时会 DeprecationWarning，3.14 直接 RuntimeError。这里分两种情形：
+            #   - 有运行中的循环（qasync 常态）：挂个 task，不阻塞 UI；
+            #   - 没有（单元测试 / 退出期间）：asyncio.run 跑完即可。
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
                 asyncio.ensure_future(rt.update_all())
             else:
-                loop.run_until_complete(rt.update_all())
+                asyncio.run(rt.update_all())
         except Exception as e:
             from ..utils.logger import get_logger
             logger = get_logger(__name__)

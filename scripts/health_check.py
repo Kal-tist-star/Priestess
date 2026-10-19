@@ -69,7 +69,8 @@ def main():
           f"{len(need) - len(missing)}/{len(need)} 在位" + (f", 缺 {missing}" if missing else ""))
 
     # ── 4. 微调权重 ──
-    ft_dir = Path(get_configured_str("gpt_sovits_ft_dir", "GPT_SOVITS_FT_DIR", "D:/sw_ft"))
+    ft_default = str(Path(root.anchor) / "sw_ft")
+    ft_dir = Path(get_configured_str("gpt_sovits_ft_dir", "GPT_SOVITS_FT_DIR", ft_default))
     gpt_w = ft_dir / "silver_wolf-e4.ckpt"
     sov_w = ft_dir / "silver_wolf_e8_s1480.pth"
     both = gpt_w.exists() and sov_w.exists()

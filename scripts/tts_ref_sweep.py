@@ -4,6 +4,7 @@
 输出: cache/tts_round2/<variant>/line<N>.wav
 """
 import os
+import sys
 import time
 
 import requests
@@ -11,6 +12,12 @@ import requests
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, 'data', 'reference_audio', 'silver_wolf')
 OUT = os.path.join(ROOT, 'cache', 'tts_round2')
+# 微调权重目录：settings.json paths.gpt_sovits_ft_dir > 环境变量 > 盘符根 sw_ft。
+# （服务端对 URL 里的中文路径解码会乱码，所以这个目录必须是 ASCII 路径。）
+sys.path.insert(0, ROOT)
+from src.utils.path_utils import get_configured_str as _get_cfg  # noqa: E402
+FT_DIR = _get_cfg('gpt_sovits_ft_dir', 'GPT_SOVITS_FT_DIR',
+                  os.path.splitdrive(ROOT)[0] + '/sw_ft').rstrip('/')
 
 LINES = [
     "嗨！我是银狼，你的黑客朋友。",
@@ -59,8 +66,8 @@ def synth(primary, aux, prompt_txt, out_dir, tag, **sampling):
 
 def swap_weights():
     for ep, path in [
-        ('set_gpt_weights', 'D:/sw_ft/silver_wolf-e4.ckpt'),
-        ('set_sovits_weights', 'D:/sw_ft/silver_wolf_e8_s1480.pth'),
+        ('set_gpt_weights', f'{FT_DIR}/silver_wolf-e4.ckpt'),
+        ('set_sovits_weights', f'{FT_DIR}/silver_wolf_e8_s1480.pth'),
     ]:
         r = requests.get(f'http://127.0.0.1:9881/{ep}', params={'weights_path': path}, timeout=120)
         print(f'{ep}: {r.text[:80]}', flush=True)

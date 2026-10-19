@@ -35,7 +35,7 @@ from PyQt5.QtCore import QTimer, QtMsgType, qInstallMessageHandler, QEventLoop, 
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication
 
-DEFAULT_FRAME_DIR = Path(r"D:\普瑞塞斯\ark_models_out\frames\kalts_default\Relax")
+DEFAULT_FRAME_DIR = ROOT.parent / "ark_models_out" / "frames" / "kalts_default" / "Relax"
 
 # ── Qt 消息捕获: 告警走 qInstallMessageHandler, 不去猜 stderr(Windows 上不可靠) ──
 MESSAGES = []

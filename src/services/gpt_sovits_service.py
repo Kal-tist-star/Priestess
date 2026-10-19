@@ -21,9 +21,10 @@ logger = get_logger(__name__)
 
 # 微调权重目录（必须是 ASCII 路径 — 服务端 URL 参数中文会乱码）。
 # 覆盖链: settings.json paths.gpt_sovits_ft_dir > 环境变量 GPT_SOVITS_FT_DIR >
-# 默认值。如目录下权重缺失则回退零样本权重。
+# 默认值（权重放在当前项目盘符根下的 sw_ft，全 ASCII）。如目录下权重缺失则回退零样本权重。
 _FT_DIR = get_configured_str(
-    "gpt_sovits_ft_dir", "GPT_SOVITS_FT_DIR", "D:/sw_ft").rstrip("/")
+    "gpt_sovits_ft_dir", "GPT_SOVITS_FT_DIR",
+    str(project_root().anchor) + "sw_ft").rstrip("/")
 _API_BASE = get_configured_str("gpt_sovits_api_base", "GPT_SOVITS_API_BASE",
                                "http://127.0.0.1:9881")
 _REFERENCE_DIR = project_root() / "data" / "reference_audio"
@@ -37,7 +38,10 @@ _SESSION.trust_env = False
 _FT_PERSONAS = {"银狼"}
 
 # ── 游戏 ↔ 聊天 场景的 TTS device 自动切换（2026-09-22 用户拍板）──
-_SOVITS_DIR = r"D:\普瑞塞斯\GPT-SoVITS-1007-cu124"
+# 服务端目录同样走配置链，默认按「仓库父目录」推导（GPT-SoVITS 与 ai_chat_companion 平级）。
+_SOVITS_DIR = get_configured_str(
+    "gpt_sovits_dir", "GPT_SOVITS_DIR",
+    str(project_root().parent / "GPT-SoVITS-1007-cu124")).rstrip("\\/")
 _TTS_RUNTIME_PY = _SOVITS_DIR + r"\runtime\python.exe"
 _TTS_YAML_CPU = "GPT_SoVITS/configs/tts_infer_silverwolf.yaml"
 _TTS_YAML_GPU = "GPT_SoVITS/configs/tts_infer_silverwolf_gpu.yaml"

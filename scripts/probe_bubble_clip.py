@@ -12,8 +12,9 @@
 它们分别显示成"（盯着屏幕发"/"？忙去"/"…刷屏"。
 """
 import sys
+from pathlib import Path
 
-sys.path.insert(0, r"D:\普瑞塞斯\ai_chat_companion")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QTextBrowser, QLabel

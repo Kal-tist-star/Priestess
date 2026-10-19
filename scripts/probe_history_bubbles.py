@@ -7,13 +7,14 @@ import os
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 
-sys.path.insert(0, r"D:\普瑞塞斯\ai_chat_companion")
+ROOT = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, ROOT)
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QLabel
 
-ROOT = r"D:\普瑞塞斯\ai_chat_companion"
 TARGET = sys.argv[1] if len(sys.argv) > 1 else "d199160d-36c5-4b2a-bb56-a139f88a28ac"  # 银狼 675 条
 
 tmp = tempfile.mkdtemp(prefix="puresis_probe_")

@@ -115,8 +115,11 @@ class LocalLLM:
         """非流式推理"""
         self._stop_requested = False
         prompt = self._apply_template(messages, system_prompt)
-        
-        loop = asyncio.get_event_loop()
+
+        # 必须是 get_running_loop：Python 3.12 起 get_event_loop() 在没有运行中的
+        # 事件循环时会 DeprecationWarning，3.14 直接抛 RuntimeError。async def 里
+        # 一定有运行中的循环，用 get_running_loop 语义也更正确。
+        loop = asyncio.get_running_loop()
         
         def _run():
             if self._stop_requested:
@@ -148,8 +151,8 @@ class LocalLLM:
         """流式推理，逐句 yield"""
         self._stop_requested = False
         prompt = self._apply_template(messages, system_prompt)
-        
-        loop = asyncio.get_event_loop()
+
+        loop = asyncio.get_running_loop()
         queue = asyncio.Queue()
         
         def _run():
