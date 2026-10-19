@@ -40,6 +40,21 @@ def _is_reasoning_model(model: str) -> bool:
     return any(m.startswith(p) for p in _REASONING_MODEL_PREFIXES)
 
 
+def _is_async_openai(client) -> bool:
+    """这个客户端是不是 openai 的原生异步客户端。
+
+    为什么要判断：`_stream_openai_real` 既可能拿到 `AsyncOpenAI`（生产路径），
+    也可能拿到同步 `OpenAI` 或测试替身（SimpleNamespace）。前者直接 `async for`，
+    后者没有原生的异步迭代，只能走线程桥兜底。
+    """
+    return isinstance(client, openai.AsyncOpenAI)
+
+
+def _is_async_anthropic(client) -> bool:
+    return isinstance(client, anthropic.AsyncAnthropic)
+
+
+
 def resolve_thinking_mode(scene: str, configured: str = "auto") -> bool:
     """把「场景 + 配置」解析成本次调用是否开思考。
 
@@ -73,7 +88,7 @@ class APIClient:
                 kw = {"api_key": claude_key}
                 if cfg.claude_base_url:
                     kw["base_url"] = cfg.claude_base_url
-                self.claude_client = anthropic.Anthropic(**kw)
+                self.claude_client = anthropic.AsyncAnthropic(**kw)
             except Exception as e:
                 logger.warning(f"初始化Claude客户端失败: {e}")
 
@@ -87,7 +102,7 @@ class APIClient:
                 }
                 if cfg.openai_base_url:
                     kw["base_url"] = cfg.openai_base_url
-                self.openai_client = openai.OpenAI(**kw)
+                self.openai_client = openai.AsyncOpenAI(**kw)
             except Exception as e:
                 logger.warning(f"初始化OpenAI客户端失败: {e}")
 
@@ -111,7 +126,7 @@ class APIClient:
             "max_retries": cfg.max_retries,
         }
         try:
-            self.deepseek_client = openai.OpenAI(**kw)
+            self.deepseek_client = openai.AsyncOpenAI(**kw)
             logger.info("使用OpenAI兼容方式连接DeepSeek")
         except Exception as e:
             logger.warning(f"初始化DeepSeek客户端失败: {e}")
@@ -267,14 +282,46 @@ class APIClient:
 
     async def _stream_openai_real(self, client, model, oai_msgs, max_tokens, persona,
                                   thinking=None, is_deepseek=False, scene="base"):
-        """真正的流式：逐 chunk 通过 asyncio.Queue 从线程传入事件循环
+        """真正的流式：优先用 SDK 的原生异步流，必要时回落线程桥
 
         thinking:
             None  = 老行为（按模型自动判断：推理模型跳过采样参数）
             True  = 开思考 —— **不下发** temperature/presence_penalty/frequency_penalty，
                     因为思考模式下它们不报错也不生效，下发只会制造"以为在调"的假象
             False = 关思考 —— 采样参数照常下发
+
+        为什么还留着线程桥：`AsyncOpenAI` 才有 `async for`；测试替身与同步
+        `OpenAI` 都没有，而它们大量出现在既有用例里。生产路径（`_init_deepseek`
+        / `_initialize_clients` 造的都是 AsyncOpenAI）走的是上面那条分支。
         """
+        # 采样参数：思考模式 / 推理模型下会被忽略甚至报错，一律不下发
+        sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
+        extra = (self._thinking_kwargs(model, bool(thinking), is_deepseek, scene)
+                 if thinking is not None else {})
+
+        kwargs = dict(model=model, max_tokens=max_tokens,
+                      messages=oai_msgs, stream=True, timeout=30.0)
+        if not sampling_off:
+            kwargs["temperature"] = persona.temperature
+            kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
+            kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
+        kwargs.update(extra)
+
+        if _is_async_openai(client):
+            # 原生异步：没有线程、没有队列、没有 call_soon_threadsafe
+            try:
+                stream = await client.chat.completions.create(**kwargs)
+                async for chunk in stream:
+                    if chunk.choices:
+                        c = getattr(chunk.choices[0].delta, "content", None)
+                        if c:
+                            yield c
+            except Exception as e:
+                logger.error(f"[API] Stream error: {e}")
+                raise
+            return
+
+        # ── 兜底：同步客户端 / 测试替身 ──
         import threading
         loop = asyncio.get_running_loop()
         q = asyncio.Queue()
@@ -283,20 +330,8 @@ class APIClient:
             # asyncio.Queue 非线程安全，须经事件循环线程投递
             loop.call_soon_threadsafe(q.put_nowait, item)
 
-        # 采样参数：思考模式 / 推理模型下会被忽略甚至报错，一律不下发
-        sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
-        extra = (self._thinking_kwargs(model, bool(thinking), is_deepseek, scene)
-                 if thinking is not None else {})
-
         def _producer():
             try:
-                kwargs = dict(model=model, max_tokens=max_tokens,
-                              messages=oai_msgs, stream=True, timeout=30.0)
-                if not sampling_off:
-                    kwargs["temperature"] = persona.temperature
-                    kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
-                    kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
-                kwargs.update(extra)
                 stream = client.chat.completions.create(**kwargs)
                 for chunk in stream:
                     if chunk.choices:
@@ -381,26 +416,40 @@ class APIClient:
 
     async def _stream_claude_real(self, messages, persona, max_tokens, thinking=None,
                                   scene="base"):
-        """真正的流式：Claude SDK 逐 chunk 输出"""
-        import threading
-        loop = asyncio.get_running_loop()
-        q = asyncio.Queue()
+        """真正的流式：优先用 anthropic 原生异步流，必要时回落线程桥"""
         claude_msgs = [m for m in messages if m["role"] != "system"]
         if thinking is None:
             thinking = resolve_thinking_mode("base", self._thinking_config())
         extra = self._claude_kwargs(bool(thinking), scene)
+        kw = dict(
+            model=self.config_manager.config.claude_model,
+            max_tokens=max_tokens,
+            system=self._claude_system(persona), messages=claude_msgs,
+            **extra,
+        )
+
+        if _is_async_anthropic(self.claude_client):
+            # 原生异步：AsyncMessageStreamManager 也是 async with
+            try:
+                async with self.claude_client.messages.stream(**kw) as stream:
+                    async for text in stream.text_stream:
+                        yield text
+            except Exception as e:
+                logger.error(f"[API] Claude stream error: {e}")
+                raise
+            return
+
+        # ── 兜底：同步客户端 / 测试替身 ──
+        import threading
+        loop = asyncio.get_running_loop()
+        q = asyncio.Queue()
 
         def _put(item):
             loop.call_soon_threadsafe(q.put_nowait, item)
 
         def _producer():
             try:
-                with self.claude_client.messages.stream(
-                    model=self.config_manager.config.claude_model,
-                    max_tokens=max_tokens,
-                    system=self._claude_system(persona), messages=claude_msgs,
-                    **extra,
-                ) as stream:
+                with self.claude_client.messages.stream(**kw) as stream:
                     for text in stream.text_stream:
                         _put(text)
             except Exception as e:
@@ -494,28 +543,31 @@ class APIClient:
 
     async def _chat_with_claude(self, messages, persona, max_tokens, thinking=None,
                                 scene="base") -> str:
-        loop = asyncio.get_running_loop()
         claude_msgs = [{"role": m["role"], "content": m["content"]}
                        for m in messages if m["role"] != "system"]
         if thinking is None:
             thinking = resolve_thinking_mode("base", self._thinking_config())
         extra = self._claude_kwargs(bool(thinking), scene)
+        # anthropic 1.x 已删除 temperature（硬删除，不是弃用）
+        kw = dict(
+            model=self.config_manager.config.claude_model,
+            max_tokens=max_tokens,
+            system=self._claude_system(persona), messages=claude_msgs,
+            **extra,
+        )
 
-        def _sync():
-            # anthropic 1.x 已删除 temperature（硬删除，不是弃用）
-            resp = self.claude_client.messages.create(
-                model=self.config_manager.config.claude_model,
-                max_tokens=max_tokens,
-                system=self._claude_system(persona), messages=claude_msgs,
-                **extra,
-            )
+        if _is_async_anthropic(self.claude_client):
+            resp = await self.claude_client.messages.create(**kw)
             return resp.content[0].text
 
-        return await loop.run_in_executor(None, _sync)
+        def _sync():
+            resp = self.claude_client.messages.create(**kw)
+            return resp.content[0].text
+
+        return await asyncio.get_running_loop().run_in_executor(None, _sync)
 
     async def _chat_with_openai(self, messages, persona, max_tokens, thinking=None,
                                 scene="base") -> str:
-        loop = asyncio.get_running_loop()
         model = self.config_manager.config.openai_model
         oai_msgs = [{"role": "system", "content": persona.system_prompt}]
         oai_msgs.extend(messages)
@@ -523,17 +575,22 @@ class APIClient:
         extra = (self._thinking_kwargs(model, bool(thinking), False, scene)
                  if thinking is not None else {})
 
+        kwargs = dict(model=model, max_tokens=max_tokens, messages=oai_msgs)
+        if not sampling_off:
+            kwargs["temperature"] = persona.temperature
+            kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
+            kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
+        kwargs.update(extra)
+
+        if _is_async_openai(self.openai_client):
+            resp = await self.openai_client.chat.completions.create(**kwargs)
+            return resp.choices[0].message.content
+
         def _sync():
-            kwargs = dict(model=model, max_tokens=max_tokens, messages=oai_msgs)
-            if not sampling_off:
-                kwargs["temperature"] = persona.temperature
-                kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
-                kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
-            kwargs.update(extra)
             resp = self.openai_client.chat.completions.create(**kwargs)
             return resp.choices[0].message.content
 
-        return await loop.run_in_executor(None, _sync)
+        return await asyncio.get_running_loop().run_in_executor(None, _sync)
 
 
     async def _chat_with_local(self, messages, persona, max_tokens) -> str:
@@ -551,7 +608,6 @@ class APIClient:
 
     async def _chat_with_deepseek(self, messages, persona, max_tokens, thinking=None,
                                   scene="base") -> str:
-        loop = asyncio.get_running_loop()
         model = self.config_manager.config.deepseek_model
         dk_msgs = [{"role": "system", "content": persona.system_prompt}]
         dk_msgs.extend(messages)
@@ -562,17 +618,22 @@ class APIClient:
         sampling_off = bool(thinking)
         extra = self._thinking_kwargs(model, bool(thinking), True, scene)
 
+        kwargs = dict(model=model, max_tokens=max_tokens, messages=dk_msgs)
+        if not sampling_off:
+            kwargs["temperature"] = persona.temperature
+            kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
+            kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
+        kwargs.update(extra)
+
+        if _is_async_openai(self.deepseek_client):
+            resp = await self.deepseek_client.chat.completions.create(**kwargs)
+            return resp.choices[0].message.content
+
         def _sync():
-            kwargs = dict(model=model, max_tokens=max_tokens, messages=dk_msgs)
-            if not sampling_off:
-                kwargs["temperature"] = persona.temperature
-                kwargs["presence_penalty"] = getattr(persona, 'presence_penalty', 0.4)
-                kwargs["frequency_penalty"] = getattr(persona, 'frequency_penalty', 0.3)
-            kwargs.update(extra)
             resp = self.deepseek_client.chat.completions.create(**kwargs)
             return resp.choices[0].message.content
 
-        return await loop.run_in_executor(None, _sync)
+        return await asyncio.get_running_loop().run_in_executor(None, _sync)
 
     # ================================================================
     # 工具方法
@@ -643,7 +704,7 @@ class APIClient:
                 kw = {"api_key": claude_key}
                 if self.config_manager.config.claude_base_url:
                     kw["base_url"] = self.config_manager.config.claude_base_url
-                self.claude_client = anthropic.Anthropic(**kw)
+                self.claude_client = anthropic.AsyncAnthropic(**kw)
             else:
                 self.claude_client = None
 
@@ -653,7 +714,7 @@ class APIClient:
                 kw = {"api_key": openai_key}
                 if self.config_manager.config.openai_base_url:
                     kw["base_url"] = self.config_manager.config.openai_base_url
-                self.openai_client = openai.OpenAI(**kw)
+                self.openai_client = openai.AsyncOpenAI(**kw)
             else:
                 self.openai_client = None
 

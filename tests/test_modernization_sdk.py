@@ -195,7 +195,9 @@ def test_deepseek_init_builds_openai_compatible_client():
 
     ac._init_deepseek("sk-fake")
     assert ac.deepseek_client is not None
-    assert type(ac.deepseek_client).__name__ == "OpenAI"
+    # 必须是**异步**客户端：A3 把线程桥换成了 SDK 原生 async。
+    # 退回同步 OpenAI 不会报错，但流式与非流式会悄悄走回线程池兜底分支。
+    assert type(ac.deepseek_client).__name__ == "AsyncOpenAI"
     assert str(ac.deepseek_client.base_url).startswith("https://api.deepseek.com")
 
 
