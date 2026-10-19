@@ -14,9 +14,12 @@
 > | P1-B Qt5 → Qt6 6.11 | `4390142` | 全绿 |
 > | P1-C GPU + P2 能力对齐 | `16482ac` | 全绿 |
 > | P1-A A3 线程桥退役（原生异步） | `ecb3b33` | 全绿 |
+> | 验收红线 2 实测结论入库 | `eec0898` | — |
+> | P1-B B7 打包（PyInstaller + Qt6） | 见下 | 构建通过 |
+> | P1-B B5 高 DPI 与位图出口 | `8c0363d` | 全绿 |
 >
 > **验收红线实测**：首字延迟 3.42s → **0.69s**（思考关）；BGE-M3 语义编码 4866ms → **18ms**（CUDA）；
-> `torch.cuda.is_available()` False → **True**（RTX 4060 Laptop, cu124）；用例总数 517 → **576**。
+> `torch.cuda.is_available()` False → **True**（RTX 4060 Laptop, cu124）；用例总数 517 → **587**。
 >
 > **像素零回归（红线 2）实测结论 —— 原字面口径达不到，改用等价判据**：
 > 127 张 preview PNG 基线来自 2026-10-03（PyQt5 时代）。用 Qt6 重跑全部 8 个 `scripts/preview_*.py`（offscreen）后逐张对比：
@@ -33,6 +36,31 @@
 >
 > **等价判据（已实测通过）**：对 14 张差异最大的图做主色板比对 —— **13/14 的主色交集 8–10/10**（色域、背景、气泡底、强调色一字未变）；唯一 7/10 的 `glass_silver_wolf_dark` 差异色 `#b6c2cf` / `#e6edf3` / `#ebeff2` 正是 Qt6 新渲出来的次级文字与标题墨色。
 > 结论：**布局几何与主题色域零回归；差异 100% 来自字形渲染与随之而来的文字度量**。后续若要比像素，须按 Qt6 重出基线（见 P3）。
+>
+> ### B5 高 DPI 实测结论（`8c0363d`）
+>
+> Qt6 默认开高 DPI 缩放，本机实测 **dpr = 1.25**（`1920x1080 @ 125%` 逻辑分辨率 1536x864）。
+> 但**布局几何零影响** —— Qt 自动按逻辑像素算，`QWidget.width()` 仍是逻辑值，所有 px 令牌（
+> `design_tokens.FONT_SIZES` / `RADIUS` / `SPACING`）、`setFixedSize`、`horizontalAdvance` 都不必改。
+> 真正要修的是**位图的像素密度**：`QPixmap` 默认 `devicePixelRatio = 1.0`，按逻辑值缩放会在屏上
+> 被插值放大 ⇒ 边缘发虚（图标实测 56 个半透明过渡像素）。
+>
+> 做法：新增 `src/gui/dpi.py` 作为唯一出口（`scale_pixmap` / `circular_pixmap`），物理像素 =
+> 逻辑 × dpr 再 `setDevicePixelRatio`；`icons.py` 的 `_current_dpr` 收口过来；8 处裸
+> `QPixmap(...).scaled(逻辑值)` 全改走出口。
+>
+> ⚠️ **offline 环境 dpr=1.0，发虚看不出来** —— 所以这批的牙口是**源码扫描**而非像素断言：
+> 裸 `scaled(字面量)` 归零、`setDevicePixelRatio` 只许出现在 `dpi.py` / `icons.py`、
+> 登记表不留废条目。共 12 条门禁，占 `tests/test_modernization_dpi*.py`。
+>
+> ### B7 打包实测结论
+>
+> PyInstaller 6.19.0 构建**通过**，产物可用。踩到的坑是「**多 Qt 绑定中止**」：
+> `qasync` 与 `pyperclip` 源码里都有 `import PyQt5` 分支，PyInstaller 的 modulegraph
+> **不看运行期条件**、一律照扫，扫到就执行 `hook-PyQt5`；而 `hook-PyQt6` 已跑过 ⇒
+> `multiple Qt bindings` 直接中止构建。修法：`Puresis.spec` 显式 `excludes` PyQt5 全家，
+> `main.py` 在 `import qasync` 之前 `os.environ.setdefault("QT_API", "pyqt6")`
+> （qasync 的探测序是 PyQt5→PyQt6→PySide2→PySide6，不钉就会被先探测到的旧绑定抢走）。
 
 ---
 
@@ -95,9 +123,9 @@
 | B2 | 短枚举全限定 | 277 处 / 33 文件 | `Qt.NoBrush`→`Qt.BrushStyle.NoBrush` 之类，**可脚本化**（枚举名→作用域有固定映射表），但要逐条人工复核 |
 | B3 | 破坏性 API | ~50 处 | `exec_()` 24（Qt6 里 `exec_` 已删，必须 `exec()`）、`QFontMetrics.width` 16（→`horizontalAdvance`）、`globalPos` 5（→`globalPosition().toPoint()`）、`QAction` 2（QtGui→QtWidgets 已归位，需核）、`QApplication.desktop()` 1（→`QApplication.screens()`）、`event.pos()` 1、`grabWindow` 2 |
 | B4 | QSS 兼容 | 101 处 / 14 文件 | Qt6 的 QSS 子集更严，需逐条跑预览验证；`rgba()` 串插值契约（`design_tokens.py` 顶部已写明"QColor 不认 rgba() 串"）要复查 |
-| B5 | 高 DPI 重新校准 | 8 处 `styles.py` + 6 处 `design_tokens.py` + 25 处门禁 | Qt5 用 `AA_EnableHighDpiScaling`（项目当前 0 命中）；Qt6 **默认开启**缩放，项目是 px 字号 + `refresh_px_fonts()` 体系，**渲染会整体偏一档，必须重校准** |
+| B5 | 高 DPI 重新校准 | 8 处 `styles.py` + 6 处 `design_tokens.py` + 25 处门禁 | **实测结论：px 体系不用动**（Qt6 按逻辑像素算，几何零影响）；要修的是位图密度 → 新增 `src/gui/dpi.py` 出口，8 处裸 `scaled(逻辑值)` 全部归位（见上「B5 实测结论」） |
 | B6 | 门禁迁移 | 279 行 PyQt5 引用 / 10 文件 + 像素断言 182 处 | 最大的隐性成本：`grab()` 86 / `pixelColor` 64 / 宽高 32 的期望值全部要在 Qt6 下重新标定 |
-| B7 | 打包 | 2 个 spec | PyInstaller 排除项/隐藏导入需重写 |
+| B7 | 打包 | 2 个 spec | PyInstaller 6.19 构建通过；坑是 modulegraph 不看运行期条件 ⇒ 必须显式 `excludes` PyQt5 全家 + `QT_API=pyqt6`（见上「B7 实测结论」） |
 
 #### P1-C 本地推理与 GPU
 | # | 项 | 现状 | 做什么 |
