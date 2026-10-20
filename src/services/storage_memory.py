@@ -55,7 +55,8 @@ class StorageMemoryMixin:
                     emotion: str = "", significance: float = 0.5,
 
 
-                    session_id: str = "", entities: dict = None):
+                    session_id: str = "", entities: dict = None,
+                    owner_id: str = None, visibility: str = "shared"):
 
 
         """保存一条对话记忆到 memories 表
@@ -95,6 +96,13 @@ class StorageMemoryMixin:
 
 
             entities: 实体分类字典 {"人名": [...], "地名": [...], ...}
+
+            owner_id: 这条记忆"关于谁" —— 'owner:<persona>' / 'qq:<uin>' /
+                'world:<persona>'。None 表示未归属（按迁移前行为，对所有
+                对话可见）。**归属由调用方（inbox.contact_id）决定，不由内容推断**。
+
+            visibility: 'shared' 任何对话可引用 / 'private' 只在与 owner_id
+                本人对话时可见。
 
 
         """
@@ -142,10 +150,11 @@ class StorageMemoryMixin:
                     (persona_id, user_msg, ai_msg, keywords, topics, category, emotion,
 
 
-                     significance, timestamp, session_id, entity_tags)
+                     significance, timestamp, session_id, entity_tags,
+                     owner_id, visibility)
 
 
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 
 
                 """, (
@@ -182,6 +191,12 @@ class StorageMemoryMixin:
 
 
                     json.dumps(entities, ensure_ascii=False) if entities else "{}",
+
+
+                    owner_id,
+
+
+                    visibility or "shared",
 
 
                 ))
@@ -253,10 +268,29 @@ class StorageMemoryMixin:
 
 
 
+    def _owner_filter_sql(self, persona_id: str, owner_id: str):
+        """记忆归属的 SQL 片段 → (子句, 参数)
+
+        `owner_id=None` 返回 `("", [])`，即**今天的查询一个字都不变** —— 桌面端
+        所有既有调用点都不传这个参数，必须逐字节等价。
+
+        给值时**必须在 SQL 层过滤**，不能拿回来在 Python 里筛：FTS5 的
+        `LIMIT 50` 名额一旦被别人的记忆占满，Python 层再删就剩不下几条，
+        表现为"她突然什么都想不起来了"，且极难 debug。
+        """
+        if not owner_id:
+            return "", []
+        return (
+            " AND (owner_id = ? OR (visibility = 'shared'"
+            " AND owner_id = 'world:' || ?))",
+            [owner_id, persona_id],
+        )
+
     def search_memories(self, persona_id: str, query_keywords: list,
 
 
-                        limit: int = 5, query_entities: dict = None) -> list:
+                        limit: int = 5, query_entities: dict = None,
+                        owner_id: str = None) -> list:
 
 
         """根据关键词搜索相关记忆（FTS5 加速）
@@ -335,6 +369,7 @@ class StorageMemoryMixin:
 
 
 
+                owner_clause, owner_params = self._owner_filter_sql(persona_id, owner_id)
 
 
                 seen_ids = set()
@@ -443,9 +478,10 @@ class StorageMemoryMixin:
 
 
                                 AND persona_id = ?
+                                {owner_clause}
 
 
-                            """, fts_ids + [persona_id])
+                            """, fts_ids + [persona_id] + owner_params)
 
 
 
@@ -578,6 +614,7 @@ class StorageMemoryMixin:
 
 
                             AND category IN ({placeholders})
+                            {owner_clause}
 
 
                             ORDER BY timestamp DESC
@@ -586,7 +623,7 @@ class StorageMemoryMixin:
                             LIMIT 30
 
 
-                        """, [persona_id] + cats)
+                        """, [persona_id] + cats + owner_params)
 
 
 
@@ -701,6 +738,7 @@ class StorageMemoryMixin:
 
 
                         WHERE persona_id = ? AND ({like_conditions})
+                        {owner_clause}
 
 
                         ORDER BY timestamp DESC
@@ -709,7 +747,7 @@ class StorageMemoryMixin:
                         LIMIT 30
 
 
-                    """, [persona_id] + like_params)
+                    """, [persona_id] + like_params + owner_params)
 
 
 
@@ -1220,9 +1258,13 @@ class StorageMemoryMixin:
 
 
 
-    def fetch_memory_ids(self, persona_id: str) -> list:
+    def fetch_memory_ids(self, persona_id: str, owner_id: str = None) -> list:
 
-        """全部记忆 id(语义索引增量回填用)"""
+        """全部记忆 id(语义索引增量回填用)
+
+        `owner_id` 给值时只返回"对这次对话可见"的 id —— 语义路的 `allowed`
+        集合就是它；不传等于允许全部（今天的逻辑）。
+        """
 
         try:
 
@@ -1230,11 +1272,12 @@ class StorageMemoryMixin:
 
                 cursor = conn.cursor()
 
+                clause, params = self._owner_filter_sql(persona_id, owner_id)
+
                 cursor.execute(
-
-                    "SELECT id FROM memories WHERE persona_id = ? ORDER BY id",
-
-                    (persona_id,))
+                    "SELECT id FROM memories WHERE persona_id = ?"
+                    + clause + " ORDER BY id",
+                    (persona_id,) + tuple(params))
 
                 return [r[0] for r in cursor.fetchall()]
 
@@ -1246,7 +1289,8 @@ class StorageMemoryMixin:
 
 
 
-    def fetch_memory_rows(self, persona_id: str, ids: list) -> list:
+    def fetch_memory_rows(self, persona_id: str, ids: list,
+                          owner_id: str = None) -> list:
 
         """按 id 批量取行(语义检索路用), 字段与 search_memories 输出一致 + id"""
 
@@ -1262,6 +1306,8 @@ class StorageMemoryMixin:
 
                 placeholders = ",".join("?" * len(ids))
 
+                clause, params = self._owner_filter_sql(persona_id, owner_id)
+
                 cursor.execute(f"""
 
                     SELECT id, user_msg, ai_msg, emotion, keywords,
@@ -1273,8 +1319,9 @@ class StorageMemoryMixin:
                     FROM memories
 
                     WHERE persona_id = ? AND id IN ({placeholders})
+                    {clause}
 
-                """, [persona_id] + list(ids))
+                """, [persona_id] + list(ids) + params)
 
                 rows = []
 

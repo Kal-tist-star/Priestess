@@ -82,10 +82,12 @@ FAST = (
     "test_realtime_info.py",
     "test_relative_time_inject.py",
     "test_semantic_memory.py",
+    "test_source_trust.py",
     "test_tts_switch.py",
     "test_user_profile_guard.py",
     "test_voice_health.py",
     "test_voice_loopback.py",
+    "test_write_gate.py",
     # 碰 Qt 但不建主窗口/不动画, 单文件 <0.5s
     "test_glass_decor.py",
     "test_layout_breakpoints.py",

@@ -1013,8 +1013,11 @@ _ENTRY_MODULES = {
         "零调用者, 见 `模块清单.md:87`)。**P5 不删**: 拍板的删除边界是 `src/gui/` 的"
         "零引用件, `src/services/` 是公开 API 形状、风险类别不同(④档, 钦定不做) "
         "⇒ 登记不删, 等单独裁决",
+    "src/services/write_gate.py":
+        "临时登记(B1 P2): 只交付了服务层与门禁测试, 真正调用点是 B2 的 NapCat 接入"
+        "与 ChatManager 记忆写入改造; 那一步落地后从这里删除",
 }
-_ENTRY_MODULE_COUNT = 1
+_ENTRY_MODULE_COUNT = 2
 
 
 def _script_source_files():

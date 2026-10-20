@@ -19,7 +19,13 @@ logger = get_logger(__name__)
 #   0 = 从未标记过（本版本之前的老库）
 #   1 = 基线：sessions / messages / memories + 8 条幂等 ALTER（引入版本号之前就存在）
 #   2 = B1 P0：contacts 表 + memories.owner_id / visibility + 存量归属回填
-SCHEMA_VERSION = 2
+#   3 = B1 P2：inbox 表（写入闸门）
+SCHEMA_VERSION = 3
+
+# 每一步迁移自己的目标版本号。**不能都写 SCHEMA_VERSION**：老库（version=0）
+# 跑完 P0 会把版本直接顶到最新，后面的步骤就永远进不去了。
+_B1_P0_VERSION = 2
+_B1_P2_VERSION = 3
 
 
 class StorageService(StorageMemoryMixin):
@@ -189,6 +195,8 @@ class StorageService(StorageMemoryMixin):
 
             # ── B1 P0 迁移：版本号 + 联系人 + 记忆归属 ──────────────────
             self._migrate_b1_p0(conn, cursor)
+            # ── B1 P2 迁移：inbox（写入闸门）────────────────────────────
+            self._migrate_b1_p2(conn, cursor)
 
     def _repair_fts_if_needed(self):
         """FTS 索引与内容表失同步时整体重建。
@@ -258,13 +266,13 @@ class StorageService(StorageMemoryMixin):
         except Exception:
             current = 0
 
-        if current >= SCHEMA_VERSION:
+        if current >= _B1_P0_VERSION:
             return
 
         # FTS 残废时，下面任何一条 UPDATE memories 都会炸。先自愈。
         self._repair_fts_if_needed()
 
-        logger.info(f"数据库迁移: user_version {current} → {SCHEMA_VERSION}")
+        logger.info(f"数据库迁移: user_version {current} → {_B1_P0_VERSION}")
         try:
             # 1. 联系人表 —— "对面是谁"这一维
             cursor.execute("""
@@ -340,7 +348,7 @@ class StorageService(StorageMemoryMixin):
             """)
             msgs = cursor.rowcount
 
-            cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            cursor.execute(f"PRAGMA user_version = {_B1_P0_VERSION}")
             conn.commit()
             logger.info(
                 f"B1 P0 迁移完成: memories 回填 {backfilled} 行, messages 回填 {msgs} 行"
@@ -351,6 +359,57 @@ class StorageService(StorageMemoryMixin):
             except Exception:
                 pass
             logger.error(f"B1 P0 迁移失败，已回滚: {e}")
+            raise
+
+    def _migrate_b1_p2(self, conn, cursor):
+        """B1 P2 —— inbox 表（所有跨来源写入的唯一入口）。
+
+        为什么单独一张表而不是直接写 memories：QQ 一天几百条消息，写者会有
+        GUI 线程、微信机器人线程、将来的 NapCat 线程三个来源。让它们各自
+        `INSERT memories` 就是三个写者抢同一个库；而先进 inbox、由
+        `WriteGate.drain()` 单线程消费，则并发问题变成排队问题。
+
+        附带两个白拿的好处：
+          · **对账** —— 断线时没被消费的东西还在 pending，重启不会消失。
+            这是"答应了就一定能做到"的技术底座。
+          · **审计** —— 每条记忆是谁的话、什么原因被丢弃，都留了痕。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+
+        if current >= _B1_P2_VERSION:
+            return
+
+        logger.info(f"数据库迁移: user_version {current} → {_B1_P2_VERSION}")
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS inbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TIMESTAMP NOT NULL,
+                    kind TEXT NOT NULL,
+                    contact_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    status TEXT DEFAULT 'pending',
+                    consumed_at TIMESTAMP,
+                    error TEXT
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_inbox_status
+                ON inbox (status, ts)
+            """)
+            cursor.execute(f"PRAGMA user_version = {_B1_P2_VERSION}")
+            conn.commit()
+            logger.info("B1 P2 迁移完成: inbox 表就绪")
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"B1 P2 迁移失败，已回滚: {e}")
             raise
 
     @contextmanager

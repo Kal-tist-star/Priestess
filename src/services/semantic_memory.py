@@ -265,19 +265,25 @@ def schedule_backfill(db_path, persona: str, embedder):
     _get_bg_executor().submit(_backfill)
 
 
-def semantic_search(storage, persona: str, index, qvec, top_k: int):
-    """语义路: 余弦 top_k → 拉整行 → [(row, cosine)]"""
-    allowed = set(storage.fetch_memory_ids(persona))
+def semantic_search(storage, persona: str, index, qvec, top_k: int,
+                    owner_id: str = None):
+    """语义路: 余弦 top_k → 拉整行 → [(row, cosine)]
+
+    `owner_id` 给值时，`allowed` 只含对这次对话可见的 id —— 否则语义路会
+    绕过 `search_memories` 的归属过滤，把别人的事检索出来。
+    """
+    allowed = set(storage.fetch_memory_ids(persona, owner_id=owner_id))
     hits = index.search(qvec, allowed, top_k)
     if not hits:
         return []
-    rows = storage.fetch_memory_rows(persona, [i for i, _c in hits])
+    rows = storage.fetch_memory_rows(persona, [i for i, _c in hits],
+                                     owner_id=owner_id)
     by_id = {r["id"]: r for r in rows}
     return [(by_id[i], cos) for i, cos in hits if i in by_id]
 
 
 def entity_boost_candidates(storage, persona: str, query_entities: dict,
-                            top_k: int = 15):
+                            top_k: int = 15, owner_id: str = None):
     """实体链接候选（批次 4）—— 纯字符串匹配, 零嵌入依赖
 
     entity_tags 列(建行时写入的 JSON: {"人名": [...], "地名": [...]}) 与查询实体
@@ -296,14 +302,15 @@ def entity_boost_candidates(storage, persona: str, query_entities: dict,
             cursor = conn.cursor()
             likes = " OR ".join(["entity_tags LIKE ?"] * min(len(ents), 8))
             params = [f"%{e}%" for e in ents[:8]]
+            clause, owner_params = storage._owner_filter_sql(persona, owner_id)
             cursor.execute(f"""
                 SELECT id, user_msg, ai_msg, emotion, keywords, topics, category,
                        significance, timestamp, proactive_use, sensitivity,
                        evidence_count, entity_tags
                 FROM memories
-                WHERE persona_id = ? AND ({likes})
+                WHERE persona_id = ? AND ({likes}){clause}
                 ORDER BY timestamp DESC LIMIT ?
-            """, [persona] + params + [top_k * 2])
+            """, [persona] + params + owner_params + [top_k * 2])
             out = []
             for row in cursor.fetchall():
                 try:

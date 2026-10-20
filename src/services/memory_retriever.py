@@ -53,7 +53,8 @@ class HybridMemoryRetriever:
                  current_emotion: str = None,
                  relationship_stage: str = "stranger",
                  topic_context: str = None,
-                 limit: int = 5) -> List[dict]:
+                 limit: int = 5,
+                 owner_id: str = None) -> List[dict]:
         """多维混合检索(词法 + 语义 RRF → 因子管线)
 
         Args:
@@ -64,6 +65,9 @@ class HybridMemoryRetriever:
             relationship_stage: 关系阶段(敏感度过滤)
             topic_context: 当前话题(only_when_relevant 判断)
             limit: 返回数量上限
+            owner_id: 只看"关于谁"的记忆(None = 不过滤, 桌面端今天的逻辑)。
+                **必须三条路全传**：只给词法路加过滤的话，语义路和实体路
+                照样会把别人的事捞出来。
 
         Returns:
             记忆条目列表 [{id, user_msg, ai_msg, emotion, keywords, ...}]
@@ -83,6 +87,7 @@ class HybridMemoryRetriever:
             raw_results = storage.search_memories(
                 persona, kw["keywords"], limit=limit * 3,
                 query_entities=kw.get("entities"),
+                owner_id=owner_id,
             )
             for rank, row in enumerate(raw_results):
                 rid = row.get("id")
@@ -105,7 +110,7 @@ class HybridMemoryRetriever:
                     schedule_backfill(storage.db_path, persona, embedder)
                 qvec = embedder.encode([query])[0]
                 sem = semantic_search(storage, persona, index, qvec,
-                                      top_k=limit * 3)
+                                      top_k=limit * 3, owner_id=owner_id)
                 for rank, (row, _cos) in enumerate(sem):
                     rid = row.get("id")
                     if rid in fused:
@@ -123,7 +128,8 @@ class HybridMemoryRetriever:
                 for rank, (row, overlap_n) in enumerate(
                         entity_boost_candidates(storage, persona,
                                                 kw["entities"],
-                                                top_k=limit * 3)):
+                                                top_k=limit * 3,
+                                                owner_id=owner_id)):
                     rid = row.get("id")
                     ent_term = ENT_WEIGHT * min(overlap_n, 3) / 3.0
                     if rid in fused:

@@ -1,0 +1,231 @@
+"""写入闸门 —— 所有跨来源的写入先落 `inbox`，再由唯一写者消费。
+
+为什么要有这一层（B1 P2 的核心）：
+
+1. **并发变排队**：桌面端、微信桥接、将来的 NapCat 会在不同线程里同时
+   想写记忆。sqlite 能扛住并发写，但"要不要写"这种判断一旦分散到各处，
+   同一条对话被写两遍、或两个来源互相覆盖，就无法追责。改成先 INSERT
+   inbox，再串行消费，并发问题变成排队问题。
+2. **对账**：来源断线时，已经收下但还没消费的东西留在 `pending` 里，
+   重启后继续消费。这是"答应了就一定能做到"的技术底座 —— 没做的事
+   不会因为进程退出而凭空消失。
+3. **审计**：`dropped` 与 `error` 都留痕，B2 校准准入阈值时有据可查。
+
+进程内用 `threading.Lock` 串行化 `drain()`；跨进程锁（msvcrt/fcntl）
+只留了接口不启用 —— B1 一律同进程部署。
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import logging
+import threading
+from typing import Any, Dict, List
+
+logger = logging.getLogger(__name__)
+
+# 记忆准入阈值
+DEDUP_RATIO = 0.92          # 与最近 N 条相似度超过即视为重复
+DEDUP_WINDOW = 200          # 比对窗口（同 persona 最近 200 条）
+MIN_TEXT_LEN = 24           # user_msg + ai_msg 少于这个字数不入库（"你好""在吗"这类）
+
+
+class WriteGate:
+    """inbox 的唯一消费者。"""
+
+    def __init__(self, storage, interval_s: float = 2.0):
+        self._storage = storage
+        self._interval = interval_s
+        self._lock = threading.Lock()
+        self._file_lock = None
+        # 每个 kind 一个 handler：handler(payload, contact_id, inbox_id) -> None
+        self._handlers = {
+            "memory_candidate": self._handle_memory_candidate,
+            "incoming_msg": self._handle_incoming_msg,
+            "event": self._handle_noop,
+            "life_event": self._handle_noop,
+        }
+
+    # ── 生产者侧 ────────────────────────────────────────────────
+
+    def submit(self, kind: str, contact_id: str, payload: dict) -> int:
+        """把一次写入意图投进 inbox，返回 inbox.id。
+
+        只做 INSERT，不做任何决策 —— 决策留给唯一的消费者 `drain()`。
+        """
+        if not contact_id:
+            raise ValueError("submit 必须给 contact_id：无归属的写入会污染主人画像")
+        with self._storage._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO inbox (ts, kind, contact_id, payload, status) "
+                "VALUES (datetime('now'), ?, ?, ?, 'pending')",
+                (kind, contact_id, json.dumps(payload, ensure_ascii=False)),
+            )
+            inbox_id = cursor.lastrowid
+            conn.commit()
+        return int(inbox_id)
+
+    def pending_count(self) -> int:
+        with self._storage._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM inbox WHERE status = 'pending'")
+            return int(cursor.fetchone()[0])
+
+    # ── 消费者侧 ────────────────────────────────────────────────
+
+    def drain(self, max_items: int = 50) -> Dict[str, Any]:
+        """消费最多 max_items 条 pending，返回统计。
+
+        handler 抛异常时该条留在 pending 并记 error，下一轮重试；
+        handler 主动判定"不该记"（重复/太短）时记 dropped 并写明原因。
+        """
+        stats: Dict[str, Any] = {"consumed": 0, "dropped": 0, "errors": []}
+        with self._lock:
+            # 逐条取、逐条消费：一批里如果同时有多条相似记忆，先前的写入必须
+            # 已经落库，去重才看得见它。整批预取会让同批重复内容全部漏过。
+            for _ in range(max_items):
+                rows = self._fetch_pending(1)
+                if not rows:
+                    break
+                inbox_id, kind, contact_id, payload = rows[0]
+                handler = self._handlers.get(kind)
+                if handler is None:
+                    stats["errors"].append(f"unknown kind: {kind}")
+                    self._mark_dropped(inbox_id, f"unknown_kind:{kind}")
+                    continue
+                try:
+                    outcome = handler(payload, contact_id, inbox_id)
+                except Exception as exc:  # noqa: BLE001 —— 单条失败不能拖垮整批
+                    logger.error("inbox #%s 消费失败(%s): %s", inbox_id, kind, exc)
+                    stats["errors"].append(f"#{inbox_id}: {exc}")
+                    self._mark_error(inbox_id, str(exc))
+                    continue
+                if outcome == "dropped":
+                    stats["dropped"] += 1
+                else:
+                    stats["consumed"] += 1
+                self._mark_consumed(inbox_id)
+        return stats
+
+    # ── inbox 读写 ─────────────────────────────────────────────
+
+    def _fetch_pending(self, max_items: int) -> List[tuple]:
+        with self._storage._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, kind, contact_id, payload FROM inbox "
+                "WHERE status = 'pending' ORDER BY id LIMIT ?",
+                (max_items,),
+            )
+            rows = []
+            for r in cursor.fetchall():
+                payload = r[3]
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except ValueError:
+                        payload = {}
+                rows.append((r[0], r[1], r[2], payload or {}))
+            return rows
+
+    def _mark_consumed(self, inbox_id: int) -> None:
+        with self._storage._get_connection() as conn:
+            conn.execute(
+                "UPDATE inbox SET status = 'consumed', consumed_at = datetime('now') "
+                "WHERE id = ?",
+                (inbox_id,),
+            )
+            conn.commit()
+
+    def _mark_error(self, inbox_id: int, error: str) -> None:
+        with self._storage._get_connection() as conn:
+            conn.execute(
+                "UPDATE inbox SET error = ? WHERE id = ?",
+                (error[:500], inbox_id),
+            )
+            conn.commit()
+
+    def _mark_dropped(self, inbox_id: int, reason: str) -> None:
+        with self._storage._get_connection() as conn:
+            conn.execute(
+                "UPDATE inbox SET status = 'dropped', consumed_at = datetime('now'), "
+                "error = ? WHERE id = ?",
+                (f"dropped:{reason}"[:500], inbox_id),
+            )
+            conn.commit()
+
+    # ── handlers ───────────────────────────────────────────────
+
+    def _handle_noop(self, payload: dict, contact_id: str, inbox_id: int) -> str:
+        return "consumed"
+
+    def _handle_incoming_msg(self, payload: dict, contact_id: str,
+                             inbox_id: int) -> str:
+        """B1 阶段消息由调用方自己落库（已存于 messages），这里只做占位。
+
+        B2 接入 NapCat 后，消息的落库也挪到这里，保证只有一个写者。
+        """
+        return "consumed"
+
+    def _handle_memory_candidate(self, payload: dict, contact_id: str,
+                                 inbox_id: int) -> str:
+        """记忆候选：过三道准入（去重 / 长度 / 归属）后写库。"""
+        user_msg = (payload.get("user_msg") or "").strip()
+        ai_msg = (payload.get("ai_msg") or "").strip()
+        persona = payload.get("persona_id") or ""
+        if not persona:
+            self._mark_dropped(inbox_id, "no_persona")
+            return "dropped"
+
+        # ② 长度下限
+        if len(user_msg) + len(ai_msg) < MIN_TEXT_LEN:
+            logger.debug("记忆准入: 太短丢弃 (%d 字)", len(user_msg) + len(ai_msg))
+            self._mark_dropped(inbox_id, "short")
+            return "dropped"
+
+        # ① 去重：与同 persona 最近 N 条比相似度
+        if self._is_duplicate(persona, user_msg, ai_msg):
+            logger.debug("记忆准入: 重复丢弃")
+            self._mark_dropped(inbox_id, "dup")
+            return "dropped"
+
+        # ③ 归属：由 inbox.contact_id 决定，不由内容推断
+        self._storage.save_memory(
+            persona_id=persona,
+            user_msg=user_msg,
+            ai_msg=ai_msg,
+            keywords=payload.get("keywords") or [],
+            topics=payload.get("topics"),
+            category=payload.get("category", "日常"),
+            emotion=payload.get("emotion", ""),
+            significance=float(payload.get("significance", 0.5) or 0.5),
+            session_id=payload.get("session_id", ""),
+            entities=payload.get("entities"),
+            owner_id=contact_id,
+        )
+        return "consumed"
+
+    # ── 准入辅助 ───────────────────────────────────────────────
+
+    def _is_duplicate(self, persona: str, user_msg: str, ai_msg: str) -> bool:
+        try:
+            ids = self._storage.fetch_memory_ids(persona)
+            if not ids:
+                return False
+            rows = self._storage.fetch_memory_rows(
+                persona, ids[-DEDUP_WINDOW:])
+        except Exception as exc:  # noqa: BLE001 —— 闸门自身故障不应阻断写入
+            logger.warning("记忆去重查询失败，跳过去重: %s", exc)
+            return False
+
+        probe = f"{user_msg}\n{ai_msg}"
+        for row in rows:
+            existing = f"{row.get('user_msg', '')}\n{row.get('ai_msg', '')}"
+            if not existing.strip():
+                continue
+            ratio = difflib.SequenceMatcher(None, probe, existing).ratio()
+            if ratio > DEDUP_RATIO:
+                return True
+        return False
