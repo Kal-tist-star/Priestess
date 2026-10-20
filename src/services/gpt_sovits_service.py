@@ -15,7 +15,7 @@ import requests
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..utils.logger import get_logger
-from ..utils.path_utils import project_root, get_configured_str
+from ..utils.path_utils import cache_root, data_root, get_configured_str, project_root
 
 logger = get_logger(__name__)
 
@@ -27,7 +27,7 @@ _FT_DIR = get_configured_str(
     str(project_root().anchor) + "sw_ft").rstrip("/")
 _API_BASE = get_configured_str("gpt_sovits_api_base", "GPT_SOVITS_API_BASE",
                                "http://127.0.0.1:9881")
-_REFERENCE_DIR = project_root() / "data" / "reference_audio"
+_REFERENCE_DIR = data_root() / "reference_audio"
 
 # 本机服务禁走系统代理（批次体检 2026-09-21: HTTP_PROXY 指向本机代理且 NO_PROXY
 # 为空, 代理把「上游拒绝」包装成 502 —— is_ready 曾误判在线, 合成第一跳必失败）
@@ -228,7 +228,7 @@ class GptSovitsService(QObject):
             # connect 超时 3s(服务不在即快速失败), read 超时放宽到 180s(CPU 长句推理)
             resp = _SESSION.post(f"{_API_BASE}/tts", json=payload, timeout=(3, 180))
             if resp.status_code == 200 and len(resp.content) > 100:
-                out_dir = project_root() / "cache" / "gpt_sovits"
+                out_dir = cache_root() / "gpt_sovits"
                 out_dir.mkdir(parents=True, exist_ok=True)
                 out_path = str(out_dir / f"gs_{os.urandom(4).hex()}.wav")
                 with open(out_path, "wb") as f:

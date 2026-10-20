@@ -8,6 +8,7 @@ import sys
 import time
 
 import requests
+from src.utils.path_utils import get_configured_str as _get_cfg  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, 'data', 'reference_audio', 'silver_wolf')
@@ -15,7 +16,6 @@ OUT = os.path.join(ROOT, 'cache', 'tts_round2')
 # 微调权重目录：settings.json paths.gpt_sovits_ft_dir > 环境变量 > 盘符根 sw_ft。
 # （服务端对 URL 里的中文路径解码会乱码，所以这个目录必须是 ASCII 路径。）
 sys.path.insert(0, ROOT)
-from src.utils.path_utils import get_configured_str as _get_cfg  # noqa: E402
 FT_DIR = _get_cfg('gpt_sovits_ft_dir', 'GPT_SOVITS_FT_DIR',
                   os.path.splitdrive(ROOT)[0] + '/sw_ft').rstrip('/')
 

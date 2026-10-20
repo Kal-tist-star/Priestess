@@ -12,10 +12,78 @@
 import logging
 import os
 import sys
+import tempfile
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 
 _initialized = False
+
+# 文件日志实际落在哪（诊断用；None = 本轮连临时目录都没开出来）
+_active_log_path = None
+
+
+def active_log_path():
+    """返回当前生效的日志文件路径（没开出来返回 None）
+
+    打包版里日志目录可能不可写（低权限跑 `Program Files` 下的产物、
+    或高完整性构建出来的 `_internal/`），此时会降级到临时目录 ——
+    运维排查要能知道"日志到底写哪儿去了"。
+    """
+    return _active_log_path
+
+
+def _candidate_log_dirs():
+    """按优先级给出可尝试的日志目录
+
+    1. `path_utils.log_dir()` —— 已经做过"真写一个探针文件"的可写性探测，
+       开发模式和可写部署下就是项目根的 `logs/`，不可写时自动回落到
+       `%LOCALAPPDATA%\\Puresis\\logs` 或临时目录
+    2. 系统临时目录下的 `puresis-logs/`（连 log_dir 的回落都失败时的最后一站）
+
+    **每一个候选都必须自己扛住异常**。`tempfile.gettempdir()` 在没有任何
+    可写临时目录的机器上会抛 `FileNotFoundError`（不是返回路径），而它在
+    生成器里被 yield 出去时，调用方的 `try` 已经不在作用域了 —— 会直接
+    穿透成 import 期崩溃。2026-10-20 实测栽过这一下。
+    """
+    from ..utils.path_utils import log_dir
+    try:
+        yield log_dir()
+    except Exception:                     # noqa: BLE001 —— 拿不到就跳过这个候选
+        pass
+    try:
+        yield Path(tempfile.gettempdir()) / "puresis-logs"
+    except Exception:                     # noqa: BLE001 —— 没临时目录就别给这个候选
+        return
+
+
+def _open_file_handler():
+    """尽力开一个滚动文件日志；开不出来就返回 (None, None)
+
+    **绝不能抛异常**：本函数在 `get_logger()` 里、也就是在模块 import 期被调用
+    一次（`logger = get_logger(__name__)` 满仓都是）。import 期抛错等于整个程序
+    起不来，而且栈顶停在 logger 自己身上，现场看着像"日志坏了"而不是"目录权限"。
+    2026-10-20 实测：打包版 `Puresis.exe` 低权限启动必死在这行
+    `RotatingFileHandler(...)` 的 `PermissionError`，窗口都没建。
+    """
+    global _active_log_path
+    last_err = None
+    for d in _candidate_log_dirs():
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / "puresis.log"
+            # 先真开一次：目录存在 ≠ 可写（只读挂载、高完整性 `_internal` 都这样）
+            fh = RotatingFileHandler(
+                str(path), maxBytes=5 * 1024 * 1024, backupCount=5,
+                encoding="utf-8"
+            )
+            _active_log_path = str(path)
+            return fh, path
+        except (OSError, ValueError) as e:      # PermissionError 是 OSError 子类
+            last_err = e
+            continue
+    _active_log_path = None
+    return None, last_err
 
 
 def _setup_root_logger():
@@ -25,33 +93,36 @@ def _setup_root_logger():
         return
     _initialized = True
 
-    from ..utils.path_utils import project_root
-    log_dir = project_root() / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "puresis.log"
-
     root = logging.getLogger("puresis")
     root.setLevel(logging.DEBUG)
 
-    # 文件 handler — 滚动日志 5MB × 5
-    fh = RotatingFileHandler(
-        str(log_file), maxBytes=5 * 1024 * 1024, backupCount=5,
-        encoding="utf-8"
-    )
-    fh.setLevel(logging.DEBUG)
-    fh.setFormatter(logging.Formatter(
-        '[%(asctime)s] %(name)s %(levelname)s: %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S'
-    ))
-    root.addHandler(fh)
+    # 文件 handler — 滚动日志 5MB × 5，开不出来就退化成"只有控制台"
+    fh, _info = _open_file_handler()
+    if fh is not None:
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(logging.Formatter(
+            '[%(asctime)s] %(name)s %(levelname)s: %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        ))
+        root.addHandler(fh)
 
     # 控制台 handler — INFO 级别
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setLevel(logging.INFO)
-    ch.setFormatter(logging.Formatter(
-        '[%(levelname)s] %(name)s: %(message)s'
-    ))
-    root.addHandler(ch)
+    # `console=False` 的打包 exe 里 sys.stdout / sys.stderr 都是 **None**，
+    # 挂一个 stream=None 的 handler 会在每条日志上抛 AttributeError 再被
+    # logging 的内部 handleError 吞掉（日志静默丢失），所以先探一下。
+    stream = sys.stdout or sys.stderr
+    if stream is not None:
+        ch = logging.StreamHandler(stream)
+        ch.setLevel(logging.INFO)
+        ch.setFormatter(logging.Formatter(
+            '[%(levelname)s] %(name)s: %(message)s'
+        ))
+        root.addHandler(ch)
+
+    # 一个 handler 都没有时（无控制台 + 目录不可写）别让记录变哑弹：
+    # 挂 NullHandler 只是让 logging 不再抱怨，诊断信息靠 active_log_path() 查。
+    if not root.handlers:
+        root.addHandler(logging.NullHandler())
 
     # 捕获未处理异常
     def excepthook(exc_type, exc_value, exc_tb):

@@ -52,8 +52,8 @@ class AudioPlayer:
         self._ffmpeg = shutil.which('ffmpeg')
         if not self._ffmpeg:
             # 尝试常见位置 + 配置自定义位置 + 打包目录(EXE 同层与 _internal)
-            from ..utils.path_utils import get_configured_str
-            meipass = getattr(sys, '_MEIPASS', '')
+            from ..utils.path_utils import bundle_root, get_configured_str
+            bundle_dir = str(bundle_root())
             exe_dir = os.path.dirname(sys.executable)
             candidates = ['C:/ffmpeg/bin/ffmpeg.exe',
                           'F:/ffmpeg-8.1-full_build/bin/ffmpeg.exe',
@@ -61,8 +61,10 @@ class AudioPlayer:
             configured = get_configured_str("ffmpeg_path", "FFMPEG_PATH")
             if configured:
                 candidates.insert(0, configured)
-            if meipass:
-                candidates.append(os.path.join(meipass, 'ffmpeg.exe'))
+            if getattr(sys, 'frozen', False) and bundle_dir:
+                # 打包内置的 ffmpeg（只读资源区）—— 走 bundle_root() 而不是裸
+                # sys._MEIPASS，路径规则只留一处（见 path_utils 的两根说明）
+                candidates.append(os.path.join(bundle_dir, 'ffmpeg.exe'))
             if exe_dir:
                 candidates.append(os.path.join(exe_dir, 'ffmpeg.exe'))
             for p in candidates:

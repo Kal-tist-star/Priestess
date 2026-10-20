@@ -31,9 +31,9 @@ def category_label(cat: str) -> str:
 
 class MemoryAdminService:
     def __init__(self, root=None):
-        from ..utils.path_utils import project_root
+        from ..utils.path_utils import data_root
         self._root_is_injected = root is not None
-        self._root = root or project_root()
+        self._root = root or data_root()
         # 测试隔离: root 注入时 facts 的 StorageService 也指向 tmp db
         # （无参 StorageService() 走真实 data/chats.db）
         self._db_path = str(self._root / "db.sqlite") if self._root_is_injected else None

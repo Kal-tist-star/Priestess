@@ -21,7 +21,7 @@ import numpy as np
 
 import json
 
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root, project_root
 
 _ENV_MODEL = "PURESIS_EMBED_MODEL"
 _ENV_DEVICE = "PURESIS_EMBED_DEVICE"
@@ -124,7 +124,7 @@ class SemanticMemoryIndex:
 
     @property
     def path(self):
-        base = self.index_dir or os.path.join(str(project_root()), "data", "memories")
+        base = self.index_dir or os.path.join(str(data_root()), "memories")
         return os.path.join(base, f"{self.persona}_semidx.npz")
 
     def load(self):

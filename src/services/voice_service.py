@@ -35,14 +35,20 @@ def _set_shared_vosk_model(model):
 import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
 from .audio_player import AudioPlayer
-from ..utils.path_utils import project_root
+from ..utils.path_utils import cache_root, find_python, project_root
 
 # 所有模型路径统一使用应用根目录的绝对路径，避免 CWD 不同导致找不到模型
 _BASE = project_root()
 
 # EXE 打包模式下，数据可能在 _internal/ 子目录
 def _data_dir(path: str) -> Path:
-    """返回数据目录路径，兼容 EXE 打包和开发模式"""
+    """返回数据目录路径，兼容 EXE 打包和开发模式
+
+    优先级: <exe 旁或项目根>/path > <_internal>/path。
+    main.py 的 setup_environment 打包时**刻意不复制**那几个大模型目录
+    （SenseVoice 896MB + whisper 464MB + vosk 65MB），它们只存在于
+    `_internal/`，所以这里的回落是**唯一**能找到它们的路径 —— 别删。
+    """
     d = _BASE / path
     if d.is_dir():
         return d
@@ -60,17 +66,17 @@ _VOSK_MODEL_SRC = None  # 运行时确定：大模型优先
 _VOSK_MODEL_DIR = None
 
 # Whisper small 模型路径
-_WHISPER_MODEL_SRC = _BASE / "data" / "faster-whisper-small"
+_WHISPER_MODEL_SRC = _data_dir("data/faster-whisper-small")
 _WHISPER_MODEL_DIR = None
 
 # Whisper large-v3 模型路径（GPU 用户推荐）
 # 优先检查 data/ 下，再检查 huggingface_cache/（旧版下载路径）
-_WHISPER_LARGE_SRC = _BASE / "data" / "faster-whisper-large-v3"
-_WHISPER_LARGE_HF = _BASE / "data" / "huggingface_cache" / "keepitsimple" / "faster-whisper-large-v3"
+_WHISPER_LARGE_SRC = _data_dir("data/faster-whisper-large-v3")
+_WHISPER_LARGE_HF = _data_dir("data/huggingface_cache/keepitsimple/faster-whisper-large-v3")
 _WHISPER_LARGE_DIR = None
 
 # SenseVoice 模型路径（阿里达摩院，专为中文优化，~200MB 从 ModelScope 下载）
-_SENSEVOICE_MODEL_SRC = _BASE / "data" / "SenseVoiceSmall"
+_SENSEVOICE_MODEL_SRC = _data_dir("data/SenseVoiceSmall")
 
 
 def _find_large_model():
@@ -195,7 +201,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
 
     def _init_temp_dir(self):
         """创建本次会话的TTS临时目录（放在程序 cache/ 下，不放C盘）"""
-        _cache = project_root() / "cache" / "tts"
+        _cache = cache_root() / "tts"
         _cache.mkdir(parents=True, exist_ok=True)
         # 清理上次残留
         import shutil as _su
@@ -265,7 +271,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
                 # VOSK 原生代码不支持中文路径 → 复制到 cache 目录
                 if any(ord(c) > 127 for c in src):
                     import shutil
-                    dst = os.path.join(str(project_root()), "cache", "vosk-model")
+                    dst = os.path.join(str(cache_root()), "vosk-model")
                     if not os.path.isdir(dst) or _model_needs_update(src, dst):
                         shutil.rmtree(dst, ignore_errors=True)
                         shutil.copytree(src, dst)
@@ -301,7 +307,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
             # 方案1：检查本地缓存的 JIT 文件（避免网络下载）
             import os as _os
             local_jit = _os.path.join(
-                str(project_root()), "cache", "silero_vad.jit"
+                str(cache_root()), "silero_vad.jit"
             )
             if _os.path.exists(local_jit):
                 self._vad_model = torch.jit.load(local_jit)
@@ -369,7 +375,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
             # 中文路径处理（缓存副本，放在程序 cache/ 下）
             if any(ord(c) > 127 for c in src):
                 import shutil as _su
-                dst = os.path.join(str(project_root()), "cache", "whisper-model")
+                dst = os.path.join(str(cache_root()), "whisper-model")
                 if not os.path.isdir(dst) or _model_needs_update(src, dst):
                     _su.rmtree(dst, ignore_errors=True)
                     _su.copytree(src, dst)
@@ -399,7 +405,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
                     if not os.path.isdir(src):
                         return False
                     if any(ord(c) > 127 for c in src):
-                        dst = os.path.join(str(project_root()), "cache", "whisper-model")
+                        dst = os.path.join(str(cache_root()), "whisper-model")
                         if not os.path.isdir(dst) or _model_needs_update(src, dst):
                             _su.rmtree(dst, ignore_errors=True)
                             _su.copytree(src, dst)

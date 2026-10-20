@@ -89,6 +89,8 @@ FAST = (
     "test_modernization_dpi.py",
     "test_modernization_dpi_bitmaps.py",
     "test_modernization_optional_deps.py",
+    # 打包可启动性: 全静态 AST + 三个小 subprocess 探针, 单文件 ~1s
+    "test_packaging_launch.py",
     "test_speech_routing.py",
     # 门禁自身的门禁: 只读 ci.py 的表, 不跑任何用例(单文件 <0.1s)
     "test_ci_tiers.py",

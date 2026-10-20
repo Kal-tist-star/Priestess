@@ -5,7 +5,7 @@ logger = get_logger(__name__)
 import time
 from typing import Callable, Optional
 from dataclasses import dataclass
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 
 
 @dataclass
@@ -31,7 +31,7 @@ class ModelDownloader:
     }
     
     def __init__(self):
-        self._models_dir = project_root() / "data" / "models"
+        self._models_dir = data_root() / "models"
         self._models_dir.mkdir(parents=True, exist_ok=True)
         self._cancel_requested = False
     

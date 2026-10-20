@@ -237,8 +237,8 @@ class VoiceLoopbackService:
         if self._own_model is None:
             try:
                 from faster_whisper import WhisperModel
-                from ..utils.path_utils import project_root
-                local = project_root() / "data" / "faster-whisper-small"
+                from ..utils.path_utils import data_root
+                local = data_root() / "faster-whisper-small"
                 model_ref = str(local) if local.is_dir() else "small"
                 self._own_model = WhisperModel(
                     model_ref,

@@ -7,8 +7,8 @@ from datetime import datetime
 
 
 def _memory_dir() -> Path:
-    from ..utils.path_utils import project_root
-    d = project_root() / "data" / "memories"
+    from ..utils.path_utils import data_root
+    d = data_root() / "memories"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

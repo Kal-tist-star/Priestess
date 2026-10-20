@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List
 from ..models.emotion_state import EmotionState, clamp
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 
 
 @dataclass
@@ -155,7 +155,7 @@ class PersonalityCore:
         self._baseline: PersonalityDrive = PersonalityDrive()
         self._history: List[dict] = []  # 最近50次驱动力快照
         self._last_update: datetime = datetime.now()
-        self._persistence_path = project_root() / "data" / "memories" / f"{persona}_core.json"
+        self._persistence_path = data_root() / "memories" / f"{persona}_core.json"
 
         # 加载角色基础配置
         profile = DRIVE_PROFILES.get(persona, DRIVE_PROFILES["普瑞赛斯"])

@@ -14,7 +14,7 @@ import json
 import random
 from datetime import datetime
 from typing import Optional
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 
 
 class ProactiveSystem:
@@ -35,7 +35,7 @@ class ProactiveSystem:
         self._last_proactive: Optional[datetime] = None
         self._last_check: datetime = datetime.now()
         self._persistence_path = (
-            project_root() / "data" / "memories" / f"{persona}_proactive.json"
+            data_root() / "memories" / f"{persona}_proactive.json"
         )
         self._load()
 

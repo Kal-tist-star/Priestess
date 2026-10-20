@@ -4,8 +4,8 @@ import re
 from PyQt6.QtWidgets import QLabel, QGraphicsOpacityEffect
 from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
 from PyQt6.QtGui import QPixmap
-from ..utils.path_utils import project_root as _project_root
 from .dpi import scale_pixmap
+from ..utils.path_utils import project_root as _project_root
 
 
 # ── 淡入淡出 ──────────────────────────────────────────────────

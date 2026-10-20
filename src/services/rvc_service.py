@@ -12,7 +12,8 @@ import torch.nn.functional as F
 # ---------------------------------------------------------
 # 路径（优先项目目录 → 环境变量 → 默认路径）
 # ---------------------------------------------------------
-from ..utils.path_utils import project_root as _pr
+from ..utils.path_utils import project_root as _pr  # noqa: E402
+
 _PROJECT_ROOT = _pr()
 
 

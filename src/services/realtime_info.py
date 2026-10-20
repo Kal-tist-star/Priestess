@@ -8,12 +8,12 @@ import json
 import asyncio
 from datetime import datetime
 from typing import Dict, List
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-CACHE_PATH = project_root() / "data" / "cache" / "realtime_info.json"
+CACHE_PATH = data_root() / "cache" / "realtime_info.json"
 CACHE_TTL_HOURS = 12  # 缓存有效期
 
 # wttr.in 的 lang=zh 翻译已失效，改用 WWO 天气代码映射中文

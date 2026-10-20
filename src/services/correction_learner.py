@@ -12,7 +12,7 @@
 import json
 from datetime import datetime
 from typing import Dict, List
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -25,7 +25,7 @@ class CorrectionLearner:
 
     def __init__(self, persona: str):
         self._persona = persona
-        self._path = project_root() / "data" / "memories" / f"{persona}_corrections.json"
+        self._path = data_root() / "memories" / f"{persona}_corrections.json"
         self._corrections: List[Dict] = []
         self._lessons: List[str] = []  # 提取的教训
         self._load()

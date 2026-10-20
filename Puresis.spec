@@ -60,6 +60,18 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[_join('hooks', 'runtime_add_site_packages.py')],
     excludes=['onnxruntime', 'onnxruntime_gpu',
+              # llama_cpp 必须排除, 否则打出来的包**启动即崩**（2026-10-20 实测）:
+              # PyInstaller 会把 llama_cpp 的 .py 塞进 PYZ, 但没有任何 hook 去收集
+              # llama_cpp/lib/*.dll（CUDA 轮子里是 ggml-base/ggml-cpu/ggml-cuda/
+              # llama/mtmd ≈ 900MB）。于是 `llama_cpp._ctypes_extensions` 会去算
+              # `_internal/llama_cpp/lib` 这个并不存在的目录, add_dll_directory
+              # 直接抛 `FileNotFoundError: [WinError 3]`；又因为它不是 ImportError,
+              # 当时 local_llm.py 的 `except ImportError` 接不住 → 主窗口还没建就退出。
+              # 排除之后 import 会落回系统 site-packages（runtime hook 已把系统
+              # site-packages 加进 sys.path），DLL 与 torch\lib 的 cudart/cublas
+              # 都还在原位, 本地推理照常可用。
+              'llama_cpp', 'llama_cpp.llama_cpp', 'llama_cpp._ctypes_extensions',
+              'llama_cpp.llama_chat_format', 'llama_cpp.mtmd_cpp',
               # Qt6 迁移后必须显式排除 PyQt5 全家: qasync 与 pyperclip 的源码里都有
               # `import PyQt5` 分支, PyInstaller 的 modulegraph 不看运行期条件、
               # 一律照扫, 扫到就执行 hook-PyQt5 —— 而 hook-PyQt6 已跑过, PyInstaller

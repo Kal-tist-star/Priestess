@@ -35,7 +35,7 @@ from ..models.persona import PersonaManager
 from ..core.api_client import APIClient
 from ..core.chat_manager import ChatManager
 from ..services.notification_service import NotificationService
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root, project_root
 from .history_panel import HistoryPanelMixin
 
 # 图标栏图标的原生绘制尺寸。必须与按钮的 setIconSize 同源 —— P3A-3 质量审查实测:
@@ -1814,8 +1814,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
 
             # 每周自动 VACUUM（检查上次 VACUUM 时间）
             import json
-            from ..utils.path_utils import project_root
-            state_path = project_root() / "data" / "cache" / "db_state.json"
+            from ..utils.path_utils import data_root
+            state_path = data_root() / "cache" / "db_state.json"
             last_vacuum = None
             if state_path.exists():
                 try:

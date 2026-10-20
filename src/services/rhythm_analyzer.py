@@ -13,7 +13,7 @@
 import json
 from datetime import datetime
 from typing import Dict
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -24,7 +24,7 @@ class RhythmAnalyzer:
 
     def __init__(self, persona: str):
         self._persona = persona
-        self._path = project_root() / "data" / "memories" / f"{persona}_rhythm.json"
+        self._path = data_root() / "memories" / f"{persona}_rhythm.json"
         self._data = {
             "sessions": [],        # [{"date": str, "count": int, "start": str, "end": str}]
             "hourly_counts": {},   # {"0": 5, "1": 3, ...} 每小时的消息数

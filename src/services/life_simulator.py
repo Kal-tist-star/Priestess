@@ -66,9 +66,9 @@ class LifeSimulator:
     """per-persona 生活片段管理器: 装载/落盘/注入文本/冷却判定"""
 
     def __init__(self, persona: str, path=None):
-        from ..utils.path_utils import project_root
+        from ..utils.path_utils import data_root
         self._persona = persona
-        self._path = path or (project_root() / "data" / "memories" / f"{persona}_life.json")
+        self._path = path or (data_root() / "memories" / f"{persona}_life.json")
         self._data = {"recent": [], "last_activity": None, "last_sim": None}
         self._load()
 

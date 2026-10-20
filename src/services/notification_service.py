@@ -75,8 +75,8 @@ class NotificationService(QObject):
         self.config_manager = config_manager
         self.notifications: List[Notification] = []
         self.tray_icon: Optional[QSystemTrayIcon] = None
-        from ..utils.path_utils import project_root
-        self.storage_path = str(project_root() / "data" / "notifications.json")
+        from ..utils.path_utils import data_root
+        self.storage_path = str(data_root() / "notifications.json")
 
         self.load_notifications()
         self.setup_cleanup_timer()

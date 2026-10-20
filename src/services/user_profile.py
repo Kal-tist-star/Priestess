@@ -18,7 +18,7 @@ import json
 import re
 from datetime import datetime
 from typing import Dict, List, Optional
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -133,7 +133,7 @@ class UserProfile:
             "last_updated": datetime.now().isoformat(),
             "exchange_count": 0,
         }
-        self._path = path or (project_root() / "data" / "memories" / f"{persona}_user_profile.json")
+        self._path = path or (data_root() / "memories" / f"{persona}_user_profile.json")
         self._load()
 
     def update_from_message(self, user_msg: str, ai_msg: str = ""):

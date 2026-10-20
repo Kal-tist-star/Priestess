@@ -21,8 +21,8 @@ class StorageService(StorageMemoryMixin):
 
     def __init__(self, db_path: str = None):
         if db_path is None:
-            from ..utils.path_utils import project_root
-            db_path = str(project_root() / "data" / "chats.db")
+            from ..utils.path_utils import data_root
+            db_path = str(data_root() / "chats.db")
         self.db_path = Path(db_path)
         self._local = threading.local()  # 线程级连接池
         self._init_database()
@@ -817,8 +817,8 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
         """
         import shutil
         if backup_dir is None:
-            from ..utils.path_utils import project_root
-            backup_dir = str(project_root() / "data" / "backups")
+            from ..utils.path_utils import data_root
+            backup_dir = str(data_root() / "backups")
         backup_path = Path(backup_dir)
         backup_path.mkdir(parents=True, exist_ok=True)
 
@@ -868,8 +868,8 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
         """从备份恢复数据库"""
         import shutil
         if backup_dir is None:
-            from ..utils.path_utils import project_root
-            backup_dir = str(project_root() / "data" / "backups")
+            from ..utils.path_utils import data_root
+            backup_dir = str(data_root() / "backups")
         db_backup = Path(backup_dir) / "chats.db"
         if not db_backup.exists():
             return False

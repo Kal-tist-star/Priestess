@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 
 """
 普瑞赛斯 V2 - 主程序入口（本地模型驱动）
@@ -28,6 +28,20 @@ import os
 import asyncio
 import tempfile
 from pathlib import Path
+
+# 必须在**任何**三方 import 之前：没有可写临时目录的机器上，
+# `tempfile.gettempdir()` 会直接抛 FileNotFoundError，而 torch / PyQt /
+# logging 的初始化链里到处都在调它 —— 程序会在 import 期就死，窗口都建不出来。
+# 实现放在 path_utils（只依赖标准库），这里只负责尽早触发。
+# 兜底：万一 path_utils 自己都 import 不了（比如被裁掉了），也不能让入口
+# 抛 NameError —— 那就等于用一种崩溃换另一种崩溃。
+try:
+    from src.utils.path_utils import ensure_usable_tempdir as _ensure_usable_temp
+except Exception:                                          # noqa: BLE001
+    def _ensure_usable_temp():                             # type: ignore[misc]
+        return ""
+
+_ensure_usable_temp()
 
 # === 钉死 qasync 选哪套 Qt 绑定 ===
 # qasync 的探测顺序是 PyQt5 → PyQt6 → PySide2 → PySide6, 谁先 import 成功就用谁。
@@ -87,7 +101,18 @@ def setup_environment():
             _dst = os.path.join(exe_dir, _dir)
             if os.path.isdir(_src) and not os.path.isdir(_dst):
                 try:
-                    _shutil.copytree(_src, _dst, dirs_exist_ok=True)
+                    # **只搬小文件**：`data/` 里装着 SenseVoiceSmall(896MB)、
+                    # faster-whisper-small(464MB)、vosk(65MB) —— 整目录 copytree
+                    # 要复制 1.4GB、assets 还有 111MB，实测开机卡 30s+ 且白占一倍
+                    # 磁盘（2026-10-20 实测 dist 膨胀到 4.4GB）。
+                    # 大模型留在 `_internal/` 原处只读引用即可：voice_service 的
+                    # `_data_dir()` 会在 exe 旁找不到时回落 `_internal/`。
+                    _ignore = _shutil.ignore_patterns(
+                        'SenseVoiceSmall', 'faster-whisper-small',
+                        'faster-whisper-large-v3', 'vosk-model-*',
+                        'huggingface_cache', 'models', 'cache',
+                    )
+                    _shutil.copytree(_src, _dst, dirs_exist_ok=True, ignore=_ignore)
                 except Exception:
                     pass
 
@@ -185,27 +210,52 @@ async def main_async(dlog=None):
     app.setOrganizationName("普瑞赛斯")
 
     # 单实例限制
-    _LOCK_FILE = str(_app_root() / "instance.lock")
-    import atexit as _atexit
-    def _cleanup_lock():
+    #
+    # 锁文件落在应用根（exe 旁 / 项目根）。**但那个位置经常不可写**：
+    #   · 打包产物放 `C:\Program Files`、只读盘、U 盘；
+    #   · 低完整性令牌跑高完整性构建出来的目录（本机 2026-10-20 实测：
+    #     `D:\普瑞塞斯` 整个子树对低 IL 都是 Permission denied）。
+    # 旧实现只捕获 `FileExistsError`，`os.open` 抛 `PermissionError` 时直接穿透
+    # 成未捕获异常 → `main()` 兜底 `sys.exit(1)` → **窗口都建不出来**。
+    # 单实例只是"别开两份"的体贴，不该有权力把程序打死，所以：
+    #   ① 拿不到锁（任何 OSError）→ 放行，并在日志里留一句；
+    #   ② 主位置不可写 → 依次换到"用户数据目录 / 临时目录"再试。
+    def _lock_candidates():
+        yield _app_root() / "instance.lock"
+        for _env in ("LOCALAPPDATA", "APPDATA"):
+            _v = os.environ.get(_env)
+            if _v:
+                yield Path(_v) / "Puresis" / "instance.lock"
         try:
-            if os.path.exists(_LOCK_FILE):
-                os.unlink(_LOCK_FILE)
+            import tempfile
+            yield Path(tempfile.gettempdir()) / "Puresis" / "instance.lock"
         except Exception:
             pass
+
+    import atexit as _atexit
+    _lock_paths = []
+    for _c in _lock_candidates():
+        _lock_paths.append(str(_c))
+    _LOCK_FILE = _lock_paths[0]
+
+    def _cleanup_lock():
+        for _p in _lock_paths:
+            try:
+                if os.path.exists(_p):
+                    os.unlink(_p)
+            except Exception:
+                pass
     _atexit.register(_cleanup_lock)
 
-    def _first_instance():
+    def _try_lock(path):
+        """返回 True=拿到 / False=别的实例活着 / None=这个位置用不了"""
         import ctypes, time
         for _ in range(3):
             try:
-                fd = os.open(_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_RDWR)
-                os.write(fd, str(os.getpid()).encode())
-                os.close(fd)
-                return True
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
             except FileExistsError:
                 try:
-                    with open(_LOCK_FILE) as f:
+                    with open(path) as f:
                         pid = int(f.read().strip())
                     h = ctypes.windll.kernel32.OpenProcess(0x0400, False, pid)
                     if h:
@@ -214,16 +264,41 @@ async def main_async(dlog=None):
                 except Exception:
                     pass
                 try:
-                    os.unlink(_LOCK_FILE)
+                    os.unlink(path)
                 except Exception:
                     pass
                 time.sleep(0.1)
+                continue
+            except OSError:
+                return None          # 目录不可写 / 路径非法 —— 换下一个候选
+            try:
+                os.write(fd, str(os.getpid()).encode())
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return True
         return True
+
+    def _first_instance():
+        nonlocal _LOCK_FILE
+        for _c in _lock_paths:
+            _r = _try_lock(_c)
+            if _r is False:
+                return False
+            if _r is True:
+                _LOCK_FILE = _c
+                return True
+        return True              # 全都不让写 —— 放行，程序能开比"锁唯一"重要
 
     if not _first_instance():
         if dlog:
             dlog("main_async: another instance is running, exiting")
         sys.exit(0)
+    if dlog:
+        dlog(f"main_async: lock file at {_LOCK_FILE}")
 
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)

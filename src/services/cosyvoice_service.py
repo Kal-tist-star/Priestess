@@ -10,12 +10,12 @@ import requests
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..utils.logger import get_logger
-from ..utils.path_utils import project_root
+from ..utils.path_utils import cache_root, data_root
 
 logger = get_logger(__name__)
 
 _API_BASE = "http://127.0.0.1:9885"
-_REFERENCE_DIR = project_root() / "data" / "reference_audio"
+_REFERENCE_DIR = data_root() / "reference_audio"
 
 # 人设名 -> 参考音频目录名
 _PERSONA_DIRS = {
@@ -66,7 +66,7 @@ class CosyVoiceService(QObject):
                 timeout=(3, 300),
             )
             if resp.status_code == 200 and len(resp.content) > 100:
-                out_dir = project_root() / "cache" / "cosyvoice"
+                out_dir = cache_root() / "cosyvoice"
                 out_dir.mkdir(parents=True, exist_ok=True)
                 out_path = str(out_dir / f"cv_{os.urandom(4).hex()}.wav")
                 with open(out_path, "wb") as f:

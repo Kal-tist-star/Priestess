@@ -12,7 +12,7 @@
 import json
 from datetime import datetime
 from typing import Dict, List
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -25,7 +25,7 @@ class BookmarkService:
 
     def __init__(self, persona: str):
         self._persona = persona
-        self._path = project_root() / "data" / "memories" / f"{persona}_bookmarks.json"
+        self._path = data_root() / "memories" / f"{persona}_bookmarks.json"
         self._bookmarks: List[Dict] = []
         self._load()
 

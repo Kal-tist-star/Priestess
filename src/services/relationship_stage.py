@@ -16,7 +16,7 @@
 
 import json
 from datetime import datetime
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 
 
 # 阶段定义
@@ -90,7 +90,7 @@ class RelationshipStage:
         self._trust: float = 0.0        # 0-100
         self._chemistry: float = 0.0    # 0-100
         self._novelty: float = 80.0     # 100→0
-        self._persistence_path = project_root() / "data" / "memories" / f"{persona}_relationship.json"
+        self._persistence_path = data_root() / "memories" / f"{persona}_relationship.json"
         self._load()
 
     @property

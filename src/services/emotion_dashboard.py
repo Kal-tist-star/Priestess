@@ -7,7 +7,7 @@
 import json
 from datetime import datetime, timedelta
 from typing import Dict, List
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -20,7 +20,7 @@ class EmotionDashboard:
 
     def __init__(self, persona: str):
         self._persona = persona
-        self._path = project_root() / "data" / "stats" / f"{persona}_stats.json"
+        self._path = data_root() / "stats" / f"{persona}_stats.json"
         self._data = {
             "emotion_history": [],   # [{"date": "2024-01-15", "emotions": {"开心": 5, "难过": 2, ...}}]
             "mood_history": [],      # [{"date": "2024-01-15", "mood": "happy", "valence": 0.5}]

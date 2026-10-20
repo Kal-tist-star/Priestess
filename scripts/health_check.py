@@ -22,7 +22,7 @@ def check(name, ok, detail="", warn=False):
 
 
 def main():
-    from src.utils.path_utils import project_root, get_configured_str
+    from src.utils.path_utils import get_configured_str, project_root
     root = project_root()
     print(f"项目根: {root}\n")
 

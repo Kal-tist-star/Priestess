@@ -180,9 +180,9 @@ class CoreMemoryBlocks:
     """per-persona 认知块管理器: 装载/保存/注入文本"""
 
     def __init__(self, persona: str, path=None):
-        from ..utils.path_utils import project_root
+        from ..utils.path_utils import data_root
         self._persona = persona
-        self._path = path or (project_root() / "data" / "memories" / f"{persona}_core_blocks.json")
+        self._path = path or (data_root() / "memories" / f"{persona}_core_blocks.json")
         self._blocks = {b: [] for b in BLOCKS}
         self._load()
 
@@ -240,9 +240,9 @@ def write_audit(persona: str, audit_lines: list, path=None) -> bool:
     if not audit_lines:
         return False
     try:
-        from ..utils.path_utils import project_root
+        from ..utils.path_utils import log_dir
         from datetime import datetime
-        target = path or (project_root() / "logs" / "core_memory_audit.md")
+        target = path or (log_dir() / "core_memory_audit.md")
         target.parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
         with open(target, "a", encoding="utf-8") as f:

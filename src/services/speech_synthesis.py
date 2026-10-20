@@ -15,7 +15,7 @@ except ImportError:
     edge_tts = None
 
 from ..utils.logger import get_logger
-from ..utils.path_utils import project_root
+from ..utils.path_utils import cache_root
 
 logger = get_logger(__name__)
 
@@ -280,7 +280,7 @@ class SpeechSynthesisMixin:
             return
         self._last_janitor = now
         for name in ('cosyvoice', 'gpt_sovits', 'tts'):
-            d = project_root() / 'cache' / name
+            d = cache_root() / name
             try:
                 if not d.is_dir():
                     continue

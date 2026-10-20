@@ -393,7 +393,7 @@ class ConfigManager:
         """在 PyInstaller 打包时也能正确找到配置文件"""
         import sys
         from pathlib import Path
-        from ..utils.path_utils import project_root
+        from ..utils.path_utils import bundle_root, project_root
 
         # 使用应用根目录的绝对路径，避免 CWD 变化导致配置丢失
         _base = project_root()
@@ -403,11 +403,12 @@ class ConfigManager:
         if os.path.exists(cwd_config):
             return cwd_config
 
-        # 回退：PyInstaller bundled 路径
+        # 回退：PyInstaller bundled 路径（只读资源区，走 bundle_root()）
         if getattr(sys, 'frozen', False):
+            bundled = bundle_root()
             for candidate in [
-                os.path.join(sys._MEIPASS, '_internal', 'config', 'settings.json'),
-                os.path.join(sys._MEIPASS, 'config', 'settings.json'),
+                str(bundled / '_internal' / 'config' / 'settings.json'),
+                str(bundled / 'config' / 'settings.json'),
             ]:
                 if os.path.exists(candidate):
                     return candidate

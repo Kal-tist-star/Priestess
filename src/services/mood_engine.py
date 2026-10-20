@@ -17,7 +17,7 @@ AI不是永远"心情好"的。角色有自己的心情，会随时间和互动�
 import json
 from datetime import datetime, timedelta
 from ..models.emotion_state import EmotionState, clamp
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 
 
 # 心情对回复行为的修正参数
@@ -57,7 +57,7 @@ class MoodEngine:
         self._last_mood_change: datetime = datetime.now()
         self._consecutive_positive: int = 0
         self._consecutive_negative: int = 0
-        self._persistence_path = project_root() / "data" / "memories" / f"{persona}_mood.json"
+        self._persistence_path = data_root() / "memories" / f"{persona}_mood.json"
         self._load()
 
     @property

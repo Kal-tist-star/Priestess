@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from src.utils.path_utils import project_root
 from src.services.memory_service import MemoryService
 from src.core.prompt_builder import PromptBuilder
 

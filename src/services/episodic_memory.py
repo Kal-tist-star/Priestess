@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from typing import List, Optional
 from ..models.emotion_state import EmotionState
-from ..utils.path_utils import project_root
+from ..utils.path_utils import data_root
 
 
 @dataclass
@@ -91,7 +91,7 @@ class EpisodicMemory:
         self._episodes: List[Episode] = []
         self._max_episodes = 100
         self._persistence_path = (
-            project_root() / "data" / "memories" / f"{persona}_episodes.json"
+            data_root() / "memories" / f"{persona}_episodes.json"
         )
         self._load()
 
