@@ -187,6 +187,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 自动连接微信（延迟 3 秒，不阻塞启动）
         QTimer.singleShot(3000, self._auto_start_wechat)
 
+        # QQ 桥接（B2）。配置里 enabled=false 时 build_bridge 返回 None，
+        # 一个套接字都不建、一个文件都不写 —— 零副作用靠"没东西可调"保证。
+        QTimer.singleShot(3500, self._auto_start_qq_bridge)
+
     def _auto_start_wechat(self):
         """启动时自动连接微信"""
         try:
@@ -196,6 +200,28 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 self.chat_view.wechat_btn.setChecked(True)
         except Exception:
             pass
+
+    def _auto_start_qq_bridge(self):
+        """启动 QQ 桥接（NapCat 反向 WS）。B2.0 只收不发。
+
+        失败一律吞掉：桥接起不来不该影响桌面端正常聊天 —— 她先能用最要紧，
+        QQ 是附加通道。真实原因写日志。
+        """
+        try:
+            import asyncio
+            from ..services.qq_bridge import build_bridge
+            bridge = build_bridge(self.config_manager, self.chat_manager)
+            if bridge is None:
+                return
+            self._qq_bridge = bridge
+            asyncio.ensure_future(bridge.start())
+        except Exception as exc:
+            self._qq_bridge = None
+            try:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("QQ 桥接启动失败: %s", exc)
+            except Exception:
+                pass
 
     def init_ui(self):
         self.setWindowTitle("PURESIS")
@@ -2322,6 +2348,16 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             self.config_manager.set("state.last_session_id", self.chat_manager.current_session.id)
         if hasattr(self, '_wechat_ctrl'):
             self._wechat_ctrl.stop()
+        # QQ 桥接：先停监听再退。不 await —— 退出路径上等 IO 只会让窗口卡住，
+        # 而 inbox 里的 pending 本来就是为了"进程随时可以死"设计的。
+        _qq = getattr(self, "_qq_bridge", None)
+        if _qq is not None:
+            try:
+                import asyncio
+                asyncio.ensure_future(_qq.stop())
+            except Exception:
+                pass
+            self._qq_bridge = None
         t = resolved_tokens()
         dialog = QMessageBox(self)
         dialog.setWindowTitle("退出确认")

@@ -243,6 +243,11 @@ class AppConfig:
     last_persona: str = ""
     last_session_id: str = ""
 
+    # QQ 桥接（B2）。**必须进 dataclass**：save_config() 从 to_dict() 重新
+    # 生成整份文件，不在这里登记的顶层键会在任何一次"改设置并保存"时被静默
+    # 抹掉 —— 症状是重开程序后 token 变空、桥接再也起不来。
+    qq_bridge: Dict[str, Any] = field(default_factory=dict)
+
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
         return {
@@ -303,7 +308,8 @@ class AppConfig:
             "state": {
                 "last_persona": self.last_persona,
                 "last_session_id": self.last_session_id
-            }
+            },
+            "qq_bridge": dict(self.qq_bridge)
         }
 
     @classmethod
@@ -375,7 +381,10 @@ class AppConfig:
 
             # 会话状态
             last_persona=state.get("last_persona", ""),
-            last_session_id=state.get("last_session_id", "")
+            last_session_id=state.get("last_session_id", ""),
+
+            # QQ 桥接（原样透传，校验在 services/qq_bridge.QqBridgeSettings）
+            qq_bridge=dict(data.get("qq_bridge") or {})
         )
 
 

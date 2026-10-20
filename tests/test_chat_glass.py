@@ -2711,8 +2711,8 @@ def main_window(qapp, tmp_path, monkeypatch):
     回调清单**必须逐字一致** —— 由
     tests/test_smoke_glass.py::test_sandbox_patches_every_delayed_callback 与
     main_window 里真实的 QTimer.singleShot(ms, self.<方法>) 比对, 漏一处就红。
-    当前那 4 个: _db_health_check / _check_api_health / _auto_start_wechat /
-    _update_realtime_info。
+    当前那 5 个: _db_health_check / _check_api_health / _auto_start_wechat /
+    _auto_start_qq_bridge / _update_realtime_info。
 
     **这份与另外两份的分叉清单(如实写全, 别写"唯一差别")**:
       · show + setActiveWindow —— 必需: 窗口级 QShortcut 只在窗口激活时收键, 本组
@@ -2747,8 +2747,8 @@ def main_window(qapp, tmp_path, monkeypatch):
     mem = tmp_path / "memories"
     mem.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(memory_service, "_memory_dir", lambda: mem)
-    for name in ("_auto_start_wechat", "_check_api_health", "_update_realtime_info",
-                 "_db_health_check"):
+    for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
+                 "_update_realtime_info", "_db_health_check"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
     win = _mw.MainWindow()

@@ -1,0 +1,511 @@
+"""QQ 桥接 —— NapCat（OneBot 11）反向 WebSocket 接入，B2.0「只收不发」。
+
+为什么是反向 WebSocket：由 NapCat 主动连我们，重连逻辑归它，我们只监听
+127.0.0.1；同机其它程序也能连本机端口，所以 **token 必填**。
+
+入站路径是固定的，不许抄近路：
+
+    NapCat event
+      → normalize_event()          转成统一 dict（认清谁是谁）
+      → write_gate.submit()        只 INSERT，进 inbox
+      → write_gate.drain()         唯一写者
+         → on_incoming(payload, contact_id)
+            → chat_manager.add_user_message(..., contact_id=...)
+
+B2.0 的边界（有意为之）：
+  · **只收不发** —— `outbox` 表已建好但这一期没人往里写。
+  · 图片只记元数据（url / 文件名），不做视觉理解 —— 那要调模型，属于
+    B2.1 出站前后的事，硬塞进来会让单测必须联网。
+  · 群聊只入库；只有 B3 才会考虑主动插话。
+
+一句话记住这层的职责：**它不是聊天逻辑，是"把外面的世界翻译成这个库
+认得的样子"的翻译层。** 任何想在这里顺手回一句话的念头都要掐掉。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional
+
+from ..utils.atomic_json import load_json_or, save_json_atomic
+from ..utils.path_utils import data_root
+from .contact_registry import (
+    TIER_NAMES,
+    TIER_OWNER,
+    TIER_UNKNOWN,
+    owner_id,
+    qq_id,
+)
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+
+# OneBot 11 里我们关心的事件。其余一律丢弃并记 debug —— 白名单而不是黑名单，
+# 因为 NapCat 的事件类型会随版本增加，黑名单等于默认放行没见过的输入。
+_PRIVATE_MSG = "message.private"
+_GROUP_MSG = "message.group"
+_GROUP_INCREASE = "notice.group_increase"
+_HEARTBEAT = "meta_event.heartbeat"
+_LIFECYCLE = "meta_event.lifecycle"
+
+MAX_TEXT_LEN = 4000          # 单条入站文本上限，超出截断（防一份长文撑爆 prompt）
+BRIDGE_STATE_SAVE_S = 30.0   # 状态落盘节流，不是每条消息都写盘
+
+
+@dataclass
+class QqBridgeSettings:
+    """`config/settings.json` 的 `qq_bridge` 段。
+
+    默认全关。`enabled=false` 时**不建套接字、不写任何文件**，程序行为与
+    接入 QQ 之前逐字节相同（门禁 G-31）。
+    """
+
+    enabled: bool = False
+    listen_host: str = "127.0.0.1"
+    listen_port: int = 6700
+    token: str = ""
+    persona: str = "银狼"
+    self_uin: str = ""
+    owner_uin: str = ""
+    mode: str = "L0"
+    max_out_per_10min: int = 6
+    typing_delay_ms_per_char: int = 45
+    typing_delay_max_ms: int = 3000
+
+    @classmethod
+    def from_dict(cls, raw: Optional[Dict[str, Any]]) -> "QqBridgeSettings":
+        raw = raw or {}
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in raw.items() if k in known})
+
+    def validate(self) -> None:
+        """启动前自检。宁可起不来，也不要在"以为开了"的状态下静默空转。"""
+        if self.mode != "L0":
+            raise ValueError(
+                f"qq_bridge.mode 只允许 'L0'（人工审核后发送），收到 {self.mode!r}。"
+                "B2 没有 L1/L2 —— 把这里改成 L2 不会让她变成全自动，只会让程序起不来。"
+            )
+        if not self.enabled:
+            return
+        if not self.token:
+            raise ValueError("qq_bridge.token 必填：反向 WS 监听本机端口，同机程序也能连")
+        if not self.owner_uin:
+            raise ValueError(
+                "qq_bridge.owner_uin 必填：这是唯一能让 trust_tier=0 的号，"
+                "不能从消息内容推断"
+            )
+        if not (1 <= int(self.listen_port) <= 65535):
+            raise ValueError(f"qq_bridge.listen_port 越界: {self.listen_port}")
+
+
+# ── 事件归一化 ──────────────────────────────────────────────────
+
+
+def _segments_text(message: Any) -> tuple:
+    """从 OneBot 消息段里取纯文本，并收集图片段。"""
+    if isinstance(message, str):
+        return message, []
+    if not isinstance(message, list):
+        return "", []
+    parts: List[str] = []
+    images: List[Dict[str, str]] = []
+    for seg in message:
+        if not isinstance(seg, dict):
+            continue
+        seg_type = seg.get("type")
+        data = seg.get("data") or {}
+        if seg_type == "text":
+            parts.append(str(data.get("text") or ""))
+        elif seg_type == "at":
+            qq = str(data.get("qq") or "")
+            # 只留可见的 @ 文案，QQ 号本身不塞进正文（正文要进 prompt 与记忆）
+            parts.append("@你" if qq == "all" else "@某人")
+        elif seg_type == "image":
+            images.append({
+                "file": str(data.get("file") or ""),
+                "url": str(data.get("url") or ""),
+                "sub_type": str(data.get("sub_type") or ""),
+            })
+        elif seg_type == "face":
+            parts.append("[表情]")
+        elif seg_type in ("mface", "marketface"):
+            parts.append("[表情包]")
+            images.append({"file": str(data.get("file") or ""),
+                           "url": str(data.get("url") or ""),
+                           "sub_type": "sticker"})
+        elif seg_type == "record":
+            parts.append("[语音]")
+        elif seg_type == "reply":
+            continue  # 引用关系记在 payload["quote_of"]
+    text = "".join(parts).strip()
+    return text[:MAX_TEXT_LEN], images
+
+
+def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, Any]]:
+    """OneBot 11 事件 → 统一 dict。不认识的事件返回 None（丢弃）。
+
+    归属规则（B1 §2.3 定的 sender/contact 分离，这里是它第一次真用上）：
+
+    | 来源 | contact_id | sender_id | tier |
+    |---|---|---|---|
+    | 私聊，主人 | `owner:<persona>` | 同左 | 0 |
+    | 私聊，别人 | `qq:<uin>` | 同左 | 2 |
+    | 群聊 | `qq:group:<gid>` | `qq:<uin>` | 取 sender 的 |
+    """
+    if not isinstance(raw, dict):
+        return None
+    post_type = raw.get("post_type")
+    owner = str(settings.owner_uin or "")
+    persona = settings.persona or ""
+
+    if post_type == "message":
+        msg_type = raw.get("message_type")
+        user = str(raw.get("user_id") or "")
+        if not user:
+            return None
+        text, images = _segments_text(raw.get("message"))
+        is_owner = bool(owner) and user == owner
+        tier = TIER_OWNER if is_owner else TIER_UNKNOWN
+        base = {
+            "persona_id": persona,
+            "text": text,
+            "images": images,
+            "sender_id": qq_id(user),
+            "trust_tier": tier,
+            "tier_name": TIER_NAMES.get(tier, ""),
+            "raw_message_id": raw.get("message_id"),
+            "time": raw.get("time"),
+            "raw_post_type": post_type,
+            # 去重键**只在这里算一次**（私聊与群聊共用）：分散在两个分支里写
+            # 两份，改一份漏一份是静默的 —— 变异测试只打中其中一个分支。
+            "dedup_key": (f"qq:{raw.get('message_id')}"
+                          if raw.get("message_id") is not None else None),
+        }
+        if msg_type == "group":
+            group = str(raw.get("group_id") or "")
+            if not group:
+                return None
+            return dict(base, kind=_GROUP_MSG,
+                        contact_id=qq_id(f"group:{group}"),
+                        is_group=True, group_id=group)
+        return dict(base, kind=_PRIVATE_MSG,
+                    contact_id=owner_id(persona) if is_owner else qq_id(user),
+                    is_group=False, group_id="")
+
+    if post_type == "notice" and raw.get("notice_type") == "group_increase":
+        group = str(raw.get("group_id") or "")
+        user = str(raw.get("user_id") or "")
+        if not group or not user:
+            return None
+        return {
+            "kind": _GROUP_INCREASE,
+            "persona_id": persona,
+            "contact_id": qq_id(f"group:{group}"),
+            "sender_id": qq_id(user),
+            "trust_tier": TIER_UNKNOWN,
+            "is_group": True,
+            "group_id": group,
+            "text": "",
+            "images": [],
+            "dedup_key": None,  # 加群通知没有 message_id，靠 (group,user) 不重投
+        }
+
+    if post_type == "meta_event":
+        meta = raw.get("meta_event_type")
+        if meta in ("heartbeat", "lifecycle"):
+            return {
+                "kind": _LIFECYCLE if meta == "lifecycle" else _HEARTBEAT,
+                "persona_id": persona,
+                "contact_id": owner_id(persona),
+                "sender_id": "",
+                "trust_tier": TIER_OWNER,
+                "is_group": False,
+                "group_id": "",
+                "text": "",
+                "images": [],
+                "dedup_key": None,
+                "status": (raw.get("status") or {}),
+            }
+    return None
+
+
+def event_kind_to_inbox_kind(kind: str) -> Optional[str]:
+    """哪些事件要进 library。心跳不进 —— 那是连接状态，不是内容。"""
+    if kind == _HEARTBEAT:
+        return None
+    if kind in (_PRIVATE_MSG, _GROUP_MSG):
+        return "incoming_msg"
+    if kind == _GROUP_INCREASE:
+        return "event"
+    return None
+
+
+# ── 桥接本体 ────────────────────────────────────────────────────
+
+
+class QqBridge:
+    """反向 WS 服务端 + 事件翻译 + inbox 投递。
+
+    不持有 ChatManager：入站落地由 `on_incoming` 回调注入，
+    这样这一层可以在没有任何 GUI / 会话栈的环境里被单测直接驱动。
+    """
+
+    def __init__(self, settings: QqBridgeSettings, write_gate,
+                 on_incoming: Optional[Callable[[dict, str], None]] = None,
+                 state_path: Optional[str] = None):
+        self._settings = settings
+        self._gate = write_gate
+        self._on_incoming = on_incoming
+        self._state_path = state_path or str(
+            data_root() / "memories" / f"{settings.persona}_bridge_state.json"
+        )
+        self._server = None
+        self._drain_task: Optional[asyncio.Task] = None
+        self._connected = 0
+        self._last_state_save = 0.0
+        self.stats: Dict[str, int] = {
+            "events": 0, "accepted": 0, "duplicates": 0, "dropped": 0,
+        }
+
+    # ── 状态 ──
+
+    @property
+    def is_running(self) -> bool:
+        return self._server is not None
+
+    @property
+    def connections(self) -> int:
+        return self._connected
+
+    def load_state(self) -> Dict[str, Any]:
+        return load_json_or(self._state_path, {}) or {}
+
+    def _save_state(self, force: bool = False, **updates) -> None:
+        now = datetime.now().timestamp()
+        if not force and now - self._last_state_save < BRIDGE_STATE_SAVE_S:
+            return
+        state = self.load_state()
+        state.update({
+            "schema_version": SCHEMA_VERSION,
+            "persona": self._settings.persona,
+            "enabled": self._settings.enabled,
+            "mode": self._settings.mode,
+            "connected": self._connected > 0,
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+            "stats": dict(self.stats),
+        })
+        state.update(updates)
+        try:
+            save_json_atomic(self._state_path, state)
+            self._last_state_save = now
+        except Exception as exc:  # 状态落盘失败不该拖垮收消息
+            logger.warning("bridge_state 落盘失败: %s", exc)
+
+    # ── 事件入口（核心，可离线测）──
+
+    def handle_event(self, raw: Any) -> Optional[Dict[str, Any]]:
+        """把一条原始事件吃掉：归一化 → 投 inbox →（不）落地。
+
+        返回归一化结果（含 accepted / duplicate），无法识别返回 None。
+        **这个函数不发送任何东西**：B2.0 只收不发。
+        """
+        event = normalize_event(raw, self._settings)
+        if event is None:
+            self.stats["dropped"] += 1
+            logger.debug("丢弃未识别事件: %s", str(raw)[:200])
+            return None
+
+        self.stats["events"] += 1
+        inbox_kind = event_kind_to_inbox_kind(event["kind"])
+        if inbox_kind is None:
+            self._save_state()
+            return dict(event, accepted=False, duplicate=False, inbox_id=0)
+
+        payload = {
+            "persona_id": event["persona_id"],
+            "text": event["text"],
+            "images": event["images"],
+            "sender_id": event["sender_id"],
+            "trust_tier": event["trust_tier"],
+            "is_group": event["is_group"],
+            "group_id": event["group_id"],
+            "message_id": event.get("raw_message_id"),
+            "time": event.get("time"),
+            "received_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        inbox_id = self._gate.submit(
+            inbox_kind, event["contact_id"], payload,
+            dedup_key=event.get("dedup_key"),
+        )
+        if inbox_id:
+            self.stats["accepted"] += 1
+        else:
+            self.stats["duplicates"] += 1
+        self._save_state()
+        return dict(event, accepted=bool(inbox_id),
+                    duplicate=not inbox_id, inbox_id=inbox_id)
+
+    # ── 消费循环 ──
+
+    def drain_once(self, max_items: int = 50) -> Dict[str, Any]:
+        return self._gate.drain(max_items=max_items)
+
+    async def _drain_loop(self, interval_s: float = 2.0) -> None:
+        while True:
+            try:
+                stats = self.drain_once()
+                if stats.get("consumed") or stats.get("errors"):
+                    logger.info("inbox drain: %s", stats)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.error("inbox drain 失败: %s", exc)
+            await asyncio.sleep(interval_s)
+
+    # ── WebSocket 服务 ──
+
+    def _authorized(self, connection) -> bool:
+        """onebot 反向 WS 的两种带 token 方式：header 与 query。"""
+        token = self._settings.token
+        if not token:
+            return False
+        try:
+            headers = connection.request.headers
+        except Exception:
+            headers = {}
+        auth = ""
+        try:
+            auth = headers.get("Authorization") or ""
+        except Exception:
+            auth = ""
+        if auth.startswith("Bearer ") and auth[7:] == token:
+            return True
+        try:
+            path = connection.request.path or ""
+        except Exception:
+            path = ""
+        if "access_token=" in path:
+            from urllib.parse import parse_qs
+            qs = parse_qs(path.split("?", 1)[-1])
+            if (qs.get("access_token") or [""])[0] == token:
+                return True
+        return False
+
+    async def _handler(self, connection, *args) -> None:
+        if not self._authorized(connection):
+            logger.warning("QQ 桥接拒绝连接：token 不匹配")
+            try:
+                await connection.close(code=4001, reason="unauthorized")
+            except Exception:
+                pass
+            return
+
+        self._connected += 1
+        self._save_state(force=True, connected_at=datetime.now().isoformat(timespec="seconds"))
+        logger.info("QQ 桥接已连接（NapCat → 本机 %s:%s）",
+                    self._settings.listen_host, self._settings.listen_port)
+        try:
+            async for message in connection:
+                try:
+                    raw = json.loads(message)
+                except ValueError:
+                    logger.debug("非 JSON 帧，忽略: %s", str(message)[:120])
+                    continue
+                self.handle_event(raw)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("QQ 桥接连接异常: %s", exc)
+        finally:
+            self._connected = max(0, self._connected - 1)
+            self._save_state(force=True,
+                             disconnected_at=datetime.now().isoformat(timespec="seconds"))
+            logger.info("QQ 桥接断开，pending inbox: %d", self._gate.pending_count())
+
+    async def start(self) -> None:
+        if self._server is not None:
+            return
+        from websockets.asyncio.server import serve
+
+        self._server = await serve(
+            self._handler,
+            self._settings.listen_host,
+            int(self._settings.listen_port),
+            max_size=8 * 1024 * 1024,
+        )
+        self._save_state(force=True,
+                         listening=True,
+                         listen=f"{self._settings.listen_host}:{self._settings.listen_port}")
+        self._drain_task = asyncio.ensure_future(self._drain_loop())
+        logger.info("QQ 桥接监听 %s:%s（mode=%s）",
+                    self._settings.listen_host, self._settings.listen_port,
+                    self._settings.mode)
+
+    async def stop(self) -> None:
+        if self._drain_task is not None:
+            self._drain_task.cancel()
+            self._drain_task = None
+        if self._server is not None:
+            self._server.close()
+            try:
+                await self._server.wait_closed()
+            except Exception:
+                pass
+            self._server = None
+        self._save_state(force=True, listening=False)
+        logger.info("QQ 桥接已停止")
+
+    def port(self) -> int:
+        """真实监听端口（测试传 0 时由系统分配，必须读回来）。"""
+        if self._server is None:
+            return 0
+        try:
+            return int(self._server.sockets[0].getsockname()[1])
+        except Exception:
+            return 0
+
+
+# ── 与桌面端接线 ────────────────────────────────────────────────
+
+
+def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
+    """按配置造桥。**关着就返回 None，一个套接字都不建、一个文件都不写。**
+
+    这是 G-31 的实现点：`enabled=false` 时调用方拿到 None，后续全链路
+    自然短路 —— 用"没东西可调"保证零副作用，比在每个分支里判断开关可靠。
+    """
+    from .write_gate import WriteGate
+
+    try:
+        raw = config_manager.get("qq_bridge", {}) if config_manager else {}
+    except Exception:
+        raw = {}
+    settings = QqBridgeSettings.from_dict(raw)
+    settings.validate()
+    if not settings.enabled:
+        return None
+
+    def _on_incoming(payload: dict, contact_id: str) -> None:
+        text = payload.get("text") or ""
+        if not text:
+            return
+        chat_manager.add_user_message(
+            text,
+            contact_id=contact_id,
+            trust_tier=payload.get("trust_tier"),
+        )
+
+    gate = WriteGate(chat_manager.storage, on_incoming=_on_incoming)
+    return QqBridge(settings, gate, on_incoming=_on_incoming)
+
+
+def env_enabled() -> bool:
+    """给启动脚本用的旁路：`PURESIS_QQ_BRIDGE=1` 时即使配置关也尝试起。
+
+    只用于开发期抓包排障；线上一切以 settings.json 为准。
+    """
+    return os.environ.get("PURESIS_QQ_BRIDGE", "") == "1"

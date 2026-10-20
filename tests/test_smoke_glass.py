@@ -1013,15 +1013,14 @@ _ENTRY_MODULES = {
         "零调用者, 见 `模块清单.md:87`)。**P5 不删**: 拍板的删除边界是 `src/gui/` 的"
         "零引用件, `src/services/` 是公开 API 形状、风险类别不同(④档, 钦定不做) "
         "⇒ 登记不删, 等单独裁决",
-    "src/services/write_gate.py":
-        "临时登记(B1 P2): 只交付了服务层与门禁测试, 真正调用点是 B2 的 NapCat 接入"
-        "与 ChatManager 记忆写入改造; 那一步落地后从这里删除",
     "src/services/avatar_gate.py":
         "临时登记(B1 P3): 换头像三道闸门只交付了服务层与门禁测试, 真正调用点是"
         " B2 的 QQ 头像同步与设置页入口; 那一步落地后从这里删除"
         "(注: 它 import 的 `image_source.py` 因此不算零导入, 无需单独登记)",
+    # 注: `src/services/write_gate.py` 已在 B2.0 还清 —— 它被 `qq_bridge.py`
+    # 真正 import 了(inbox 的唯一消费者), 不再是零导入件。
 }
-_ENTRY_MODULE_COUNT = 3
+_ENTRY_MODULE_COUNT = 2
 
 
 def _script_source_files():
@@ -1289,8 +1288,8 @@ def main_window(qapp, tmp_path, monkeypatch):
     # _db_health_check 必须挡: 它经 project_root() 拼 <项目根>/data/cache/db_state.json
     # —— 不在 tmp 沙箱内; 且该文件超过 7 天时会起真实线程去重写它(日期相关的沙箱逃逸,
     # 实测它确实在会话里跑过: 日志"数据库健康: 0.0MB, 9表")。
-    for name in ("_auto_start_wechat", "_check_api_health", "_update_realtime_info",
-                 "_db_health_check"):
+    for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
+                 "_update_realtime_info", "_db_health_check"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
     # 记录构造期 resolved_tokens() 实际返回的角色色 —— 头像环的断言只能钉

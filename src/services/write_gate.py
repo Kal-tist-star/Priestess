@@ -20,6 +20,7 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import sqlite3
 import threading
 from typing import Any, Dict, List
 
@@ -34,11 +35,17 @@ MIN_TEXT_LEN = 24           # user_msg + ai_msg 少于这个字数不入库（"�
 class WriteGate:
     """inbox 的唯一消费者。"""
 
-    def __init__(self, storage, interval_s: float = 2.0):
+    def __init__(self, storage, interval_s: float = 2.0, on_incoming=None):
         self._storage = storage
         self._interval = interval_s
         self._lock = threading.Lock()
         self._file_lock = None
+        # 入站消息落地回调（B2）。**不由本模块 import ChatManager**：
+        # services 层不认识 core 层，否则分层破掉、单测要拖起整个会话栈。
+        # 调用方注入 `chat_manager.add_user_message` 即可，签名
+        # `(payload: dict, contact_id: str) -> None`。为 None 时保持 B1 行为
+        # （消息由调用方自己落库），这样 B1 的既有用例一行都不用改。
+        self._on_incoming = on_incoming
         # 每个 kind 一个 handler：handler(payload, contact_id, inbox_id) -> None
         self._handlers = {
             "memory_candidate": self._handle_memory_candidate,
@@ -49,20 +56,31 @@ class WriteGate:
 
     # ── 生产者侧 ────────────────────────────────────────────────
 
-    def submit(self, kind: str, contact_id: str, payload: dict) -> int:
-        """把一次写入意图投进 inbox，返回 inbox.id。
+    def submit(self, kind: str, contact_id: str, payload: dict,
+               dedup_key: str = None) -> int:
+        """把一次写入意图投进 inbox，返回 inbox.id（重复投递返回 0）。
 
         只做 INSERT，不做任何决策 —— 决策留给唯一的消费者 `drain()`。
+
+        `dedup_key` 由生产方给（QQ 侧是 `qq:<message_id>`）。NapCat 重连后
+        会重投最近事件，没有这个键的后果是**同一句话被她回三遍**。
+        重复不算错误：静默返回 0，调用方据此知道"这条我见过"。
         """
         if not contact_id:
             raise ValueError("submit 必须给 contact_id：无归属的写入会污染主人画像")
         with self._storage._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO inbox (ts, kind, contact_id, payload, status) "
-                "VALUES (datetime('now'), ?, ?, ?, 'pending')",
-                (kind, contact_id, json.dumps(payload, ensure_ascii=False)),
-            )
+            try:
+                cursor.execute(
+                    "INSERT INTO inbox (ts, kind, contact_id, payload, status, dedup_key) "
+                    "VALUES (datetime('now'), ?, ?, ?, 'pending', ?)",
+                    (kind, contact_id, json.dumps(payload, ensure_ascii=False),
+                     dedup_key),
+                )
+            except sqlite3.IntegrityError:
+                # idx_inbox_dedup 命中 —— 见过的事件，当成功但没新建行
+                logger.debug("inbox 去重: %s", dedup_key)
+                return 0
             inbox_id = cursor.lastrowid
             conn.commit()
         return int(inbox_id)
@@ -163,10 +181,14 @@ class WriteGate:
 
     def _handle_incoming_msg(self, payload: dict, contact_id: str,
                              inbox_id: int) -> str:
-        """B1 阶段消息由调用方自己落库（已存于 messages），这里只做占位。
+        """入站消息落地（B2 起由 NapCat 走到这里）。
 
-        B2 接入 NapCat 后，消息的落库也挪到这里，保证只有一个写者。
+        调用方注入了 `on_incoming` 就交给它落库（B2：`chat_manager.add_user_message`），
+        没注入则保持 B1 行为 —— 消息已由调用方自己存好，这里只是占位。
         """
+        if self._on_incoming is None:
+            return "consumed"
+        self._on_incoming(payload, contact_id)
         return "consumed"
 
     def _handle_memory_candidate(self, payload: dict, contact_id: str,

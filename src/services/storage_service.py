@@ -20,12 +20,14 @@ logger = get_logger(__name__)
 #   1 = 基线：sessions / messages / memories + 8 条幂等 ALTER（引入版本号之前就存在）
 #   2 = B1 P0：contacts 表 + memories.owner_id / visibility + 存量归属回填
 #   3 = B1 P2：inbox 表（写入闸门）
-SCHEMA_VERSION = 3
+#   4 = B2：inbox.dedup_key（重连重投去重）+ outbox 表（出站审核）
+SCHEMA_VERSION = 4
 
 # 每一步迁移自己的目标版本号。**不能都写 SCHEMA_VERSION**：老库（version=0）
 # 跑完 P0 会把版本直接顶到最新，后面的步骤就永远进不去了。
 _B1_P0_VERSION = 2
 _B1_P2_VERSION = 3
+_B2_VERSION = 4
 
 
 class StorageService(StorageMemoryMixin):
@@ -197,6 +199,8 @@ class StorageService(StorageMemoryMixin):
             self._migrate_b1_p0(conn, cursor)
             # ── B1 P2 迁移：inbox（写入闸门）────────────────────────────
             self._migrate_b1_p2(conn, cursor)
+            # ── B2 迁移：inbox 去重键 + outbox（出站审核）───────────────
+            self._migrate_b2(conn, cursor)
 
     def _repair_fts_if_needed(self):
         """FTS 索引与内容表失同步时整体重建。
@@ -410,6 +414,70 @@ class StorageService(StorageMemoryMixin):
             except Exception:
                 pass
             logger.error(f"B1 P2 迁移失败，已回滚: {e}")
+            raise
+
+    def _migrate_b2(self, conn, cursor):
+        """B2 —— inbox 去重键 + outbox 出站审核表。
+
+        **去重键为什么是必需项**：NapCat 断线重连后会重投最近的事件。没有
+        `dedup_key` 的唯一索引，同一句"在吗"会进 inbox 两次、被回两次，
+        而症状出现在半夜、表现为"她怎么把同一句话说了三遍"。这是 B2 最
+        容易漏、也最难事后追查的一条。
+
+        **outbox 为什么现在就建**：B2.0 是"只收不发"，但表结构属于数据层，
+        分两次迁移只会让版本号多跳一级。表空着不产生任何行为，`enabled=false`
+        时全链路零副作用（G-31）。
+
+        `approved_by` 是 L0 的物证：没有它，任何一条消息都不许进 NapCat。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+
+        if current >= _B2_VERSION:
+            return
+
+        logger.info(f"数据库迁移: user_version {current} → {_B2_VERSION}")
+        try:
+            # 幂等：列已存在时 sqlite 报 OperationalError，忽略
+            try:
+                cursor.execute("ALTER TABLE inbox ADD COLUMN dedup_key TEXT")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_dedup
+                ON inbox (dedup_key) WHERE dedup_key IS NOT NULL
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS outbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TIMESTAMP NOT NULL,
+                    contact_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'text',
+                    payload TEXT NOT NULL,
+                    status TEXT DEFAULT 'pending',
+                    approved_by TEXT,
+                    approved_at TIMESTAMP,
+                    sent_at TIMESTAMP,
+                    error TEXT,
+                    retry_count INTEGER DEFAULT 0
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_outbox_status
+                ON outbox (status, ts)
+            """)
+            cursor.execute(f"PRAGMA user_version = {_B2_VERSION}")
+            conn.commit()
+            logger.info("B2 迁移完成: inbox.dedup_key + outbox 就绪")
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"B2 迁移失败，已回滚: {e}")
             raise
 
     @contextmanager
