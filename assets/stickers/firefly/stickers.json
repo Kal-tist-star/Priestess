@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "persona": "流萤",
+  "annotated_at": "2026-10-21",
+  "note": "三件套来自 STICKERCONV(emotion/description/recommendation) + Sticker820K(风格/OCR)。2026-10-21 按图片实际内容重命名 tag：love→sam（萨姆机甲挥拳）、sad→relaxed（闭眼安心）、shy→wow（捧碗惊叹）。流萤因此暂时没有'心动/难过/害羞'的图，宁可不发也不发错情绪。",
+  "tags": {
+    "happy": {
+      "file": "happy.png",
+      "emotion": ["happy", "love"],
+      "description": "Q版流萤双手在胸前捧着一颗金色爱心，微笑着看向对方",
+      "recommendation": "开心、表达喜欢、'给你'的时候",
+      "styles": ["Q版", "表情包", "暖色"],
+      "ocr": ""
+    },
+    "relaxed": {
+      "file": "relaxed.png",
+      "emotion": ["calm", "happy", "relieved"],
+      "description": "Q版流萤闭着眼轻轻微笑，神情柔和安心",
+      "recommendation": "'没事'、安心下来、被安慰之后",
+      "styles": ["Q版", "表情包", "柔和"],
+      "ocr": ""
+    },
+    "sam": {
+      "file": "sam.png",
+      "emotion": ["cool", "fight", "determined"],
+      "description": "萨姆机甲挥出燃烧的拳头，蓝色火焰拖出长尾（流萤的装甲形态）",
+      "recommendation": "'我要动手了'、气势很足、保护谁的时候；不要用在示爱",
+      "styles": ["机甲", "表情包", "高对比"],
+      "ocr": ""
+    },
+    "wow": {
+      "file": "wow.png",
+      "emotion": ["surprised", "happy", "excited"],
+      "description": "Q版流萤捧着一碗饭，睁大眼睛，头顶冒出惊叹符号",
+      "recommendation": "惊喜、'哇'、被投喂、期待的时候",
+      "styles": ["Q版", "表情包"],
+      "ocr": ""
+    }
+  },
+  "known_mismatches": []
+}

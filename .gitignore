@@ -5,10 +5,21 @@ instance.lock
 
 # ---- 数据(含版权语音/立绘/训练数据/模型, 只做本地) ----
 data/
-assets/
 third_party/
 models/
 tesseract/
+
+# ---- 素材：只跟小件走版本控制 ----
+# 贴纸(1.2MB)/头像(0.3MB)/Q版/图标 进仓库，因为她们的样子和表情包标注
+# 一旦丢了就重建不出来（官方立绘找不到第二份）。
+# pet/(103MB 桌宠逐帧) 与 ark_models/(5.7MB 第三方骨骼) 留在本地：
+# 丢了可重新下载，进了仓库只会让每次 clone 都变慢。
+assets/*
+!assets/stickers/
+!assets/avatars/
+!assets/chibi/
+!assets/decoration/
+!assets/icon.ico
 
 # ---- 构建产物 ----
 dist/

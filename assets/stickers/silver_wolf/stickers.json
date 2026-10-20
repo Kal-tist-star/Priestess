@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "persona": "银狼",
+  "annotated_at": "2026-10-21",
+  "note": "三件套来自 STICKERCONV(emotion/description/recommendation) + Sticker820K(风格/OCR)。2026-10-21 按图片实际内容重命名 tag：thinking→meh（吹泡泡糖敷衍）、angry_2→money（举钞票）、sleep→并入 love（与 love.png 字节相同的重复图，不再假装有睡觉表情）。",
+  "tags": {
+    "angry": {
+      "file": "angry.png",
+      "emotion": ["angry", "annoyed"],
+      "description": "Q版银狼皱着眉、伸出拳头指着对方，头顶有黑色怒气线",
+      "recommendation": "假装生气、嫌弃、'你再说一遍试试'的时候",
+      "styles": ["Q版", "表情包", "全身"],
+      "ocr": ""
+    },
+    "cool": {
+      "file": "cool.webp",
+      "emotion": ["cool", "calm", "smug"],
+      "description": "银狼全身图，护目镜推到额头上，冷冷地斜眼看来，手里夹着一张全息卡片",
+      "recommendation": "耍帅、装酷、'随你'、被夸但嘴上不认的时候",
+      "styles": ["插画", "全身", "冷色调"],
+      "ocr": ""
+    },
+    "happy": {
+      "file": "happy.webp",
+      "emotion": ["happy", "calm"],
+      "description": "银狼正面特写，护目镜架在额头，嘴角带一点淡淡的笑",
+      "recommendation": "心情不错、被逗笑、'还行吧'的时候",
+      "styles": ["插画", "特写"],
+      "ocr": ""
+    },
+    "love": {
+      "file": "love.png（另有 love_2.png，字节相同的同一张图）",
+      "emotion": ["love", "shy"],
+      "description": "Q版银狼双手抱在脸前、脸颊泛红，旁边飘着粉色心动符号",
+      "recommendation": "被夸到不好意思、嘴硬心软、害羞的时候",
+      "styles": ["Q版", "表情包"],
+      "ocr": ""
+    },
+    "meh": {
+      "file": "meh.png",
+      "emotion": ["bored", "annoyed", "thinking"],
+      "description": "Q版银狼半眯着眼吹一个粉色泡泡糖，一副懒得接话的敷衍表情",
+      "recommendation": "敷衍、'哦'、懒得接话、被问烦了的时候；不要当成认真思考",
+      "styles": ["Q版", "表情包"],
+      "ocr": ""
+    },
+    "money": {
+      "file": "money.png",
+      "emotion": ["smug", "proud", "happy"],
+      "description": "Q版银狼两手各举一叠钞票，周围有金色闪光，一副得意的样子",
+      "recommendation": "得意、'有钱'、抽卡出货、炫耀的时候",
+      "styles": ["Q版", "表情包", "金色"],
+      "ocr": ""
+    },
+    "smug": {
+      "file": "smug.webp",
+      "emotion": ["smug", "proud", "tease"],
+      "description": "银狼特写，眼睛微微眯起向上挑，嘴角扬着，一副'我早就知道'的得意表情",
+      "recommendation": "得意、挑衅、'就这？'、拆穿对方的时候",
+      "styles": ["插画", "特写"],
+      "ocr": ""
+    }
+  },
+  "known_mismatches": []
+}
