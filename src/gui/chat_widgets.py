@@ -13,8 +13,40 @@ from PyQt6.QtGui import (
 )
 
 from .styles import px_font, resolved_tokens
-from .dpi import scale_pixmap
+from .dpi import current_dpr, scale_pixmap
+from ..services.persona_self import get_avatar_override
 from ..utils.path_utils import project_root
+
+
+# ── 头像缩放缓存 ────────────────────────────────────────────────
+# 她自己换的头像可能来自 wiki 立绘（1800×1800 / 3.7MB），而气泡头像是"每条消息
+# 建一个"——每建一个都 QPixmap(path) 解码 + scale_pixmap 平滑缩放，滚一屏就能
+# 把大图解码上百遍。缓存键带 mtime_ns 是为了她刚换头像时立刻生效（与
+# persona_self.get_avatar_override 的失效口径一致）；带 size/dpr 是因为同一张图
+# 在不同尺寸或不同 dpr 下必须是不同的位图。头像种类远少于 32 种，满了直接清空，
+# 比维护 LRU 便宜，也不会让旧图长期占内存。
+_SCALED_AVATAR_CACHE: dict = {}
+_SCALED_AVATAR_CACHE_MAX = 32
+
+
+def _scaled_avatar(path: str, size: int):
+    try:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+    key = (path, mtime, size, current_dpr())
+    cached = _SCALED_AVATAR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    px = QPixmap(str(path))
+    if px.isNull():
+        return None
+    out = scale_pixmap(
+        px, size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+    if len(_SCALED_AVATAR_CACHE) >= _SCALED_AVATAR_CACHE_MAX:
+        _SCALED_AVATAR_CACHE.clear()
+    _SCALED_AVATAR_CACHE[key] = out
+    return out
 
 
 class AvatarLabel(QLabel):
@@ -77,6 +109,16 @@ class AvatarLabel(QLabel):
 
     @staticmethod
     def get_avatar_path(persona_name: str):
+        """当前该用哪张头像：她自己换的优先，没换过才回退到随包素材。
+
+        她自己换的那张落在 ``data/memories/{persona}_self.json`` 的
+        ``avatar.current``（运行时产物，不能写进随包 assets）。这一步只换
+        **图源**，不动任何几何量：``setFixedSize(size + 6)`` / ``scale_pixmap``
+        / 圆环半径全部照旧，由 G-17 的离屏逐像素门禁钉着。
+        """
+        override = get_avatar_override(persona_name)
+        if override:
+            return override
         filename = AvatarLabel.PERSONA_AVATARS.get(persona_name)
         if not filename:
             return None
@@ -99,17 +141,9 @@ class AvatarLabel(QLabel):
         self.setFixedSize(size + 6, size + 6)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if image_path:
-            px = QPixmap(image_path)
-            if not px.isNull():
-                # 按 dpr 铺物理像素: 头像最终由 paintEvent 的 drawPixmap 贴进 size 逻辑
-                # 方框里, 位图只有 size 个物理像素的话 Qt 得放大(125% 下发虚)。控件几何
-                # 仍由上面那行 setFixedSize(size + 6, ...) 决定, 不受这里影响。
-                self._pixmap = scale_pixmap(
-                    px, size, size,
-                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                )
-            else:
-                self._pixmap = None
+            # 走缩放缓存：同一条消息列表里同一个人设的头像只解码/缩放一次。
+            # 控件几何仍由上面那行 setFixedSize(size + 6, ...) 决定, 不受这里影响。
+            self._pixmap = _scaled_avatar(image_path, size)
         else:
             self._pixmap = None
         # 裸声明在 Qt 里等同 `*{...}`, 会**整棵子树**通吃; 本件是自绘叶子

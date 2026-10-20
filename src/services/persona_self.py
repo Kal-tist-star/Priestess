@@ -44,6 +44,7 @@ __all__ = [
     "PERSONA_IDENTITY",
     "PersonaSelf",
     "get_identity",
+    "get_avatar_override",
 ]
 
 SCHEMA_VERSION = 1
@@ -358,3 +359,47 @@ class PersonaSelf:
         if aesthetic["tags"]:
             lines.append("风格：" + "、".join(aesthetic["tags"]))
         return "\n".join(lines)
+
+
+# ── GUI 用的薄出口 ───────────────────────────────────────────
+
+#: GUI 每渲染一条消息都会问一次"现在用哪张头像"。文件很小，但一秒几十次反复
+#: 读盘没必要 —— 按 (文件, mtime_ns) 缓存；换头像走 ``save_json_atomic``，
+#: ``os.replace`` 换了 inode，mtime 必然变，缓存自然失效。
+#: 键是 self.json 的路径而不是人设名，测试各用各的 tmp_path 就不会互相串。
+_AVATAR_CACHE: Dict[str, tuple] = {}
+
+
+def get_avatar_override(persona: str,
+                        self_path: Optional[Path] = None) -> Optional[str]:
+    """她自选头像的可用路径；没换过 / 文件已不在 → ``None``。
+
+    故意做成薄函数：GUI 不该知道 ``self.json`` 长什么样，也不该自己拼路径。
+    返回 ``None`` 时由调用方（``AvatarLabel``）回退到随包素材。
+
+    注意这里**不**回退 ``assets/``：随包素材的映射表属于 GUI（pinyin 文件名），
+    放进服务层会让"银狼 → silver_wolf.png"这种展示细节漏进数据层。
+    """
+    path = (Path(self_path) if self_path
+            else data_root() / "memories" / f"{persona}_self.json")
+    key = str(path)
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        _AVATAR_CACHE[key] = (None, None)
+        return None
+
+    cached = _AVATAR_CACHE.get(key)
+    if cached and cached[0] == mtime:
+        return cached[1]
+
+    own = ""
+    try:
+        data = load_json_or(path, {})
+        own = str(((data or {}).get("avatar") or {}).get("current") or "")
+    except Exception:                       # noqa: BLE001 —— 读坏了按"没换过"处理
+        logger.warning("读头像记录失败，按没换过处理: %s", path, exc_info=True)
+
+    resolved = str(Path(own)) if own and Path(own).is_file() else None
+    _AVATAR_CACHE[key] = (mtime, resolved)
+    return resolved

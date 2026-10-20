@@ -92,6 +92,7 @@ FAST = (
     "test_voice_loopback.py",
     "test_write_gate.py",
     # 碰 Qt 但不建主窗口/不动画, 单文件 <0.5s
+    "test_avatar_gui.py",
     "test_glass_decor.py",
     "test_layout_breakpoints.py",
     "test_modernization_dpi.py",
