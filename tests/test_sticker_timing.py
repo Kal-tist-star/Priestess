@@ -41,7 +41,10 @@ def fake_stickers(tmp_path, monkeypatch):
     (book / "happy.png").write_bytes(b"not-a-real-png")
     (book / "sleep.png").write_bytes(b"not-a-real-png")
     monkeypatch.setattr(svc, "STICKERS_DIR", tmp_path / "stickers")
+    # PACKS_DIR 在导入期就绑成了真实路径，不一起换掉的话真实梗图库会漏进用例
+    monkeypatch.setattr(svc, "PACKS_DIR", tmp_path / "stickers" / "_packs")
     svc._meta_cache.clear()
+    svc._pack_cache.clear()
     svc.invalidate_cache()
     yield book
     svc._meta_cache.clear()
@@ -292,4 +295,56 @@ def test_g16c_real_assets_match_their_annotations():
             assert item.get("recommendation"), f"{persona}/{tag} 缺 recommendation"
         checked += 1
     assert checked >= 1, "一个表情包目录都没扫到，说明 assets/stickers 路径变了"
+
+
+# ── 共用梗图库（pack）──────────────────────────────────────────
+
+def test_g16d_pack_tags_are_namespaced_and_complete():
+    """梗图库的 tag 必须带包前缀、文件必须存在、三件套必须齐
+
+    命名空间是硬要求：梗图和人设自画像都叫 ``happy`` 的话，"她发的是自己的脸
+    还是别人的梗图"就分不出来了，换素材时也没法只换一边。
+    """
+    packs = svc._scan_packs()
+    assert packs, "没扫到共用梗图库（assets/stickers/_packs）"
+    meta = svc.load_pack_meta()
+    assert set(packs) == set(meta), "梗图库的文件与 stickers.json 不是同一套"
+    for tag, files in packs.items():
+        assert tag.startswith("bqb_"), f"{tag} 少了梗图库前缀"
+        assert files and all(os.path.exists(f) for f in files), f"{tag} 的图不见了"
+        item = meta[tag]
+        assert item["description"], f"{tag} 缺 description"
+        assert item["emotion"], f"{tag} 缺 emotion"
+        assert item["recommendation"], f"{tag} 缺 recommendation"
+
+
+def test_g16e_pack_is_shared_by_every_persona():
+    """梗图库是共用的：流萤自己只有 4 张脸，也不该没有反应图可发"""
+    pack_tags = set(svc._scan_packs())
+    for persona in ("银狼", "流萤"):
+        assert pack_tags <= set(svc._get_stickers_for_persona(persona))
+    # 反过来：人设自有 tag 不许因为并库而消失
+    assert "cool" in svc._get_stickers_for_persona("银狼")
+    assert "sam" in svc._get_stickers_for_persona("流萤")
+
+
+def test_underscore_tag_roundtrip():
+    """带下划线的 tag 要能被解析（老正则会在下划线处截断成 ``bqb``）"""
+    clean, paths = svc.parse_stickers("好耶 [sticker:bqb_deyi] 就这样", "银狼")
+    assert "[sticker:" not in clean
+    assert len(paths) == 1 and os.path.exists(paths[0])
+    assert svc.iter_sticker_tags("[sticker:bqb_deyi]") == ["bqb_deyi"]
+    assert svc.strip_sticker_tags("[sticker:bqb_deyi] 嗯") == "嗯"
+
+
+def test_pack_still_visible_after_meta_cache_hit():
+    """缓存命中那条返回路径也要合并梗图库
+
+    ``load_sticker_meta`` 有两条 return（缓存命中 / 重新解析）。只在其中一条里
+    合并的话，第二次调用梗图库就凭空消失 —— 表现出来是"她发着发着不会用梗图了"。
+    """
+    first = set(svc.load_sticker_meta("银狼"))
+    second = set(svc.load_sticker_meta("银狼"))
+    assert first == second
+    assert any(t.startswith("bqb_") for t in second)
 

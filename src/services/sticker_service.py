@@ -21,6 +21,8 @@ logger = get_logger(__name__)
 
 CHIBI_DIR = project_root() / "assets" / "chibi"
 STICKERS_DIR = project_root() / "assets" / "stickers"
+# 共用梗图库（不是任何一位人设的自画像；见 load_pack_meta 的说明）
+PACKS_DIR = STICKERS_DIR / "_packs"
 
 # ── 内置表情包（已全部迁移到 assets/stickers/ 目录）──
 # 不再需要内置兜底，所有表情包都在 assets/stickers/ 下
@@ -125,11 +127,68 @@ _EMOTION_KEYWORDS = {
 }
 
 # 标签解析正则
-_STICKER_RE = re.compile(r'\[(?:sticker|表情包)[：:]([a-zA-Z一-鿿]+)\]')
+# 允许下划线与数字：共用梗图库的 tag 带包前缀（如 ``bqb_deyi``），既要能与
+# 人设自有 tag（``happy``）并存，又要能被同一个解析器认出来。
+_STICKER_RE = re.compile(r'\[(?:sticker|表情包)[：:]([a-zA-Z0-9_一-鿿]+)\]')
 
 # ── 缓存 ──
 _installed_cache: Dict[str, Dict[str, List[str]]] = {}
 _cache_valid = False
+
+# ── 共用梗图库（pack）──
+_pack_cache: Dict[str, tuple] = {}      # pack_id -> (mtime_ns, tags, meta)
+
+
+def _scan_packs() -> Dict[str, List[str]]:
+    """扫描共用梗图库：``tag -> [图片绝对路径]``
+
+    与 ``_scan_installed()`` 的区别：
+
+    - 人设目录（``silver_wolf/``）是"她自己的脸"，按文件名约定出 tag；
+    - pack 目录（``_packs/<pack_id>/``）是"反应图库"，tag **由 ``stickers.json``
+      指定**（``bqb_deyi``），文件名只是文件名。共用梗图里的 tag 一律带包前缀，
+      所以不会和人设自有 tag 撞名，``_get_stickers_for_persona`` 可以直接并集。
+
+    读不到或格式不合法时返回空 dict —— 少了梗图库只是少几十张反应图，不该让
+    整个表情包链路抛异常。
+    """
+    result: Dict[str, List[str]] = {}
+    if not PACKS_DIR.exists():
+        return result
+
+    for pack_dir in sorted(PACKS_DIR.iterdir()):
+        if not pack_dir.is_dir():
+            continue
+        meta_path = pack_dir / _META_FILENAME
+        try:
+            mtime = meta_path.stat().st_mtime_ns
+        except OSError:
+            continue
+        cached = _pack_cache.get(pack_dir.name)
+        if cached and cached[0] == mtime:
+            entries = cached[1]
+        else:
+            raw = load_json_or(meta_path, {})
+            tags = raw.get("tags") if isinstance(raw, dict) else None
+            entries = tags if isinstance(tags, dict) else {}
+            _pack_cache[pack_dir.name] = (mtime, entries)
+
+        for tag, item in entries.items():
+            if not isinstance(item, dict):
+                continue
+            rel = str(item.get("file") or "")
+            if not rel:
+                continue
+            path = pack_dir / rel
+            if path.is_file():
+                result.setdefault(str(tag).lower(), []).append(str(path))
+    return result
+
+
+def invalidate_pack_cache():
+    global _cache_valid
+    _pack_cache.clear()
+    _cache_valid = False
 
 
 def _scan_installed():
@@ -145,6 +204,9 @@ def _scan_installed():
 
     for persona_dir in STICKERS_DIR.iterdir():
         if not persona_dir.is_dir():
+            continue
+        # 下划线开头的是别的东西（``_packs`` 是共用梗图库），不是人设目录
+        if persona_dir.name.startswith("_"):
             continue
         stickers = {}
         for file in persona_dir.iterdir():
@@ -168,6 +230,7 @@ def invalidate_cache():
     """清除缓存（添加新表情包后调用）"""
     global _cache_valid
     _cache_valid = False
+    _pack_cache.clear()
 
 
 def _get_stickers_for_persona(persona_name: str) -> Dict[str, List[str]]:
@@ -187,6 +250,10 @@ def _get_stickers_for_persona(persona_name: str) -> Dict[str, List[str]]:
         files = official.get(tag, []) + builtin.get(tag, [])
         if files:
             merged[tag] = files
+
+    # 共用梗图库：谁都能用，但人设自有 tag 优先（真撞名时"她自己的脸"赢）
+    for tag, files in _scan_packs().items():
+        merged.setdefault(tag, list(files))
 
     return merged
 
@@ -400,7 +467,7 @@ def load_sticker_meta(persona: str = "") -> Dict[str, dict]:
 
     cached = _meta_cache.get(dir_name)
     if cached and cached[0] == mtime:
-        return cached[1]
+        return _merge_pack_meta(cached[1])
 
     meta: Dict[str, dict] = {}
     if mtime is not None:
@@ -432,6 +499,54 @@ def load_sticker_meta(persona: str = "") -> Dict[str, dict]:
         })
 
     _meta_cache[dir_name] = (mtime, meta)
+    return _merge_pack_meta(meta)
+
+
+def _merge_pack_meta(meta: Dict[str, dict]) -> Dict[str, dict]:
+    """把人设自有标注与共用梗图库合并（人设优先，梗图只补空缺）
+
+    单独拎成函数是因为 ``load_sticker_meta`` 有两条返回路径（缓存命中 / 重新
+    解析）—— 只在其中一条里合并的话，第二次调用就会"梗图库忽然消失"。
+    """
+    pack_meta = load_pack_meta()
+    if not pack_meta:
+        return meta
+    merged = dict(meta)
+    for tag, entry in pack_meta.items():
+        merged.setdefault(tag, entry)
+    return merged
+
+
+def load_pack_meta() -> Dict[str, dict]:
+    """共用梗图库的三件套：``tag -> {emotion, description, recommendation, ...}``
+
+    结构与 ``load_sticker_meta`` 的输出一致，所以上层（收窄候选、理解收图、
+    画廊）都不需要知道"这张图是人设自己的还是梗图库的"。
+    """
+    meta: Dict[str, dict] = {}
+    if not PACKS_DIR.exists():
+        return meta
+
+    for pack_dir in sorted(PACKS_DIR.iterdir()):
+        if not pack_dir.is_dir():
+            continue
+        raw = load_json_or(pack_dir / _META_FILENAME, {})
+        tags = raw.get("tags") if isinstance(raw, dict) else None
+        if not isinstance(tags, dict):
+            continue
+        for tag, item in tags.items():
+            if not isinstance(item, dict):
+                continue
+            emo = item.get("emotion") or []
+            if isinstance(emo, str):
+                emo = [emo]
+            meta[str(tag).lower()] = {
+                "emotion": [str(e) for e in emo],
+                "description": str(item.get("description") or ""),
+                "recommendation": str(item.get("recommendation") or ""),
+                "styles": [str(s) for s in (item.get("styles") or [])],
+                "ocr": str(item.get("ocr") or ""),
+            }
     return meta
 
 

@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "pack": "dafeiyu-001",
+  "name": "大肥鱼 · DeepSeek 鲸鱼娘 chibi",
+  "annotated_at": "2026-10-21",
+  "origin": "本机 DSH 的 dsh-meme 插件表情包（memes/dafeiyu-001），caption/keywords 由该插件的自动打标器生成，人工核对后转成本库三件套",
+  "note": "这是**共用梗图库**，不是任何一位人设的自画像。她自己那张脸在 assets/stickers/{persona}/；这里放的是'反应图'，谁都能用。tag 用 bqb_ 前缀避免与人设自有 tag 撞名。",
+  "tags": {
+    "bqb_shengqi": {
+      "file": "memes/angry/shengqi.jpg",
+      "emotion": ["angry", "annoyed"],
+      "description": "气鼓鼓叉腰，额头怒气符号，蒸汽直冒",
+      "recommendation": "被气到、撒娇式生气、'哼' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_xianqi": {
+      "file": "memes/baka/xianqi.jpg",
+      "emotion": ["annoyed", "smug"],
+      "description": "侧目嫌弃挥手，不想理你",
+      "recommendation": "嫌弃、'懒得理你'、吐槽对方的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_huachi": {
+      "file": "memes/color/huachi.jpg",
+      "emotion": ["love", "happy"],
+      "description": "爱心眼花痴，双手托腮",
+      "recommendation": "被夸到开心、看喜欢的东西、犯花痴的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_jiazai": {
+      "file": "memes/confused/jiazai.jpg",
+      "emotion": ["confused", "tired"],
+      "description": "托腮思考，头顶加载圈，脑子转不动",
+      "recommendation": "想不出来、脑子卡住、'让我缓缓' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_wenhao": {
+      "file": "memes/confused/wenhao.jpg",
+      "emotion": ["confused", "surprised"],
+      "description": "疑惑举手，头顶大问号",
+      "recommendation": "没听懂、'啊？'、要求对方解释的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_jiaban": {
+      "file": "memes/cpu/jiaban.jpg",
+      "emotion": ["tired", "sad"],
+      "description": "加班崩溃，电脑加咖啡，黑眼圈",
+      "recommendation": "抱怨加班、熬夜、累到不行的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_ganfan": {
+      "file": "memes/daily/ganfan.jpg",
+      "emotion": ["happy", "calm"],
+      "description": "捧着蓝碗干饭，星星眼吃得很香",
+      "recommendation": "吃饭、'干饭'、聊吃什么的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_buyao": {
+      "file": "memes/fool/buyao.jpg",
+      "emotion": ["calm", "annoyed"],
+      "description": "双手交叉摇头不行，拒绝",
+      "recommendation": "拒绝、'不要'、'想都别想' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_yaoqian": {
+      "file": "memes/givemoney/yaoqian.jpg",
+      "emotion": ["happy", "plead"],
+      "description": "捧着小钱包亮晶晶期待，求零食钱",
+      "recommendation": "讨零食、讨红包、'给我买' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_deyi": {
+      "file": "memes/happy/deyi.jpg",
+      "emotion": ["happy", "smug"],
+      "description": "得意闭眼拳头，好耶，小鲸鱼娘很满意",
+      "recommendation": "办成了、被夸、'这波我很满意' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_ok": {
+      "file": "memes/happy/ok.jpg",
+      "emotion": ["happy", "calm"],
+      "description": "眨眼竖大拇指 OK，超有信心",
+      "recommendation": "答应下来、'包在我身上'、'没问题' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_piaole": {
+      "file": "memes/happy/piaole.jpg",
+      "emotion": ["happy", "smug"],
+      "description": "被夸飘了，闭眼伸手星星环绕",
+      "recommendation": "被夸到自我膨胀、'再说两句' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_bixin": {
+      "file": "memes/like/bixin.jpg",
+      "emotion": ["love", "happy"],
+      "description": "双手比心卖萌，星星眼超开心",
+      "recommendation": "表达喜欢、撒娇、说晚安的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_maozhua": {
+      "file": "memes/meow/maozhua.jpg",
+      "emotion": ["happy"],
+      "description": "猫爪手势卖萌，小虎牙嘿嘿",
+      "recommendation": "卖萌讨东西、'喵' 一下、想被摸头的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_zaoshanghao": {
+      "file": "memes/morning/zaoshanghao.jpg",
+      "emotion": ["happy", "calm"],
+      "description": "早上好挥手打招呼，笑得很亮",
+      "recommendation": "早安、打招呼、'在吗' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_qiurao": {
+      "file": "memes/sad/qiurao.jpg",
+      "emotion": ["sad", "plead"],
+      "description": "哭着双手合十求饶",
+      "recommendation": "认错求原谅、'对不起嘛'、撒娇求饶的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_yun": {
+      "file": "memes/sad/yun.jpg",
+      "emotion": ["sad", "confused"],
+      "description": "晕了，螺旋眼捂脸，脑子打结",
+      "recommendation": "被绕晕、受不了、'我不行了' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_zhenjing": {
+      "file": "memes/see/zhenjing.jpg",
+      "emotion": ["surprised"],
+      "description": "惊吓跳起，眼睛圆圆嘴巴大张",
+      "recommendation": "被吓到、'真的假的'、听到离谱事的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_haixiu": {
+      "file": "memes/shy/haixiu.jpg",
+      "emotion": ["shy", "love"],
+      "description": "害羞捂脸，脸红红的",
+      "recommendation": "被夸到不好意思、嘴硬心软的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_toukan": {
+      "file": "memes/shy/toukan.jpg",
+      "emotion": ["shy", "calm"],
+      "description": "躲在鲸鱼尾巴后面偷看，害羞",
+      "recommendation": "想看又不好意思、偷偷关注的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_wuyu": {
+      "file": "memes/sigh/wuyu.jpg",
+      "emotion": ["annoyed", "tired"],
+      "description": "无语死鱼脸，黑线加汗滴",
+      "recommendation": "无语、'就这'、懒得吐槽的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_shuijiao": {
+      "file": "memes/sleep/shuijiao.jpg",
+      "emotion": ["tired", "calm"],
+      "description": "抱小枕头睡觉，嘴角口水 zzz",
+      "recommendation": "晚安、困了、'睡了睡了' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_xia": {
+      "file": "memes/surprised/xia.jpg",
+      "emotion": ["surprised"],
+      "description": "吓到大叫，拳头握紧，感叹号",
+      "recommendation": "被吓一跳、'啊'、突然被戳的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    },
+    "bqb_tangping": {
+      "file": "memes/work/tangping.jpg",
+      "emotion": ["tired", "calm"],
+      "description": "摸鱼躺平，半睁眼摊着不想动",
+      "recommendation": "摸鱼、下班、'今天不想干活' 的时候",
+      "styles": ["Q版", "鲸鱼娘", "表情包"],
+      "ocr": ""
+    }
+  }
+}
