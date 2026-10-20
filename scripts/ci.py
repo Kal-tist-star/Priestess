@@ -88,6 +88,7 @@ FAST = (
     "test_layout_breakpoints.py",
     "test_modernization_dpi.py",
     "test_modernization_dpi_bitmaps.py",
+    "test_modernization_optional_deps.py",
     "test_speech_routing.py",
     # 门禁自身的门禁: 只读 ci.py 的表, 不跑任何用例(单文件 <0.1s)
     "test_ci_tiers.py",

@@ -5,12 +5,25 @@ from typing import AsyncGenerator, List, Dict, Optional
 from pathlib import Path
 
 # 尝试导入 llama-cpp，不可用时给出明确提示
+#
+# ⚠️ 这里必须抓 `Exception` 而不是只抓 `ImportError`：llama_cpp 的失败有两种形态,
+#   而且第二种不是 ImportError 的子类 ——
+#     ① 没装包          → ModuleNotFoundError（是 ImportError，会被旧写法接住）
+#     ② 装了但 DLL 加载不起来 → **RuntimeError**（"Failed to load shared library
+#        '...\llama_cpp\lib\llama.dll'"）。典型触发条件是 CUDA 轮子缺 cudart/cublas
+#        （它们随 torch 装在 torch\lib，必须在那之前 add_dll_directory）。旧写法
+#        漏掉这一类, 结果是「本地模型是可选功能, 却能让整个程序在 import 阶段就死」。
+#   实测：不预加载 torch\lib 时 `from src.core import local_llm` 直接 RuntimeError
+#   退出进程。改成宽捕获后, 任何入口 import 都安全, 失败原因留给用户点「加载模型」
+#   时再报 —— 那才是它该出现的地方。
+_LLAMA_IMPORT_ERROR = ""
 try:
     from llama_cpp import Llama
     LLAMA_AVAILABLE = True
-except ImportError:
+except Exception as _e:  # noqa: BLE001 —— 见上, 必须宽捕获
     Llama = None
     LLAMA_AVAILABLE = False
+    _LLAMA_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
 
 
 # 常用模型的 chat template 映射
@@ -36,7 +49,10 @@ class LocalLLM:
     ):
         if not LLAMA_AVAILABLE:
             raise RuntimeError(
-                "llama-cpp-python 未安装。请运行: pip install llama-cpp-python"
+                "llama-cpp-python 不可用"
+                + (f"（导入失败: {_LLAMA_IMPORT_ERROR}）" if _LLAMA_IMPORT_ERROR else "")
+                + "。请运行: pip install llama-cpp-python==0.3.36 "
+                  "--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124"
             )
         if not Path(model_path).exists():
             raise FileNotFoundError(f"模型文件不存在: {model_path}")
