@@ -17,9 +17,10 @@
 > | 验收红线 2 实测结论入库 | `eec0898` | — |
 > | P1-B B7 打包（PyInstaller + Qt6） | 见下 | 构建通过 |
 > | P1-B B5 高 DPI 与位图出口 | `8c0363d` | 全绿 |
+> | P3-2 本地分档门禁（fast/pre-commit + full/pre-push） | `d140e2f` | 全绿 |
 >
 > **验收红线实测**：首字延迟 3.42s → **0.69s**（思考关）；BGE-M3 语义编码 4866ms → **18ms**（CUDA）；
-> `torch.cuda.is_available()` False → **True**（RTX 4060 Laptop, cu124）；用例总数 517 → **587**。
+> `torch.cuda.is_available()` False → **True**（RTX 4060 Laptop, cu124）；用例总数 517 → **596**。
 >
 > **像素零回归（红线 2）实测结论 —— 原字面口径达不到，改用等价判据**：
 > 127 张 preview PNG 基线来自 2026-10-03（PyQt5 时代）。用 Qt6 重跑全部 8 个 `scripts/preview_*.py`（offscreen）后逐张对比：
@@ -61,6 +62,35 @@
 > `multiple Qt bindings` 直接中止构建。修法：`Puresis.spec` 显式 `excludes` PyQt5 全家，
 > `main.py` 在 `import qasync` 之前 `os.environ.setdefault("QT_API", "pyqt6")`
 > （qasync 的探测序是 PyQt5→PyQt6→PySide2→PySide6，不钉就会被先探测到的旧绑定抢走）。
+>
+> ### P3-2 本地分档门禁实测结论（`d140e2f`）
+>
+> **不做云端 CI**，因为三条硬约束都指向本机：①像素门禁依赖本机字体度量与 Qt6 offscreen 渲字行为；
+> ②`src/` 直接 `import torch`(cu124) / `llama_cpp`(CUDA) / `vosk`，云端 runner 复现不了；
+> ③本仓无 venv、无锁文件，云端装的依赖和本机不是一回事，红绿对不上。
+> 所以门禁落在 **本地 git hook**，靠分档换「提交前忍得了」：
+>
+> | 档 | 成员 | 规模 | 挂在哪 |
+> |---|---|---|---|
+> | `fast` | 只碰纯逻辑/轻 Qt 的文件 | 40 文件 / **277 用例 / 8.7s** | `pre-commit` |
+> | `full` | 全部（含建窗口/动画/像素） | **596 用例 / 126s** | `pre-push` |
+>
+> `scripts/ci.py` 的四个关键设计（都是踩过坑才有的）：
+> 1. **预检 `data/` `logs/` `TEMP` 可写性** → 不可写时返回「环境未就绪」**退出码 2**，
+>    不把 sqlite/日志层的 `PermissionError` 假红算到用例头上。本机低完整性令牌下这条直接命中。
+> 2. **数量棘轮**（`ci_baseline.json`）→ passed 数掉到基线以下就红，能抓住「整文件被 skip / 收集失败」。
+>    失败时**不更新基线**，否则会把错误值永久固化。
+> 3. **hook 装到 `.githooks/`（入库）**，`core.hooksPath` 指过去；不是 `.git/hooks/`（不入库、换机就丢）。
+> 4. **`.gitattributes` 钉 `.githooks/* text eol=lf`** → 本机 `core.autocrlf=true`，没有这条规则，
+>    clone 后 hook 会变成 CRLF，sh 报 `bad interpreter: /bin/sh^M`，git 只警告一行然后**照常提交**
+>    ⇒ 门禁静默失效。这是整个方案里最隐蔽的失效模式，`install_hooks()` 写后自检 + 3 条用例钉住了。
+>
+> 两个 hook 都留 `SKIP_CI=1` 逃生阀 —— 没有逃生阀的门禁，最终结局是被整个删掉。
+>
+> `tests/test_ci_tiers.py`（9 用例）是**门禁自己的门禁**，其中最要紧的一条：
+> 每个 `tests/test_*.py` 必须恰好属于一档，**两边都不在就红**。手写分档表最大的失效模式就是
+> 新加测试忘了归类 → hook 静默漏跑它，而且会一直潜伏到出事故。写这批时它当场抓到过自己（`test_ci_tiers.py`
+> 本身漏归类），验证了门禁确实会红。
 
 ---
 
@@ -147,7 +177,7 @@
 
 ### P3 · 工程底座
 - P3-1 `chat_manager` 拆分批 2–7（已有计划，`docs/superpowers/plans/2026-10-03-chatmanager-split.md`）
-- P3-2 CI（现在 0 CI）：至少把 517 用例挂到推送钩子
+- ~~P3-2 CI（现在 0 CI）：至少把 517 用例挂到推送钩子~~ — **已完成**（`d140e2f`，见上「本地分档门禁实测结论」）
 - P3-3 文档同步：`模块清单.md`、README 版本声明
 
 ---
@@ -172,7 +202,8 @@
 
 ## 4. 验收红线
 
-1. **517 用例必须全绿**（迁移期若必须临时放宽门禁，需你在批 5 单次授权，且批 7 必须补回）。
+1. ~~**517 用例必须全绿**~~ — **已达成并固化**：596 用例全绿（2026-10-20），且不再是"人肉记住要跑"，
+   由 `pre-push` 门禁强制执行（见 P3-2）。
 2. **UI 像素零回归**：`scripts/preview_*.py` 8 个预览脚本前后截图逐像素对比（这是迁移期最硬的证据）。
    - ⚠️ 实测口径修正（2026-10-20）：逐字节比对跨 Qt 大版本不可行（Qt5 offscreen 不渲字、Qt6 渲字，见上方执行进度表）。实际采用的等价判据是**主色板交集 ≥8/10 + 布局几何不变**，14 张差异最大的图里 13 张通过。
 3. **对话质量不掉**：`tests/test_pairwise_probe.py` 配对探针 + 真人试聊各 20 轮。
