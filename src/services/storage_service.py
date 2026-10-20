@@ -476,21 +476,45 @@ class StorageService(StorageMemoryMixin):
             logger.error(f"加载会话失败: {e}")
             return None
 
-    def load_latest_session_by_persona(self, persona_id: str) -> Optional[ChatSession]:
-        """按人设加载最近的会话（优先加载有消息的会话）"""
+    def load_latest_session_by_persona(self, persona_id: str,
+                                       contact_id: str = None) -> Optional[ChatSession]:
+        """按人设加载最近的会话（优先加载有消息的会话）
+
+        B1 P1: `contact_id` 给值时只找**归属于那个人**的会话（`sessions.metadata`
+        里的 `$.contact_id`）。**不给时 SQL 与今天逐字节相同** —— 桌面端一个字节
+        都不会变（G-10 门禁钉死）。
+
+        为什么按 `msg_count DESC` 排：历史原因，微信桥接当年和桌面端共用一条
+        session，"消息最多的那条"就是主战场。QQ 场景下这个准则对每个联系人
+        各自成立，所以直接沿用。
+        """
         try:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
-                # 优先加载有消息的最近会话
-                cursor.execute("""
-                    SELECT s.id, COUNT(m.id) as msg_count
-                    FROM sessions s
-                    LEFT JOIN messages m ON s.id = m.session_id
-                    WHERE s.persona_id = ?
-                    GROUP BY s.id
-                    ORDER BY msg_count DESC, s.updated_at DESC
-                    LIMIT 1
-                """, (persona_id,))
+                if contact_id:
+                    # json_extract 走的是 SQLite 的 json1 扩展（本机 3.42.0 已实测可用）。
+                    # 不用 LIKE：'%qq:123%' 会把 qq:1234 也匹配进来。
+                    cursor.execute("""
+                        SELECT s.id, COUNT(m.id) as msg_count
+                        FROM sessions s
+                        LEFT JOIN messages m ON s.id = m.session_id
+                        WHERE s.persona_id = ?
+                          AND json_extract(s.metadata, '$.contact_id') = ?
+                        GROUP BY s.id
+                        ORDER BY msg_count DESC, s.updated_at DESC
+                        LIMIT 1
+                    """, (persona_id, contact_id))
+                else:
+                    # 优先加载有消息的最近会话
+                    cursor.execute("""
+                        SELECT s.id, COUNT(m.id) as msg_count
+                        FROM sessions s
+                        LEFT JOIN messages m ON s.id = m.session_id
+                        WHERE s.persona_id = ?
+                        GROUP BY s.id
+                        ORDER BY msg_count DESC, s.updated_at DESC
+                        LIMIT 1
+                    """, (persona_id,))
                 row = cursor.fetchone()
                 if row:
                     return self.load_session(row["id"])

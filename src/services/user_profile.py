@@ -19,6 +19,7 @@ import re
 from datetime import datetime
 from typing import Dict, List, Optional
 from ..utils.path_utils import data_root
+from ..utils.contact_ids import persona_scoped_path
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -118,8 +119,16 @@ _TOPIC_KEYWORDS = {
 class UserProfile:
     """用户画像管理器"""
 
-    def __init__(self, persona: str, path=None):
+    def __init__(self, persona: str, path=None, contact_id: str = None):
+        """Args:
+            persona: 人设名
+            path: 显式路径（测试用）。给值时**忽略** contact_id 的路径推导。
+            contact_id: 联系人 id（B1 P1）。None 或 `owner:<persona>` → 老文件名
+                `{persona}_user_profile.json`；其他联系人 →
+                `{persona}_user_profile_qq_12345.json`。老数据不迁移。
+        """
         self._persona = persona
+        self._contact_id = contact_id
         self._profile: Dict = {
             "name": None,
             "city": None,
@@ -133,7 +142,8 @@ class UserProfile:
             "last_updated": datetime.now().isoformat(),
             "exchange_count": 0,
         }
-        self._path = path or (data_root() / "memories" / f"{persona}_user_profile.json")
+        self._path = path or (data_root() / "memories" / persona_scoped_path(
+            "{persona}_user_profile{suffix}.json", persona, contact_id))
         self._load()
 
     def update_from_message(self, user_msg: str, ai_msg: str = ""):

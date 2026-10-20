@@ -1,11 +1,16 @@
 """系统提示构建器 — 从 ChatManager 提取的独立模块
 
 按优先级分层拼接系统提示，超长时自动裁剪低优先级内容。
+
+B1 P1（2026-10-21）加了第 25 个参数 `contact_context`，用来支持"同一人设
+同时跟多个人说话"（QQ 场景）。**不传它时走的是今天这条路，一个字节都不变**，
+由 tests/test_prompt_owner_baseline.py 的 G-11 快照门禁钉死。
 """
 
 from datetime import datetime
 from ..utils.logger import get_logger
 from ..utils.text_cleaner import PET_EMOTION_WORDS
+from .contact_context import ContactContext
 
 logger = get_logger(__name__)
 
@@ -56,7 +61,8 @@ class PromptBuilder:
               personality_core=None,
               drive_behavior: dict = None,
               inner_thought: str = None,
-              conversation_mode: str = None) -> str:
+              conversation_mode: str = None,
+              contact_context: "ContactContext" = None) -> str:
         """构建完整系统提示
 
         Args:
@@ -75,11 +81,32 @@ class PromptBuilder:
             storage: StorageService 实例（用于记忆检索）
             inner_thought: 内心独白文本（Phase 3）
             conversation_mode: 对话模式修饰文本（Phase 3）
+            contact_context: 当前对话者（B1 P1）。**None 时完全走今天的老路径**；
+                给值时 relationship / emotion_trend / user_profile / episodic
+                四段改从它取，并插入一段"正在跟你说话的人"。
 
         Returns:
             完整系统提示字符串
         """
         sections = []
+
+        # ── B1 P1: 当前对话者（插入式，不传 contact_context 时整段跳过）──
+        # 为什么用插入式而不是重排函数体：这条路上每天跑着桌面端的每一次回复，
+        # 重排缩进的风险远大于收益。零回归由 G-11 快照门禁钉死
+        # （tests/test_prompt_owner_baseline.py）。
+        contact_hint = ""
+        if contact_context is not None:
+            # 四段"对某个人"的状态从上下文里取。主人给的就是老实例，
+            # 所以"传一个 is_owner 的 ContactContext"与"完全不传"输出必须相同。
+            if contact_context.relationship is not None:
+                relationship = contact_context.relationship
+            if contact_context.emotion_trend is not None:
+                emotion_trend = contact_context.emotion_trend
+            if contact_context.user_profile is not None:
+                user_profile = contact_context.user_profile
+            if contact_context.episodic is not None:
+                episodic = contact_context.episodic
+            contact_hint = contact_context.as_prompt_hint()
 
         # ── P0: 核心指令（不可裁剪）──
         sections.append(("p0", base_prompt))
@@ -135,6 +162,10 @@ class PromptBuilder:
             drive_text = personality_core.describe_for_prompt()
             if drive_text:
                 sections.append(("p1", drive_text))
+
+        # ── B1 P1: 当前对话者是谁（主人返回空串 = 整段不出现）──
+        if contact_hint:
+            sections.append(("p1", contact_hint))
 
         if relationship:
             sections.append(("p1", relationship.describe_for_prompt()))

@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import List, Optional
 from ..models.emotion_state import EmotionState
 from ..utils.path_utils import data_root
+from ..utils.contact_ids import persona_scoped_path
 
 
 @dataclass
@@ -86,12 +87,20 @@ class EpisodicMemory:
         sudden = episodic.maybe_recall(text, emotion)
     """
 
-    def __init__(self, persona: str):
+    def __init__(self, persona: str, contact_id: str = None):
+        """Args:
+            persona: 人设名
+            contact_id: 联系人 id（B1 P1）。None 或 `owner:<persona>` → 老文件名
+                `{persona}_episodes.json`；其他联系人 →
+                `{persona}_episodes_qq_12345.json`。老数据不迁移。
+        """
         self._persona = persona
+        self._contact_id = contact_id
         self._episodes: List[Episode] = []
         self._max_episodes = 100
         self._persistence_path = (
-            data_root() / "memories" / f"{persona}_episodes.json"
+            data_root() / "memories" / persona_scoped_path(
+                "{persona}_episodes{suffix}.json", persona, contact_id)
         )
         self._load()
 

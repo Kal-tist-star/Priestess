@@ -27,6 +27,7 @@ from ..services.summary_service import SummaryService
 from ..utils.logger import get_logger
 
 from .chat_parts.service_getters import ServiceGettersMixin
+from .chat_parts.contact_view import ContactViewMixin
 
 
 
@@ -196,7 +197,7 @@ def _proactive_search(text: str, persona_name: str) -> str:
 
 
 
-class ChatManager(ServiceGettersMixin):
+class ChatManager(ServiceGettersMixin, ContactViewMixin):
 
     """聊天管理器
 
@@ -248,16 +249,15 @@ class ChatManager(ServiceGettersMixin):
 
         self._mood_engines = {}        # 每人设独立心情
 
-        self._relationship_stages = {} # 每人设独立关系
+        self._relationship_stages = {} # 每人设独立关系（B1 P1 起键 = (persona, contact_id)）
 
-        self._episodic_memories = {}   # 每人设独立情景记忆
+        self._episodic_memories = {}   # 每人设独立情景记忆（同上, 两级键）
 
         self._proactive_systems = {}   # 每人设独立主动系统
 
         self._de_ai_processor = None
 
-        self._user_profiles = {}       # 每人设独立用户画像
-
+        self._user_profiles = {}       # 每人设独立用户画像（B1 P1 起两级键）
         self._core_memories = {}       # 每人设独立自编辑认知块（批次 5）
 
         self._life_sims = {}           # 每人设独立生活模拟器（批次 6）
@@ -318,9 +318,11 @@ class ChatManager(ServiceGettersMixin):
 
 
 
-    def switch_persona(self, persona_name: str) -> ChatSession:
+    def switch_persona(self, persona_name: str, contact_id: str = None) -> ChatSession:
 
-        """切换到指定人设的会话（保存当前→加载/创建目标）"""
+        """切换到指定人设的会话（保存当前→加载/创建目标）
+
+        B1 P1: contact_id 给值时按「人设 × 联系人」找；None 走今天的老路径。"""
 
         if self.current_session:
 
@@ -330,9 +332,7 @@ class ChatManager(ServiceGettersMixin):
 
 
 
-        session = self.storage.load_latest_session_by_persona(persona_name)
-
-
+        session = self.storage.load_latest_session_by_persona(persona_name, contact_id=contact_id)
 
         if session:
 
@@ -340,7 +340,7 @@ class ChatManager(ServiceGettersMixin):
 
         else:
 
-            session = self._build_session(persona_name)
+            session = self._build_session(persona_name, contact_id=contact_id)
 
             self.storage.save_session(session)
 
@@ -470,23 +470,15 @@ class ChatManager(ServiceGettersMixin):
 
 
 
-    def _build_session(self, persona_name: str, title: str = None) -> ChatSession:
+    def _build_session(self, persona_name: str, title: str = None,
+                       contact_id: str = None) -> ChatSession:
 
-        if not title:
+        """新建会话。B1 P1: contact_id 只写进 metadata —— `persona_id` 必须仍是
+        **角色名**（改成 contact_id 会让 `load_latest_session_by_persona` 全线失效）。"""
 
-            title = f"与{persona_name}的对话"
-
-        session_id = str(uuid.uuid4())
-
-        return ChatSession(
-
-            id=session_id,
-
-            title=title,
-
-            persona_id=persona_name,
-
-        )
+        return ChatSession(id=str(uuid.uuid4()), title=title or f"与{persona_name}的对话",
+                           persona_id=persona_name,
+                           metadata={"contact_id": contact_id} if contact_id else {})
 
 
 
@@ -534,19 +526,23 @@ class ChatManager(ServiceGettersMixin):
 
 
 
-    def add_user_message(self, content: str) -> Optional[ChatMessage]:
+    def add_user_message(self, content: str, contact_id: str = None,
+
+                         trust_tier: int = None) -> Optional[ChatMessage]:
+
+        """记录一条用户消息。B1 P1: contact_id/trust_tier 写进 metadata —— 那是
+        "这条话是谁说的"唯一落点；都不给时与今天逐字节相同（只有 is_game_mode）。"""
 
         self._ensure_session()
 
-        message = ChatMessage(
+        metadata = {"is_game_mode": self.is_game_mode}
 
-            role="user",
+        if contact_id:
+            metadata["contact_id"] = contact_id
+        if trust_tier is not None:
+            metadata["trust_tier"] = trust_tier
 
-            content=content,
-
-            metadata={"is_game_mode": self.is_game_mode}
-
-        )
+        message = ChatMessage(role="user", content=content, metadata=metadata)
 
         self.current_session.add_message(message)
 
@@ -644,13 +640,13 @@ class ChatManager(ServiceGettersMixin):
 
         mood_engine = self._get_mood_engine(persona.name)
 
-        relationship = self._get_relationship(persona.name)
+        # B1 P1: 当前对话者(None=主人) —— 关系/情景/画像按人分开取
+        _scope = self._current_contact_scope(persona.name)
+        relationship = self._get_relationship(persona.name, _scope)
 
-        episodic = self._get_episodic(persona.name)
+        episodic = self._get_episodic(persona.name, _scope)
 
         de_ai = self._get_de_ai_processor()
-
-
 
         # 从寂寞中恢复（用户回来了）
 
@@ -662,7 +658,7 @@ class ChatManager(ServiceGettersMixin):
 
         # 更新用户画像
 
-        user_profile = self._get_user_profile(persona.name)
+        user_profile = self._get_user_profile(persona.name, _scope)
 
         try:
 
@@ -1912,9 +1908,10 @@ class ChatManager(ServiceGettersMixin):
 
         mood_engine = self._get_mood_engine(persona.name)
 
-        relationship = self._get_relationship(persona.name)
+        _scope = self._current_contact_scope(persona.name)
+        relationship = self._get_relationship(persona.name, _scope)
 
-        episodic = self._get_episodic(persona.name)
+        episodic = self._get_episodic(persona.name, _scope)
 
 
 
@@ -2100,7 +2097,8 @@ class ChatManager(ServiceGettersMixin):
 
             last_time = self.current_session.updated_at
 
-
+        # B1 P1: 当前对话者（None = 主人/桌面端 → build 里那条分支完全不执行）
+        contact_ctx = self._current_contact_context(persona_name)
 
         return PromptBuilder.build(
 
@@ -2130,7 +2128,7 @@ class ChatManager(ServiceGettersMixin):
 
             storage=self.storage,
 
-            user_profile=self._get_user_profile(persona_name),
+            user_profile=self._get_user_profile(persona_name, self._current_contact_scope(persona_name)),
 
             core_memory_text=self._get_core_memory(persona_name).get_blocks_text(),
 
@@ -2153,6 +2151,8 @@ class ChatManager(ServiceGettersMixin):
             inner_thought=inner_thought,
 
             conversation_mode=conversation_mode,
+
+            contact_context=contact_ctx,
 
         )
 

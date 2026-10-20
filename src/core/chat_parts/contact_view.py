@@ -1,0 +1,110 @@
+"""chat_manager 拆片 C8 —— 当前对话者视角（B1 P1）
+
+为什么单独一片
+-------------
+`ChatManager` 是单会话的（`self.current_session` 一个），桌面端只有一个对话者
+时这是对的。B1 要把 QQ 接进来之后，同一个人设要同时应付多个对话者，于是出现
+两类状态：
+
+- **她自己的**：心情、生活、语言风格 —— 全局一份，与对话者无关
+- **对某个人的**：关系阶段、对方画像、对方情景记忆 —— 每人一份
+
+"她自己的"继续住在 ChatManager，「对某个人的」通过本片按 `(persona, contact_id)`
+两级键取件。把这些取件与装配逻辑放这里而不是塞进 `chat_manager.py`，是为了
+不破坏 LOC 棘轮（`tests/test_chat_manager.py::test_chatmanager_loc_ratchet`）。
+
+约定
+----
+- 本文件**不 import chat_manager**（防环），状态全部经 self 访问
+- 服务类一律函数级懒导入（与同目录 service_getters.py 一致，避免打包问题）
+- `contact_id=None` 一律解析成 `owner:<persona>` —— 所有老调用点（一个都不改）
+  拿到的仍是同一个实例、同一份老文件
+"""
+
+from ..contact_context import ContactContext, TIER_OWNER, TIER_UNKNOWN
+
+
+class ContactViewMixin:
+
+    """当前对话者视角：谁能跟我说话、此刻这个是谁、他要的系统提示长什么样"""
+
+    def _owner_contact_id(self, persona: str) -> str:
+        """主人本人的 contact_id —— 与 `contacts` 表的主键规则同源"""
+        return f"owner:{persona}"
+
+    def set_current_contact(self, contact_id: str = None) -> None:
+        """记录"我此刻在跟谁说话"
+
+        `None` = 主人（桌面端那条路）。QQ 侧的处理器在每条消息进来时调一次，
+        之后 `_build_full_system_prompt` 就会自动带上这个人的关系/画像/情景记忆。
+        """
+        self._current_contact_id = contact_id or None
+
+    def _resolve_contact_row(self, persona: str, contact_id: str = None) -> dict:
+        """查 `contacts` 表拿这个人的档案。查不到返回空 dict（不抛）
+
+        主人永远查得到：`ContactRegistry.ensure_owner` 是懒建的，第一次调用就把
+        行插进去。联系人查不到是**正常状态**（群里第一次见到的人还没建档），
+        此时只用 trust_tier 说话，不编造"他叫什么"。
+        """
+        try:
+            from ...services.contact_registry import ContactRegistry
+            return ContactRegistry(self.storage).get(contact_id) or {}
+        except Exception:
+            return {}
+
+    def build_contact_context(self, persona: str, contact_id: str = None) -> ContactContext:
+        """装配一个 `ContactContext` 给 `PromptBuilder.build()`
+
+        主人（`contact_id=None`）也会走这里，返回的四个状态就是今天那几个老实例，
+        `as_prompt_hint()` 返回空串 —— 于是系统提示与 P1 之前逐字节相同
+        （G-11 快照门禁钉死这条）。
+        """
+        cid = contact_id or self._owner_contact_id(persona)
+        row = self._resolve_contact_row(persona, cid)
+        is_owner = cid == self._owner_contact_id(persona)
+        # tier 以表里的为准；表里没有（未建档）就按主人/陌生人二分，不从内容推断
+        tier = row.get("trust_tier")
+        if tier is None:
+            tier = TIER_OWNER if is_owner else TIER_UNKNOWN
+        return ContactContext(
+            contact=row or None,
+            relationship=self._get_relationship(persona, contact_id=cid),
+            emotion_trend=self._get_emotion_tracker(persona),
+            user_profile=self._get_user_profile(persona, contact_id=cid),
+            episodic=self._get_episodic(persona, contact_id=cid),
+            owner_id=cid,
+            trust_tier=tier,
+        )
+
+    def _current_contact_scope(self, persona: str):
+        """当前对话者的 contact_id（None = 主人）—— 给"每人一份"的服务取件用
+
+        与 `_current_contact_context` 的区别：那个返回**装配好的**上下文（没有就
+        None），这个只返回**键**。`get_ai_response` 里那些服务更新（画像/关系/
+        情景）需要键，而不是上下文对象 —— 否则 A 说的话会写进主人的画像里。
+
+        两个来源，先显式后隐含：
+        1. `set_current_contact()` 显式设过的（QQ 侧每条消息进来设一次）
+        2. **当前会话自己 metadata 里的 contact_id** —— 兜底。会话是按
+           `switch_persona(persona, contact_id=...)` 建的，它自己就记得这是谁；
+           只认第一个来源的话，任何一条忘了调的路径都会把陌生人的话记进主人画像。
+        主人（桌面端）两条都空 → 返回 None → 所有 getter 走老键，逐字节不变。
+        """
+        explicit = getattr(self, "_current_contact_id", None)
+        if explicit:
+            return explicit
+        session = getattr(self, "current_session", None)
+        metadata = getattr(session, "metadata", None) or {}
+        return metadata.get("contact_id") or None
+
+    def _current_contact_context(self, persona: str):
+        """按"此刻在跟谁说话"装配 —— 找不到就返回 None（= 走老路径）
+
+        返回 None 而不是"主人的 ContactContext"，是为了让桌面端真正走
+        `build()` 里那条**完全没碰过**的分支：连 `is_owner` 判断都不执行。
+        """
+        cid = self._current_contact_scope(persona)
+        if not cid:
+            return None
+        return self.build_contact_context(persona, cid)

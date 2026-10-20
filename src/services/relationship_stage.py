@@ -17,6 +17,7 @@
 import json
 from datetime import datetime
 from ..utils.path_utils import data_root
+from ..utils.contact_ids import persona_scoped_path
 
 
 # 阶段定义
@@ -84,13 +85,22 @@ class RelationshipStage:
         rel.add_intimacy(2.5)        # 积累亲密度
     """
 
-    def __init__(self, persona: str):
+    def __init__(self, persona: str, contact_id: str = None):
+        """Args:
+            persona: 人设名
+            contact_id: 联系人 id（B1 P1）。**None 或 `owner:<persona>` 时
+                落到今天的老文件名**（`{persona}_relationship.json`），
+                老数据不迁移；其他联系人用 `{persona}_relationship_qq_12345.json`。
+        """
         self._persona = persona
+        self._contact_id = contact_id
         self._intimacy: float = 0.0     # 0-100
         self._trust: float = 0.0        # 0-100
         self._chemistry: float = 0.0    # 0-100
         self._novelty: float = 80.0     # 100→0
-        self._persistence_path = data_root() / "memories" / f"{persona}_relationship.json"
+        # 主人（含 None）→ 老文件名, 逐字节与 P1 之前相同（G-12 钉死）
+        self._persistence_path = data_root() / "memories" / persona_scoped_path(
+            "{persona}_relationship{suffix}.json", persona, contact_id)
         self._load()
 
     @property
@@ -165,14 +175,21 @@ class RelationshipStage:
             self._novelty = max(0.0, self._novelty - 0.5)
             self._save()
 
-    def describe_for_prompt(self) -> str:
-        """构建供system prompt使用的关系段落"""
+    def describe_for_prompt(self, contact_name: str = None) -> str:
+        """构建供system prompt使用的关系段落
+
+        Args:
+            contact_name: B1 P1。给值时标题写成「你和{name}的关系」，因为同一
+                人设可能同时在跟多个人说话，光写"你们"分不清是谁。**不给时
+                输出与 P1 之前逐字节相同**（G-11 快照会立刻发现漂移）。
+        """
         stage = self.get_stage()
         behavior = self.get_behavior()
         stage_info = STAGES[stage]
 
+        title = f"## 你和{contact_name}的关系" if contact_name else "## 你们的关系"
         parts = [
-            f"## 你们的关系",
+            title,
             f"阶段: {stage_info['desc']}（亲密度 {self._intimacy:.0f}/100）",
             f"信任度: {self._trust:.0f}/100，默契度: {self._chemistry:.0f}/100",
             f"语气: {behavior['语气']}",

@@ -108,27 +108,47 @@ class ServiceGettersMixin:
 
 
 
-    def _get_relationship(self, persona: str):
+    def _get_relationship(self, persona: str, contact_id: str = None):
 
-        if persona not in self._relationship_stages:
+        """关系阶段实例 —— B1 P1 起按「人设 × 联系人」两级键隔离
+
+        为什么是两级键而不是"多开几个 ChatManager"：`ChatManager` 是单例式
+        的（`self.current_session` 一个），人设切换靠 `switch_persona`；QQ 场景
+        下同一个人设要同时应付多个对话者，实例必须能共存。
+
+        contact_id=None 解析成 `owner:<persona>` —— 这样**所有现有调用点
+        （一个都不改）拿到的是同一个实例，落盘仍是 `{persona}_relationship.json`**。
+        默认值不能写成 `contact_id: str = "owner:" + persona`：那是 def 时求值的
+        运行期表达式，会用到还没绑定的 persona。
+        """
+
+        key = (persona, contact_id or f"owner:{persona}")
+
+        if key not in self._relationship_stages:
 
             from ...services.relationship_stage import RelationshipStage
 
-            self._relationship_stages[persona] = RelationshipStage(persona)
+            self._relationship_stages[key] = RelationshipStage(
+                persona, contact_id=key[1])
 
-        return self._relationship_stages[persona]
+        return self._relationship_stages[key]
 
 
 
-    def _get_episodic(self, persona: str):
+    def _get_episodic(self, persona: str, contact_id: str = None):
 
-        if persona not in self._episodic_memories:
+        """情景记忆 —— 按「人设 × 联系人」隔离（同 _get_relationship 的理由）"""
+
+        key = (persona, contact_id or f"owner:{persona}")
+
+        if key not in self._episodic_memories:
 
             from ...services.episodic_memory import EpisodicMemory
 
-            self._episodic_memories[persona] = EpisodicMemory(persona)
+            self._episodic_memories[key] = EpisodicMemory(
+                persona, contact_id=key[1])
 
-        return self._episodic_memories[persona]
+        return self._episodic_memories[key]
 
 
 
@@ -150,15 +170,24 @@ class ServiceGettersMixin:
 
 
 
-    def _get_user_profile(self, persona: str):
+    def _get_user_profile(self, persona: str, contact_id: str = None):
 
-        if persona not in self._user_profiles:
+        """对方画像 —— 按「人设 × 联系人」隔离
+
+        这一份是**关于他**的档案（名字/城市/职业/爱好），QQ 场景下对 A 的画像
+        绝不能拿去给 B 看 —— 那是最直接的隐私泄露。
+        """
+
+        key = (persona, contact_id or f"owner:{persona}")
+
+        if key not in self._user_profiles:
 
             from ...services.user_profile import UserProfile
 
-            self._user_profiles[persona] = UserProfile(persona)
+            self._user_profiles[key] = UserProfile(
+                persona, contact_id=key[1])
 
-        return self._user_profiles[persona]
+        return self._user_profiles[key]
 
 
 
