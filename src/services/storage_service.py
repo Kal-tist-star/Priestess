@@ -15,6 +15,12 @@ from .storage_memory import StorageMemoryMixin
 
 logger = get_logger(__name__)
 
+# 库结构版本 —— 用 PRAGMA user_version 记录，替代"全靠 ALTER TABLE try/except 猜"
+#   0 = 从未标记过（本版本之前的老库）
+#   1 = 基线：sessions / messages / memories + 8 条幂等 ALTER（引入版本号之前就存在）
+#   2 = B1 P0：contacts 表 + memories.owner_id / visibility + 存量归属回填
+SCHEMA_VERSION = 2
+
 
 class StorageService(StorageMemoryMixin):
     """存储服务 — 线程级连接池 + WAL 模式"""
@@ -181,22 +187,171 @@ class StorageService(StorageMemoryMixin):
 
             conn.commit()
 
-            # 补建 FTS 索引（首次启用 FTS 时把旧数据灌入）
+            # ── B1 P0 迁移：版本号 + 联系人 + 记忆归属 ──────────────────
+            self._migrate_b1_p0(conn, cursor)
+
+    def _repair_fts_if_needed(self):
+        """FTS 索引与内容表失同步时整体重建。
+
+        为什么需要：memories_fts 是 content='memories' 的外部内容表，建表之后
+        如果内容表里已有旧行、索引里却是空的（典型场景：先有 memories 数据，
+        后来才加 FTS），会出现三个连锁症状 ——
+
+          · count(*) 仍返回内容表行数，看不出"索引是空的"
+          · `rowid NOT IN (SELECT rowid FROM memories_fts)` 选不中任何行，
+            所以旧的"补建"写法永远补不进东西
+          · **任何 UPDATE memories 都会在 au 触发器里抛
+            `database disk image is malformed`**
+
+        最后一条是致命的：B1 迁移第一次对 memories 做 UPDATE 就撞上它。
+
+        为什么开独立连接：integrity-check 本身就是一条 INSERT，在同一连接里
+        跑完不 commit 会把写事务一直挂着，后续任何连接都是 "database is
+        locked"。这里的规则是"自查自清"，进来开连接、出去关连接。
+        """
+        import sqlite3 as _sqlite3
+
+        try:
+            conn = _sqlite3.connect(str(self.db_path), timeout=30)
+        except Exception as e:
+            logger.warning(f"FTS 自检连不上库（跳过）: {e}")
+            return
+        try:
+            mem_rows = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+            if not mem_rows:
+                return
+
             try:
-                cursor.execute("SELECT COUNT(*) FROM memories_fts")
-                fts_count = cursor.fetchone()[0]
-                cursor.execute("SELECT COUNT(*) FROM memories")
-                mem_count = cursor.fetchone()[0]
-                if fts_count < mem_count:
-                    cursor.execute("""
-                        INSERT INTO memories_fts(rowid, keywords, user_msg, ai_msg, topics)
-                        SELECT id, keywords, user_msg, ai_msg, topics FROM memories
-                        WHERE id NOT IN (SELECT rowid FROM memories_fts)
-                    """)
-                    conn.commit()
-                    logger.info(f"FTS 索引补建完成: {mem_count - fts_count} 条")
+                conn.execute(
+                    "INSERT INTO memories_fts(memories_fts, rank) "
+                    "VALUES('integrity-check', 1)"
+                )
+                conn.commit()
+                return  # 索引是好的
+            except _sqlite3.DatabaseError:
+                conn.rollback()
+
+            conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+            conn.commit()
+            logger.info(f"FTS 索引与内容表不一致，已重建 {mem_rows} 条")
+        except Exception as e:
+            try:
+                conn.rollback()
             except Exception:
                 pass
+            logger.warning(f"FTS 索引校验/重建失败（继续）: {e}")
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _migrate_b1_p0(self, conn, cursor):
+        """B1 P0 —— 加版本号、contacts 表、memories 归属两列，并回填存量。
+
+        幂等：靠 PRAGMA user_version 判断是否已执行，重复构造 StorageService
+        不会重复回填。失败时整体回滚，不会留下"半迁移"的库。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+
+        if current >= SCHEMA_VERSION:
+            return
+
+        # FTS 残废时，下面任何一条 UPDATE memories 都会炸。先自愈。
+        self._repair_fts_if_needed()
+
+        logger.info(f"数据库迁移: user_version {current} → {SCHEMA_VERSION}")
+        try:
+            # 1. 联系人表 —— "对面是谁"这一维
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS contacts (
+                    id TEXT PRIMARY KEY,
+                    persona_id TEXT NOT NULL,
+                    platform TEXT NOT NULL DEFAULT 'local',
+                    external_id TEXT,
+                    display_name TEXT,
+                    aliases TEXT DEFAULT '[]',
+                    relation TEXT DEFAULT 'stranger',
+                    trust_tier INTEGER DEFAULT 2,
+                    first_seen TIMESTAMP,
+                    last_seen TIMESTAMP,
+                    met_via TEXT,
+                    impression TEXT,
+                    note TEXT,
+                    boundaries TEXT DEFAULT '[]',
+                    msg_count INTEGER DEFAULT 0,
+                    last_viewed_by_owner TIMESTAMP,
+                    metadata TEXT DEFAULT '{}'
+                )
+            """)
+            cursor.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_ext
+                ON contacts (persona_id, platform, external_id)
+                WHERE external_id IS NOT NULL
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_contacts_persona
+                ON contacts (persona_id, trust_tier)
+            """)
+
+            # 2. 记忆归属两列。
+            #    owner_id 不加 DEFAULT 'owner'：裸值 'owner' 匹配不到任何
+            #    contact_id（真实键是 'owner:<persona>'），new 行若漏显式赋值会
+            #    变成"谁都查不到"，比 NULL 更难排查。NULL 语义显式定义为
+            #    "未归属 = 按迁移前的行为对所有对话可见"。
+            for ddl in (
+                "ALTER TABLE memories ADD COLUMN owner_id TEXT",
+                "ALTER TABLE memories ADD COLUMN visibility TEXT DEFAULT 'shared'",
+            ):
+                try:
+                    cursor.execute(ddl)
+                except sqlite3.OperationalError:
+                    pass  # 列已存在
+
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_memories_owner
+                ON memories (persona_id, owner_id)
+            """)
+
+            # 3. 存量回填：167 条记忆全部属于主人
+            cursor.execute("""
+                UPDATE memories
+                SET owner_id = 'owner:' || persona_id
+                WHERE owner_id IS NULL OR owner_id = ''
+            """)
+            backfilled = cursor.rowcount
+
+            # 4. 消息归属写 metadata（不建新表，见设计 §2.3）
+            cursor.execute("""
+                UPDATE messages
+                SET metadata = json_set(
+                        CASE WHEN metadata IS NULL OR metadata = '' THEN '{}' ELSE metadata END,
+                        '$.contact_id', 'owner:' || (
+                            SELECT s.persona_id FROM sessions s WHERE s.id = messages.session_id
+                        ),
+                        '$.trust_tier', 0
+                    )
+                WHERE session_id IN (SELECT id FROM sessions)
+                  AND (metadata IS NULL OR json_extract(metadata, '$.contact_id') IS NULL)
+            """)
+            msgs = cursor.rowcount
+
+            cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.commit()
+            logger.info(
+                f"B1 P0 迁移完成: memories 回填 {backfilled} 行, messages 回填 {msgs} 行"
+            )
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"B1 P0 迁移失败，已回滚: {e}")
+            raise
 
     @contextmanager
     def _get_connection(self):

@@ -53,6 +53,7 @@ FAST = (
     "test_chat_manager.py",
     "test_config.py",
     "test_config_security.py",
+    "test_contacts.py",
     "test_core_memory.py",
     "test_crash_digest.py",
     "test_crash_log_rotation.py",

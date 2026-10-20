@@ -42,8 +42,10 @@ class MemoryService:
 
     def _save(self, persona: str, data: dict):
         self._cache[persona] = data
-        with open(self._path(persona), "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        # 原子写：原来直接 open(w) 覆盖，进程在写一半时挂掉会留下截断的 JSON，
+        # 下次 _load 解析失败 → 整份记忆静默退回默认值。
+        from ..utils.atomic_json import save_json_atomic
+        save_json_atomic(self._path(persona), data)
 
     def _empty(self, persona: str) -> dict:
         return {

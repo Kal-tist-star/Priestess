@@ -206,8 +206,9 @@ class MoodEngine:
                 "last_interaction": self._last_interaction.isoformat(),
                 "last_mood_change": self._last_mood_change.isoformat(),
             }
-            with open(self._persistence_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            # 原子写：tmp + fsync + os.replace（见 utils/atomic_json.py）
+            from ..utils.atomic_json import save_json_atomic
+            save_json_atomic(self._persistence_path, data)
         except Exception:
             pass
 

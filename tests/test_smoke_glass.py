@@ -1013,8 +1013,13 @@ _ENTRY_MODULES = {
         "零调用者, 见 `模块清单.md:87`)。**P5 不删**: 拍板的删除边界是 `src/gui/` 的"
         "零引用件, `src/services/` 是公开 API 形状、风险类别不同(④档, 钦定不做) "
         "⇒ 登记不删, 等单独裁决",
+    "src/services/contact_registry.py":
+        "**临时登记, B1 P1 到期移除**。B1 P0 只交付数据层(contacts 表 + 归属回填), "
+        "本模块的调用点是 P1 的 `service_getters._get_relationship` 两级键改造; "
+        "在 P1 落地之前 `src/` 里确实零 import, 现在删掉它 P1 就得重写。 "
+        "见 `docs/superpowers/specs/2026-10-20-b1-relationship-model-design.md` §5.3",
 }
-_ENTRY_MODULE_COUNT = 1
+_ENTRY_MODULE_COUNT = 2
 
 
 def _script_source_files():

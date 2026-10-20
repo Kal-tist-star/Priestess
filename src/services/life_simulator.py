@@ -101,11 +101,9 @@ class LifeSimulator:
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = str(self._path) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            import os
-            os.replace(tmp, self._path)
+            # 收敛到统一实现（原本自己写 tmp + os.replace，缺 fsync）
+            from ..utils.atomic_json import save_json_atomic
+            save_json_atomic(self._path, data)
             self._data = data
             return True
         except Exception:
