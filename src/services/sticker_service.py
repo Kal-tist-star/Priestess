@@ -46,10 +46,13 @@ EMOTION_TO_STICKER = {
     "得意": "smug", "骄傲": "smug", "酷": "smug", "嚣张": "smug",
     "不屑": "smug", "淡定": "smug", "无所谓": "smug", "切": "smug",
     "6": "smug", "666": "smug", "nb": "smug",
-    # 思考系
+    # 思考系（本库没有"认真思考"的图，只有一张吹泡泡糖的敷衍脸；
+    # 所以 thinking 没有素材，宁可不发也不拿敷衍脸冒充思考）
     "思考": "thinking", "疑惑": "thinking", "困惑": "thinking",
     "懵": "thinking", "emmm": "thinking", "额": "thinking",
     "不知道": "thinking", "让我想想": "thinking",
+    # 敷衍系（2026-10-21 由 thinking 图的实际内容拆出）
+    "敷衍": "meh", "无语": "meh", "服了": "meh", "懒得": "meh",
     # 惊讶系
     "惊讶": "surprised", "震惊": "surprised", "没想到": "surprised",
     "卧槽": "surprised", "天哪": "surprised", "不是吧": "surprised",
@@ -57,7 +60,9 @@ EMOTION_TO_STICKER = {
     # 生气系
     "生气": "angry", "愤怒": "angry", "烦躁": "angry",
     "气死": "angry", "讨厌": "angry", "烦": "angry",
-    "滚": "angry", "无语": "angry", "服了": "angry",
+    "滚": "angry",
+    # 有钱/炫耀系（2026-10-21 由 angry_2 图的实际内容拆出）
+    "有钱": "money", "发了工资": "money", "请客": "money", "出货": "money",
     # 难过系
     "难过": "sad", "伤心": "sad", "委屈": "sad", "失落": "sad",
     "哭": "sad", "想哭": "sad", "心酸": "sad", "心疼": "sad",
@@ -322,6 +327,8 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
         "play": "玩游戏", "fight": "战斗/加油", "dead": "倒了/输了",
         "laugh": "大笑/笑死", "cool": "帅气/厉害", "doubt": "质疑",
         "plead": "求求/拜托", "proud": "骄傲/自豪",
+        "meh": "敷衍/懒得接话", "money": "有钱/炫耀",
+        "sam": "机甲出击", "relaxed": "安心", "wow": "惊讶/期待",
     }
 
     lines = ["## 表情包使用指南"]
@@ -366,6 +373,8 @@ _FALLBACK_DESC = {
     "dead": "输了、寄了", "laugh": "大笑、笑死",
     "cool": "厉害、帅", "doubt": "不信、真的吗",
     "plead": "求求、拜托", "proud": "骄傲、自豪",
+    "meh": "敷衍、懒得接话", "money": "有钱、炫耀",
+    "sam": "机甲出击", "relaxed": "安心", "wow": "惊讶、期待",
 }
 
 
@@ -699,9 +708,9 @@ def offer_sticker_for_prompt(*, persona: str, relationship=None, mood_engine=Non
 # ── 向后兼容 ──
 
 AVAILABLE_TAGS = ", ".join(f"{k}({v})" for k, v in {
-    "happy": "开心", "smug": "得意", "thinking": "思考",
-    "surprised": "惊讶", "angry": "生气", "sad": "难过",
-    "shy": "害羞", "love": "心动",
+    "happy": "开心", "smug": "得意", "meh": "敷衍",
+    "surprised": "惊讶", "angry": "生气", "money": "有钱",
+    "shy": "害羞", "love": "心动", "cool": "酷",
 }.items())
 
 
@@ -722,6 +731,8 @@ def get_sticker_gallery(persona: str = "") -> List[Dict]:
         "play": "玩", "fight": "战斗", "dead": "倒了",
         "laugh": "大笑", "cool": "厉害", "doubt": "质疑",
         "plead": "求求", "proud": "骄傲",
+        "meh": "敷衍", "money": "有钱",
+        "sam": "机甲出击", "relaxed": "安心", "wow": "惊讶",
     }
     for tag, files in stickers.items():
         for filename in files:

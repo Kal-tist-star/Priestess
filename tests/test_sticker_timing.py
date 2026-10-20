@@ -264,3 +264,32 @@ def test_prompt_kaomoji_is_not_emoji():
     text = _build()
     assert "颜文字" in text
     assert "不受此限" in text
+
+
+# ── 真实素材自检：文件名与标注不许再对不上 ────────────────────
+
+def test_g16c_real_assets_match_their_annotations():
+    """真实图库里每个 tag 都必须有标注，且标注不许挂在不存在的 tag 上
+
+    2026-10-21 的教训：4 个文件名和画面内容不符（sleep 与 love 字节相同、
+    angry_2 其实是举钞票、firefly 的 love 是萨姆机甲、sad 是闭眼微笑）。
+    那次的根因不是标注写错，而是**没有人检查文件名与标注是否同一套**。
+    以后改素材名忘了改 JSON（或反过来），这条会红。
+    """
+    checked = 0
+    for persona in ("银狼", "流萤"):
+        installed = set(svc._get_stickers_for_persona(persona))
+        if not installed:
+            continue
+        meta = svc.load_sticker_meta(persona)
+        assert installed == set(meta), (
+            f"{persona}: 文件里的 tag 与 stickers.json 的 key 不一致\n"
+            f"  只在文件里: {sorted(installed - set(meta))}\n"
+            f"  只在 JSON 里: {sorted(set(meta) - installed)}")
+        for tag, item in meta.items():
+            assert item.get("description"), f"{persona}/{tag} 缺 description"
+            assert item.get("emotion"), f"{persona}/{tag} 缺 emotion"
+            assert item.get("recommendation"), f"{persona}/{tag} 缺 recommendation"
+        checked += 1
+    assert checked >= 1, "一个表情包目录都没扫到，说明 assets/stickers 路径变了"
+
