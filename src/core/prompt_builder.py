@@ -144,9 +144,13 @@ class PromptBuilder:
             ))
 
         # ── P0: 表情符号纪律（2026-09-21 用户反馈: 句中/重复 emoji 无逻辑）──
+        # B1 P4 补最后一句：原句限制的是 emoji，但措辞会被模型泛化成"少用符号"，
+        # 把颜文字一起压掉。原句是用户反馈驱动的，一个字不动，只加边界。
         sections.append(("p0",
             "表情符号纪律：emoji 只在情绪确实强烈时偶尔使用，一条回复最多一个，"
             "且只放在句尾；不要插在句子中间，不要连续重复同一个。"
+            "颜文字（如 (￣▽￣)、orz、=_=）不受此限，可以正常使用——它属于文字，"
+            "不属于 emoji。"
         ))
 
         # ── P0: 来源分层 + 输出硬边界（B1 P2/P3）──
@@ -301,13 +305,31 @@ class PromptBuilder:
         except Exception:
             pass
 
-        from ..services.sticker_service import get_sticker_recommendation_text
-        sticker_section = get_sticker_recommendation_text(
-            user_emotion=emotion_trend.current.discrete if emotion_trend else "",
-            ai_mood=mood_engine.mood if mood_engine else "",
-            persona=persona_name,
-        )
-        sections.append(("p2", sticker_section))
+        # 表情包（B1 P4）：只在"这一轮真的可能发图"时才注入指南。
+        # 以前是每轮无脑注入 20 个 tag + "约30%"，QQ 一天几百条时纯噪声；
+        # 判定本身很便宜（无模型调用），而且必须**只读**——prompt 每轮都构建，
+        # 这里写盘会污染 data/。判定失败就当这轮不发图，绝不让 prompt 构建失败。
+        try:
+            from ..services.sticker_service import (
+                get_sticker_recommendation_text, offer_sticker_for_prompt)
+            decision = offer_sticker_for_prompt(
+                persona=persona_name,
+                relationship=relationship,
+                mood_engine=mood_engine,
+                emotion_trend=emotion_trend,
+                contact_id=(contact_context.contact_id
+                            if contact_context is not None else None),
+            )
+            if decision["offer"]:
+                sticker_section = get_sticker_recommendation_text(
+                    user_emotion=emotion_trend.current.discrete if emotion_trend else "",
+                    ai_mood=mood_engine.mood if mood_engine else "",
+                    persona=persona_name,
+                    tags=decision["tags"],
+                )
+                sections.append(("p2", sticker_section))
+        except Exception:
+            pass
 
         # ── 按优先级拼接，超出预算时裁剪 P2 ──
         prompt = ""

@@ -144,6 +144,11 @@ def _freeze(monkeypatch):
                         lambda: type("_RT", (), {"get_prompt_text": lambda self: _FAKE_REALTIME})())
     monkeypatch.setattr(sticker_service, "get_sticker_recommendation_text",
                         lambda **kw: _FAKE_STICKER)
+    # 表情包时机（B1 P4）会读真实 data/ 下的使用记录，等于把一份**外部状态**
+    # 混进基线。这里钉成"这一轮可以发"，只保留 get_sticker_recommendation_text
+    # 这一个出口，基线的变化才只反映 prompt 结构本身。
+    monkeypatch.setattr(sticker_service, "offer_sticker_for_prompt",
+                        lambda **kw: {"offer": True, "tags": [], "turn_index": 1})
 
 
 def _build_full():

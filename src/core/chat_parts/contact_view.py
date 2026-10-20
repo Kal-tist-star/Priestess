@@ -99,6 +99,23 @@ class ContactViewMixin:
         metadata = getattr(session, "metadata", None) or {}
         return metadata.get("contact_id") or None
 
+    def _note_sticker_usage(self, message, persona: str):
+        """她把 [sticker:x] 真发出去了才记一笔（同图冷却 / 连发抑制要用）
+
+        只挂在新生成的回复后面，不挂在显示路径上：历史消息重建时也会解析标签，
+        但那是"回看"，不是"刚发过" —— 混在一起会让重开一次应用就把冷却刷满。
+        """
+        try:
+            from ...services.sticker_service import (
+                bump_sticker_turn, iter_sticker_tags, note_sticker_used)
+            cid = self._current_contact_scope(persona)
+            turn = bump_sticker_turn(persona)
+            for tag in iter_sticker_tags(getattr(message, "content", "") or ""):
+                note_sticker_used(persona, tag, contact_id=cid,
+                                  turn_index=turn or None)
+        except Exception:
+            pass
+
     def _current_contact_context(self, persona: str):
         """按"此刻在跟谁说话"装配 —— 找不到就返回 None（= 走老路径）
 

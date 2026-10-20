@@ -34,9 +34,6 @@ from .chat_parts.contact_view import ContactViewMixin
 logger = get_logger(__name__)
 
 
-
-
-
 def _should_search(text: str) -> bool:
 
     """判断用户消息是否需要搜索——只在用户明确索取实时/事实信息时触发
@@ -192,9 +189,6 @@ def _proactive_search(text: str, persona_name: str) -> str:
         pass
 
     return ""
-
-
-
 
 
 class ChatManager(ServiceGettersMixin, ContactViewMixin):
@@ -1288,6 +1282,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
 
             self.current_session.add_message(ai_message)
 
+            self._note_sticker_usage(ai_message, persona.name)
+
             self.storage.add_message(self.current_session.id, ai_message)
 
             # 立即保存会话，确保 PC/微信双向同步
@@ -2015,6 +2011,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
 
             self.current_session.add_message(ai_message)
 
+            self._note_sticker_usage(ai_message, persona.name)
+
             self.storage.add_message(self.current_session.id, ai_message)
 
 
@@ -2050,6 +2048,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
                 )
 
                 self.current_session.add_message(ai_message)
+
+                self._note_sticker_usage(ai_message, persona.name)
 
                 self.storage.add_message(self.current_session.id, ai_message)
 
@@ -2799,8 +2799,6 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
     def get_session_stats(self, session_id: str) -> Dict[str, Any]:
 
         return self.storage.get_session_stats(session_id)
-
-
 
     def export_session(self, session_id: str, fmt: str = "json") -> Optional[str]:
 

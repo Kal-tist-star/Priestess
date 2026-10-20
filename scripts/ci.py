@@ -86,6 +86,7 @@ FAST = (
     "test_self_image.py",
     "test_semantic_memory.py",
     "test_source_trust.py",
+    "test_sticker_timing.py",
     "test_tts_switch.py",
     "test_user_profile_guard.py",
     "test_voice_health.py",

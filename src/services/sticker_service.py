@@ -9,9 +9,12 @@
 
 import os
 import re
+import zlib
 import random
+from datetime import datetime, timedelta
 from typing import Optional, Tuple, List, Dict
-from ..utils.path_utils import project_root
+from ..utils.path_utils import project_root, data_root
+from ..utils.atomic_json import load_json_or, save_json_atomic
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -251,6 +254,15 @@ def parse_stickers(text: str, persona: str = "") -> Tuple[str, List[str]]:
     return clean, sticker_paths
 
 
+def iter_sticker_tags(text: str) -> List[str]:
+    """列出文本里所有表情包标签（小写）
+
+    给"她真的发出去了"这一侧用：只有新生成的回复才该记使用，历史消息重建时
+    重新解析不能算（否则重开一次应用，冷却时间就被自己刷满）。
+    """
+    return [m.group(1).strip().lower() for m in _STICKER_RE.finditer(text or "")]
+
+
 def strip_sticker_tags(text: str) -> str:
     """移除所有表情包标签（用于微信端）"""
     return _STICKER_RE.sub('', text).strip()
@@ -289,10 +301,18 @@ def recommend_sticker(user_emotion: str = "", ai_mood: str = "",
 
 
 def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
-                                     persona: str = "") -> str:
-    """获取贴纸推荐的 prompt 注入文本"""
+                                     persona: str = "",
+                                     tags: Optional[List[str]] = None) -> str:
+    """获取贴纸推荐的 prompt 注入文本
+
+    ``tags`` 给值时只列这几个（P4：决定了"这轮可能发图"之后，把候选从 20 个
+    收窄到 3-5 个 —— 选项太多模型反而挑不准，且整套标签每轮注入就是噪声源）。
+    """
     stickers = _get_stickers_for_persona(persona or "银狼")
     available = list(stickers.keys())
+    meta = load_sticker_meta(persona or "银狼")
+    if tags:
+        available = [t for t in tags if t in stickers] or available
 
     tag_desc = {
         "happy": "开心/庆祝", "smug": "得意/酷", "thinking": "思考/疑惑",
@@ -311,17 +331,369 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
     lines.append("")
     lines.append("可用标签：")
     for tag in available:
-        desc = tag_desc.get(tag, tag)
+        # 三件套里的 description 是"这张图在说什么"，比 tag 名准得多
+        desc = (meta.get(tag, {}).get("description")
+                or tag_desc.get(tag, tag))
         lines.append(f"  [{tag}] — {desc}")
 
     lines.append("")
-    lines.append("规则：每条消息最多1个，约30%的回复带表情包，不要每条都用。")
+    if tags:
+        lines.append("规则：这轮可以发图，但最多1个，而且只在真的对味时发；"
+                     "没有合适的就别硬塞。")
+    else:
+        lines.append("规则：每条消息最多1个，约30%的回复带表情包，不要每条都用。")
 
     recommended = recommend_sticker(user_emotion=user_emotion, ai_mood=ai_mood, persona=persona)
     if recommended:
         lines.append(f"\n当前推荐: [sticker:{recommended}]")
 
     return "\n".join(lines)
+
+
+# ── 三件套标注 / 时机 / 频控（B1 P4）──────────────────────────────
+
+_META_FILENAME = "stickers.json"
+_meta_cache: Dict[str, tuple] = {}      # persona_dir -> (mtime_ns, meta)
+
+_FALLBACK_DESC = {
+    "happy": "开心、庆祝、好耶", "smug": "得意、不屑、就这",
+    "thinking": "思考、疑惑、让我想想", "surprised": "惊讶、震惊、离谱",
+    "angry": "生气、烦躁、无语", "sad": "难过、委屈、累了",
+    "shy": "害羞、脸红、不好意思", "love": "心动、喜欢、想你",
+    "greet": "打招呼、你好、在吗", "bye": "再见、拜拜",
+    "sleep": "困了、睡了、晚安", "eat": "饿了、吃东西",
+    "play": "玩游戏、开黑", "fight": "加油、战斗",
+    "dead": "输了、寄了", "laugh": "大笑、笑死",
+    "cool": "厉害、帅", "doubt": "不信、真的吗",
+    "plead": "求求、拜托", "proud": "骄傲、自豪",
+}
+
+
+def _persona_dir_name(persona: str) -> str:
+    return PERSONA_DIR_MAP.get(persona, persona)
+
+
+def load_sticker_meta(persona: str = "") -> Dict[str, dict]:
+    """每个 tag 的三件套：``emotion`` / ``description`` / ``recommendation``
+
+    优先读 ``assets/stickers/{dir}/stickers.json``（P4 标注，对齐 STICKERCONV 的
+    三件套 + Sticker820K 的情绪/风格/OCR）。文件缺失或格式不合法时，退回
+    "文件名即 tag + 一句内置描述" —— 与 P4 之前的行为等价，所以老素材不用改。
+
+    标注按 **tag** 打，不按文件打：同一 tag 的多张图共用一个语义描述。
+    """
+    dir_name = _persona_dir_name(persona)
+    path = STICKERS_DIR / dir_name / _META_FILENAME
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+
+    cached = _meta_cache.get(dir_name)
+    if cached and cached[0] == mtime:
+        return cached[1]
+
+    meta: Dict[str, dict] = {}
+    if mtime is not None:
+        raw = load_json_or(path, {})
+        entries = raw.get("tags") if isinstance(raw, dict) else None
+        if isinstance(entries, dict):
+            for tag, item in entries.items():
+                if not isinstance(item, dict):
+                    continue
+                emo = item.get("emotion") or []
+                if isinstance(emo, str):
+                    emo = [emo]
+                meta[str(tag).lower()] = {
+                    "emotion": [str(e) for e in emo],
+                    "description": str(item.get("description") or ""),
+                    "recommendation": str(item.get("recommendation") or ""),
+                    "styles": [str(s) for s in (item.get("styles") or [])],
+                    "ocr": str(item.get("ocr") or ""),
+                }
+
+    # 没标注的 tag 用内置描述补齐（不覆盖已有标注）
+    for tag in _scan_installed().get(dir_name, {}):
+        meta.setdefault(tag, {
+            "emotion": [],
+            "description": _FALLBACK_DESC.get(tag, tag),
+            "recommendation": "",
+            "styles": [],
+            "ocr": "",
+        })
+
+    _meta_cache[dir_name] = (mtime, meta)
+    return meta
+
+
+def invalidate_meta_cache():
+    _meta_cache.clear()
+
+
+def _similarity(a: str, b: str) -> float:
+    """两段短文本的相似度（0-1）
+
+    用字符级 bigram 重合度，不用 ``difflib``：表情包描述都是十几个字的短句，
+    bigram 足够稳，而且不依赖随机哈希。
+    """
+    if not a or not b:
+        return 0.0
+    ga = {a[i:i + 2] for i in range(len(a) - 1)}
+    gb = {b[i:i + 2] for i in range(len(b) - 1)}
+    if not ga or not gb:
+        return 1.0 if a == b else 0.0
+    return len(ga & gb) / len(ga | gb)
+
+
+def understand_sticker(description: str, persona: str = "",
+                        threshold: float = 0.2) -> Optional[dict]:
+    """把"一张图的内容描述"翻译成"这张图想表达什么"
+
+    她收到图时，视觉模型只会说"一只柴犬在笑"。这一步在自己图库的
+    ``description`` 上做文字相似，命中才敢说"这是想表达开心"。
+
+    **未命中就返回 None，不做情绪推断** —— 把不懂的图硬解读成某种情绪，
+    比"没看懂"更糟：对方会觉得她在装懂。
+    """
+    if not description or not description.strip():
+        return None
+    best = None
+    for tag, item in load_sticker_meta(persona).items():
+        score = _similarity(description, item.get("description") or tag)
+        if best is None or score > best[1]:
+            best = (tag, score, item)
+    if not best or best[1] < threshold:
+        return None
+    tag, score, item = best
+    return {
+        "tag": tag,
+        "score": round(score, 3),
+        "emotion": list(item.get("emotion") or []),
+        "description": item.get("description") or tag,
+        "recommendation": item.get("recommendation") or "",
+    }
+
+
+# ── 时机与频控 ──
+
+def _usage_path(persona: str):
+    return data_root() / "memories" / f"{persona}_sticker.json"
+
+
+def load_usage(persona: str) -> dict:
+    """读取发图记录（``{persona}_sticker.json``）
+
+    结构：``{"turn": 0, "last_sticker_turn": -999, "recent": [...],
+    "same_tag_cooldown_h": 6}``。
+    """
+    data = load_json_or(_usage_path(persona), {})
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("turn", 0)
+    data.setdefault("last_sticker_turn", -999)
+    data.setdefault("recent", [])
+    data.setdefault("same_tag_cooldown_h", 6)
+    if not isinstance(data["recent"], list):
+        data["recent"] = []
+    return data
+
+
+def save_usage(persona: str, data: dict) -> None:
+    save_json_atomic(_usage_path(persona), data)
+
+
+def sticker_on_cooldown(persona: str, tag: str, contact_id: Optional[str] = None,
+                        now: Optional[datetime] = None, hours: Optional[float] = None) -> bool:
+    """同一张图在冷却期内不重发（真人不会连着发同一张）
+
+    ``contact_id`` 参与判定：对 A 发过的图，对 B 还能发 —— 两个人不会互相
+    对账，但同一个人会记得"你刚发过"。
+    """
+    data = load_usage(persona)
+    limit = hours if hours is not None else float(data.get("same_tag_cooldown_h", 6))
+    now = now or datetime.now()
+    for item in data.get("recent", []):
+        if not isinstance(item, dict):
+            continue
+        if item.get("tag") != tag:
+            continue
+        if (item.get("contact_id") or None) != (contact_id or None):
+            continue
+        ts = item.get("ts")
+        if not ts:
+            continue
+        try:
+            when = datetime.fromisoformat(str(ts))
+        except ValueError:
+            continue
+        if now - when < timedelta(hours=limit):
+            return True
+    return False
+
+
+def note_sticker_used(persona: str, tag: str, contact_id: Optional[str] = None,
+                       turn_index: Optional[int] = None,
+                       now: Optional[datetime] = None) -> None:
+    """记一次"真的发出去了"
+
+    只在她确实输出了 ``[sticker:x]`` 时调用。写失败只记日志不抛 —— 发图记录坏了
+    最多多发一张图，不能因此让整条回复发不出去。
+    """
+    try:
+        data = load_usage(persona)
+        now = now or datetime.now()
+        if turn_index is None:
+            turn_index = int(data.get("turn", 0)) + 1
+        data["turn"] = max(int(data.get("turn", 0)), turn_index)
+        data["last_sticker_turn"] = int(turn_index)
+        recent = [r for r in data.get("recent", []) if isinstance(r, dict)]
+        recent.append({"tag": tag, "ts": now.isoformat(timespec="seconds"),
+                       "contact_id": contact_id})
+        data["recent"] = recent[-20:]
+        save_usage(persona, data)
+    except Exception:
+        logger.warning("记录表情包使用失败（不影响回复）: %s", tag, exc_info=True)
+
+
+def bump_sticker_turn(persona: str) -> int:
+    """"又过了一轮"——每产生一条 AI 回复调用一次（不带图也要调）
+
+    turn 必须在**回复落地**时前进，不能在构建 prompt 时前进：prompt 一轮里可能
+    被构建多次（重试、快照校验、界面刷新），在那里加一，同一轮的决定就会漂移，
+    连"3 轮内不连发"也会失效。
+    """
+    try:
+        data = load_usage(persona)
+        turn = int(data.get("turn", 0)) + 1
+        data["turn"] = turn
+        save_usage(persona, data)
+        return turn
+    except Exception:
+        logger.warning("表情包轮次前进失败（不影响回复）", exc_info=True)
+        return 0
+
+
+def should_offer_sticker(*, relation_stage: str, mood: str,
+                          user_emotion: str, last_sticker_turn: int,
+                          turn_index: int, got_image: bool,
+                          persona: str = "", roll: Optional[float] = None,
+                          freq: Optional[float] = None) -> bool:
+    """这一轮要不要**考虑**发图（不是"必须发"）
+
+    与 ``ProactiveSystem.should_reply()`` 同属一个决策点：都是"这一轮要不要
+    有多余动作"。全部判据都很便宜，无模型调用。
+
+    ``roll`` 只给测试用；正常路径用 ``crc32(persona:turn)`` 派生一个稳定的
+    0-1 值 —— 用 ``random`` 会让同一个 prompt 每构建一次决定就变（G-11 快照
+    门禁会红，而且线上重试会莫名其妙多一张图）。
+    """
+    if relation_stage == "stranger":
+        return False
+    if mood in ("cold", "annoyed"):
+        return False
+
+    # 重启后 turn 会从头开始，而 last_sticker_turn 是上一进程的绝对值；
+    # 不校正的话 `turn - last` 永远是负数，"连发"判断就一劳永逸失效。
+    if last_sticker_turn > turn_index:
+        last_sticker_turn = -999
+    if turn_index - last_sticker_turn < 3:
+        return False
+
+    if got_image:
+        return True
+
+    if freq is None:
+        freq = 0.3
+    if roll is None:
+        seed = f"{persona}:{turn_index}"
+        roll = (zlib.crc32(seed.encode("utf-8")) % 10000) / 10000.0
+    return roll < freq
+
+
+def _stage_frequency(relationship) -> float:
+    """从 RelationshipStage 取该阶段的"表情包频率"，取不到就按朋友档 0.5"""
+    try:
+        from .relationship_stage import STAGES
+        stage = relationship.get_stage() if relationship else "stranger"
+        return float(STAGES.get(stage, {}).get("表情包频率", 0.5))
+    except Exception:
+        return 0.5
+
+
+def resolve_sticker_tags(persona: str, user_emotion: str = "",
+                          ai_mood: str = "", limit: int = 4) -> List[str]:
+    """按当前对话情绪把可用 tag 收窄到 3-5 个
+
+    优先用用户情绪对应的 tag；再按 mood 兜底；最后补几个常用档，保证候选
+    不为空。用标注里的 ``emotion`` 做匹配，没有标注就走老映射表。
+    """
+    meta = load_sticker_meta(persona or "银狼")
+    installed = set(_get_stickers_for_persona(persona or "银狼").keys())
+    picked: List[str] = []
+
+    def _add(tag: Optional[str]):
+        if tag and tag in installed and tag not in picked and len(picked) < limit:
+            picked.append(tag)
+
+    _add(EMOTION_TO_STICKER.get(user_emotion))
+    _add(MOOD_TO_STICKER.get(ai_mood))
+    # 标注里 emotion 命中的 tag（用户情绪词直接出现在 emotion 列表里）
+    for tag, item in meta.items():
+        if user_emotion and user_emotion in (item.get("emotion") or []):
+            _add(tag)
+    for tag in ("happy", "thinking", "smug", "sad"):
+        _add(tag)
+    return picked
+
+
+def offer_sticker_for_prompt(*, persona: str, relationship=None, mood_engine=None,
+                              emotion_trend=None, contact_id: Optional[str] = None,
+                              got_image: bool = False) -> dict:
+    """给 ``PromptBuilder`` 用的一站式判定（只读，不落盘）
+
+    返回 ``{"offer": bool, "tags": [...], "turn_index": int}``。
+    **只读**很重要：prompt 每轮都会构建，如果这里顺手写盘，测试和试运行都会
+    污染真实 data/。
+    """
+    empty = {"offer": False, "tags": [], "turn_index": 0}
+    if not persona:
+        return empty
+    try:
+        usage = load_usage(persona)
+        turn_index = int(usage.get("turn", 0)) + 1
+
+        stage = relationship.get_stage() if relationship else "stranger"
+        mood = getattr(mood_engine, "mood", "") if mood_engine else ""
+        emotion = ""
+        try:
+            emotion = emotion_trend.current.discrete if emotion_trend else ""
+        except Exception:
+            emotion = ""
+
+        offer = should_offer_sticker(
+            relation_stage=stage,
+            mood=mood,
+            user_emotion=emotion,
+            last_sticker_turn=int(usage.get("last_sticker_turn", -999)),
+            turn_index=turn_index,
+            got_image=got_image,
+            persona=persona,
+            # 设计 §8.1 的 0.6 折减放在这里：阶段频率是"关系允许的上限"，不是
+            # 实际出手频率。放在 should_offer_sticker 里会让显式传进来的 freq
+            # 也再打一次折，测试和线上就两套口径了。
+            freq=_stage_frequency(relationship) * 0.6,
+        )
+        if not offer:
+            return {"offer": False, "tags": [], "turn_index": turn_index}
+
+        tags = [t for t in resolve_sticker_tags(persona, emotion, mood)
+                if not sticker_on_cooldown(persona, t, contact_id)]
+        if not tags:
+            return {"offer": False, "tags": [], "turn_index": turn_index}
+        return {"offer": True, "tags": tags, "turn_index": turn_index}
+    except Exception:
+        logger.warning("表情包时机判定失败，这一轮不发图", exc_info=True)
+        return empty
 
 
 # ── 向后兼容 ──
