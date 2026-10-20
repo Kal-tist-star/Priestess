@@ -125,19 +125,26 @@ def _ocr_text(path: Path) -> str:
         return ""
 
 
-def describe_image_base64(image_base64: str, model: str = "") -> str:
+def describe_image_base64(image_base64: str, model: str = "",
+                          prompt: str = "") -> str:
     """从 base64 编码的图片中识别内容（支持 DeepSeek / OpenAI 视觉）
 
     Args:
         image_base64: base64 编码的图片数据
         model: 使用的模型（可选）。**只有支持图像理解的模型才能用**——传
                `deepseek-v4-pro` 不会报错，只会返回空 content。
+        prompt: 自定义提问（可选）。不传时走"描述这张图"的默认提问；换头像
+               闸门要用"这是不是某个角色、是不是真人照片"这类二选一提问，
+               所以要能覆盖。**默认值必须保持原样** —— 聊天里发图的解析
+               依赖这句话的输出格式。
 
     Returns:
         图片内容描述
     """
     if not image_base64:
         return ""
+
+    ask = prompt or "请用简短的中文描述这张图片的内容。如果图片中有文字，请提取文字。不要加任何前缀，直接描述。"
 
     # 检测图片类型
     mime = "image/jpeg"
@@ -175,7 +182,7 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
                         "role": "user",
                         "content": [
                             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_base64}"}},
-                            {"type": "text", "text": "请用简短的中文描述这张图片的内容。如果图片中有文字，请提取文字。不要加任何前缀，直接描述。"},
+                            {"type": "text", "text": ask},
                         ],
                     }],
                 )
@@ -202,7 +209,7 @@ def describe_image_base64(image_base64: str, model: str = "") -> str:
                         "role": "user",
                         "content": [
                             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_base64}"}},
-                            {"type": "text", "text": "请用简短的中文描述这张图片的内容。"},
+                            {"type": "text", "text": ask},
                         ],
                     }],
                 )

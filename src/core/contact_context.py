@@ -60,6 +60,9 @@ class ContactContext:
     trust_tier: int = TIER_UNKNOWN
     # 预留给 P2 的来源分层：群聊里这一条是谁说的（私聊时与 owner_id 相同）
     sender_id: str = ""
+    #: B1 P3：这个人的「绝不能对外说」清单（OwnerFacts）。只在非主人路径注入，
+    #: 主人为 None —— 主人不需要对自己打码。
+    owner_facts: Any = None
 
     @property
     def is_owner(self) -> bool:

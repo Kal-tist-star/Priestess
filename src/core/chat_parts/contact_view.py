@@ -75,6 +75,7 @@ class ContactViewMixin:
             episodic=self._get_episodic(persona, contact_id=cid),
             owner_id=cid,
             trust_tier=tier,
+            owner_facts=self._get_owner_facts(persona),
         )
 
     def _current_contact_scope(self, persona: str):

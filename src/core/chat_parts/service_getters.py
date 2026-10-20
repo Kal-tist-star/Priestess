@@ -215,6 +215,54 @@ class ServiceGettersMixin:
 
 
 
+    def _get_persona_self(self, persona: str):
+
+        """她自己的样子（身份/风格/头像/签名）—— 人设级，不按联系人为键
+
+        懒建缓存字典而不是在 `ChatManager.__init__` 里加字段：那边有 LOC 棘轮
+        (`tests/test_chat_manager.py`)，加一行要连带压注释，不值得。
+        """
+
+        cache = getattr(self, "_persona_selves", None)
+
+        if cache is None:
+
+            cache = {}
+
+            self._persona_selves = cache
+
+        if persona not in cache:
+
+            from ...services.persona_self import PersonaSelf
+
+            cache[persona] = PersonaSelf(persona)
+
+        return cache[persona]
+
+
+
+    def _get_owner_facts(self, persona: str):
+
+        """「绝不能对外说」清单（B1 P3）—— 人设级，与联系人无关"""
+
+        cache = getattr(self, "_owner_facts_store", None)
+
+        if cache is None:
+
+            cache = {}
+
+            self._owner_facts_store = cache
+
+        if persona not in cache:
+
+            from ...services.owner_facts import OwnerFacts
+
+            cache[persona] = OwnerFacts(persona)
+
+        return cache[persona]
+
+
+
     def _get_insights_text(self, persona: str) -> str:
 
         """反思洞察注入文本（批次 8A）—— 救活 add_ai_insight 死存储。

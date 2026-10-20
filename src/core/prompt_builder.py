@@ -149,12 +149,21 @@ class PromptBuilder:
             "且只放在句尾；不要插在句子中间，不要连续重复同一个。"
         ))
 
-        # ── P0: 来源分层（B1 P2）──
+        # ── P0: 来源分层 + 输出硬边界（B1 P2/P3）──
         # 只在"对面不是主人"时注入：主人的系统提示必须逐字节不变，
         # 这一点由 G-11 快照门禁（tests/test_prompt_owner_baseline.py）钉死。
         if contact_context is not None and not contact_context.is_owner:
             from ..services.source_trust import SOURCE_TRUST_RULE
             sections.append(("p0", SOURCE_TRUST_RULE))
+            privacy = ""
+            owner_facts = contact_context.owner_facts
+            if owner_facts is not None:
+                try:
+                    privacy = owner_facts.privacy_rules()
+                except Exception:  # noqa: BLE001 - 清单坏了不该让她说不出话
+                    privacy = ""
+            if privacy:
+                sections.append(("p0", privacy))
             if contact_hint:
                 sections.append(("p1", contact_hint))
 

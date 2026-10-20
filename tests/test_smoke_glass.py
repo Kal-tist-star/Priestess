@@ -1016,8 +1016,12 @@ _ENTRY_MODULES = {
     "src/services/write_gate.py":
         "临时登记(B1 P2): 只交付了服务层与门禁测试, 真正调用点是 B2 的 NapCat 接入"
         "与 ChatManager 记忆写入改造; 那一步落地后从这里删除",
+    "src/services/avatar_gate.py":
+        "临时登记(B1 P3): 换头像三道闸门只交付了服务层与门禁测试, 真正调用点是"
+        " B2 的 QQ 头像同步与设置页入口; 那一步落地后从这里删除"
+        "(注: 它 import 的 `image_source.py` 因此不算零导入, 无需单独登记)",
 }
-_ENTRY_MODULE_COUNT = 2
+_ENTRY_MODULE_COUNT = 3
 
 
 def _script_source_files():
