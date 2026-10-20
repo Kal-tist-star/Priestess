@@ -1,0 +1,10 @@
+# hook 必须保持 LF —— Windows 上 core.autocrlf=true 会把它 checkout 成 CRLF,
+# 那时 sh 读到 "#!/bin/sh^M" 会报 bad interpreter, 门禁**静默失效**。
+# 这条规则是本文件存在的唯一理由, 别删。
+.githooks/* text eol=lf
+*.sh        text eol=lf
+
+# Python / 文档按平台默认(eol 未指定 = 跟随 core.autocrlf)
+*.py        text
+*.md        text
+*.json      text

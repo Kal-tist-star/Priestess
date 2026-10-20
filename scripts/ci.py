@@ -1,0 +1,458 @@
+# -*- coding: utf-8 -*-
+"""普瑞赛斯 · 测试门禁（CI 的本地等价物, 2026-10-20）
+
+用法:
+    python scripts/ci.py                 # 快档(提交前用)
+    python scripts/ci.py --tier full     # 全档(推送前/发版前用)
+    python scripts/ci.py --tier probe    # 配对渲染探针(仅 windows 平台)
+    python scripts/ci.py --install-hooks # 装 git hook(core.hooksPath=.githooks, 需管理员)
+    python scripts/ci.py --update-baseline
+    python scripts/ci.py --list          # 列出两档的成员文件
+
+为什么不是云端 CI:
+    这套门禁**无法**在通用 runner 上跑, 三条硬约束写死在本机 ——
+      ① 像素门禁依赖本机字体度量与 Qt6 的 offscreen 渲字行为, 换机器数值全变;
+      ② src/ 直接 import torch(cu124)/llama_cpp(CUDA 轮子)/vosk/pyaudio, 全是
+         Windows + CUDA 二进制, 装不成 Linux runner 的等价物;
+      ③ 依赖 8GB 显存(游戏模式 VLM)与真实麦克风设备。
+    所以"CI"在这里 = 一个**可脚本化、可被 git hook 自动触发、失败即阻断提交**的
+    本地门禁。判据与云端 CI 一致: 退出码 + 数量棘轮 + 失败用例清单落盘。
+
+退出码: 0 通过 / 1 用例失败 / 2 环境未就绪(缺依赖、目录不可写) / 3 用法错误
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+BASELINE = ROOT / "scripts" / "ci_baseline.json"
+
+# 本仓 cwd 含中文, 而 Windows 控制台默认代码页是 936(GBK): 直接 print 中文/emoji 会
+# UnicodeEncodeError, 门禁还没开始跑就先炸 —— 那等于没有门禁。这里把 stdout/stderr
+# 强制成 UTF-8 且 errors='replace'(宁可显示成 ? 也不许中断判定)。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:                    # noqa: BLE001 —— 老解释器/被重定向的流
+        pass
+
+# ── 快档成员: 提交前 ≤15s 跑完 ────────────────────────────────────────────
+# 口径(2026-10-20 实测): 不 import PyQt 的用例(~10s) + 几个不建窗口的 Qt 文件。
+# **不在本表也不在 KNOWN_SLOW 的测试文件会让 tests/test_ci_tiers.py 变红** ——
+# 新增测试必须显式归到某一档, 否则 hook 会悄悄漏跑它。
+FAST = (
+    # 纯逻辑/契约/AST 门禁(不碰 Qt, 不建窗口)
+    "test_api_client_stream.py",
+    "test_chat_manager.py",
+    "test_config.py",
+    "test_config_security.py",
+    "test_core_memory.py",
+    "test_crash_digest.py",
+    "test_crash_log_rotation.py",
+    "test_de_ai_emoji.py",
+    "test_design_tokens.py",
+    "test_fact_extractor.py",
+    "test_game_knowledge_proactive.py",
+    "test_game_mode.py",
+    "test_game_vision.py",
+    "test_get_ai_response_smoke.py",
+    "test_insights_and_semantic_merge.py",
+    "test_life_simulator.py",
+    "test_memory_admin.py",
+    "test_memory_eval_harness.py",
+    "test_modernization_a3.py",
+    "test_modernization_a5.py",
+    "test_modernization_p0.py",
+    "test_modernization_p2.py",
+    "test_modernization_sdk.py",
+    "test_no_dead_imports.py",
+    "test_no_glow_ghost.py",
+    "test_no_shadowed_methods.py",
+    "test_pet_emotion.py",
+    "test_realtime_info.py",
+    "test_relative_time_inject.py",
+    "test_semantic_memory.py",
+    "test_tts_switch.py",
+    "test_user_profile_guard.py",
+    "test_voice_health.py",
+    "test_voice_loopback.py",
+    # 碰 Qt 但不建主窗口/不动画, 单文件 <0.5s
+    "test_glass_decor.py",
+    "test_layout_breakpoints.py",
+    "test_modernization_dpi.py",
+    "test_modernization_dpi_bitmaps.py",
+    "test_speech_routing.py",
+    # 门禁自身的门禁: 只读 ci.py 的表, 不跑任何用例(单文件 <0.1s)
+    "test_ci_tiers.py",
+)
+
+# ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
+KNOWN_SLOW = (
+    "test_chat_glass.py",
+    "test_chat_theme_switch.py",
+    "test_glass_drawer.py",
+    "test_pairwise_probe.py",     # probe marker, 默认 skip; 只在 windows 平台真跑
+    "test_pet_animation.py",
+    "test_smoke_glass.py",
+    "test_toast_pet_surfaces.py",
+)
+
+# 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到
+# 让人绕开门禁 —— 那比没有门禁更糟。
+FAST_BUDGET_S = 60.0
+
+ENV_READY, ENV_DIRTY = "ready", "not-writable"
+
+
+def _say(msg=""):
+    print(msg, flush=True)
+
+
+def _discover():
+    return sorted(p.name for p in TESTS.glob("test_*.py"))
+
+
+def _preflight():
+    """环境自检。返回 (ok, 问题列表)。
+
+    这里查的三件事都是本仓踩过的坑, 不是仪式:
+      · data/ 不可写 → StorageService 的 PRAGMA journal_mode=WAL 直接抛
+        sqlite3.OperationalError: unable to open database file, 看起来像代码坏了;
+      · logs/ 不可写 → src/utils/logger.py 的 RotatingFileHandler 在 import 期就炸;
+      · 没有可用临时目录 → torch 的 dill 导入链在 import 期就抛 FileNotFoundError。
+    """
+    problems = []
+    py = sys.version_info
+    if py < (3, 12):
+        problems.append(f"Python {py.major}.{py.minor} < 3.12(README 要求 3.12+)")
+    for mod in ("pytest", "PyQt6.QtWidgets"):
+        try:
+            __import__(mod)
+        except Exception as e:                       # noqa: BLE001 —— 缺啥就报啥
+            problems.append(f"import {mod} 失败: {type(e).__name__}: {e}")
+    for sub in ("data", "logs"):
+        d = ROOT / sub
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / f".ci_probe_{os.getpid()}"
+            probe.write_text("x", encoding="utf-8")
+            probe.unlink()
+        except Exception as e:                       # noqa: BLE001
+            problems.append(f"{sub}/ 不可写({type(e).__name__}) —— "
+                            f"用例会在 StorageService/日志层抛假红, 需在正常用户会话里跑")
+    try:
+        t = Path(tempfile.gettempdir())
+        probe = t / f".ci_probe_{os.getpid()}"
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+    except Exception as e:                           # noqa: BLE001
+        problems.append(f"临时目录不可用({type(e).__name__}) —— 需设置 TEMP/TMP")
+    return (not problems), problems
+
+
+def _env_for_run():
+    env = dict(os.environ)
+    # 离屏: 门禁不该弹真窗口。已设则尊重(探针档要 windows)。
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # 不落 .pyc: 免得 __pycache__ 的 mtime 抖动影响门禁/污染 worktree。
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    # 本仓 cwd 含中文: 强制 UTF-8 输出, 否则 pwsh 下 pytest 的中文全是乱码。
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    return env
+
+
+def _run_pytest(targets, tier, env):
+    cmd = [sys.executable, "-m", "pytest", *targets,
+           "-q", "--no-header", "-p", "no:cacheprovider", "--tb=short"]
+    t0 = time.time()
+    proc = subprocess.run(cmd, cwd=str(ROOT), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace")
+    return proc.returncode, proc.stdout, time.time() - t0
+
+
+def _tail_summary(out):
+    """从 pytest 输出里挑出判定用的那几行。"""
+    keys = ("passed", "failed", "error", "skipped", "FAILED", "ERROR", "warnings summary")
+    lines = [ln for ln in out.splitlines() if any(k in ln for k in keys)]
+    return lines[-12:]
+
+
+def _counts(out):
+    """从最后一行 summary 里抠 passed/failed/skipped 数, 用于棘轮。
+
+    不依赖 pytest 的 JSON 报告(需要插件), 只在 summary 行上做最小解析;
+    解析失败返回 None, 让棘轮判成"无法核对"而不是静默放行。
+    """
+    import re
+    last = ""
+    for ln in out.splitlines():
+        if " passed" in ln or " failed" in ln or " error" in ln:
+            last = ln
+    if not last:
+        return None
+    got = {}
+    for word in ("passed", "failed", "error", "errors", "skipped"):
+        m = re.search(r"(\d+)\s+" + word + r"\b", last)
+        if m:
+            got[word.rstrip("s") if word == "errors" else word] = int(m.group(1))
+    return got or None
+
+
+def _report_path():
+    for d in (ROOT / "logs", Path(tempfile.gettempdir())):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            p = d / ".ci_probe"
+            p.write_text("x", encoding="utf-8")
+            p.unlink()
+            return d / "ci-last.json"
+        except Exception:                            # noqa: BLE001
+            continue
+    return None
+
+
+def _save_report(payload):
+    p = _report_path()
+    if p is None:
+        return None
+    try:
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return p
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+# ── 基线(数量棘轮) ────────────────────────────────────────────────────────
+def _load_baseline():
+    if not BASELINE.exists():
+        return {}
+    try:
+        return json.loads(BASELINE.read_text(encoding="utf-8"))
+    except Exception:                                # noqa: BLE001
+        return {}
+
+
+def _save_baseline(data):
+    BASELINE.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+
+
+# ── hook 安装 ─────────────────────────────────────────────────────────────
+HOOKS = {
+    "pre-commit": (
+        "#!/bin/sh\n"
+        "# 普瑞赛斯 · 提交前门禁(快档, ~15s)。由 python scripts/ci.py --install-hooks 安装。\n"
+        "# 绕行: SKIP_CI=1 git commit ...  (只在明确知道自己在做什么时用)\n"
+        "[ -n \"$SKIP_CI\" ] && { echo '[ci] SKIP_CI 已设, 跳过提交前门禁'; exit 0; }\n"
+        "cd \"$(git rev-parse --show-toplevel)\" || exit 1\n"
+        "python scripts/ci.py --tier fast --hook pre-commit || {\n"
+        "  echo ''\n"
+        "  echo '[ci] 提交被阻断: 快档门禁未通过。修好再提交, 或用 SKIP_CI=1 强行绕过(会留痕)。'\n"
+        "  exit 1\n"
+        "}\n"
+    ),
+    "pre-push": (
+        "#!/bin/sh\n"
+        "# 普瑞赛斯 · 推送前门禁(全档, ~2.5min)。由 python scripts/ci.py --install-hooks 安装。\n"
+        "# 绕行: SKIP_CI=1 git push ...\n"
+        "[ -n \"$SKIP_CI\" ] && { echo '[ci] SKIP_CI 已设, 跳过推送前门禁'; exit 0; }\n"
+        "cd \"$(git rev-parse --show-toplevel)\" || exit 1\n"
+        "python scripts/ci.py --tier full --hook pre-push || {\n"
+        "  echo ''\n"
+        "  echo '[ci] 推送被阻断: 全档门禁未通过。'\n"
+        "  exit 1\n"
+        "}\n"
+    ),
+}
+
+
+def install_hooks():
+    """写 .githooks/ 并把 core.hooksPath 指过去。
+
+    **不用 .git/hooks/**: 那里是每台机器各自的, 不入库, 换机就丢; .githooks/ 进仓库,
+    谁 clone 谁 --install-hooks 一下就同款。core.hooksPath 是本仓局部配置(.git/config),
+    低完整性令牌写不了它 —— 本机必须提权跑。
+    """
+    d = ROOT / ".githooks"
+    d.mkdir(exist_ok=True)
+    written = []
+    for name, body in HOOKS.items():
+        p = d / name
+        p.write_text(body, encoding="utf-8", newline="\n")
+        written.append(p)
+
+    # 写后自检: 本机 core.autocrlf=true, 一旦 .gitattributes 缺了 `eol=lf` 规则,
+    # checkout 出来的 hook 就是 CRLF, sh 读到 "#!/bin/sh^r" 报 bad interpreter,
+    # 门禁**静默失效**(提交照过)。这条检查把那种失效变成显式报错。
+    bad = [p.name for p in written if b"\r\n" in p.read_bytes()]
+    if bad:
+        _say(f"❌ {bad} 含 CRLF —— sh 会报 bad interpreter, 门禁会静默失效")
+        _say("   确认 .gitattributes 里有 `.githooks/* text eol=lf`")
+        return 2
+    ga = ROOT / ".gitattributes"
+    if not ga.exists() or "eol=lf" not in ga.read_text(encoding="utf-8"):
+        _say("⚠️ .gitattributes 缺 eol=lf 规则 —— 别人 clone 后 hook 会变 CRLF 失效")
+        _say("   建议加: .githooks/* text eol=lf")
+
+    rc = subprocess.run(["git", "config", "core.hooksPath", ".githooks"],
+                        cwd=str(ROOT), capture_output=True, text=True)
+    if rc.returncode != 0:
+        _say(f"❌ 写 core.hooksPath 失败: {(rc.stderr or rc.stdout).strip()}")
+        _say("   本机需要管理员权限(低完整性令牌写不了 .git/config)。")
+        return 2
+    for p in written:
+        _say(f"  写入 {p.relative_to(ROOT)}")
+    _say(f"✅ 已把 core.hooksPath 指向 .githooks ({len(written)} 个 hook 生效)")
+    return 0
+
+
+def uninstall_hooks():
+    rc = subprocess.run(["git", "config", "--unset", "core.hooksPath"],
+                        cwd=str(ROOT), capture_output=True, text=True)
+    _say("✅ 已移除 core.hooksPath" if rc.returncode == 0 else "   (本来就没装)")
+    return 0
+
+
+# ── 主流程 ───────────────────────────────────────────────────────────────
+def main(argv=None):
+    ap = argparse.ArgumentParser(add_help=True, description="普瑞赛斯测试门禁")
+    ap.add_argument("--tier", default="fast", choices=("fast", "full", "probe"),
+                    help="fast=提交前 / full=推送前 / probe=配对渲染探针")
+    ap.add_argument("--hook", default="", help="由哪个 git hook 触发(仅用于日志)")
+    ap.add_argument("--install-hooks", action="store_true")
+    ap.add_argument("--uninstall-hooks", action="store_true")
+    ap.add_argument("--update-baseline", action="store_true")
+    ap.add_argument("--list", action="store_true", help="列出两档成员")
+    ap.add_argument("--no-baseline", action="store_true", help="跳过数量棘轮")
+    args = ap.parse_args(argv)
+
+    if args.install_hooks:
+        return install_hooks()
+    if args.uninstall_hooks:
+        return uninstall_hooks()
+
+    discovered = _discover()
+    if args.list:
+        _say(f"快档 {len(FAST)} 个文件:")
+        for n in FAST:
+            _say(f"  {n}")
+        _say(f"\n慢档 {len(KNOWN_SLOW)} 个文件:")
+        for n in KNOWN_SLOW:
+            _say(f"  {n}")
+        unclassified = [n for n in discovered if n not in FAST and n not in KNOWN_SLOW]
+        if unclassified:
+            _say(f"\n⚠️ 未归类 {len(unclassified)} 个: {', '.join(unclassified)}")
+        return 0
+
+    # 目标选择
+    if args.tier == "fast":
+        targets = [f"tests/{n}" for n in FAST if n in discovered]
+        missing = [n for n in FAST if n not in discovered]
+        if missing:
+            _say(f"⚠️ 快档里有 {len(missing)} 个文件已不存在: {', '.join(missing)}")
+            _say("   请同步 scripts/ci.py 的 FAST 表。")
+            return 3
+    elif args.tier == "full":
+        targets = ["tests/"]
+    else:  # probe
+        targets = ["tests/test_pairwise_probe.py", "--probe"]
+
+    env = _env_for_run()
+    ok, problems = _preflight()
+    _say("=" * 68)
+    _say(f"普瑞赛斯门禁 · 档位={args.tier}"
+         + (f" · 触发={args.hook}" if args.hook else ""))
+    _say(f"目标: {len(targets)} 项   Python {sys.version.split()[0]}   "
+         f"平台={sys.platform}")
+    _say("=" * 68)
+    if not ok:
+        for p in problems:
+            _say(f"❌ {p}")
+        _say("\n环境未就绪 —— 这不是用例失败。请在正常用户会话里重跑"
+             "(本仓的 data/ 与 logs/ 在受限沙箱下不可写)。")
+        _save_report({"when": datetime.now().isoformat(timespec="seconds"),
+                      "tier": args.tier, "status": "env-not-ready",
+                      "problems": problems})
+        return 2
+
+    rc, out, elapsed = _run_pytest(targets, args.tier, env)
+    for ln in _tail_summary(out):
+        _say(ln)
+
+    counts = _counts(out)
+    base = _load_baseline()
+    ratchet_note = ""
+
+    if counts is None:
+        _say("\n⚠️ 没能从输出里解析出用例计数 —— 数量棘轮跳过(不静默放行)。")
+    elif not args.no_baseline and args.tier in ("fast", "full"):
+        want = (base.get(args.tier) or {}).get("passed")
+        got = counts.get("passed", 0)
+        if want is None:
+            ratchet_note = f"基线未建立(本次 passed={got})"
+            _say(f"\nℹ️ 基线未建立: 记下 --tier {args.tier} passed={got}, "
+                 f"跑 --update-baseline 固化。")
+        elif got < want:
+            _say(f"\n❌ 数量棘轮: passed={got} < 基线 {want} —— 有用例被删/被跳过。"
+                 f"若是有意精简, 跑 --update-baseline 并说明理由。")
+            rc = 1
+        elif got > want:
+            ratchet_note = f"passed={got} > 基线 {want}(新增用例, 记得 --update-baseline)"
+            _say(f"\nℹ️ 新增 {got - want} 个用例, 基线待更新: --update-baseline")
+        else:
+            ratchet_note = f"passed={got} = 基线"
+
+    if args.tier == "fast" and elapsed > FAST_BUDGET_S:
+        _say(f"\n⚠️ 快档耗时 {elapsed:.1f}s 超出预算 {FAST_BUDGET_S:.0f}s —— "
+             f"hook 会拖慢提交流程, 请把重活挪到慢档。")
+
+    status = "pass" if rc == 0 else "fail"
+    mark = "✅" if rc == 0 else "❌"
+    _say(f"\n{mark} tier={args.tier} status={status} "
+         f"耗时={elapsed:.1f}s 退出码={rc}")
+    if ratchet_note and rc == 0:
+        _say(f"   {ratchet_note}")
+
+    if rc != 0:
+        _say("\n失败明细(尾部):")
+        lines = out.strip().splitlines()
+        for ln in lines[-40:]:
+            _say("  " + ln)
+        log = _report_path()
+        if log:
+            full = log.with_name(f"ci-last-{args.tier}.log")
+            try:
+                full.write_text(out, encoding="utf-8")
+                _say(f"\n完整输出: {full}")
+            except Exception:                        # noqa: BLE001
+                pass
+
+    _save_report({
+        "when": datetime.now().isoformat(timespec="seconds"),
+        "tier": args.tier, "hook": args.hook or None, "status": status,
+        "exit_code": rc, "elapsed_s": round(elapsed, 1),
+        "counts": counts, "targets": len(targets),
+    })
+
+    if args.update_baseline and counts is not None:
+        if rc != 0:
+            _say("⚠️ 本次门禁没通过, **不更新基线** —— 拿失败的计数当基线会把棘轮"
+                 "永久设成错误的值。")
+        else:
+            base[args.tier] = {"passed": counts.get("passed", 0),
+                               "when": datetime.now().isoformat(timespec="seconds")}
+            _save_baseline(base)
+            _say(f"✅ 基线已更新: {args.tier} passed={counts.get('passed', 0)}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

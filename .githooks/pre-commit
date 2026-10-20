@@ -1,0 +1,10 @@
+#!/bin/sh
+# 普瑞赛斯 · 提交前门禁(快档, ~15s)。由 python scripts/ci.py --install-hooks 安装。
+# 绕行: SKIP_CI=1 git commit ...  (只在明确知道自己在做什么时用)
+[ -n "$SKIP_CI" ] && { echo '[ci] SKIP_CI 已设, 跳过提交前门禁'; exit 0; }
+cd "$(git rev-parse --show-toplevel)" || exit 1
+python scripts/ci.py --tier fast --hook pre-commit || {
+  echo ''
+  echo '[ci] 提交被阻断: 快档门禁未通过。修好再提交, 或用 SKIP_CI=1 强行绕过(会留痕)。'
+  exit 1
+}

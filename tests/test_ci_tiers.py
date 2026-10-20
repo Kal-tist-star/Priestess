@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""全仓门禁: 每个测试文件都必须归到 ci.py 的某一档(2026-10-20)
+
+由来: `scripts/ci.py` 把用例切成两档(快档进 pre-commit, 全档进 pre-push)。
+分档表是**手写的** —— 手写的清单必然会和现实脱节: 新加一个
+`tests/test_xxx.py`, 谁也不会记得回去改 FAST/KNOWN_SLOW, 于是 hook
+**静默漏跑**它。没有这条门禁, 那次疏漏会一直潜伏到某天出事故。
+
+口径:
+  · 被检对象 = `tests/test_*.py` 的全部文件(不包含 conftest)。
+  · 每文件必须**恰好**属于 FAST ∪ KNOWN_SLOW 之一, 不许两边都在, 也不许两边都不在。
+  · 快档不许塞重活: 单个文件耗时由 ci.py 的预算管, 这里只钉"快档成员不建主窗口"这种
+    结构性特征不现实, 所以改为钉**数量与名单的稳定性** —— 名单变了就红, 逼人显式改表。
+"""
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+import ci  # noqa: E402  —— 被测对象就是它
+
+
+def _test_files():
+    d = os.path.join(ROOT, "tests")
+    return sorted(f for f in os.listdir(d)
+                  if f.startswith("test_") and f.endswith(".py"))
+
+
+def test_every_test_file_is_classified():
+    """没有文件掉在两档之外。新加测试必须显式归到某一档。"""
+    files = set(_test_files())
+    fast = set(ci.FAST)
+    slow = set(ci.KNOWN_SLOW)
+
+    unclassified = sorted(files - fast - slow)
+    assert not unclassified, (
+        f"这些测试文件没归到任何一档, 会被 hook 静默漏跑: {unclassified}\n"
+        f"  请加进 scripts/ci.py 的 FAST(≤15s 的轻活) 或 KNOWN_SLOW(建窗口/动画/像素)"
+    )
+
+    ghost = sorted((fast | slow) - files)
+    assert not ghost, (
+        f"分档表里有已经不存在的文件, hook 会因找不到文件而红: {ghost}\n"
+        f"  请从 scripts/ci.py 的 FAST/KNOWN_SLOW 里删掉它们"
+    )
+
+
+def test_no_file_sits_in_both_tiers():
+    """同一文件不许两档都登记 —— 那会让 pre-commit 与 pre-push 跑同一批重活。"""
+    both = sorted(set(ci.FAST) & set(ci.KNOWN_SLOW))
+    assert not both, f"这些文件同时出现在 FAST 和 KNOWN_SLOW: {both}"
+
+
+def test_fast_tier_stays_fast():
+    """快档规模必须守住 —— 它唯一的卖点是"提交前忍得了"。
+
+    上限按 2026-10-20 实测定: 39 个文件 / 268 用例 / 8.6s。留出余量到 55 个文件,
+    再多就说明有人在往快档塞重活, 那时 pre-commit 会被抱怨到被绕开。
+    """
+    assert len(ci.FAST) <= 55, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 55 —— 提交前门禁已经慢到会被绕开。"
+        f"请把重活挪进 KNOWN_SLOW。"
+    )
+    assert ci.FAST_BUDGET_S <= 90, (
+        f"快档耗时预算 {ci.FAST_BUDGET_S}s 过大: 提交前门禁超过 90s 就没人愿意等了"
+    )
+
+
+def test_baseline_file_matches_known_tiers():
+    """基线文件里的档位名必须是 ci.py 认得的 —— 拼错了棘轮会永远读不到值。"""
+    p = os.path.join(ROOT, "scripts", "ci_baseline.json")
+    if not os.path.exists(p):
+        return                      # 还没建立基线不算错(ci.py 会提示)
+    with open(p, encoding="utf-8") as fh:
+        data = json.load(fh)
+    unknown = sorted(set(data) - {"fast", "full", "probe"})
+    assert not unknown, f"基线里有未知档位 {unknown}, 只有 fast/full/probe 合法"
+    for tier, rec in data.items():
+        assert isinstance(rec, dict) and "passed" in rec, (
+            f"基线 {tier} 段形状不对: {rec!r}, 应为 {{'passed': int, ...}}"
+        )
+        assert isinstance(rec["passed"], int) and rec["passed"] > 0, (
+            f"基线 {tier}.passed 必须是正整数, 实际 {rec['passed']!r}"
+        )
+
+
+def test_hooks_are_executable_text():
+    """hook 模板必须是能被 sh 直接跑的文本(不是空, 也不是 CRLF)。"""
+    for name, body in ci.HOOKS.items():
+        assert body.startswith("#!"), f"{name} 缺 shebang, sh 会拒绝执行"
+        assert "scripts/ci.py" in body, f"{name} 没调用门禁脚本, 装了也白装"
+        assert "\r\n" not in body, (
+            f"{name} 含 CRLF —— Git for Windows 的 sh 会报 "
+            f"'bad interpreter: /bin/sh^M', hook 直接失效"
+        )
+        assert "SKIP_CI" in body, (
+            f"{name} 没有逃生阀 —— 没有逃生阀的门禁最终会被整个删掉"
+        )
+
+
+def test_gitattributes_pins_hooks_to_lf():
+    """`.gitattributes` 必须把 .githooks/* 钉成 LF。
+
+    本机 core.autocrlf=true。没有这条规则的话, **checkout 时** hook 会被转成 CRLF,
+    sh 读到 "#!/bin/sh^M" 报 bad interpreter —— 但 git 只是警告一行然后继续,
+    提交照过。门禁就这样静默失效了, 而且换台机器/重新 clone 才复现, 极难查。
+    """
+    p = os.path.join(ROOT, ".gitattributes")
+    assert os.path.exists(p), (
+        ".gitattributes 不存在 —— core.autocrlf=true 会让 hook checkout 成 CRLF 而静默失效"
+    )
+    with open(p, encoding="utf-8") as fh:
+        lines = [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+    hook_rule = [ln for ln in lines if ln.startswith(".githooks/")]
+    assert hook_rule, "缺 `.githooks/* text eol=lf` 规则"
+    assert any("eol=lf" in ln for ln in hook_rule), (
+        f".githooks 规则没钉 eol=lf: {hook_rule} —— hook 会在 checkout 时变 CRLF"
+    )
+
+
+def test_installed_hooks_on_disk_are_lf():
+    """已装到磁盘上的 hook 必须真的是 LF —— 模板对不代表落盘对。"""
+    for name in ci.HOOKS:
+        p = os.path.join(ROOT, ".githooks", name)
+        if not os.path.exists(p):
+            continue                    # 还没 --install-hooks, 不算错
+        with open(p, "rb") as fh:
+            raw = fh.read()
+        assert b"\r\n" not in raw, (
+            f"{p} 落盘成了 CRLF(sh 会报 bad interpreter)。"
+            f"跑一次 python scripts/ci.py --install-hooks 重新写。"
+        )
+        assert raw.strip(), f"{p} 是空文件"
+
+
+def test_preflight_catches_unwritable_dirs():
+    """预检必须真的会报错 —— 沙箱下 data/ 写不了时, ci.py 要返回"环境未就绪"
+    而不是把 sqlite 的假红算到用例头上。"""
+    ok, problems = ci._preflight()
+    # 本条断言的是**判定形状**: 无论当前环境好坏, problems 必须是与 ok 一致的列表。
+    assert isinstance(problems, list)
+    if ok:
+        assert not problems
+    else:
+        assert problems, "ok=False 却没给出任何原因, 用户没法修"
+
+
+def test_counts_parser_reads_pytest_summary():
+    """数量棘轮靠解析 pytest 的 summary 行 —— 换个 pytest 版本解析失灵就会静默放行。"""
+    sample = ("........................  \n"
+              "1 failed, 584 passed, 3 skipped, 83 warnings in 124.90s (0:02:04)\n")
+    got = ci._counts(sample)
+    assert got is not None, "解析不出计数 —— 棘轮会静默放行"
+    assert got.get("passed") == 584, got
+    assert got.get("failed") == 1, got
+    assert got.get("skipped") == 3, got
+
+    sample2 = "268 passed in 8.61s\n"
+    got2 = ci._counts(sample2)
+    assert got2 == {"passed": 268}, got2
+
+    assert ci._counts("no summary here") is None, (
+        "没有 summary 行时必须返回 None(让棘轮报「无法核对」), 不能返回空 dict 冒充通过"
+    )

@@ -1,0 +1,10 @@
+#!/bin/sh
+# 普瑞赛斯 · 推送前门禁(全档, ~2.5min)。由 python scripts/ci.py --install-hooks 安装。
+# 绕行: SKIP_CI=1 git push ...
+[ -n "$SKIP_CI" ] && { echo '[ci] SKIP_CI 已设, 跳过推送前门禁'; exit 0; }
+cd "$(git rev-parse --show-toplevel)" || exit 1
+python scripts/ci.py --tier full --hook pre-push || {
+  echo ''
+  echo '[ci] 推送被阻断: 全档门禁未通过。'
+  exit 1
+}
