@@ -121,6 +121,9 @@ FAST = (
     # 自我形象同步(B2.3): 全假桥 + tmp_path, 不碰 Qt。11 条用例 0.86s,
     # 守"本地改动才推/断线不发/失败不推进/pull 不改本地"四条语义。
     "test_qq_profile_sync.py",
+    # 断线对账(B2.4): 8 条用例, 主窗方法体 + 真 Outbox/QqSender。
+    # 3.5s 里大头是 `src.gui.main_window` 首次 import(GUI 栈), 用例本身 ~0.1s/条。
+    "test_qq_reconnect_drain.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────

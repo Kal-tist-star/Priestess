@@ -98,9 +98,14 @@ def test_fast_tier_stays_fast():
     2026-10-22 再调到 65: 新增 `test_qq_profile_sync.py`(11 用例 / 0.86s),
     自我形象同步的快照比对/尺寸闸门/断线/失败重试/pull 不覆盖本地五条语义,
     全假桥 + tmp_path。0.86s < 1s, 按同一把尺子该收快档。
+
+    2026-10-22 再调到 66: 新增 `test_qq_reconnect_drain.py`(8 用例 / 3.5s),
+    断线对账的"0→1 补发一次 / 稳定不重复 / 断着不发"三条语义。3.5s 里
+    大头是 `src.gui.main_window` 首次 import(GUI 栈), 用例本身 ~0.1s/条;
+    它守的是"断线时批的行不会烂在库里", 值得在 pre-commit 就拦住。
     """
-    assert len(ci.FAST) <= 65, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 65 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 66, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 66 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

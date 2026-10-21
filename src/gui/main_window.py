@@ -219,6 +219,7 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             if bridge is None:
                 return
             self._qq_bridge = bridge
+            self._qq_last_connections = 0
             # B2.1: 发送器跟着桥一起建 —— 它要 outbox 与 settings, 单例挂窗口上,
             # 审核面板批准后由 _drain_qq_outbox 驱动它把话送出去
             try:
@@ -255,6 +256,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         时也只打一条 debug —— 每 30 秒一次日志会把真正的问题淹掉，所以拉取
         压到 5 分钟一次，且首次运行就拉（接口通不通，启动后 30 秒内可见）。
         """
+        # B2.4：先看桥是不是刚从"断"变"通"，断了就把积压的 approved 补发。
+        self._check_qq_reconnect()
         sync = getattr(self, "_qq_profile_sync", None)
         if sync is None:
             return
@@ -417,6 +420,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._qq_profile_timer.timeout.connect(self._sync_qq_profile)
         self._qq_profile_sync = None
         self._qq_sync_rounds = 0
+        # B2.4 断线对账：上一次看到的连接数。同步钟发现 0→1 时补发积压。
+        self._qq_last_connections = 0
 
         # 实时信息更新定时器（每12小时）
         self._realtime_timer = QTimer(self)
@@ -1586,7 +1591,12 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """主人刚批了一条 —— 顺手让发送器把它送出去。
 
         没有连接就不发(发不出去的行留在 approved, 由 `expire_stale` 兜底),
-        绝不因为"点得太快"而丢消息。
+        绝不因为"点得太快"而丢消息。B2.4 起它同时是"重连补发"的执行端：
+        `_check_qq_reconnect` 发现 0→1 后调这里，积压的批次一次送出去。
+
+        `connections == 0` 也要挡：`is_running` 只说明端口在听，不等于
+        真有人连着。断着还硬发，每一行都会走 `mark_failed` 白烧一次
+        `MAX_RETRY` 额度，两轮之后积压就从 `approved` 掉进 `failed`。
         """
         import asyncio
         bridge = getattr(self, "_qq_bridge", None)
@@ -1594,9 +1604,36 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if bridge is None or sender is None or not bridge.is_running:
             return
         try:
+            if int(getattr(bridge, "connections", 0) or 0) <= 0:
+                return
+        except Exception:
+            return
+        try:
             asyncio.ensure_future(sender.send_approved())
         except Exception:
             pass
+
+    def _check_qq_reconnect(self):
+        """B2.4：桥从"断"变"通"时补发断线期积压的已批准消息。
+
+        为什么不在 `QqBridge._handler` 里回调：那里跑在 WS 服务线程的
+        asyncio 循环上，直接碰 QTimer/发送器是跨线程操作。这里借已有的
+        30 秒同步钟比较连接数 —— 最迟 30 秒补上，但在 GUI 线程里、零竞态。
+
+        只认 0→1：已经连着的时候每轮 tick 都补发，会让"反复重扫 outbox"
+        变成常态；掉线再连上才算一次新的"需要补发"。
+        """
+        bridge = getattr(self, "_qq_bridge", None)
+        if bridge is None:
+            return
+        try:
+            now_conns = int(getattr(bridge, "connections", 0) or 0)
+        except Exception:
+            return
+        prev = int(getattr(self, "_qq_last_connections", 0) or 0)
+        self._qq_last_connections = now_conns
+        if now_conns > 0 and prev <= 0:
+            self._drain_qq_outbox()
 
     # ── 数据仪表盘面板 ──────────────────────────────
 
