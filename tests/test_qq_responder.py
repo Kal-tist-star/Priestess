@@ -1,0 +1,347 @@
+"""B2.2 前置：QQ 入站 → 回复生成 → 进 outbox 待审 的闭环门禁（G-33…G-36）。
+
+## 这个文件在防什么
+
+B2.0 落地时 `build_bridge` 的 `_on_incoming` 只调了
+`chat_manager.add_user_message(text, contact_id=...)`，而那个方法写的是
+`self.current_session` —— **桌面端此刻正打开的那条会话**。后果有两个：
+
+1. 朋友在 QQ 上说一句话，会直接插进用户和她的聊天记录里；
+2. `get_ai_response()` 只认 `current_session`，所以"别人的私聊"根本走不到
+   生成那一步，B2.1 辛苦做出来的 outbox / 审核面板 / 发送链路没有输入端。
+
+所以这一批的门禁不验"代码写了没有"，只验**行为**：入站时桌面端那条会话
+必须一个字节都不变，而回复必须出现在 outbox 里等审。
+
+## 为什么用假 ChatManager
+
+真 `ChatManager` 要 API key、要 QApplication、一次生成要几秒。这里要验的是
+**调用形状**（切到哪个会话、落哪条消息、结果去哪），不是 LLM 输出质量。
+`_FakeChatManager` 只实现 `switch_persona` / `add_user_message` /
+`get_ai_response` 三个方法，并且**故意让 `add_user_message` 像真的一样
+写进 `self.current_session.messages`** —— 换句话说，谁把 `contact_id` 传错
+（或者压根没切会话），`current_session` 就会串，G-33 当场变红。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from src.services.contact_registry import ContactRegistry
+from src.services.outbox import Outbox
+from src.services.qq_responder import QqResponder
+from src.services.qq_bridge import QqBridgeSettings
+from src.services.storage_service import StorageService
+
+
+# ── 替身 ────────────────────────────────────────────────────
+
+
+class _Msg:
+    def __init__(self, role, content, metadata=None):
+        self.role = role
+        self.content = content
+        self.metadata = metadata or {}
+
+
+class _Session:
+    def __init__(self, session_id):
+        self.id = session_id
+        self.messages = []
+        self.metadata = {}
+
+
+class _FakeChatManager:
+    """只实现 responder 用到的三个方法，但语义照真的抄。
+
+    `switch_persona` 按 contact_id 分槽（与真实现一致：不同 contact_id 落到
+    不同 session），`add_user_message` 写 `self.current_session`，`get_ai_response`
+    生成一条回复并**顺手模拟 `_route_reply_outbound`** —— 真实现里它会把结果
+    投进 outbox，这里必须仿真，否则"回复进没进 outbox"这条根本测不出来。
+    """
+
+    def __init__(self, storage, reply="行，知道了"):
+        self.storage = storage
+        self.reply = reply
+        self.current_session = _Session("owner-session")  # 桌面端正看着的那条
+        self._sessions = {"__owner__": self.current_session}
+        self.switched_to = []
+        self.silence = False
+        self._outbox = Outbox(storage)
+        self._registry = ContactRegistry(storage)
+
+    def switch_persona(self, persona_name, contact_id=None):
+        self.switched_to.append((persona_name, contact_id))
+        key = contact_id or "__owner__"
+        if key not in self._sessions:
+            sess = _Session(f"sess-{key}")
+            sess.metadata = {"contact_id": contact_id} if contact_id else {}
+            self._sessions[key] = sess
+        self.current_session = self._sessions[key]
+        return self.current_session
+
+    def add_user_message(self, content, contact_id=None, trust_tier=None):
+        meta = {"is_game_mode": False}
+        if contact_id:
+            meta["contact_id"] = contact_id
+        if trust_tier is not None:
+            meta["trust_tier"] = trust_tier
+        self.current_session.messages.append(_Msg("user", content, meta))
+
+    async def get_ai_response(self):
+        # 真实现在这里调 LLM；替身直接产出，并仿真出站路由
+        from src.services.qq_sender import QqReplySink
+
+        if self.silence:
+            # 真实现里沉默决策命中时仍会产出一条"内部"消息，只是带
+            # metadata["silence"]=True，由调用方决定不发。这里照抄该形状，
+            # 否则测的只是"返回 None"，测不到那道闸门本身。
+            msg = _Msg("assistant", "嗯", {"silence": True})
+            self.current_session.messages.append(msg)
+            return msg
+        msg = _Msg("assistant", self.reply, {"is_game_mode": False})
+        self.current_session.messages.append(msg)
+        scope = (self.current_session.metadata or {}).get("contact_id")
+        if scope and str(scope).startswith("qq:"):
+            QqReplySink(self._outbox, self._registry, "银狼").submit_reply(
+                scope, self.reply
+            )
+        return msg
+
+
+@pytest.fixture
+def storage(tmp_path):
+    return StorageService(db_path=str(tmp_path / "db.sqlite"))
+
+
+@pytest.fixture
+def settings():
+    return QqBridgeSettings(
+        enabled=True, token="t0ken", persona="银狼",
+        self_uin="10000", owner_uin="99999", mode="L0",
+    )
+
+
+def _payload(text="在吗", is_group=False, trust_tier=2):
+    return {
+        "persona_id": "银狼",
+        "text": text,
+        "images": [],
+        "sender_id": "qq:20001",
+        "trust_tier": trust_tier,
+        "is_group": is_group,
+        "group_id": "qq:group:7" if is_group else "",
+        "message_id": 1,
+    }
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+# ── G-33 桌面端会话零污染 ────────────────────────────────────
+
+
+def test_g33_incoming_does_not_touch_desktop_session(storage):
+    """陌生人说一句话，桌面端正在看的会话必须一个字都不变。
+
+    变异方式：把 `responder.handle` 里的 `cm.switch_persona(...)` 删掉
+    ⇒ `add_user_message` 落进 `current_session`（= 桌面那条）⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage)
+    desktop = cm.current_session
+    before = len(desktop.messages)
+
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+    _run(resp.handle(_payload(), "qq:20001"))
+
+    assert len(desktop.messages) == before, "桌面端会话被 QQ 消息污染"
+    assert cm.current_session is not desktop, "responder 没有切到独立会话"
+    # 而且切到的确实是对应的那个联系人
+    assert cm.switched_to == [("银狼", "qq:20001")]
+
+
+def test_g33b_each_contact_gets_its_own_session(storage):
+    """A 和 B 不能共用一个会话（串记忆的根源）。
+
+    变异方式：`switch_persona(persona, contact_id=None)`（丢掉 contact_id）
+    ⇒ 两个人都落进 `__owner__` 槽 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+
+    _run(resp.handle(_payload("我是 A"), "qq:20001"))
+    sess_a = cm.current_session
+    _run(resp.handle(_payload("我是 B"), "qq:20002"))
+    sess_b = cm.current_session
+
+    assert sess_a is not sess_b
+    assert [m.content for m in sess_a.messages] == ["我是 A", "行，知道了"]
+    assert [m.content for m in sess_b.messages] == ["我是 B", "行，知道了"]
+
+
+# ── G-34 回复进 outbox 且是待审 ──────────────────────────────
+
+
+def test_g34_reply_waits_for_approval_in_outbox(storage):
+    """回复只进 outbox 的 pending，不许自己变成 approved/sent。
+
+    变异方式：让 responder 直接 `outbox.approve(...)` ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="我看行")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+    _run(resp.handle(_payload(), "qq:20001"))
+
+    rows = Outbox(storage).list(limit=10)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "pending", "L0 下回复不许自己过审"
+    assert row["contact_id"] == "qq:20001"
+    assert "我看行" in row["payload"]["text"]
+    assert resp.stats["replied"] == 1
+
+
+def test_g34b_silence_produces_no_outbox_row(storage):
+    """沉默决策命中时，outbox 不许有行（发了就是"她不该说话时说话"）。
+
+    变异方式：`handle` 里删掉 `meta.get("silence")` 判断并返回空串
+    ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage)
+    cm.silence = True
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+    out = _run(resp.handle(_payload(), "qq:20001"))
+
+    assert out is None
+    assert Outbox(storage).list(limit=10) == []
+    assert resp.stats["empty"] == 1
+
+
+# ── G-35 群聊不回复 ────────────────────────────────────────
+
+
+def test_g35_group_message_is_not_answered(storage):
+    """用户已定"暂不进群"。群消息可以入库，但绝不出声。
+
+    变异方式：删掉 `handle` 里的 `if payload.get("is_group")` 分支 ⇒ 红。
+    """
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+    out = _run(resp.handle(_payload("群里说话", is_group=True), "qq:group:7"))
+
+    assert out is None
+    assert Outbox(storage).list(limit=10) == []
+    assert resp.stats["skipped"] == 1
+    assert cm.switched_to == [], "群消息连会话都不该切"
+
+
+# ── G-36 无事件循环时不崩 ───────────────────────────────────
+
+
+def test_g36_submit_without_running_loop_is_silent(storage):
+    """`submit()` 是同步入口。没有运行中的循环时必须静默跳过，不许抛。
+
+    变异方式：去掉 `asyncio.get_event_loop` 的 try/except ⇒ 本用例红。
+
+    注意：3.12 起主线程没有循环时 `get_event_loop()` 本身就抛 RuntimeError，
+    这正是要 catch 的那种情况。
+    """
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+
+    resp.submit(_payload(), "qq:20001")  # 不许抛
+    assert resp.stats["skipped"] >= 1
+    assert Outbox(storage).list(limit=10) == []
+
+
+def test_g36b_submit_dispatches_on_running_loop(storage):
+    """有循环时必须真的跑起来，并且结果落到 outbox。"""
+    cm = _FakeChatManager(storage, reply="收到")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+    ), chat_manager=cm)
+
+    async def scenario():
+        resp.submit(_payload(), "qq:20001")
+        # 等后台任务跑完（handle 里没有真实 IO，几轮 tick 够）
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if resp.stats["replied"]:
+                break
+
+    _run(scenario())
+    assert resp.stats["replied"] == 1
+    rows = Outbox(storage).list(limit=10)
+    assert len(rows) == 1 and "收到" in rows[0]["payload"]["text"]
+
+
+# ── G-37 接线：build_bridge 不许再碰桌面端的会话 ────────────
+
+
+def test_g37_build_bridge_never_calls_desktop_add_user_message(storage):
+    """闭环必须走 QQ 侧自己的视图，不是桌面那一个。
+
+    这是本批次最容易悄悄回退的一行：B2.0 的 `_on_incoming` 曾经就是
+    `chat_manager.add_user_message(...)`。它不会报错，只会把别人的私聊
+    记进主人和她的聊天记录里 —— 而且因为 `get_ai_response()` 只认
+    `current_session`，看起来"功能正常"（消息确实进库了），实际一条回复
+    都生成不出来。
+
+    变异方式：把 `_on_incoming` 里 `responder.submit(...)` 换回
+    `chat_manager.add_user_message(...)` ⇒ 本用例红。
+    """
+    from src.services.qq_bridge import build_bridge
+
+    class _Cfg:
+        """照 ConfigManager 的形状：`get("qq_bridge")` 返回**那一段**，不是整棵树。
+
+        （第一版这里返回整棵树，`QqBridgeSettings.from_dict` 拿到的是
+        `{"qq_bridge": {...}}`，于是 `enabled` 读不到、`build_bridge` 直接
+        返回 None —— 门禁自己先红了一次。值得记：假件要照真实签名造。）
+        """
+
+        _data = {"qq_bridge": {
+            "enabled": True, "token": "x", "owner_uin": "2",
+            "persona": "银狼", "self_uin": "1",
+        }}
+
+        def get(self, key_path, default=None):
+            return self._data.get(key_path, default)
+
+    cm = _FakeChatManager(storage)
+    desktop = cm.current_session
+    before = list(desktop.messages)
+
+    bridge = build_bridge(_Cfg(), cm)
+    assert bridge is not None
+    # 拿到了 responder，但那不是桌面端的 ChatManager
+    assert isinstance(bridge.responder, QqResponder)
+    assert bridge.responder._cm is None
+
+    # 真跑一条入站：handle_event 只写 inbox，drain 才把 payload 交给
+    # gate 的 on_incoming（也就是 build_bridge 里那个闭包）
+    bridge.handle_event({
+        "post_type": "message", "message_type": "private",
+        "sub_type": "friend", "message_id": 9001,
+        "user_id": 20001, "time": 1750000000,
+        "message": [{"type": "text", "data": {"text": "在吗"}}],
+    })
+    bridge.drain_once()
+
+    assert list(desktop.messages) == before, "build_bridge 仍在写桌面会话"
+    assert cm.switched_to == []
+

@@ -585,6 +585,7 @@ def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
     这是 G-31 的实现点：`enabled=false` 时调用方拿到 None，后续全链路
     自然短路 —— 用"没东西可调"保证零副作用，比在每个分支里判断开关可靠。
     """
+    from .qq_responder import build_responder
     from .write_gate import WriteGate
 
     try:
@@ -596,18 +597,29 @@ def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
     if not settings.enabled:
         return None
 
+    responder = build_responder(settings, chat_manager=None)
+
     def _on_incoming(payload: dict, contact_id: str) -> None:
+        """一条私聊进来了 —— 交给 QQ 侧自己的会话视图，**不碰桌面端**。
+
+        这里刻意不调 `chat_manager.add_user_message`：那个方法写的是
+        `self.current_session`，即桌面端此刻正打开的那条会话。曾经这么干过，
+        结果是朋友的一句话直接插进了你和她的聊天记录里，而
+        `get_ai_response()` 只认 `current_session`，她永远看不见别人的私聊。
+
+        `responder` 内部会 `switch_persona(persona, contact_id=...)` 建出
+        "人设 × 这个人"的独立会话，再落库、再生成。取首条消息也不会丢：
+        新会话的第一条就是它。
+        """
         text = payload.get("text") or ""
-        if not text:
+        if not text.strip():
             return
-        chat_manager.add_user_message(
-            text,
-            contact_id=contact_id,
-            trust_tier=payload.get("trust_tier"),
-        )
+        responder.submit(payload, contact_id)
 
     gate = WriteGate(chat_manager.storage, on_incoming=_on_incoming)
-    return QqBridge(settings, gate, on_incoming=_on_incoming)
+    bridge = QqBridge(settings, gate, on_incoming=_on_incoming)
+    bridge.responder = responder  # 供统计与测试取用
+    return bridge
 
 
 def env_enabled() -> bool:

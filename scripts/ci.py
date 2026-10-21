@@ -85,6 +85,7 @@ FAST = (
     "test_prompt_owner_baseline.py",
     "test_realtime_info.py",
     "test_qq_bridge.py",
+    "test_qq_responder.py",
     "test_relative_time_inject.py",
     "test_self_image.py",
     "test_semantic_memory.py",
