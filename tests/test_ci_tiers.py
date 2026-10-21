@@ -62,9 +62,12 @@ def test_fast_tier_stays_fast():
     2026-10-21 调到 56: 新增 `test_qq_responder.py`(8 用例 / 0.9s),
     它是纯异步 + 假件, 属于快档该收的轻活。**不是放宽标准** ——
     下次再加先看单文件耗时, 超过 1s 的往 KNOWN_SLOW 放。
+
+    2026-10-21 再调到 57: 新增 `test_mood_shared.py`(6 用例 / 0.7s),
+    纯服务层 + tmp_path, 不碰 Qt。同样按"先看耗时"的规矩收进来的。
     """
-    assert len(ci.FAST) <= 56, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 56 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 57, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 57 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

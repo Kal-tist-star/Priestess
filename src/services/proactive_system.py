@@ -17,6 +17,10 @@ from typing import Optional
 from ..utils.path_utils import data_root
 
 
+# 最少间隔 30 分钟没主动说过话才允许再说
+_MIN_GAP_SEC = 1800
+
+
 class ProactiveSystem:
     """主动消息系统
 
@@ -37,7 +41,21 @@ class ProactiveSystem:
         self._persistence_path = (
             data_root() / "memories" / f"{persona}_proactive.json"
         )
+        self._file_sig: Optional[int] = None
         self._load()
+
+    def _refresh(self) -> None:
+        """采纳磁盘上别的实例写过的 `last_proactive`（人设级状态，多实例共用）。
+
+        桌面端和 QQ 侧各持一个实例。没有这一步，"30 分钟最少间隔"只在各自
+        进程内成立 —— 两边各发一条，她就会连着刷两次。文件比内存新就重读。
+        """
+        try:
+            sig = self._persistence_path.stat().st_mtime_ns
+        except OSError:
+            return
+        if sig != self._file_sig:
+            self._load()
 
     def check(self) -> Optional[dict]:
         """检查是否应该主动发消息
@@ -47,11 +65,12 @@ class ProactiveSystem:
             {"content": str, "type": str, "priority": float} 如果需要
         """
         now = datetime.now()
+        self._refresh()
 
         # 最少间隔30分钟
         if self._last_proactive:
             gap = (now - self._last_proactive).total_seconds()
-            if gap < 1800:
+            if gap < _MIN_GAP_SEC:
                 return None
 
         # 检查各触发条件（按优先级排序）
@@ -384,14 +403,17 @@ class ProactiveSystem:
 
     def _load(self):
         if not self._persistence_path.exists():
+            self._file_sig = None
             return
         try:
+            sig = self._persistence_path.stat().st_mtime_ns
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if data.get("last_proactive"):
                 self._last_proactive = datetime.fromisoformat(data["last_proactive"])
-        except Exception:
-            pass
+            self._file_sig = sig
+        except (OSError, ValueError, TypeError):
+            self._file_sig = None
 
     def _save(self):
         try:
@@ -404,5 +426,9 @@ class ProactiveSystem:
             # 原子写：tmp + fsync + os.replace（见 utils/atomic_json.py）
             from ..utils.atomic_json import save_json_atomic
             save_json_atomic(self._persistence_path, data)
+            try:
+                self._file_sig = self._persistence_path.stat().st_mtime_ns
+            except OSError:
+                self._file_sig = None
         except Exception:
             pass

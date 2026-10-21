@@ -1,11 +1,27 @@
-"""AI心情状态机 — 5状态 + 情感传染 + 自然衰减 + 寂寞检测
+"""AI心情状态机 — 状态由"事实 + 时间"推导，不靠定时器写盘
 
 AI不是永远"心情好"的。角色有自己的心情，会随时间和互动变化。
+
+## 落盘契约（2026-10-21 B 路线第一批）
+
+心情是**人设级**状态，不是会话级：她在 QQ 上被逗笑，回到桌面端应该还是
+那个好心情。为此本模块遵守三条硬约定：
+
+1. **读前先同步**：任何读操作（``mood`` / ``valence`` / ``describe_for_prompt``）
+   都会先看磁盘文件有没有被别的实例（桌面端 / QQ 侧 / 微信桥接）改过，
+   改过就采纳。判断依据是 ``st_mtime_ns``，比 read+parse 便宜一个量级。
+2. **衰减按真实时间**：``valence *= 0.98 ** (elapsed_hours / 3)``。
+   旧实现是"每次 update 乘 0.98"，衰减速率于是绑在调用次数上 ——
+   没人找她说话的夜里衰减为零，5 分钟一次的定时器反而在"消耗"心情。
+   这是计数器不是情绪。
+3. **寂寞是查询不是写入**：``check_loneliness()`` 只回答"现在算不算寂寞"，
+   绝不改状态、绝不写盘。旧实现在里面把 ``mood`` 直接赋成 ``lonely`` 并
+   落盘，于是"谁先跑定时器谁定义她的心情"，两个实例会互相覆盖。
 
 状态流转：
   calm (平静) ←→ happy (愉悦)
   calm ←→ annoyed (烦躁) ←→ cold (冷淡)
-  calm ←→ lonely (寂寞)
+  calm ←→ lonely (寂寞，由"多久没人说话"推导)
 
 心情影响回复：
   happy  → 回复更长、更热情、主动分享
@@ -16,6 +32,8 @@ AI不是永远"心情好"的。角色有自己的心情，会随时间和互动�
 
 import json
 from datetime import datetime, timedelta
+from typing import Optional
+
 from ..models.emotion_state import EmotionState, clamp
 from ..utils.path_utils import data_root
 
@@ -38,6 +56,15 @@ MOOD_DESCRIPTIONS = {
     "lonely":  "你现在有点寂寞，想找人聊天，可能会追问对方在干嘛，话会多一些。",
 }
 
+# 每经过这么多小时，valence 乘一次 0.98
+_DECAY_UNIT_HOURS = 3.0
+# 多久没人说话算寂寞
+_LONELY_GAP = timedelta(hours=1)
+# 多久没互动就"睡一觉忘掉"（沿用旧实现的口径）
+_FORGET_GAP = timedelta(hours=6)
+# 事件作用于 valence 的强度（见 her-own-life 设计稿 §5.1）
+_EVENT_GAIN = 0.15
+
 
 class MoodEngine:
     """心情状态机
@@ -55,20 +82,67 @@ class MoodEngine:
         self._mood_valence: float = 0.0  # -1.0 ~ +1.0
         self._last_interaction: datetime = datetime.now()
         self._last_mood_change: datetime = datetime.now()
+        self._last_decay_at: datetime = datetime.now()
         self._consecutive_positive: int = 0
         self._consecutive_negative: int = 0
         self._persistence_path = data_root() / "memories" / f"{persona}_mood.json"
+        self._file_sig: Optional[int] = None
         self._load()
 
     @property
     def mood(self) -> str:
-        return self._mood
+        return self.effective_mood()
 
     @property
     def valence(self) -> float:
+        self._refresh()
         return self._mood_valence
 
-    def update(self, user_emotion: EmotionState, interaction_quality: float = 0.5):
+    # ── 跨实例同步 ──
+
+    def _refresh(self, now: Optional[datetime] = None) -> None:
+        """采纳磁盘上别的实例写过的更新（last-writer-wins），再按时间衰减。
+
+        两个 ChatManager 实例（桌面端 / QQ 侧）各自持有一个 MoodEngine，
+        内存各算各的。没有这一步，谁最后落盘谁覆盖，另一边永远看不到。
+
+        ``now`` 允许注入：测试与离线补算会传一个虚构的"现在"，那时用真实
+        时间衰减会把时间轴搞乱（先用真实 now 衰减到 2026-10，再写回 2026-09
+        的 now，下次就会衰减一整年）。
+        """
+        now = now or datetime.now()
+        try:
+            sig = self._persistence_path.stat().st_mtime_ns
+        except OSError:
+            sig = None
+        if sig is not None and sig != self._file_sig:
+            # 重读会顺带把 ``_last_decay_at`` 还原成文件里记的那次，而不是"现在"。
+            # 千万不要在这之后覆盖它 —— 否则"对方写完之后到现在"这段真实
+            # 经过的时间就被白送掉了，两个实例频繁互相刷新时心情几乎不衰减。
+            self._load()
+        self._decay_to(now)
+
+    def _decay_to(self, now: datetime) -> None:
+        """把 valence 按真实经过时间衰减。
+
+        幂等：同一个 ``now`` 重复调用不会再变。这意味着"读"可以随便发生，
+        不会因为读了 20 次就把心情读没了 —— 正是旧实现最要命的地方。
+        """
+        elapsed_h = (now - self._last_decay_at).total_seconds() / 3600.0
+        if elapsed_h <= 0:
+            # 时间倒流（注入 now 早于 / 时钟被调）不倒扣心情，但也不改起点 ——
+            # 改了会让下一次正向衰减的跨度变短，等于偷偷把心情续了命。
+            return
+        self._mood_valence = clamp(
+            self._mood_valence * (0.98 ** (elapsed_h / _DECAY_UNIT_HOURS)),
+            -1.0, 1.0,
+        )
+        self._last_decay_at = now
+
+    # ── 状态更新 ──
+
+    def update(self, user_emotion: EmotionState, interaction_quality: float = 0.5,
+               now: Optional[datetime] = None):
         """根据用户情感和互动质量更新心情
 
         Args:
@@ -77,8 +151,10 @@ class MoodEngine:
                 - 1.0: 用户很开心、聊得很投机
                 - 0.5: 正常对话
                 - 0.0: 用户在骂人、或完全敷衍
+            now: 注入用的"现在"（测试/补算用），默认真实时间
         """
-        # 情感传染：用户的情绪会影响AI的心情
+        now = now or datetime.now()
+        self._refresh(now)
         # 传染率30%——不会完全被带走，但会被影响
         contagion = user_emotion.valence * 0.3
 
@@ -102,68 +178,104 @@ class MoodEngine:
             self._consecutive_positive = max(0, self._consecutive_positive - 1)
             self._consecutive_negative = max(0, self._consecutive_negative - 1)
 
-        # 更新心情效价
+        # 更新心情效价（衰减已在 _refresh 里按真实时间算过）
         self._mood_valence = clamp(
             self._mood_valence + contagion + quality_effect,
             -1.0, 1.0
         )
 
-        # 自然衰减：心情回归平静
-        # 每次更新衰减2%，让心情不会永远停留在极端
-        self._mood_valence *= 0.98
-
-        # 映射到心情状态
+        # 映射到心情状态（先把"刚说过话"记下来，否则 _derive_mood 会按
+        # 上一次互动算，把刚聊完的人判成 lonely —— 落盘的 mood 与 valence
+        # 会互相矛盾，外部读文件的人只能猜哪个算数）
+        self._last_interaction = now
         old_mood = self._mood
-        if self._mood_valence > 0.3:
-            self._mood = "happy"
-        elif self._mood_valence > -0.15:
-            self._mood = "calm"
-        elif self._mood_valence > -0.4:
-            self._mood = "annoyed"
-        else:
-            self._mood = "cold"
+        self._mood = self._derive_mood(now)
 
         # 记录心情变化
         if old_mood != self._mood:
-            self._last_mood_change = datetime.now()
+            self._last_mood_change = now
 
-        self._last_interaction = datetime.now()
         self._save()
 
-    def check_loneliness(self) -> bool:
-        """检查是否因为长时间没互动而感到寂寞
+    def apply_event(self, valence: float, source: str = "life",
+                    weight: float = 1.0, now: Optional[datetime] = None) -> None:
+        """生活事件对心情的低强度影响（与 update 的情感传染分开走）
 
-        Returns:
-            True 如果心情变为lonely
+        ``update`` 吃的是"和她说话的人的情绪"，本方法吃的是"她自己经历了
+        什么"。强度固定为 ``0.15 * weight``：一件小事不该顶掉一场长谈，
+        但连着几件事应该能看出来。
+
+        Args:
+            valence: -1.0 ~ +1.0，事件对她而言是好是坏
+            source: 事件来源，仅用于日志/排障（life / catchup / game）
+            weight: 权重，补算场景传 0.5 防止补齐三天把 valence 顶到极端
+            now: 注入用的"现在"
         """
-        gap = datetime.now() - self._last_interaction
+        now = now or datetime.now()
+        self._refresh(now)
+        delta = clamp(valence, -1.0, 1.0) * _EVENT_GAIN * max(0.0, weight)
+        if delta == 0:
+            return
+        old_mood = self._mood
+        self._mood_valence = clamp(self._mood_valence + delta, -1.0, 1.0)
+        # 生活事件不算"有人陪她说话"：不改 last_interaction，只用现在的
+        # valence 重算一次 mood（所以独自过了半天，心情可能是 happy 但状态
+        # 仍是 lonely —— 这正是"一个人过得好但没人分享"的样子）。
+        self._mood = self._derive_mood(now)
+        if old_mood != self._mood:
+            self._last_mood_change = now
+        self._save()
 
-        # 1小时没互动 → 寂寞
-        if gap > timedelta(hours=1) and self._mood != "lonely":
-            self._mood = "lonely"
-            self._mood_valence = -0.2  # 轻微负面
-            self._last_mood_change = datetime.now()
-            self._save()
-            return True
+    # ── 状态推导 ──
 
-        return self._mood == "lonely"
+    def _derive_mood(self, now: datetime) -> str:
+        """由 valence + 距离上次互动多久，推导出心情名。不写盘。"""
+        # 寂寞是"关系状态"，不是情绪效价：超过 1 小时没人说话就算寂寞，
+        # 与 valence 高低无关（沿用旧实现的口径，只是改成推导而非赋值）。
+        if (now - self._last_interaction) > _LONELY_GAP:
+            return "lonely"
+        if self._mood_valence > 0.3:
+            return "happy"
+        if self._mood_valence > -0.15:
+            return "calm"
+        if self._mood_valence > -0.4:
+            return "annoyed"
+        return "cold"
+
+    def effective_mood(self, now: Optional[datetime] = None) -> str:
+        """当前心情（已按时间衰减 + 寂寞推导），不产生任何写入。"""
+        self._refresh()
+        return self._derive_mood(now or datetime.now())
+
+    def check_loneliness(self) -> bool:
+        """现在算不算寂寞 —— 纯查询，不写盘、不改状态。
+
+        旧实现在这里 ``self._mood = "lonely"`` 并落盘，导致"谁先跑定时器
+        谁定义她的心情"。改成查询后，心情完全由 ``last_interaction`` 和
+        ``valence`` 推导，两个实例读同一个文件必然得到同一个答案。
+        """
+        return self.effective_mood() == "lonely"
 
     def recover_from_loneliness(self):
-        """从寂寞中恢复（用户回来聊天了）"""
-        if self._mood == "lonely":
-            self._mood = "calm"
-            self._mood_valence = 0.1  # 轻微正面（开心有人来了）
-            self._last_interaction = datetime.now()
-            self._last_mood_change = datetime.now()
-            self._save()
+        """用户回来聊天了 —— 从寂寞里缓过来（这是真的状态变化，会写盘）"""
+        now = datetime.now()
+        self._refresh(now)
+        if self._derive_mood(now) != "lonely":
+            return
+        self._mood_valence = max(self._mood_valence, 0.1)  # 轻微正面（开心有人来了）
+        self._last_interaction = now
+        self._last_mood_change = now
+        self._mood = self._derive_mood(now)
+        self._save()
 
     def get_modifiers(self) -> dict:
         """获取当前心情对回复的修正参数"""
-        return MOOD_MODIFIERS.get(self._mood, MOOD_MODIFIERS["calm"])
+        return MOOD_MODIFIERS.get(self.effective_mood(), MOOD_MODIFIERS["calm"])
 
     def get_description(self) -> str:
         """获取心情的自然语言描述（注入system prompt）"""
-        return MOOD_DESCRIPTIONS.get(self._mood, MOOD_DESCRIPTIONS["calm"])
+        mood = self.effective_mood()
+        return MOOD_DESCRIPTIONS.get(mood, MOOD_DESCRIPTIONS["calm"])
 
     def describe_for_prompt(self) -> str:
         """构建供system prompt使用的心情段落"""
@@ -177,11 +289,15 @@ class MoodEngine:
             f"{'偶尔会主动挑起话题' if mod['proactive'] > 0.2 else '不太会主动'}。"
         )
 
-    def _load(self):
-        """从磁盘加载心情状态"""
+    # ── 持久化 ──
+
+    def _load(self) -> bool:
+        """从磁盘读心情状态。返回 True 表示读到了内容。"""
         if not self._persistence_path.exists():
-            return
+            self._file_sig = None
+            return False
         try:
+            sig = self._persistence_path.stat().st_mtime_ns
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._mood = data.get("mood", "calm")
@@ -189,26 +305,50 @@ class MoodEngine:
             self._last_interaction = datetime.fromisoformat(
                 data.get("last_interaction", datetime.now().isoformat())
             )
-            # 如果上次交互超过6小时，重置为calm
-            if datetime.now() - self._last_interaction > timedelta(hours=6):
+            changed = data.get("last_mood_change")
+            if changed:
+                self._last_mood_change = datetime.fromisoformat(changed)
+            decay_at = data.get("last_decay_at")
+            # 老文件没有 last_decay_at：不能拿"现在"当起点（会白送一次衰减），
+            # 用 last_interaction 兜底，那也是它最后一次被真实改变的时刻。
+            self._last_decay_at = (
+                datetime.fromisoformat(decay_at) if decay_at else self._last_interaction
+            )
+            self._consecutive_positive = int(data.get("consecutive_positive", 0) or 0)
+            self._consecutive_negative = int(data.get("consecutive_negative", 0) or 0)
+            self._file_sig = sig
+            # 如果上次交互超过6小时，睡一觉忘掉（沿用旧口径）
+            if datetime.now() - self._last_interaction > _FORGET_GAP:
                 self._mood = "calm"
                 self._mood_valence = 0.0
-        except Exception:
-            pass
+                self._last_decay_at = datetime.now()
+            return True
+        except (OSError, ValueError, TypeError):
+            self._file_sig = None
+            return False
 
     def _save(self):
         """保存心情状态到磁盘"""
         try:
             self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
+            now = datetime.now()
             data = {
                 "mood": self._mood,
                 "valence": round(self._mood_valence, 3),
                 "last_interaction": self._last_interaction.isoformat(),
                 "last_mood_change": self._last_mood_change.isoformat(),
+                "last_decay_at": self._last_decay_at.isoformat(),
+                "consecutive_positive": self._consecutive_positive,
+                "consecutive_negative": self._consecutive_negative,
+                "saved_at": now.isoformat(),
             }
             # 原子写：tmp + fsync + os.replace（见 utils/atomic_json.py）
             from ..utils.atomic_json import save_json_atomic
             save_json_atomic(self._persistence_path, data)
+            try:
+                self._file_sig = self._persistence_path.stat().st_mtime_ns
+            except OSError:
+                self._file_sig = None
         except Exception:
             pass
 
@@ -237,4 +377,5 @@ class MoodEngine:
         self._consecutive_positive = 0
         self._consecutive_negative = 0
         self._last_interaction = datetime.now()
+        self._last_decay_at = self._last_interaction
         self._save()
