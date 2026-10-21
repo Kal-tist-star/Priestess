@@ -78,6 +78,7 @@ FAST = (
     "test_no_dead_imports.py",
     "test_no_glow_ghost.py",
     "test_no_shadowed_methods.py",
+    "test_outbox.py",
     "test_owner_facts.py",
     "test_pet_emotion.py",
     "test_prompt_owner_baseline.py",

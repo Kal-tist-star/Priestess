@@ -1,0 +1,245 @@
+"""B2.1 outbox —— 所有出站消息的唯一入口，L0 阶段没人审就发不出去。
+
+为什么要有这张表的第二道（`inbox` 是第一道）：
+
+    · **审计**：她说过什么，必须留下"谁批的、什么时候批的"。
+      `approved_by` 不是形式字段 —— 没有它，事后无法回答"这句是谁放行的"。
+    · **断线**：NapCat 掉线时想发的话先落库，比"在内存里排队然后丢了"强。
+    · **防重**：同一条回复被两次点"发"只发一次（`approved → sending` 一次性迁移）。
+
+L0 的硬边界写在 `claim_next()` 里：`sending` 是唯一能进传输层的状态，
+而它只能从 `approved` 迁移过来。所以"忘了审批就发出去"在这层做不到。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+# 状态机：pending → approved → sending → sent
+#                    ↘ dropped        ↘ failed（重试次数用完后落这里）
+#          approved → stale（通过后太久没发，不自动补发，等人看）
+STATUS_PENDING = "pending"
+STATUS_APPROVED = "approved"
+STATUS_SENDING = "sending"
+STATUS_SENT = "sent"
+STATUS_FAILED = "failed"
+STATUS_STALE = "stale"
+STATUS_DROPPED = "dropped"
+
+KIND_TEXT = "text"
+KIND_STICKER = "sticker"
+KIND_IMAGE = "image"
+
+# 审核通过后多久还没发出去就算过期。**不自动重发**：半夜漏发的"晚安"
+# 早上补发没有意义，不如让主人自己决定。
+STALE_HOURS = 4
+
+# 发送失败最多重试几次（不是审核重试）
+MAX_RETRY = 2
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+class Outbox:
+    """出站队列。线程安全靠"每次操作一个短事务"+ SQLite 自己的锁。"""
+
+    def __init__(self, storage):
+        self._storage = storage
+
+    # `StorageService._get_connection()` 是**生成器**（线程级复用连接，yield 完
+    # 不关），所以一处 `with self._conn() as conn:` 就够了；千万不要
+    # `__enter__()` 之后再 `conn.close()`，那会把整条线程共用的连接关掉。
+    def _conn(self):
+        return self._storage._get_connection()
+
+    # ── 写入 ────────────────────────────────────────────────────
+
+    def submit(self, contact_id: str, kind: str, payload: Dict[str, Any],
+               *, scrub_hits: List[str] = None) -> int:
+        """产出一条待审消息，返回 outbox id。
+
+        `scrub_hits` 是 `scrub_outgoing()` 的命中列表 —— **必须存下来**，
+        审核面板要让主人一眼看到"这句差点说了什么"。它不是日志，是证据。
+        """
+        if not contact_id:
+            raise ValueError("submit 必须给 contact_id：无归属的出站不知道发给谁")
+        body = json.dumps(payload or {}, ensure_ascii=False)
+        meta = {"scrub_hits": list(scrub_hits or [])}
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO outbox (ts, contact_id, kind, payload, status, error) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (_now(), contact_id, kind or KIND_TEXT, body, STATUS_PENDING,
+                 json.dumps(meta, ensure_ascii=False)),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+
+    # ── 审核 ────────────────────────────────────────────────────
+
+    def approve(self, outbox_id: int, approved_by: str) -> bool:
+        """主人放行。`approved_by` 为空一律拒绝 —— 这是 L0 的全部意义。"""
+        who = (approved_by or "").strip()
+        if not who:
+            raise ValueError("approve 必须给 approved_by：L0 没有匿名放行")
+        return self._transition(
+            outbox_id, from_status=STATUS_PENDING, to_status=STATUS_APPROVED,
+            extra={"approved_by": who, "approved_at": _now()},
+        )
+
+    def drop(self, outbox_id: int, approved_by: str = "owner") -> bool:
+        return self._transition(
+            outbox_id, from_status=STATUS_PENDING, to_status=STATUS_DROPPED,
+            extra={"approved_by": approved_by, "approved_at": _now()},
+        )
+
+    def rewrite(self, outbox_id: int, text: str, approved_by: str) -> bool:
+        """改写后直接放行：**改写发生在审批前，改写者就是审批者**。"""
+        who = (approved_by or "").strip()
+        if not who:
+            raise ValueError("rewrite 必须给 approved_by")
+        row = self.get(outbox_id)
+        if not row or row["status"] != STATUS_PENDING:
+            return False
+        payload = row["payload"]
+        payload["text"] = text
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE outbox SET payload = ?, status = ?, approved_by = ?, "
+                "approved_at = ? WHERE id = ? AND status = ?",
+                (json.dumps(payload, ensure_ascii=False), STATUS_APPROVED, who,
+                 _now(), int(outbox_id), STATUS_PENDING),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+
+    def claim_next(self) -> Optional[Dict[str, Any]]:
+        """取一条可发送的消息并原子地标成 `sending`。
+
+        `WHERE status='approved'` 是唯一入口条件 —— `pending` 的行在 SQL
+        层面就取不出来，所以"没审就发"在这层是做不到的，不是"要记得别做"。
+        """
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM outbox WHERE status = ? ORDER BY id LIMIT 1",
+                        (STATUS_APPROVED,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            outbox_id = int(row[0])
+            cur.execute(
+                "UPDATE outbox SET status = ? WHERE id = ? AND status = ?",
+                (STATUS_SENDING, outbox_id, STATUS_APPROVED),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return None
+            conn.commit()
+        return self.get(outbox_id)
+
+    def mark_sent(self, outbox_id: int) -> bool:
+        return self._transition(outbox_id, from_status=STATUS_SENDING,
+                                to_status=STATUS_SENT, extra={"sent_at": _now()})
+
+    def mark_failed(self, outbox_id: int, error: str, retry: bool = True) -> bool:
+        """发送失败。重试次数用完就留在 `failed`，不自己起来。"""
+        row = self.get(outbox_id)
+        if not row:
+            return False
+        count = int(row.get("retry_count") or 0) + 1
+        back = retry and count < MAX_RETRY
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE outbox SET status = ?, error = ?, retry_count = ? "
+                "WHERE id = ? AND status = ?",
+                (STATUS_APPROVED if back else STATUS_FAILED, error or "",
+                 count, int(outbox_id), STATUS_SENDING),
+            )
+            conn.commit()
+            return True
+
+    def expire_stale(self, now: Optional[datetime] = None) -> int:
+        """把审核通过太久还没发出的标成 `stale`。**不重发**，等人看。"""
+        now = now or datetime.now()
+        cutoff = (now - timedelta(hours=STALE_HOURS)).isoformat(timespec="seconds")
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE outbox SET status = ? WHERE status = ? "
+                "AND approved_at IS NOT NULL AND approved_at < ?",
+                (STATUS_STALE, STATUS_APPROVED, cutoff),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    # ── 读取 ────────────────────────────────────────────────────
+
+    def get(self, outbox_id: int) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM outbox WHERE id = ?",
+                               (int(outbox_id),)).fetchone()
+        return self._row(row) if row else None
+
+    def list(self, status: str = STATUS_PENDING, limit: int = 50
+             ) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM outbox WHERE status = ? ORDER BY id LIMIT ?",
+                (status, int(limit)),
+            ).fetchall()
+        return [self._row(r) for r in rows]
+
+    def count(self, status: str = STATUS_PENDING) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM outbox WHERE status = ?",
+                               (status,)).fetchone()
+        return int(row[0] if row else 0)
+
+    # ── 内部 ────────────────────────────────────────────────────
+
+    def _transition(self, outbox_id: int, *, from_status: str, to_status: str,
+                    extra: Dict[str, Any] = None) -> bool:
+        sets = ["status = ?"]
+        params: List[Any] = [to_status]
+        for key, value in (extra or {}).items():
+            sets.append(f"{key} = ?")
+            params.append(value)
+        params.extend([int(outbox_id), from_status])
+        with self._conn() as conn:
+            cur = conn.execute(
+                f"UPDATE outbox SET {', '.join(sets)} WHERE id = ? AND status = ?",
+                params,
+            )
+            conn.commit()
+            return cur.rowcount == 1
+
+    @staticmethod
+    def _row(row) -> Dict[str, Any]:
+        """行 → dict。`error` 列被复用成 JSON 元数据（scrub_hits），
+        只有它不是 JSON 时才当纯错误文本读。"""
+        item = {k: row[k] for k in row.keys()}
+        try:
+            item["payload"] = json.loads(row["payload"] or "{}")
+        except ValueError:
+            item["payload"] = {}
+        raw_error = row["error"] or ""
+        scrub_hits: List[str] = []
+        error_text = raw_error
+        if raw_error.startswith("{"):
+            try:
+                meta = json.loads(raw_error)
+            except ValueError:
+                meta = None
+            if isinstance(meta, dict) and "scrub_hits" in meta:
+                scrub_hits = list(meta.get("scrub_hits") or [])
+                error_text = ""
+        item["scrub_hits"] = scrub_hits
+        item["error_text"] = error_text
+        return item

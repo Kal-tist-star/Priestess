@@ -1284,13 +1284,15 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
 
             self._note_sticker_usage(ai_message, persona.name)
 
+            # B2.1: QQ 会话的回复投进 outbox 等主人审; 桌面端 scope=None 直接返回
+
+            self._route_reply_outbound(getattr(ai_message, "content", "") or "", persona.name)
+
             self.storage.add_message(self.current_session.id, ai_message)
 
             # 立即保存会话，确保 PC/微信双向同步
 
             self.storage.save_session(self.current_session)
-
-
 
             # 自动生成会话标题
 
@@ -2015,7 +2017,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
 
             self.storage.add_message(self.current_session.id, ai_message)
 
-
+            self._route_reply_outbound(getattr(ai_message, "content", "") or "", persona.name)
 
             if mem:
 
@@ -2052,6 +2054,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
                 self._note_sticker_usage(ai_message, persona.name)
 
                 self.storage.add_message(self.current_session.id, ai_message)
+
+                self._route_reply_outbound(full_text.strip(), persona.name)
 
                 yield full_text.strip()
 

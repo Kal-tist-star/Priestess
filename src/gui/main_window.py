@@ -214,6 +214,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             if bridge is None:
                 return
             self._qq_bridge = bridge
+            # B2.1: 发送器跟着桥一起建 —— 它要 outbox 与 settings, 单例挂窗口上,
+            # 审核面板批准后由 _drain_qq_outbox 驱动它把话送出去
+            try:
+                from ..services.outbox import Outbox
+                from ..services.qq_sender import QqSender
+                self._qq_sender = QqSender(bridge, Outbox(self.chat_manager.storage),
+                                           bridge.settings)
+            except Exception:
+                self._qq_sender = None
             asyncio.ensure_future(bridge.start())
         except Exception as exc:
             self._qq_bridge = None
@@ -455,7 +464,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._rail_avatar.mousePressEvent = lambda e: self._on_nav_persona(None)
         layout.addWidget(self._rail_avatar, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        nav_items = [("history", "历史"), ("memory", "记忆"), ("settings", "设置")]
+        nav_items = [("history", "历史"), ("memory", "记忆"),
+                     ("qq", "QQ 待审"), ("settings", "设置")]
 
         self._nav_buttons = {}
         self._nav_labels = {}
@@ -472,6 +482,8 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_history(b))
             elif key == "memory":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_memory(b))
+            elif key == "qq":
+                btn.clicked.connect(lambda checked, b=btn: self._on_nav_qq(b))
             elif key == "settings":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_settings(b))
             self._nav_buttons[key] = btn
@@ -746,6 +758,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._hide_other_drawers("_memory_drawer")
         self._show_memory_drawer()
 
+    def _on_nav_qq(self, btn):
+        """导航到 QQ 待审 —— 只看不改: 这一页的每个动作都要主人自己点"""
+        self._reset_nav_except("qq")
+        self._hide_settings()
+        self._hide_other_drawers("_qq_drawer")
+        self._show_qq_panel()
+
     def _on_nav_settings(self, btn):
         """导航到设置 — 打开设置面板并切换到外观页"""
         self._reset_nav_except("settings")
@@ -879,13 +898,15 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
     # tests/test_smoke_glass.py::test_drawer_tables_are_keyed_alike 钉住 ——
     # 漏补 OPENERS 只会让"切角色跟随"静默失效, 没有任何断言会红。
     _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420,
-                      "_history_drawer": 340, "_memory_drawer": 340}
+                      "_history_drawer": 340, "_memory_drawer": 340,
+                      "_qq_drawer": 380}
 
     # 抽屉属性名 → 打开它的方法。切角色后要重开还开着的那只(内容是按角色烘出来的)。
     _DRAWER_OPENERS = {"_persona_drawer": "_show_persona_panel",
                        "_data_drawer": "_show_data_panel",
                        "_history_drawer": "_show_history",
-                       "_memory_drawer": "_show_memory_drawer"}
+                       "_memory_drawer": "_show_memory_drawer",
+                       "_qq_drawer": "_show_qq_panel"}
 
     def _drawer_width(self, attr: str) -> int:
         return self._DRAWER_WIDTHS[attr]
@@ -1427,6 +1448,44 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         if not widget_alive(getattr(self, "_memory_view", None)):
             return
         self._memory_view.refresh(self._current_persona_name())
+
+    # ── QQ 出站审核抽屉(B2.1 L0)──────────────────────
+
+    def _show_qq_panel(self):
+        """每次重建确保结构一致; 重建会重读 outbox, 所以刚批完的立刻消失"""
+        d = self._rebuild_drawer_content(
+            "_qq_drawer", self._build_qq_into, self._refresh_qq_panel)
+        d.open()
+
+    def _build_qq_into(self, content):
+        from .qq_review_panel import QqReviewPanel
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._qq_view = QqReviewPanel(
+            self.chat_manager.storage, self._current_persona_name(),
+            on_changed=self._drain_qq_outbox)
+        layout.addWidget(self._qq_view)
+
+    def _refresh_qq_panel(self):
+        from .glass_drawer import widget_alive
+        if widget_alive(getattr(self, "_qq_view", None)):
+            self._qq_view.refresh()
+
+    def _drain_qq_outbox(self):
+        """主人刚批了一条 —— 顺手让发送器把它送出去。
+
+        没有连接就不发(发不出去的行留在 approved, 由 `expire_stale` 兜底),
+        绝不因为"点得太快"而丢消息。
+        """
+        import asyncio
+        bridge = getattr(self, "_qq_bridge", None)
+        sender = getattr(self, "_qq_sender", None)
+        if bridge is None or sender is None or not bridge.is_running:
+            return
+        try:
+            asyncio.ensure_future(sender.send_approved())
+        except Exception:
+            pass
 
     # ── 数据仪表盘面板 ──────────────────────────────
 

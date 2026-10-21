@@ -254,6 +254,50 @@ def _paint_memory_active(p: QPainter, r: QRectF):
                QPointF(r.x() + m + card_w * 0.82, ly))
 
 
+def _paint_qq(p: QPainter, r: QRectF):
+    """QQ 待审 → 两只叠起来的气泡(私聊 + 群聊)
+
+    形状上刻意不复用 memory 的"双卡片": 图标栏里两个都长成矩形卡片的话,
+    用户分不清哪个是记忆、哪个是待审。
+    """
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    s = min(r.width(), r.height())
+    m = s * 0.14
+    radius = s * 0.18
+    bw, bh = r.width() - 2 * m - s * 0.12, r.height() * 0.46
+    p.drawRoundedRect(QRectF(r.x() + m + s * 0.12, r.y() + m, bw, bh), radius, radius)
+    p.drawRoundedRect(QRectF(r.x() + m, r.y() + m + s * 0.22, bw, bh), radius, radius)
+    tip = r.y() + m + s * 0.22 + bh
+    p.drawLine(QPointF(r.x() + m + s * 0.12, tip),
+               QPointF(r.x() + m + s * 0.06, tip + s * 0.14))
+
+
+def _paint_qq_active(p: QPainter, r: QRectF):
+    """QQ 待审(选中) —— 与其它 active 图标的着色口径一致"""
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    s = min(r.width(), r.height())
+    m = s * 0.14
+    radius = s * 0.18
+    bw, bh = r.width() - 2 * m - s * 0.12, r.height() * 0.46
+    p.drawRoundedRect(QRectF(r.x() + m + s * 0.12, r.y() + m, bw, bh), radius, radius)
+    p.drawRoundedRect(QRectF(r.x() + m, r.y() + m + s * 0.22, bw, bh), radius, radius)
+    tip = r.y() + m + s * 0.22 + bh
+    p.drawLine(QPointF(r.x() + m + s * 0.12, tip),
+               QPointF(r.x() + m + s * 0.06, tip + s * 0.14))
+
+
 def _paint_settings(p: QPainter, r: QRectF):
     """齿轮 — 圆形 + 四根辐条"""
     t = resolved_tokens()
@@ -356,6 +400,7 @@ class IconProvider:
                 "persona": (_paint_persona, _paint_persona_active),
                 "data": (_paint_data, _paint_data_active),
                 "memory": (_paint_memory, _paint_memory_active),
+                "qq": (_paint_qq, _paint_qq_active),
                 "settings": (_paint_settings, _paint_settings_active),
             }
             if key == "plus":
@@ -370,6 +415,7 @@ class IconProvider:
     def persona(self, active=False):    return self._get("persona", active)
     def data(self, active=False):       return self._get("data", active)
     def memory(self, active=False):     return self._get("memory", active)
+    def qq(self, active=False):         return self._get("qq", active)
     def settings(self, active=False):   return self._get("settings", active)
     def plus(self):                     return self._get("plus")
 

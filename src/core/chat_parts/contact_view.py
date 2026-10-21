@@ -99,6 +99,46 @@ class ContactViewMixin:
         metadata = getattr(session, "metadata", None) or {}
         return metadata.get("contact_id") or None
 
+    # ── 出站投递（B2.1）────────────────────────────────────────
+
+    def get_qq_reply_sink(self):
+        """惰性建一个回复投递器（只往 outbox 写，不发）。
+
+        **只有 QQ 会话才需要它**：桌面端的回复直接在本地气泡里显示，
+        没有"发送"这一步。所以 sink 是按需创建的，而不是 `__init__` 里
+        塞一个 —— 那会让桌面端也持有 outbox 依赖。
+        """
+        sink = getattr(self, "_qq_reply_sink", None)
+        if sink is not None:
+            return sink
+        try:
+            from ...services.contact_registry import ContactRegistry
+            from ...services.outbox import Outbox
+            from ...services.qq_sender import QqReplySink
+            # 人设必须从**当前会话**取: QQ 侧每条消息进来前都会
+            # `switch_persona(persona, contact_id)` 切会话, 这里跟着走就不会串。
+            session = getattr(self, "current_session", None)
+            persona = getattr(session, "persona_id", None) or "银狼"
+            sink = QqReplySink(Outbox(self.storage),
+                               ContactRegistry(self.storage), persona)
+            self._qq_reply_sink = sink
+            return sink
+        except Exception:
+            return None
+
+    def _route_reply_outbound(self, content: str, persona: str):
+        """回复落地时投进 outbox 等主人审。桌面端（scope=None）直接返回。"""
+        scope = self._current_contact_scope(persona)
+        if not scope or not str(scope).startswith("qq:"):
+            return
+        sink = self.get_qq_reply_sink()
+        if sink is None:
+            return
+        try:
+            sink.submit_reply(scope, content)
+        except Exception:
+            pass
+
     def _note_sticker_usage(self, message, persona: str):
         """她把 [sticker:x] 真发出去了才记一笔（同图冷却 / 连发抑制要用）
 

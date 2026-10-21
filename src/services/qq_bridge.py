@@ -269,11 +269,21 @@ class QqBridge:
         self._drain_task: Optional[asyncio.Task] = None
         self._connected = 0
         self._last_state_save = 0.0
+        # B2.1 出站：action 请求 → 等 NapCat 回来 `{"echo": ...}` 的响应
+        self._conn = None
+        self._pending_actions: Dict[str, asyncio.Future] = {}
+        self._echo_seq = 0
         self.stats: Dict[str, int] = {
             "events": 0, "accepted": 0, "duplicates": 0, "dropped": 0,
+            "actions": 0, "action_errors": 0,
         }
 
     # ── 状态 ──
+
+    @property
+    def settings(self) -> QqBridgeSettings:
+        """出站发送器要拿节流/打字延迟参数，从桥上取而不是各存一份。"""
+        return self._settings
 
     @property
     def is_running(self) -> bool:
@@ -407,6 +417,7 @@ class QqBridge:
             return
 
         self._connected += 1
+        self._conn = connection
         self._save_state(force=True, connected_at=datetime.now().isoformat(timespec="seconds"))
         logger.info("QQ 桥接已连接（NapCat → 本机 %s:%s）",
                     self._settings.listen_host, self._settings.listen_port)
@@ -417,14 +428,72 @@ class QqBridge:
                 except ValueError:
                     logger.debug("非 JSON 帧，忽略: %s", str(message)[:120])
                     continue
+                # NapCat 回来的 action 响应长这样：{"status":"ok","data":{...},"echo":"..."}
+                if isinstance(raw, dict) and "echo" in raw and "post_type" not in raw:
+                    self._resolve_action(raw)
+                    continue
                 self.handle_event(raw)
         except Exception as exc:  # noqa: BLE001
             logger.warning("QQ 桥接连接异常: %s", exc)
         finally:
             self._connected = max(0, self._connected - 1)
+            if self._conn is connection:
+                self._conn = None
+                self._fail_pending_actions("连接断开")
             self._save_state(force=True,
                              disconnected_at=datetime.now().isoformat(timespec="seconds"))
             logger.info("QQ 桥接断开，pending inbox: %d", self._gate.pending_count())
+
+    # ── 出站 action（B2.1）──
+
+    def _resolve_action(self, raw: dict) -> None:
+        echo = str(raw.get("echo") or "")
+        future = self._pending_actions.pop(echo, None)
+        if future is None or future.done():
+            return
+        future.set_result(raw)
+
+    def _fail_pending_actions(self, reason: str) -> None:
+        """断线时把所有等响应的 future 用异常结掉。
+
+        不结掉的话 `call_action` 会一直等到超时 —— 而超时期间 NapCat
+        可能已经发出去了，重发就是两条。
+        """
+        pending, self._pending_actions = self._pending_actions, {}
+        for future in pending.values():
+            if not future.done():
+                future.set_exception(RuntimeError(f"QQ 未连接：{reason}"))
+
+    async def call_action(self, action: str, params: Dict[str, Any] = None,
+                          timeout: float = 15.0) -> Dict[str, Any]:
+        """发一条 OneBot action 给 NapCat 并等响应。
+
+        **这是唯一能与外部世界发生副作用的入口**，所以它只做传输：
+        要不要发、发给谁、发什么，全由 `qq_sender` 与 outbox 状态机决定。
+        """
+        if self._conn is None:
+            raise RuntimeError("QQ 未连接：NapCat 没有连上来")
+        self._echo_seq += 1
+        echo = f"puresis-{self._echo_seq}"
+        future: asyncio.Future = asyncio.get_event_loop().create_future()
+        self._pending_actions[echo] = future
+        payload = {"action": action, "params": dict(params or {}), "echo": echo}
+        try:
+            await self._conn.send(json.dumps(payload, ensure_ascii=False))
+            self.stats["actions"] += 1
+            raw = await asyncio.wait_for(future, timeout=timeout)
+        except (asyncio.TimeoutError, RuntimeError, Exception) as exc:  # noqa: BLE001
+            self._pending_actions.pop(echo, None)
+            self.stats["action_errors"] += 1
+            raise RuntimeError(f"QQ action {action} 失败: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise RuntimeError(f"QQ action {action} 返回非对象: {raw!r}"[:200])
+        if str(raw.get("status") or "ok") not in ("ok", "async"):
+            raise RuntimeError(
+                f"QQ action {action} 返回错误: {raw.get('message') or raw.get('wording') or raw}"
+            )
+        data = raw.get("data")
+        return data if isinstance(data, dict) else {}
 
     async def start(self) -> None:
         if self._server is not None:

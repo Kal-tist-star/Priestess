@@ -340,7 +340,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 75   # 勘察基线(2026-09-21): 114 名/75 锚/悬空 0
+_ANCHOR_INVENTORY_READING = 80   # 2026-10-21 B2.1: 114 名/80 锚/悬空 0(QQ 审核面板 +5)
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -1468,7 +1468,7 @@ def test_rail_is_46px_and_claims_contract(main_window):
     assert _CONSTRUCT_TOKEN_PRIMARIES, "构造期没有记录到 resolved_tokens() 调用"
     assert main_window._rail_avatar._bg_color == _CONSTRUCT_TOKEN_PRIMARIES[0]
 
-    assert set(main_window._nav_buttons) == {"history", "memory", "settings"}
+    assert set(main_window._nav_buttons) == {"history", "memory", "qq", "settings"}
     for key, btn in main_window._nav_buttons.items():
         assert btn.objectName() == "GlassRailItem", key
         assert btn.width() == 36 and btn.height() == 36, key
@@ -1693,7 +1693,8 @@ def test_icon_ink_comes_from_the_token_layer():
 _DRAWERS = (("_persona_drawer", "_on_nav_persona", 330),
             ("_data_drawer", "_on_nav_data", 420),
             ("_history_drawer", "_on_nav_history", 340),
-            ("_memory_drawer", "_on_nav_memory", 340))
+            ("_memory_drawer", "_on_nav_memory", 340),
+            ("_qq_drawer", "_on_nav_qq", 380))
 
 
 def _pump(app, ms):
@@ -1807,7 +1808,8 @@ def test_drawer_widths_match_the_spec(main_window, qapp):
     字面量对照, 不做"实现的值跟实现比"(那样改错时两边一起变, 照样绿)。
     """
     spec = {"_persona_drawer": 330, "_data_drawer": 420,
-            "_history_drawer": 340, "_memory_drawer": 340}
+            "_history_drawer": 340, "_memory_drawer": 340,
+            "_qq_drawer": 380}
     for attr, opener, _w in _DRAWERS:
         getattr(main_window, opener)(None)
         _pump(qapp, 400)
@@ -3334,7 +3336,8 @@ def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
     refreshers = {"_persona_drawer": "_refresh_persona_list",
                   "_data_drawer": "_refresh_data_panel",
                   "_history_drawer": "_refresh_history_list",
-                  "_memory_drawer": "_refresh_memory_view"}
+                  "_memory_drawer": "_refresh_memory_view",
+                  "_qq_drawer": "_refresh_qq_panel"}
     for attr, opener, _w in _DRAWERS:
         getattr(main_window, opener)(None)
         assert getattr(main_window, attr, None) is not None, attr
