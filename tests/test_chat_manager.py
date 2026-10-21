@@ -65,9 +65,11 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2816  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 2813  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
-#                 contact_view.py），此后仍只许下降；每完成一批拆分下调到新实测值
+#                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
+#                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
+#                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
 def _class_body_defs(path, cls_name):

@@ -1949,6 +1949,13 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 if self.chat_manager.current_session:
                     self.chat_manager.current_session.add_message(msg)
                     self.chat_manager.storage.add_message(self.chat_manager.current_session.id, msg)
+                # A 线 P3: 分享型主动消息投递成功后才标记"已分享"，否则素材留到下次
+                try:
+                    self.chat_manager._get_proactive(
+                        self.chat_manager.current_session.persona_id
+                    ).ack_proactive(result)
+                except Exception:
+                    pass
         except Exception as e:
             print(f"[MainWindow] 主动消息检查失败: {e}")
 

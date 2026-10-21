@@ -74,6 +74,8 @@ def _new_event_id(ts: datetime) -> str:
 
 
 def _parse_ts(value) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
     try:
         return datetime.fromisoformat(value)
     except (TypeError, ValueError):
@@ -107,9 +109,16 @@ class LifeEvent:
             self.id = _new_event_id(ts or datetime.now())
 
     def to_dict(self) -> dict:
+        # `ts` 统一落成 ISO 字符串：构造函数允许传 datetime（调用方顺手），
+        # 但 `json.dump` 不认 datetime —— 让它漏下去，整条 `append_event`
+        # 会在 `_write` 里被 `except Exception` 吞成 False，表现成"事件写了
+        # 但没写进去"，极难查。
+        ts = self.ts
+        if isinstance(ts, datetime):
+            ts = ts.isoformat()
         return {
             "id": self.id,
-            "ts": self.ts,
+            "ts": ts,
             "slot": self.slot,
             "activity": self.activity,
             "text": self.text,

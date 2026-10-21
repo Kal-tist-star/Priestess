@@ -537,15 +537,14 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
             metadata["trust_tier"] = trust_tier
 
         message = ChatMessage(role="user", content=content, metadata=metadata)
-
         self.current_session.add_message(message)
-
         self.storage.add_message(self.current_session.id, message)
-
         # 立即保存会话，确保 PC/微信双向同步
-
         self.storage.save_session(self.current_session)
-
+        try:  # A 线 P3 收敛: 她刚被理了, "没人回应"计数归零
+            self._get_proactive(self.current_session.persona_id).note_user_reply()
+        except Exception:
+            pass
         return message
 
 
