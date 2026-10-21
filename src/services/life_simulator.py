@@ -305,6 +305,7 @@ class LifeSimulator:
         self._path = path or (data_root() / "memories" / f"{persona}_life.json")
         self._data = self._empty_data()
         self._file_sig: int = None
+        self._taps = None            # A 线 P4: 连续被打扰计数 (event_id, n), 只活这一次
         self._load()
 
     @staticmethod
@@ -497,6 +498,31 @@ class LifeSimulator:
             "event_id": ev.get("id"),
         }
 
+    def note_user_tapped(self, now: datetime = None) -> bool:
+        """你连着说了两句, 而她正卡在**不可打断**的事上 —— 她放下手柄。
+
+        只有 `interruptible=False` 的活动需要"被中断": 可打断的活动本来就会
+        自然停下, 再标记一次只是噪音。返回 True 表示这一次真的打断了
+        （推心情由调用方做 —— 生活模拟器不知道 mood 的存在）。
+
+        刻意不改 `duration_min`: 被打断是事实, 抹掉会让"她刚才在忙什么"
+        无从追溯。这条只影响话术, 不延迟任何一条回复。
+        """
+        act = self.current_activity(now)
+        if not act or act.get("interruptible"):
+            self._taps = None
+            return False
+        taps = getattr(self, "_taps", None)
+        if taps and taps[0] == act["event_id"]:
+            n = taps[1] + 1
+        else:
+            n = 1
+        if n < 2:
+            self._taps = (act["event_id"], n)
+            return False
+        self._taps = None
+        return self.mark_interrupted(act["event_id"], now)
+
     def unshared_event(self, within_hours: float = 6.0,
                        now: datetime = None) -> Optional[dict]:
         """挑一条可分享的事件 —— 未分享、有 say、在窗口内、最新的优先。
@@ -544,15 +570,17 @@ class LifeSimulator:
             label = (_event_label(ts, ev.get("slot") or "", now)
                      if ts else "之前")
             lines.append(f"[{label}] {ev['text']}")
-        if not lines:
-            return ""
 
-        out = "## 你最近的生活\n" + "\n".join(lines)
+        blocks = []
+        if lines:
+            blocks.append("## 你最近的生活\n" + "\n".join(lines))
         if busy:
             remain = int((busy["busy_until"] - now).total_seconds() // 60)
             remain = max(1, remain)
-            out += f"\n\n## 你现在\n{busy['activity']}（大概还有 {remain} 分钟）"
-        return out
+            # 只有一条事件且她正忙时, 上面那段是空的 —— 但"你现在"必须留着,
+            # 否则她刚开一把排位就没法说"我这把打完", 忙了个寂寞
+            blocks.append(f"## 你现在\n{busy['activity']}（大概还有 {remain} 分钟）")
+        return "\n\n".join(blocks)
 
     # ── 持久化 ──
 

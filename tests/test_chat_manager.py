@@ -65,10 +65,12 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2813  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 2806  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
 #                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
 #                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
+#                 2026-10-21 A 线 P4 在 add_user_message 里挂 note_user_tapped +7、
+#                 并行压掉 14 个连续空行 -14，净 -7 → 2806。
 #                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
@@ -122,3 +124,72 @@ def test_split_gates_have_teeth(tmp_path):
         pass
     else:
         raise AssertionError("棘轮比较器吃掉了超限反例 —— 判据失明")
+
+
+# ── A 线 P4 接线: add_user_message 是打断的唯一入口 ──
+
+class _FakeMood:
+    def __init__(self):
+        self.applied = []
+
+    def apply_event(self, valence, source="life", weight=1.0, now=None):
+        self.applied.append((valence, source, weight))
+
+
+def _busy_manager(tmp_path, sim, mood):
+    cm = ChatManager.__new__(ChatManager)
+    cm.current_session = ChatSession(id="p4-1", title="测试", persona_id="银狼")
+    cm.is_game_mode = False
+    cm.storage = SimpleNamespace(
+        add_message=lambda *a, **k: True,
+        save_session=lambda *a, **k: True,
+    )
+    cm._get_life_sim = lambda name: sim
+    cm._get_mood_engine = lambda name: mood
+    return cm
+
+
+def _busy_sim(tmp_path):
+    from datetime import datetime
+
+    from src.services.life_simulator import LifeEvent, LifeSimulator
+
+    sim = LifeSimulator("银狼", path=tmp_path / "银狼_life.json")
+    assert sim.append_event(LifeEvent(
+        ts=datetime.now().isoformat(),
+        text="她排位打到一半",
+        activity="在打排位",
+        duration_min=30,
+        source="tick",
+    ))
+    return sim
+
+
+def test_p4_interrupt_pushes_mood(tmp_path):
+    """G-14e: 连说两句才打断, 打断要真的推动心情. 设计稿 §6.3: +0.05"""
+    sim = _busy_sim(tmp_path)
+    mood = _FakeMood()
+    cm = _busy_manager(tmp_path, sim, mood)
+
+    cm.add_user_message("在吗")
+    assert mood.applied == [], "一句不打断, 也不该改心情"
+    cm.add_user_message("等你打完")
+    assert len(mood.applied) == 1
+    valence, source, weight = mood.applied[0]
+    assert source == "interrupted"
+    # apply_event 单条增益是 0.15, 故权重建模成 1/3 才是 +0.05
+    assert abs(valence * 0.15 * weight - 0.05) < 1e-9
+    assert sim.data["events"][-1]["interrupted"] is True
+
+
+def test_p4_interrupt_never_delays_the_reply(tmp_path):
+    """G-14f 红线: 打断不许滑成"已读不回"。"""
+    sim = _busy_sim(tmp_path)
+    mood = _FakeMood()
+    cm = _busy_manager(tmp_path, sim, mood)
+    cm.add_user_message("在吗")
+    cm.add_user_message("算了你先打")
+    msg = cm.add_user_message("打完了叫我")
+    assert msg is not None and msg.role == "user"
+    assert not asyncio.iscoroutine(msg), "add_user_message 必须同步返回, 不许挂起"
+

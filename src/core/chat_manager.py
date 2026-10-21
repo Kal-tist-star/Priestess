@@ -1,7 +1,6 @@
 """聊天管理器 - 每人设独立持久会话 + 情感AI引擎 + 游戏上下文注入"""
 
 
-
 import asyncio
 
 import os
@@ -30,14 +29,12 @@ from .chat_parts.service_getters import ServiceGettersMixin
 from .chat_parts.contact_view import ContactViewMixin
 
 
-
 logger = get_logger(__name__)
 
 
 def _should_search(text: str) -> bool:
 
     """判断用户消息是否需要搜索——只在用户明确索取实时/事实信息时触发
-
 
 
     重点是「明确」——中文日常对话里的"什么""怎么""知道"不在此列。
@@ -59,7 +56,6 @@ def _should_search(text: str) -> bool:
         return True
 
 
-
     # 时间敏感（需要实时数据的问题）
 
     time_sensitive = ['什么时候出', '什么时候上线', '什么时候更新', '什么时候开始',
@@ -73,7 +69,6 @@ def _should_search(text: str) -> bool:
         return True
 
 
-
     # 事实核查（对方听说了什么来求证）
 
     fact_check = ['是真的吗', '真的假的', '有没有这回事', '新闻说', '听说最近',
@@ -85,7 +80,6 @@ def _should_search(text: str) -> bool:
         return True
 
 
-
     # 价格/时效性信息
 
     price_info = ['多少钱', '价格多少', '售价', '现在价格']
@@ -93,7 +87,6 @@ def _should_search(text: str) -> bool:
     if any(w in text for w in price_info):
 
         return True
-
 
 
     # 今天/最近的新闻事件
@@ -105,9 +98,7 @@ def _should_search(text: str) -> bool:
         return True
 
 
-
     return False
-
 
 
 def _extract_search_query(text: str) -> str:
@@ -139,7 +130,6 @@ def _extract_search_query(text: str) -> str:
     return q[:80] if q else text[:60]
 
 
-
 def _proactive_search(text: str, persona_name: str) -> str:
 
     """主动搜索——只在用户明确索取信息时触发，结果有质量门槛"""
@@ -165,7 +155,6 @@ def _proactive_search(text: str, persona_name: str) -> str:
             return ""
 
 
-
         # 质量过滤：搜索词的核心关键字必须在结果中出现至少一个
 
         q_words = [w for w in query.split() if len(w) >= 2]
@@ -175,7 +164,6 @@ def _proactive_search(text: str, persona_name: str) -> str:
             if not any(w in result for w in q_words):
 
                 return ""  # 结果完全不相关，丢弃
-
 
 
         return (f"\n[你搜索了「{query}」，以下是搜索结果。"
@@ -196,7 +184,6 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
     """聊天管理器
 
 
-
     - 每个人设拥有独立的会话，自动从 SQLite 加载/保存
 
     - 切换人设时自动保存当前会话并加载目标人设的历史
@@ -206,7 +193,6 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
     - 游戏模式：每次 AI 回复前注入游戏画面上下文 + 队友发言
 
     """
-
 
 
     def __init__(self, api_client: APIClient, persona_manager, config_manager=None):
@@ -543,6 +529,13 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
         self.storage.save_session(self.current_session)
         try:  # A 线 P3 收敛: 她刚被理了, "没人回应"计数归零
             self._get_proactive(self.current_session.persona_id).note_user_reply()
+        except Exception:
+            pass
+        try:  # A 线 P4: 她在忙且是不可打断的事, 你连着说两句她就放下手柄
+            who = self.current_session.persona_id
+            if self._get_life_sim(who).note_user_tapped():
+                self._get_mood_engine(who).apply_event(
+                    1.0, source="interrupted", weight=1.0 / 3.0)
         except Exception:
             pass
         return message
