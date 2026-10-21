@@ -16,7 +16,7 @@ try:
 except ImportError:
     edge_tts = None
 
-# 共享 VOSK 模型缓存（避免 VoiceService 和 AudioRoutingService 各加载一份）
+# 共享 VOSK 模型缓存（避免 VoiceService 内部重复加载）
 _shared_vosk_model = None
 _shared_vosk_lock = threading.Lock()
 
@@ -35,7 +35,7 @@ def _set_shared_vosk_model(model):
 import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
 from .audio_player import AudioPlayer
-from ..utils.path_utils import cache_root, find_python, project_root
+from ..utils.path_utils import cache_root, project_root
 
 # 所有模型路径统一使用应用根目录的绝对路径，避免 CWD 不同导致找不到模型
 _BASE = project_root()
@@ -91,22 +91,6 @@ def _find_large_model():
             except OSError:
                 pass
     return None
-
-
-def _normalize_audio(audio: np.ndarray, target_rms: float = 2000) -> np.ndarray:
-    """音频归一化：将 RMS 缩放到目标值，提高识别准确率
-
-    仅在输入为 float 类型时做归一化；int16 输入直接原样返回，
-    避免逐块归一化导致的 int16 溢出和语音包络破坏。
-    """
-    if audio.dtype == np.int16:
-        return audio
-    current_rms = np.sqrt(np.mean(audio.astype(np.float64) ** 2))
-    if current_rms < 1:
-        return audio
-    gain = min(target_rms / current_rms, 10.0)
-    result = np.clip(audio.astype(np.float64) * gain, -1.0, 1.0).astype(audio.dtype)
-    return result
 
 
 def _apply_mic_boost(audio: np.ndarray, noise_rms: float, target_snr: float = 15.0) -> np.ndarray:
@@ -196,8 +180,6 @@ class VoiceService(SpeechSynthesisMixin, QObject):
         self._stop_event = threading.Event()
         self._init_temp_dir()
         self._player = AudioPlayer()
-        # 游戏语音路由
-        self._routing_service = None
 
     def _init_temp_dir(self):
         """创建本次会话的TTS临时目录（放在程序 cache/ 下，不放C盘）"""
@@ -986,131 +968,6 @@ class VoiceService(SpeechSynthesisMixin, QObject):
     # 语音合成 (TTS) — edge-tts + pygame
     # =========================================================
 
-    def download_whisper_model(self) -> bool:
-        """后台下载 Whisper small 模型（~466MB，从 ModelScope 国内镜像），通话模式需要"""
-        import urllib.request
-        try:
-            dst = str(_WHISPER_MODEL_SRC)
-            if os.path.isdir(dst) and os.path.exists(os.path.join(dst, "model.bin")):
-                return True
-            os.makedirs(dst, exist_ok=True)
-            base = "https://www.modelscope.cn/api/v1/models/pengzhendong/faster-whisper-small/repo?Revision=master&FilePath="
-            self._emit_error("正在下载高精度语音模型（~466MB），仅首次需要…")
-            for fname in ["config.json", "tokenizer.json", "vocabulary.txt", "model.bin"]:
-                local = os.path.join(dst, fname)
-                if not os.path.exists(local):
-                    urllib.request.urlretrieve(base + fname, local)
-            self._emit_error("高精度语音模型就绪")
-            return True
-        except Exception as e:
-            self._emit_error(f"语音模型下载失败，通话将使用 VOSK 回退")
-            return False
-
-    def download_whisper_large_model(self) -> bool:
-        """后台下载 Whisper large-v3 模型（~3GB），GPU 用户推荐"""
-        try:
-            dst = str(_WHISPER_LARGE_SRC)
-            if _find_large_model() is not None:
-                return True  # 已存在（可能在 HF 缓存或其他路径）
-            os.makedirs(dst, exist_ok=True)
-            self._emit_error("正在下载高精度语音模型 large-v3（~3GB），仅首次需要…")
-
-            # 使用 huggingface_hub 国内镜像下载
-            try:
-                from huggingface_hub import snapshot_download
-            except ImportError:
-                self._emit_error("缺少 huggingface_hub，请执行 pip install huggingface_hub")
-                return False
-
-            os.environ.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
-            cache_dir = snapshot_download(
-                'keepitsimple/faster-whisper-large-v3',
-                local_dir=dst,
-                local_dir_use_symlinks=False,
-                resume_download=True,
-            )
-            self._emit_error("高精度语音模型 large-v3 就绪")
-            return True
-        except Exception as e:
-            self._emit_error(f"large-v3 模型下载失败，将使用 small 回退: {e}")
-            return False
-
-    def preload_rvc(self):
-        """应用启动时预加载引擎（后台静默）"""
-        import threading
-        # RVC 服务器暂时禁用
-        # threading.Thread(target=self._ensure_rvc_server, daemon=True).start()
-        threading.Thread(target=self._ensure_vad, daemon=True).start()
-        threading.Thread(target=self._ensure_sensevoice, daemon=True).start()
-        threading.Thread(target=self._ensure_whisper, daemon=True).start()
-        # VOSK 预加载（EXE 模式关键引擎）
-        threading.Thread(target=self._ensure_vosk, daemon=True).start()
-        # 判断是否有 GPU，有则后台下载 large-v3
-        try:
-            import torch
-            if torch.cuda.is_available():
-                if _find_large_model() is None:
-                    threading.Thread(target=self.download_whisper_large_model, daemon=True).start()
-            elif not os.path.isdir(str(_WHISPER_MODEL_SRC)):
-                threading.Thread(target=self.download_whisper_model, daemon=True).start()
-        except Exception:
-            if not os.path.isdir(str(_WHISPER_MODEL_SRC)):
-                threading.Thread(target=self.download_whisper_model, daemon=True).start()
-
-    def _ensure_rvc_server(self):
-        """启动 RVC 常驻服务器（如果未运行）"""
-        if hasattr(self, "_rvc_process") and self._rvc_process is not None:
-            if self._rvc_process.poll() is None:
-                return
-
-        import subprocess, sys
-        rvc_script = str(project_root() / "scripts" / "rvc_server.py")
-
-        python_exe = self._find_python()
-
-        popen_kwargs = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-        # 后台启动，首次加载需要几秒
-        self._rvc_process = subprocess.Popen(
-            [python_exe, rvc_script, "-p", "9870", "-d", "cuda"],
-            **popen_kwargs,
-        )
-        # 不阻塞等待，后台启动
-
-
-    @staticmethod
-    def _find_python() -> str:
-        from ..utils.path_utils import find_python
-        return find_python()
-
-    @staticmethod
-    def _find_exe(name: str) -> str | None:
-        """查找可执行文件（搜索：EXE内部目录 → PATH → 常见位置）"""
-        import shutil as _shutil
-        # 1) EXE 打包模式：_internal 目录（便携部署，优先级最高）
-        if getattr(sys, 'frozen', False):
-            internal = os.path.join(os.path.dirname(sys.executable), '_internal')
-            candidate = os.path.join(internal, f'{name}.exe')
-            if os.path.exists(candidate):
-                return candidate
-        # 2) PATH 环境变量
-        found = _shutil.which(name)
-        if found:
-            return found
-        # 3) 常见安装位置
-        if sys.platform == 'win32':
-            common_dirs = [
-                f'C:/ffmpeg/bin/{name}.exe',
-                f'C:/Program Files/{name}/{name}.exe',
-                f'C:/Program Files (x86)/{name}/{name}.exe',
-            ]
-            for p in common_dirs:
-                if os.path.exists(p):
-                    return p
-        return None
-
     def _get_voice_params(self, persona_name: str = None):
         """获取人设对应的 edge-tts 语音参数"""
         if not persona_name:
@@ -1156,12 +1013,6 @@ class VoiceService(SpeechSynthesisMixin, QObject):
         """应用关闭时清理临时文件和进程"""
         with self._lock:
             self._recording_active = False
-        if hasattr(self, "_rvc_process") and self._rvc_process:
-            try:
-                self._rvc_process.terminate()
-                self._rvc_process.wait(timeout=5)
-            except Exception:
-                pass
         if self._temp_dir and os.path.exists(self._temp_dir):
             try:
                 import shutil as _su

@@ -476,14 +476,6 @@ def color_alpha(hex_color: str, alpha: int) -> str:
     return f"rgba({c.red()},{c.green()},{c.blue()},{alpha})"
 
 
-def color_hex_alpha(hex_color: str, alpha_pct: float) -> str:
-    """将 #RRGGBB 转为 #RRGGBBAA 格式（仅用于非stylesheet场景）"""
-    alpha = int(255 * alpha_pct)
-    return f"{hex_color}{alpha:02x}"
-
-
-
-
 def get_menu_style() -> str:
     t = _current
     return f"""

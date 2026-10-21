@@ -340,7 +340,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 80   # 2026-10-21 B2.1: 114 名/80 锚/悬空 0(QQ 审核面板 +5)
+_ANCHOR_INVENTORY_READING = 79   # 2026-10-22 RVC 拆除: 删 GlowCard 连带 `#glowCard` 内联锚 (80 → 79)
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -367,7 +367,7 @@ _BUTTON_RADIUS_SITES = {
     ("src/gui/ui_enhancements.py", "QPushButton#shortcutCloseBtn"): ["8"],
 }
 
-_LEAF_EXEMPT_CLASSES = ("NeonBadge", "PixelDivider", "NeonCorner")
+_LEAF_EXEMPT_CLASSES = ("NeonBadge",)
 
 
 def _qss_judgement():
@@ -481,7 +481,7 @@ def test_non_contract_inline_sheets_are_name_scoped():
     属性即使选择器更弱也会赢 ⇒ 远处一个不相干的控件悄悄改了契约件的颜色。判据**逐段**
     看(不是整串含 `#`): `#Toast QLabel` 的后一段是裸类型, 照算违规。
 
-    三个叶子像素件(`NeonBadge` / `PixelDivider` / `NeonCorner`)是 spec §6.2 的明文
+    叶子像素件(`NeonBadge`)是 spec §6.2 的明文
     豁免(`color` 形参自成一体的老约定): 自带表、无子孙、不嵌别的契约件 —— 作用域里
     没有别人可伤。但它们**不是免检**: 处数照样钉在 `_EXEMPT_LEAF_SITES` 里, 免得
     「豁免」被读成「可以随便加」的先例。
@@ -999,20 +999,14 @@ def test_every_contract_has_a_reachable_producer():
 # **发现不了新出现的** —— 死文件是会长出来的。本用例反过来: 默认谁都不许是死的。
 #
 # ⚠️ **被检对象只算 `src/` + `main.py`, 但导入者还要算 `scripts/`**。这条不对称是第一版
-#    **实测**出来的: 第一版拿 _app_source_files() 当导入者, 于是把
-#    `src/services/rvc_service.py` 判成死的 —— 而它**真的**被 `scripts/rvc_server.py` import,
-#    那支脚本又被活代码 `voice_service._ensure_rvc_server()` 以子进程拉起(端口 9870)。
-#    契约门禁把 scripts/ 除外是对的(预览沙箱认领了也没有用户可见的界面吃到), 但**模块存活**
-#    不是这么回事: 一支被 app 启动的脚本是**进程外的入口**, 不是沙箱。
+#    **实测**出来的: 第一版拿 _app_source_files() 当导入者, 于是把由 `scripts/` 脚本
+#    以子进程拉起的服务模块判成死的。契约门禁把 scripts/ 除外是对的(预览沙箱认领了
+#    也没有用户可见的界面吃到), 但**模块存活**不是这么回事: 一支被 app 启动的脚本是
+#    **进程外的入口**, 不是沙箱。
 _ENTRY_MODULES = {
     # 相对路径 → 理由。**新增必须逐条登记并写理由**(口径同 _UNPRODUCED_CONTRACTS)。
     # ⚠️ **登记 ≠ 无罪**: 进了这张表只说明"本轮够不着", 不说明它该活着 —— 它仍然零导入。
     #    放进来是为了让门禁回到绿, 并把"还欠一笔"写在明面上, 而不是把它洗白。
-    "src/services/audio_routing_service.py":
-        "全仓零导入(唯一 API `set_routing_service` 的注入点 `speech_synthesis.py:45` "
-        "零调用者, 见 `模块清单.md:87`)。**P5 不删**: 拍板的删除边界是 `src/gui/` 的"
-        "零引用件, `src/services/` 是公开 API 形状、风险类别不同(④档, 钦定不做) "
-        "⇒ 登记不删, 等单独裁决",
     "src/services/avatar_gate.py":
         "临时登记(B1 P3): 换头像三道闸门只交付了服务层与门禁测试, 真正调用点是"
         " B2 的 QQ 头像同步与设置页入口; 那一步落地后从这里删除"
@@ -1020,7 +1014,7 @@ _ENTRY_MODULES = {
     # 注: `src/services/write_gate.py` 已在 B2.0 还清 —— 它被 `qq_bridge.py`
     # 真正 import 了(inbox 的唯一消费者), 不再是零导入件。
 }
-_ENTRY_MODULE_COUNT = 2
+_ENTRY_MODULE_COUNT = 1
 
 
 def _script_source_files():
@@ -1047,9 +1041,8 @@ def _unimported_modules(subjects, importers):
         若仓库里存在两份同名模块(PEP 允许, 本仓没有), 其中一份被 import 时另一份会被
         算成"有人用" —— **宁可漏判, 不可误报**: 假红会逼人往白名单里塞条目, 那条单子
         一被塞就废了(和 _UNPRODUCED_CONTRACTS 一个道理)。
-      · `sys.path.insert(...)` + **裸名** import(本仓 `scripts/rvc_convert.py` 就是这种
-        写法: `from rvc_service import ...`)静态匹配不到 —— 只有 `from src.services.
-        rvc_service import ...` 这种带包名的才算。方向同上: **宁可漏判**。
+      · `sys.path.insert(...)` + **裸名** import(如 `from foo import ...`)静态匹配不到
+        —— 只有 `from src.services.foo import ...` 这种带包名的才算。方向同上: **宁可漏判**。
       · 动态加载(`importlib.import_module("x")` / `__import__`)同理看不见。
     """
     out = set()

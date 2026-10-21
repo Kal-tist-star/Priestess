@@ -1,12 +1,10 @@
-"""语音服务 — 语音合成（TTS + RVC 后处理）mixin（从 voice_service 拆分）"""
+"""语音服务 — 语音合成（TTS）mixin（从 voice_service 拆分）"""
 
 import os
-import sys
 import time
 import asyncio
 import queue
 import threading
-import subprocess
 import uuid as _uuid
 
 try:
@@ -21,7 +19,7 @@ logger = get_logger(__name__)
 
 
 class SpeechSynthesisMixin:
-    """语音合成：TTS 朗读 + RVC 音色后处理"""
+    """语音合成：TTS 朗读"""
     def speak(self, text: str, persona_name: str = None):
         """朗读文本（非阻塞，专用线程合成 + 播放，不占用 asyncio 线程池）"""
         if not text:
@@ -96,10 +94,6 @@ class SpeechSynthesisMixin:
             with self._lock:
                 self.is_speaking = False
             self.speaking_status.emit(False)
-
-    def set_routing_service(self, svc):
-        """注册音频路由服务（游戏语音聊天用）"""
-        self._routing_service = svc
 
     def set_cosyvoice_service(self, svc):
         """注册 CosyVoice 语音克隆服务（高音质 TTS，服务器未就绪时自动回退 edge-tts）"""
@@ -363,51 +357,3 @@ class SpeechSynthesisMixin:
         new_rate = f"{rate_val + dr:+d}%"
         new_pitch = f"{pitch_val + dp:+d}Hz"
         return new_rate, new_pitch
-
-    def _rvc_postprocess_sync(self, mp3_path: str) -> str:
-        """RVC 音色后处理（在线程中同步调用）。
-
-        由于 VoiceService.preload_rvc() 已在启动时预加载 RVC 服务器，
-        此处只做快速健康检查，服务器不可用时直接回退原始音频。
-        """
-        import subprocess
-        import requests as _req
-
-        ffmpeg_exe = self._find_exe('ffmpeg')
-        if ffmpeg_exe is None:
-            return mp3_path  # ffmpeg 不可用，跳过 RVC 后处理，返回原始 MP3
-
-        popen_kwargs = dict(capture_output=True, timeout=15)
-        if sys.platform == 'win32':
-            popen_kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-        result = subprocess.run(
-            [ffmpeg_exe, '-y', '-i', mp3_path, '-ac', '1', '-ar', '44100',
-             '-f', 'wav', '-loglevel', 'error', 'pipe:1'],
-            **popen_kwargs,
-        )
-        if not result.stdout or len(result.stdout) < 100:
-            return mp3_path
-
-        # 快速健康检查（服务器应已由 preload_rvc 启动）
-        try:
-            r = _req.get('http://127.0.0.1:9870/health', timeout=2)
-            if r.status_code != 200:
-                return mp3_path  # 服务器未就绪，回退原始音频
-        except Exception:
-            return mp3_path  # 连接失败，回退原始音频
-
-        # 调用 RVC 转换
-        try:
-            resp = _req.post(
-                'http://127.0.0.1:9870/convert',
-                data=result.stdout, timeout=60,
-            )
-            if resp.status_code == 200 and len(resp.content) > 100:
-                out_path = mp3_path.rsplit('.', 1)[0] + '_rvc.wav'
-                with open(out_path, 'wb') as fw:
-                    fw.write(resp.content)
-                return out_path
-        except Exception:
-            pass
-
-        return mp3_path

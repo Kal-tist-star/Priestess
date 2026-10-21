@@ -8,9 +8,7 @@
 - StatusDot:       状态圆点（呼吸灯/六边形/脉冲）
 - PixelLabel:      等宽代码标签        ← **需认领契约**(见下)
 - PixelButton:     霓虹发光按钮        ← **需认领契约**(见下)
-- GlowCard:        毛玻璃发光卡片
 - NeonBadge:       霓虹标签            ← color 形参(见下)
-- GlowBorderWidget: 呼吸发光边框容器
 - NeonRing:        霓虹进度环
 
 ⚠️ **取色约定在本文件里有两套, 且互斥(下一个作者必读)**:
@@ -22,17 +20,17 @@
      tests/test_smoke_glass.py::test_midlayer_stylesheet_is_near_cascade_not_truncation)。
      将来 logo/徽记/闪屏徽记之类**没有契约子树**的场景要用像素件, 请走 ②(或在那个
      场景里自建契约), 别把"给这两件传色"的能力加回来 —— 那会同时复活"两个来源"。
-  ② **color 形参**(NeonBadge / PixelDivider / NeonCorner): 构造时给色, 内联样式表
+  ② **color 形参**(NeonBadge): 构造时给色, 内联样式表
      自成一体的老约定, 适用于任何位置(NeonBadge 是 main_window 的角色徽记)。
 """
 
 import math
 import random
-from PyQt6.QtWidgets import QWidget, QLabel, QPushButton, QFrame
+from PyQt6.QtWidgets import QWidget, QLabel, QPushButton
 from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QPolygonF, QPalette, QRadialGradient, QLinearGradient,
-    QBrush, QPainterPath,
+    QBrush,
 )
 
 from .styles import theme, color_alpha, resolved_tokens, apply_px_font
@@ -123,28 +121,6 @@ class ParticleSystem(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-
-
-# ============================================================
-#  像素分隔线（旧版保留兼容）
-# ============================================================
-
-class PixelDivider(QWidget):
-    """像素风分割线 — 虚线段"""
-    def __init__(self, color="#00e5ff", parent=None):
-        super().__init__(parent)
-        self._color = QColor(color)
-        self.setFixedHeight(2)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        pen = QPen(self._color, 1)
-        painter.setPen(pen)
-        w = self.width()
-        for x in range(0, w, 6):
-            painter.drawLine(x, 0, min(x + 3, w), 0)
-        painter.end()
 
 
 # ============================================================
@@ -452,68 +428,6 @@ class PixelLabel(QLabel):
 
 
 # ============================================================
-#  毛玻璃发光卡片
-# ============================================================
-
-class GlowCard(QFrame):
-    """毛玻璃发光卡片 — 半透明底 + 微弱霓虹边框 + 可选六边形底纹"""
-
-    def __init__(self, title="", parent=None):
-        super().__init__(parent)
-        self._title = title
-        self._hex_pattern = False
-        t = theme()
-        self.setObjectName("glowCard")
-        self.setStyleSheet(f"""
-            QFrame#glowCard {{
-                background: {t.bg_card};
-                border: 1px solid {t.border};
-                border-radius: 12px;
-            }}
-        """)
-
-    def enable_hex_pattern(self, enabled: bool = True):
-        self._hex_pattern = enabled
-        self.update()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if not self._hex_pattern:
-            return
-
-        t = theme()
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        hex_size = 18
-        border_color = QColor(t.primary)
-        border_color.setAlpha(12)
-        pen = QPen(border_color)
-        pen.setWidth(1)
-        p.setPen(pen)
-
-        for y in range(0, self.height(), int(hex_size * 1.5)):
-            offset = (y // int(hex_size * 1.5)) % 2 * hex_size * 0.75
-            for x in range(-int(hex_size), self.width() + int(hex_size), int(hex_size * 1.5)):
-                self._draw_hex(p, x + offset, y, hex_size)
-
-        p.end()
-
-    def _draw_hex(self, painter, cx, cy, size):
-        path = QPainterPath()
-        for i in range(6):
-            angle = math.pi / 3 * i - math.pi / 6
-            x = cx + size * 0.55 * math.cos(angle)
-            y = cy + size * 0.55 * math.sin(angle)
-            if i == 0:
-                path.moveTo(x, y)
-            else:
-                path.lineTo(x, y)
-        path.closeSubpath()
-        painter.drawPath(path)
-
-
-# ============================================================
 #  霓虹标签
 # ============================================================
 
@@ -549,51 +463,6 @@ class NeonBadge(QLabel):
     def set_color(self, color: str):
         self._color = color
         self._update_style()
-
-
-# ============================================================
-#  呼吸发光边框容器
-# ============================================================
-
-class GlowBorderWidget(QWidget):
-    """带呼吸发光边框的容器组件"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._phase = 0.0
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start(50)
-
-    def _tick(self):
-        self._phase += 0.05
-        self.update()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        t = theme()
-        if not t.scanline_enabled:
-            return
-
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        glow_alpha = int(15 + 30 * (math.sin(self._phase) + 1) / 2)
-
-        # 外发光层
-        for i in range(4):
-            c = QColor(t.neon_cyan)
-            c.setAlpha(max(0, glow_alpha - i * 8))
-            pen = QPen(c, 1)
-            p.setPen(pen)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            margin = i + 1
-            p.drawRoundedRect(
-                self.rect().adjusted(margin, margin, -margin, -margin),
-                8 + i, 8 + i,
-            )
-
-        p.end()
 
 
 # ============================================================
@@ -672,37 +541,3 @@ class NeonRing(QWidget):
             p.drawArc(cx - r, cy - r, r * 2, r * 2, self._angle * 16, 120 * 16)
         finally:
             p.end()
-
-
-# ============================================================
-#  霓虹角标（旧版保留兼容）
-# ============================================================
-
-class NeonCorner(QWidget):
-    """霓虹角标"""
-    def __init__(self, corner="tl", color="#00e5ff", size=12, parent=None):
-        super().__init__(parent)
-        self._corner = corner
-        self._color = QColor(color)
-        self._size = size
-        self.setFixedSize(size, size)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(self._color, 1.5)
-        painter.setPen(pen)
-        s = self._size
-        if self._corner == "tl":
-            painter.drawLine(0, 0, s - 2, 0)
-            painter.drawLine(0, 0, 0, s - 2)
-        elif self._corner == "tr":
-            painter.drawLine(2, 0, s, 0)
-            painter.drawLine(s, 0, s, s - 2)
-        elif self._corner == "bl":
-            painter.drawLine(0, s, s - 2, s)
-            painter.drawLine(0, 2, 0, s)
-        elif self._corner == "br":
-            painter.drawLine(2, s, s, s)
-            painter.drawLine(s, 2, s, s)
-        painter.end()
