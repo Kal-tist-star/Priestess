@@ -75,9 +75,13 @@ def test_fast_tier_stays_fast():
     2026-10-21 调到 60: 新增 `test_life_clock.py`(11 用例 / 0.72s),
     生活时钟门禁, 全假件(tmp 里的 *_life.json + FakeAPI/FakeMood), 不碰 Qt。
     按同一把尺子: 单文件 0.72s < 1s, 该收快档。
+
+    2026-10-21 再调到 61: 新增 `test_mood_engine.py`(4 用例 / 0.70s),
+    心情由事件推导 / 寂寞不再是写入 / 重启不擦掉她自己的生活,
+    纯 MoodEngine + tmp_path, 不碰 Qt。
     """
-    assert len(ci.FAST) <= 60, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 60 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 61, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 61 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

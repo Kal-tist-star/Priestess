@@ -60,8 +60,14 @@ MOOD_DESCRIPTIONS = {
 _DECAY_UNIT_HOURS = 3.0
 # 多久没人说话算寂寞
 _LONELY_GAP = timedelta(hours=1)
-# 多久没互动就"睡一觉忘掉"（沿用旧实现的口径）
-_FORGET_GAP = timedelta(hours=6)
+# 自己的事把她供得很足时，"没人说话"不必立刻算寂寞（见 _derive_mood）
+_LONELY_SHIELD = 0.15
+# 但超过这么久没人说话，再开心也会想找人 —— 寂寞是关系状态，不会因为
+# 她一个人过得好就消失（否则 P2 之后"她多久都不会想你"）
+_LONELY_HARD_GAP = timedelta(hours=3)
+# 多久没互动就把连续互动计数清零（旧实现的名字是 _FORGET_GAP，那时它
+# 连 valence 一起抹掉 —— 见 _load 里的说明）
+_RESET_STREAK_GAP = timedelta(hours=6)
 # 事件作用于 valence 的强度（见 her-own-life 设计稿 §5.1）
 _EVENT_GAIN = 0.15
 
@@ -232,7 +238,20 @@ class MoodEngine:
         """由 valence + 距离上次互动多久，推导出心情名。不写盘。"""
         # 寂寞是"关系状态"，不是情绪效价：超过 1 小时没人说话就算寂寞，
         # 与 valence 高低无关（沿用旧实现的口径，只是改成推导而非赋值）。
-        if (now - self._last_interaction) > _LONELY_GAP:
+        #
+        # 但 2026-10-21 P2 加了一道"盾"：valence 明显为正时，一小时的寂寞
+        # 先不算 —— 她刚打完一把赢得漂亮的排位（apply_event 推了 +0.45），
+        # 只要一小时没人说话，旧规则就把心情盖成 lonely，事件对心情的影响
+        # 一次都留不下来。"一个人过得好、只是没人分享"本来就该是
+        # "心情不错 + 没人说话"，不是"寂寞"。
+        #
+        # 盾有上限：超过 _LONELY_HARD_GAP 再开心也会想找人。寂寞是关系
+        # 状态，不该因为她一个人过得充实就永久消失 —— 否则 P2 之后她会
+        # 多久都不想人，那不是"有自己的生活"，那是"不需要用户"。
+        gap = now - self._last_interaction
+        if gap > _LONELY_HARD_GAP:
+            return "lonely"
+        if gap > _LONELY_GAP and self._mood_valence <= _LONELY_SHIELD:
             return "lonely"
         if self._mood_valence > 0.3:
             return "happy"
@@ -317,11 +336,17 @@ class MoodEngine:
             self._consecutive_positive = int(data.get("consecutive_positive", 0) or 0)
             self._consecutive_negative = int(data.get("consecutive_negative", 0) or 0)
             self._file_sig = sig
-            # 如果上次交互超过6小时，睡一觉忘掉（沿用旧口径）
-            if datetime.now() - self._last_interaction > _FORGET_GAP:
-                self._mood = "calm"
-                self._mood_valence = 0.0
-                self._last_decay_at = datetime.now()
+            # 睡一觉清掉的应该是"连续互动计数"，不是 valence 本身。
+            #
+            # 旧实现在这里把 valence 直接归零（`_FORGET_GAP`），依据是"没人
+            # 说话就忘掉"—— 那是"心情只由对话驱动"时代的写法。P2 之后
+            # valence 还承载她自己生活事件的意义：她一个人过了三天，中间
+            # 赢了几把排位，构造实例时一读文件就被清零，等于生活对心情的
+            # 影响在每次启动时被抹一次。衰减已经由 `_decay_to` 按真实时间
+            # 做了，这里不再重复惩罚。
+            if datetime.now() - self._last_interaction > _RESET_STREAK_GAP:
+                self._consecutive_positive = 0
+                self._consecutive_negative = 0
             return True
         except (OSError, ValueError, TypeError):
             self._file_sig = None

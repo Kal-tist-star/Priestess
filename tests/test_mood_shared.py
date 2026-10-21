@@ -82,13 +82,18 @@ def test_m3_loneliness_is_a_query_not_a_write(memories_dir):
 
     变异方式：在 ``check_loneliness`` 里恢复
     ``self._mood = "lonely"; self._save()`` → 本用例红（文件 mtime 变了）。
+
+    2026-10-21 P2 补充：寂寞现在有一道"盾"—— ``valence`` 明显为正时，
+    一小时没人说话先不算寂寞（她一个人过得好，只是没人分享）。所以这里
+    把上次互动推到 4 小时前，越过 ``_LONELY_HARD_GAP``，无论 valence 多高
+    都寂寞。这样本用例测的还是"判定不写盘"，而不是顺带测盾的阈值。
     """
     mood = MoodEngine("银狼")
     mood.update(_happy(0.9), interaction_quality=1.0)
     path = memories_dir / "银狼_mood.json"
 
-    # 把"上次互动"推到 2 小时前，写盘（模拟真的过了两小时）
-    mood._last_interaction = datetime.now() - timedelta(hours=2)
+    # 把"上次互动"推到 4 小时前，写盘（模拟真的过了四小时）
+    mood._last_interaction = datetime.now() - timedelta(hours=4)
     mood._save()
     before_mtime = path.stat().st_mtime_ns
     before_text = path.read_text(encoding="utf-8")
