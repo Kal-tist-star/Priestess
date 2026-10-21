@@ -229,6 +229,17 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
             except Exception:
                 self._qq_sender = None
             asyncio.ensure_future(bridge.start())
+            # B2.3: 同步器跟着桥一起建。桥没起来时它不启动（下面那一行
+            # 才会 start 定时器），所以断线期不会有任何空转的网络动作。
+            try:
+                from ..services.qq_profile_sync import QqProfileSync, SYNC_INTERVAL_S
+                persona = getattr(bridge.settings, "persona", "") or \
+                    self._current_persona_name()
+                self._qq_profile_sync = QqProfileSync(
+                    bridge, self.chat_manager._get_persona_self(persona))
+                self._qq_profile_timer.start(int(SYNC_INTERVAL_S * 1000))
+            except Exception:
+                self._qq_profile_sync = None
         except Exception as exc:
             self._qq_bridge = None
             try:
@@ -236,6 +247,28 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 _logging.getLogger(__name__).warning("QQ 桥接启动失败: %s", exc)
             except Exception:
                 pass
+
+    def _sync_qq_profile(self):
+        """每 30 秒推一次本地改动；每 5 分钟拉一次 QQ 侧状态记 drift。
+
+        ``sync_once`` 在没改动时不发任何 action；``pull`` 读不到 ``get_user_status``
+        时也只打一条 debug —— 每 30 秒一次日志会把真正的问题淹掉，所以拉取
+        压到 5 分钟一次，且首次运行就拉（接口通不通，启动后 30 秒内可见）。
+        """
+        sync = getattr(self, "_qq_profile_sync", None)
+        if sync is None:
+            return
+        try:
+            import asyncio
+            asyncio.ensure_future(self._qq_sync_tick(sync))
+        except Exception:
+            pass
+
+    async def _qq_sync_tick(self, sync):
+        await sync.sync_once()
+        self._qq_sync_rounds = getattr(self, "_qq_sync_rounds", 0) + 1
+        if self._qq_sync_rounds % 10 == 1:
+            await sync.pull()
 
     def _start_life_clock(self):
         """起生活时钟：先补算离线空白，再开 60 秒轮询。
@@ -376,6 +409,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._life_timer = QTimer(self)
         self._life_timer.timeout.connect(self._check_life_clocks)
         self._life_clocks = []
+
+        # 自我形象同步（B2.3）：把本地换的头像/签名/在线状态推去 QQ。
+        # **只建表不启动** —— 桥接起不来时这个定时器没有目标，启动要等
+        # `_auto_start_qq_bridge` 建好同步器，和 `_life_timer` 同一个理由。
+        self._qq_profile_timer = QTimer(self)
+        self._qq_profile_timer.timeout.connect(self._sync_qq_profile)
+        self._qq_profile_sync = None
+        self._qq_sync_rounds = 0
 
         # 实时信息更新定时器（每12小时）
         self._realtime_timer = QTimer(self)

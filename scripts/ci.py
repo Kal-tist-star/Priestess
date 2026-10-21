@@ -118,6 +118,9 @@ FAST = (
     # 跨联系人社交事实: 全假件 + tmp_path, 不碰 Qt
     # (2.4s 里约 2s 是 ChatManager 首次 import, 12 条用例本身 ~0.2s/条)
     "test_cross_contact_facts.py",
+    # 自我形象同步(B2.3): 全假桥 + tmp_path, 不碰 Qt。11 条用例 0.86s,
+    # 守"本地改动才推/断线不发/失败不推进/pull 不改本地"四条语义。
+    "test_qq_profile_sync.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────

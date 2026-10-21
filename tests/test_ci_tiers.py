@@ -94,9 +94,13 @@ def test_fast_tier_stays_fast():
     跨联系人社交事实的边界门禁, 全假件 + tmp_path, 不碰 Qt。2.4s 里约 2s 是
     `ChatManager` 首次 import, 用例本身 ~0.2s/条; 它守的是"不能说你说过什么",
     值得在 pre-commit 就拦住。
+
+    2026-10-22 再调到 65: 新增 `test_qq_profile_sync.py`(11 用例 / 0.86s),
+    自我形象同步的快照比对/尺寸闸门/断线/失败重试/pull 不覆盖本地五条语义,
+    全假桥 + tmp_path。0.86s < 1s, 按同一把尺子该收快档。
     """
-    assert len(ci.FAST) <= 64, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 64 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 65, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 65 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

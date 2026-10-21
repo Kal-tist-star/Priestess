@@ -1007,14 +1007,12 @@ _ENTRY_MODULES = {
     # 相对路径 → 理由。**新增必须逐条登记并写理由**(口径同 _UNPRODUCED_CONTRACTS)。
     # ⚠️ **登记 ≠ 无罪**: 进了这张表只说明"本轮够不着", 不说明它该活着 —— 它仍然零导入。
     #    放进来是为了让门禁回到绿, 并把"还欠一笔"写在明面上, 而不是把它洗白。
-    "src/services/avatar_gate.py":
-        "临时登记(B1 P3): 换头像三道闸门只交付了服务层与门禁测试, 真正调用点是"
-        " B2 的 QQ 头像同步与设置页入口; 那一步落地后从这里删除"
-        "(注: 它 import 的 `image_source.py` 因此不算零导入, 无需单独登记)",
-    # 注: `src/services/write_gate.py` 已在 B2.0 还清 —— 它被 `qq_bridge.py`
-    # 真正 import 了(inbox 的唯一消费者), 不再是零导入件。
+    #
+    # 2026-10-22 B2.3: 最后一条 `avatar_gate.py` 已还清 —— `qq_profile_sync.py`
+    # 顶层 `from .avatar_gate import AvatarGate` 真吃下了它(尺寸闸门)。表已清空,
+    # 这条门禁从"允许欠账"回到"一条都不许有"。以后再出现零导入文件 = 当场红。
 }
-_ENTRY_MODULE_COUNT = 1
+_ENTRY_MODULE_COUNT = 0
 
 
 def _script_source_files():
