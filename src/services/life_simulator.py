@@ -13,6 +13,18 @@
   注入 prompt「你刚才的生活」段(P2, 空 → 零预算);
 · 与 episodic 的融合 / proactive 素材池引用 = 观察期后续, 本版不动 episodic;
 · 失败静默; 测试路径可注入(不碰真实 data/)。
+
+## 落盘契约（2026-10-21 B 路线第二批）
+
+生活是**人设级**状态, 不是会话级: 她在 QQ 上过了一个下午, 桌面端应该知道。
+两个 ChatManager 实例各持一个 LifeSimulator, 所以:
+
+1. **读前先同步**: `_refresh()` 比 `st_mtime_ns`, 文件比内存新就重读。没有这一步,
+   桌面端那份缓存会一直显示"上次对话时"的旧片段, 而 QQ 侧早就过了三段生活。
+2. **写前先同步**: `apply()` 在追加前也要 `_refresh()`。它是"读旧 + 追加 + 整份覆盖",
+   不先重读就会把另一实例刚写进去的片段直接覆盖掉 —— 这不只是"看不到",
+   是**真的丢了**。
+
 """
 import copy
 import json
@@ -70,14 +82,41 @@ class LifeSimulator:
         self._persona = persona
         self._path = path or (data_root() / "memories" / f"{persona}_life.json")
         self._data = {"recent": [], "last_activity": None, "last_sim": None}
+        self._file_sig: int = None
         self._load()
 
     @property
     def data(self) -> dict:
+        self._refresh()
         return self._data
+
+    @property
+    def path(self):
+        return self._path
+
+    def _refresh(self) -> None:
+        """采纳磁盘上别的实例写过的片段（人设级状态，多实例共用）。
+
+        桌面端和 QQ 侧各持一个 LifeSimulator。没有这一步，两边都在"读旧 +
+        追加 + 整份覆盖"，先写的那份会被后写的静默盖掉 —— 不是看不到，是丢了。
+        写之前也必须先刷新，理由同上。
+
+        `_path` 缺失（`__new__` 造的半对象 / 纯逻辑单测）时直接跳过：这类对象
+        没有落点，也就没有"别人的写入"要采纳。
+        """
+        path = getattr(self, "_path", None)
+        if path is None:
+            return
+        try:
+            sig = path.stat().st_mtime_ns
+        except OSError:
+            return
+        if sig != getattr(self, "_file_sig", None):
+            self._load()
 
     def should_run(self, now: datetime = None, min_gap_hours: int = _MIN_GAP_HOURS) -> bool:
         """懒触发判定: 首次(无 last_sim)必跑; 距上次 ≥ min_gap_hours 才跑"""
+        self._refresh()
         if not self._data.get("last_sim"):
             return True
         try:
@@ -91,6 +130,8 @@ class LifeSimulator:
         """落盘: recent 追加(cap) + last_activity + last_sim; 原子覆盖写"""
         if not fragment:
             return False
+        # 先采纳别人的写入再追加，否则整份覆盖会把对方刚写的那条盖掉
+        self._refresh()
         now = now or datetime.now()
         recent = list(self._data.get("recent") or [])
         recent.append(fragment)
@@ -105,12 +146,17 @@ class LifeSimulator:
             from ..utils.atomic_json import save_json_atomic
             save_json_atomic(self._path, data)
             self._data = data
+            try:
+                self._file_sig = self._path.stat().st_mtime_ns
+            except OSError:
+                self._file_sig = None
             return True
         except Exception:
             return False
 
     def get_life_text(self) -> str:
         """注入格式: 最近一条生活片段; 空 → ""(零预算)"""
+        self._refresh()
         recent = self._data.get("recent") or []
         if not recent:
             return ""
@@ -119,7 +165,9 @@ class LifeSimulator:
     def _load(self):
         try:
             if not self._path.exists():
+                self._file_sig = None
                 return
+            sig = self._path.stat().st_mtime_ns
             with open(self._path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
@@ -129,8 +177,9 @@ class LifeSimulator:
                     "last_activity": data.get("last_activity"),
                     "last_sim": data.get("last_sim"),
                 }
+            self._file_sig = sig
         except Exception:
-            pass
+            self._file_sig = None
 
 
 async def maybe_simulate(api_client, persona_manager, persona_name: str,

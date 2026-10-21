@@ -65,9 +65,12 @@ def test_fast_tier_stays_fast():
 
     2026-10-21 再调到 57: 新增 `test_mood_shared.py`(6 用例 / 0.7s),
     纯服务层 + tmp_path, 不碰 Qt。同样按"先看耗时"的规矩收进来的。
+
+    2026-10-21 调到 58: 新增 `test_shared_state.py`(6 用例 / 0.6s),
+    生活片段与认知块的跨实例门禁, 纯 tmp_path, 不碰 Qt。
     """
-    assert len(ci.FAST) <= 57, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 57 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 58, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 58 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

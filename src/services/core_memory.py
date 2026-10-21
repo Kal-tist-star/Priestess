@@ -13,6 +13,15 @@
 · 触发: 每 _INTERVAL 轮后台跑一次(认知沉淀不需每轮), 仅 API 提供商
   (本地队列串行边界同 fact_extractor), 失败静默;
 · 开关: PURESIS_CORE_EDIT(默认 1), 判定在调用方(chat_manager)。
+
+## 落盘契约（2026-10-21 B 路线第二批）
+
+认知块是**人设级**状态, 不是会话级: 她在 QQ 上对他多了点了解, 桌面端应该知道。
+两个 ChatManager 实例各持一个 CoreMemoryBlocks, 所以:
+
+1. **读前先同步**: `_refresh()` 比 `st_mtime_ns`, 文件比内存新就重读;
+2. **写前先同步**: `apply_and_save()` 是"读旧 + 应用 ops + 整份覆盖", 不先重读
+   就会把另一实例刚写进去的认知行整份盖掉 —— 这不只是"看不到", 是**真的丢了**。
 """
 import copy
 import json
@@ -184,21 +193,39 @@ class CoreMemoryBlocks:
         self._persona = persona
         self._path = path or (data_root() / "memories" / f"{persona}_core_blocks.json")
         self._blocks = {b: [] for b in BLOCKS}
+        self._file_sig: int = None
         self._load()
 
     @property
     def blocks(self) -> dict:
+        self._refresh()
         return self._blocks
 
     @property
     def path(self):
         return self._path
 
+    def _refresh(self) -> None:
+        """采纳磁盘上别的实例写过的认知块（人设级状态，多实例共用）。
+
+        没有这一步：桌面端在她自己编辑认知之后读到的还是开局那份，而
+        `apply_and_save()` 会把对方新写的行整份盖掉 —— 认知是真的丢。
+        """
+        try:
+            sig = self._path.stat().st_mtime_ns
+        except OSError:
+            return
+        if sig != self._file_sig:
+            self._load()
+
     def get_blocks_text(self) -> str:
+        self._refresh()
         return get_blocks_text(self._blocks)
 
     def apply_and_save(self, ops: list) -> tuple:
         """执行 ops 并落盘(原子覆盖写) → (applied, audit_lines)"""
+        # 先采纳别人的写入再执行 ops，否则整份覆盖会把对方刚写的那行盖掉
+        self._refresh()
         new_blocks, applied, audit = apply_ops(self._blocks, ops)
         if applied and self.save(new_blocks):
             self._blocks = new_blocks
@@ -216,6 +243,10 @@ class CoreMemoryBlocks:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self._path)
+            try:
+                self._file_sig = self._path.stat().st_mtime_ns
+            except OSError:
+                self._file_sig = None
             return True
         except Exception:
             return False
@@ -223,7 +254,9 @@ class CoreMemoryBlocks:
     def _load(self):
         try:
             if not self._path.exists():
+                self._file_sig = None
                 return
+            sig = self._path.stat().st_mtime_ns
             with open(self._path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             blocks = data.get("blocks") if isinstance(data, dict) else None
@@ -231,8 +264,9 @@ class CoreMemoryBlocks:
                 for b in BLOCKS:
                     rows = blocks.get(b)
                     self._blocks[b] = [r for r in rows if isinstance(r, str)] if isinstance(rows, list) else []
+            self._file_sig = sig
         except Exception:
-            pass
+            self._file_sig = None
 
 
 def write_audit(persona: str, audit_lines: list, path=None) -> bool:
