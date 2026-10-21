@@ -16,18 +16,27 @@ from datetime import datetime
 from typing import Dict, List
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
 
-class QualityScorer:
-    """对话质量评分器"""
+class QualityScorer(SyncedJsonState):
+    """对话质量评分器
+
+    落盘契约（2026-10-21 B 路线第三批）：`_scores` 是"读旧 + 追加 + 整份覆盖"，
+    两个 ChatManager 各持一份。不先刷新就写会把对方刚评的那些轮次抹掉，
+    报告的分母忽大忽小，像一个人忽而勤快忽而失忆。
+    """
 
     def __init__(self, persona: str):
         self._persona = persona
         self._scores: List[Dict] = []
         self._path = data_root() / "memories" / f"{persona}_quality.json"
+        self._file_sig = None
         self._load()
+        self._note_signature()
 
     def score_exchange(self, user_msg: str, ai_msg: str,
                        user_emotion: str = "中性",
@@ -45,6 +54,7 @@ class QualityScorer:
                 "timestamp": str,
             }
         """
+        self._refresh()   # 写前同步
         scores = {
             "emotion_match": self._score_emotion_match(user_msg, ai_msg, user_emotion, ai_mood),
             "relevance": self._score_relevance(user_msg, ai_msg),
@@ -87,6 +97,7 @@ class QualityScorer:
                 "improvement_areas": list,
             }
         """
+        self._refresh()
         cutoff = datetime.now().timestamp() - days * 86400
         recent = [
             s for s in self._scores
@@ -222,12 +233,11 @@ class QualityScorer:
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "persona": self._persona,
-                    "scores": self._scores[-1000:],
-                    "updated": datetime.now().isoformat(),
-                }, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, {
+                "persona": self._persona,
+                "scores": self._scores[-1000:],
+                "updated": datetime.now().isoformat(),
+            })
+            self._note_signature()
         except Exception:
             pass

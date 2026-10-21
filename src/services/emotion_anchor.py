@@ -19,6 +19,8 @@ from datetime import datetime
 from typing import Dict, List, Optional
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
@@ -33,8 +35,13 @@ _HIGH_INTENSITY_KEYWORDS = {
 }
 
 
-class EmotionAnchor:
-    """情感锚点管理器"""
+class EmotionAnchor(SyncedJsonState):
+    """情感锚点管理器
+
+    落盘契约（2026-10-21 B 路线第三批）：`_anchors` 是"读旧 + 追加 + 整份
+    覆盖"。两个 ChatManager 各持一份，不先刷新就写会互相抹掉对方刚记下的
+    高强度时刻 —— 那次"我受不了了"就白记了。
+    """
 
     MAX_ANCHORS = 50
 
@@ -42,7 +49,9 @@ class EmotionAnchor:
         self._persona = persona
         self._path = data_root() / "memories" / f"{persona}_anchors.json"
         self._anchors: List[Dict] = []
+        self._file_sig = None
         self._load()
+        self._note_signature()
 
     def check_and_create(self, user_msg: str, ai_msg: str,
                          emotion_valence: float, emotion_intensity: float,
@@ -53,6 +62,7 @@ class EmotionAnchor:
         Returns:
             锚点对象，或 None
         """
+        self._refresh()   # 写前同步
         should_create = False
         anchor_type = ""
 
@@ -108,6 +118,7 @@ class EmotionAnchor:
 
     def recall(self, current_emotion: str = "", limit: int = 2) -> List[Dict]:
         """回忆情感锚点（按相关性和时间排序）"""
+        self._refresh()   # 这个方法会写 recall_count，读前写前都要同步
         if not self._anchors:
             return []
 
@@ -166,6 +177,7 @@ class EmotionAnchor:
 
     def get_stats(self) -> Dict:
         """获取锚点统计"""
+        self._refresh()
         if not self._anchors:
             return {"total": 0}
 
@@ -213,12 +225,11 @@ class EmotionAnchor:
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "persona": self._persona,
-                    "anchors": self._anchors,
-                    "updated": datetime.now().isoformat(),
-                }, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, {
+                "persona": self._persona,
+                "anchors": self._anchors,
+                "updated": datetime.now().isoformat(),
+            })
+            self._note_signature()
         except Exception:
             pass

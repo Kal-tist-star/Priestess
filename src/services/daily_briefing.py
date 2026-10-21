@@ -15,24 +15,34 @@ from datetime import datetime
 from typing import Dict, Optional, List
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
 
-class DailyBriefing:
-    """智能早报服务"""
+class DailyBriefing(SyncedJsonState):
+    """智能早报服务
+
+    落盘契约（2026-10-21 B 路线第三批）：`last_briefing_date` 决定"今天这段
+    开场白说过没有"。两个 ChatManager 各持一份的话，桌面端说过的早报
+    QQ 侧还会再说一遍，同一天同一个人被问候两次。
+    """
 
     def __init__(self, persona: str):
         self._persona = persona
         self._path = data_root() / "memories" / f"{persona}_briefing.json"
+        self._file_sig = None
         self._data = {
             "last_briefing_date": "",
             "last_chat_time": "",
         }
         self._load()
+        self._note_signature()
 
     def should_show_briefing(self) -> bool:
         """判断是否应该显示早报"""
+        self._refresh()
         today = datetime.now().strftime("%Y-%m-%d")
         return self._data.get("last_briefing_date") != today
 
@@ -130,7 +140,9 @@ class DailyBriefing:
         except Exception:
             pass
 
-        # 更新状态
+        # 更新状态（写前再同步一次：should_show_briefing 到这里的这几百毫秒里
+        # 对方可能刚写过 last_chat_time，整份覆盖会把它抹掉）
+        self._refresh()
         self._data["last_briefing_date"] = now.strftime("%Y-%m-%d")
         self._save()
 
@@ -138,6 +150,7 @@ class DailyBriefing:
 
     def update_last_chat_time(self):
         """更新最后聊天时间"""
+        self._refresh()
         self._data["last_chat_time"] = datetime.now().isoformat()
         self._save()
 
@@ -146,14 +159,17 @@ class DailyBriefing:
             return
         try:
             with open(self._path, "r", encoding="utf-8") as f:
-                self._data.update(json.load(f))
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                base = {"last_briefing_date": "", "last_chat_time": ""}
+                base.update(loaded)
+                self._data = base
         except Exception:
             pass
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, self._data)
+            self._note_signature()
         except Exception:
             pass

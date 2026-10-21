@@ -78,6 +78,7 @@ FAST = (
     "test_modernization_sdk.py",
     "test_mood_shared.py",
     "test_shared_state.py",
+    "test_shared_state_batch3.py",
     "test_no_dead_imports.py",
     "test_no_glow_ghost.py",
     "test_no_shadowed_methods.py",

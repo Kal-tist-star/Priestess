@@ -14,6 +14,8 @@ from datetime import datetime
 from typing import List, Dict, Optional
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
@@ -37,8 +39,12 @@ _TOPIC_PATTERNS = {
 }
 
 
-class TopicChain:
-    """话题链追踪器"""
+class TopicChain(SyncedJsonState):
+    """话题链追踪器
+
+    落盘契约（2026-10-21 B 路线第三批）：`_chain` 是"读旧 + 追加 + 整份覆盖"。
+    桌面端和 QQ 侧各持一份，不先刷新就写会把对方刚聊出的话题整条抹掉。
+    """
 
     MAX_CHAIN_LENGTH = 5
 
@@ -46,7 +52,9 @@ class TopicChain:
         self._persona = persona
         self._chain: List[Dict] = []  # [{"topic": str, "time": str, "msg": str}]
         self._path = data_root() / "memories" / f"{persona}_topics.json"
+        self._file_sig = None
         self._load()
+        self._note_signature()
 
     def update(self, user_msg: str) -> Optional[str]:
         """从用户消息中提取话题并更新链
@@ -54,6 +62,7 @@ class TopicChain:
         Returns:
             如果检测到话题切换，返回切换描述；否则返回 None
         """
+        self._refresh()   # 写前同步
         topic = self._extract_topic(user_msg)
         if not topic:
             return None
@@ -83,6 +92,7 @@ class TopicChain:
 
     def get_context_text(self) -> str:
         """获取话题链的 prompt 注入文本"""
+        self._refresh()
         if not self._chain:
             return ""
 
@@ -95,6 +105,7 @@ class TopicChain:
 
     def get_current_topic(self) -> Optional[str]:
         """获取当前话题"""
+        self._refresh()
         return self._chain[-1]["topic"] if self._chain else None
 
     def _extract_topic(self, text: str) -> Optional[str]:
@@ -112,11 +123,11 @@ class TopicChain:
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            self._chain = data.get("chain", [])
+            chain = data.get("chain", [])
             # 只保留最近 24 小时的话题
             cutoff = datetime.now().timestamp() - 86400
             self._chain = [
-                item for item in self._chain
+                item for item in chain
                 if self._parse_time(item.get("time", "")) > cutoff
             ]
         except Exception:
@@ -124,13 +135,12 @@ class TopicChain:
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "persona": self._persona,
-                    "chain": self._chain,
-                    "updated": datetime.now().isoformat(),
-                }, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, {
+                "persona": self._persona,
+                "chain": self._chain,
+                "updated": datetime.now().isoformat(),
+            })
+            self._note_signature()
         except Exception:
             pass
 

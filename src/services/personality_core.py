@@ -21,6 +21,8 @@ from datetime import datetime
 from typing import Dict, List
 from ..models.emotion_state import EmotionState, clamp
 from ..utils.path_utils import data_root
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 
 @dataclass
@@ -134,7 +136,7 @@ DRIVE_TO_BEHAVIOR = {
 }
 
 
-class PersonalityCore:
+class PersonalityCore(SyncedJsonState):
     """人格核心状态机
 
     驱动力有自然衰减（每次交互向基线回归5%）。
@@ -146,7 +148,13 @@ class PersonalityCore:
       - 用户正向情绪 → playfulness上升
 
     持久化到 data/memories/{persona}_core.json
+
+    落盘契约（2026-10-21 B 路线第三批）：`update()` 是"读旧 + 衰减 + 整份
+    覆盖"，且衰减本身按调用次数算。两个 ChatManager 各持一份时，桌面端聊
+    十轮、QQ 侧从零开始，她的驱动力在两边被不同速度地磨平。
     """
+
+    _sync_path_attr = "_persistence_path"
 
     def __init__(self, persona: str, relationship=None):
         self._persona = persona
@@ -156,6 +164,7 @@ class PersonalityCore:
         self._history: List[dict] = []  # 最近50次驱动力快照
         self._last_update: datetime = datetime.now()
         self._persistence_path = data_root() / "memories" / f"{persona}_core.json"
+        self._file_sig = None
 
         # 加载角色基础配置
         profile = DRIVE_PROFILES.get(persona, DRIVE_PROFILES["普瑞赛斯"])
@@ -164,17 +173,21 @@ class PersonalityCore:
         self._evolution_rules = profile.get("evolution", {})
 
         self._load()
+        self._note_signature()
 
     @property
     def drives(self) -> PersonalityDrive:
+        self._refresh()
         return self._drives
 
     @property
     def curiosity(self) -> float:
+        self._refresh()
         return self._drives.curiosity
 
     @property
     def playfulness(self) -> float:
+        self._refresh()
         return self._drives.playfulness
 
     def update(self, user_emotion: EmotionState, mood: str,
@@ -195,6 +208,7 @@ class PersonalityCore:
             behavior_modifiers: dict with reply_length, self_disclose, ask_question,
                                snark, care_express, initiate_topic
         """
+        self._refresh()   # 写前同步
         d = self._drives
 
         # 1. 交互质量影响
@@ -296,6 +310,7 @@ class PersonalityCore:
 
         返回值可直接与MoodEngine.get_modifiers()合并。
         """
+        self._refresh()
         d = self._drives
         modifiers = {}
         for behavior, mapping in DRIVE_TO_BEHAVIOR.items():
@@ -309,6 +324,7 @@ class PersonalityCore:
 
     def describe_for_prompt(self) -> str:
         """生成系统提示词注入文本——用自然语言描述当前内在驱动力"""
+        self._refresh()
         d = self._drives
         parts = []
 
@@ -402,16 +418,14 @@ class PersonalityCore:
     def _save(self):
         """保存驱动力状态到磁盘"""
         try:
-            self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
-            data = {
+            save_json_atomic(self._persistence_path, {
                 "persona": self._persona,
                 "drives": self._drives.to_dict(),
                 "baseline": self._baseline.to_dict(),
                 "last_update": self._last_update.isoformat(),
                 "history": self._history[-50:],
-            }
-            with open(self._persistence_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            })
+            self._note_signature()
         except Exception:
             pass
 

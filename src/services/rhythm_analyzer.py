@@ -15,16 +15,25 @@ from datetime import datetime
 from typing import Dict
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
 
-class RhythmAnalyzer:
-    """对话节奏分析器"""
+class RhythmAnalyzer(SyncedJsonState):
+    """对话节奏分析器
+
+    落盘契约（2026-10-21 B 路线第三批）：人设级状态，桌面端与 QQ 侧各持一份
+    内存副本。读前 `_refresh()` 采纳对方的写入；**写前也要 `_refresh()`** ——
+    `hourly_counts` / `message_lengths` 都是"读旧 + 追加 + 整份覆盖"，
+    只做读前同步的话，写入方拿着旧快照整份盖上去会把对方刚记的那几条抹掉。
+    """
 
     def __init__(self, persona: str):
         self._persona = persona
         self._path = data_root() / "memories" / f"{persona}_rhythm.json"
+        self._file_sig = None
         self._data = {
             "sessions": [],        # [{"date": str, "count": int, "start": str, "end": str}]
             "hourly_counts": {},   # {"0": 5, "1": 3, ...} 每小时的消息数
@@ -33,9 +42,11 @@ class RhythmAnalyzer:
             "last_user_msg_time": "",
         }
         self._load()
+        self._note_signature()
 
     def record_user_message(self, content: str, timestamp: str = None):
         """记录用户消息"""
+        self._refresh()   # 写前也要同步，否则会把对方刚记的覆盖掉
         now = datetime.now()
         ts = timestamp or now.isoformat()
 
@@ -75,6 +86,7 @@ class RhythmAnalyzer:
 
     def get_analysis(self) -> Dict:
         """获取节奏分析结果"""
+        self._refresh()
         if not self._data["hourly_counts"]:
             return {"status": "数据不足"}
 
@@ -175,14 +187,18 @@ class RhythmAnalyzer:
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            self._data.update(loaded)
+            # 整体替换而不是 update：对方可能删掉了某些键，update 会留下残影
+            if isinstance(loaded, dict):
+                base = {"sessions": [], "hourly_counts": {}, "response_times": [],
+                        "message_lengths": [], "last_user_msg_time": ""}
+                base.update(loaded)
+                self._data = base
         except Exception:
             pass
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, self._data)
+            self._note_signature()
         except Exception:
             pass

@@ -14,12 +14,19 @@ from datetime import datetime
 from typing import Dict, List
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
 
-class CorrectionLearner:
-    """AI纠错学习器"""
+class CorrectionLearner(SyncedJsonState):
+    """AI纠错学习器
+
+    落盘契约（2026-10-21 B 路线第三批）：`_corrections` / `_lessons` 是
+    "读旧 + 追加 + 整份覆盖"。桌面端和 QQ 侧都会记纠错，不先刷新就写
+    会把对方刚学会的教训整条抹掉 —— 她会在同一个地方反复犯错。
+    """
 
     MAX_CORRECTIONS = 200
 
@@ -28,7 +35,9 @@ class CorrectionLearner:
         self._path = data_root() / "memories" / f"{persona}_corrections.json"
         self._corrections: List[Dict] = []
         self._lessons: List[str] = []  # 提取的教训
+        self._file_sig = None
         self._load()
+        self._note_signature()
 
     def record_regeneration(self, user_msg: str, bad_response: str,
                             good_response: str = ""):
@@ -39,6 +48,7 @@ class CorrectionLearner:
             bad_response: AI生成的但被用户拒绝的回复
             good_response: 重新生成后用户接受的回复（可选）
         """
+        self._refresh()   # 写前同步
         correction = {
             "type": "regeneration",
             "user_msg": user_msg[:200],
@@ -63,6 +73,7 @@ class CorrectionLearner:
             original_msg: 用户原始消息
             edited_msg: 用户编辑后的消息
         """
+        self._refresh()
         correction = {
             "type": "edit",
             "original_msg": original_msg[:200],
@@ -82,6 +93,7 @@ class CorrectionLearner:
             ai_response: AI回复
             feedback: 用户反馈
         """
+        self._refresh()
         correction = {
             "type": "feedback",
             "user_msg": user_msg[:100],
@@ -100,10 +112,12 @@ class CorrectionLearner:
 
     def get_lessons(self) -> List[str]:
         """获取已提取的教训"""
+        self._refresh()
         return self._lessons[-10:]  # 最近 10 条
 
     def get_prompt_text(self) -> str:
         """获取注入 prompt 的文本"""
+        self._refresh()
         if not self._lessons:
             return ""
         recent = self._lessons[-5:]
@@ -111,6 +125,7 @@ class CorrectionLearner:
 
     def get_stats(self) -> Dict:
         """获取纠错统计"""
+        self._refresh()
         if not self._corrections:
             return {"total": 0}
 
@@ -193,13 +208,12 @@ class CorrectionLearner:
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "persona": self._persona,
-                    "corrections": self._corrections,
-                    "lessons": self._lessons,
-                    "updated": datetime.now().isoformat(),
-                }, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, {
+                "persona": self._persona,
+                "corrections": self._corrections,
+                "lessons": self._lessons,
+                "updated": datetime.now().isoformat(),
+            })
+            self._note_signature()
         except Exception:
             pass

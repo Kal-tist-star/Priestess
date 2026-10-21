@@ -20,6 +20,8 @@ from datetime import datetime
 from typing import Dict, List
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
@@ -79,12 +81,18 @@ MILESTONES = {
 }
 
 
-class MilestoneService:
-    """关系里程碑服务"""
+class MilestoneService(SyncedJsonState):
+    """关系里程碑服务
+
+    落盘契约（2026-10-21 B 路线第三批）：`unlocked` / `chat_days` 是"读旧 +
+    追加 + 整份覆盖"。桌面端和 QQ 侧都会在聊天时推进，不先刷新就写会
+    把对方刚解锁的里程碑又打回未解锁，同一条庆祝弹两遍。
+    """
 
     def __init__(self, persona: str):
         self._persona = persona
         self._path = data_root() / "memories" / f"{persona}_milestones.json"
+        self._file_sig = None
         self._data = {
             "unlocked": {},       # {"milestone_id": {"time": str, "notified": bool}}
             "exchange_count": 0,
@@ -92,6 +100,7 @@ class MilestoneService:
             "last_stage": "",
         }
         self._load()
+        self._note_signature()
 
     def check(self, exchange_count: int, current_stage: str,
               current_hour: int = None) -> List[Dict]:
@@ -100,6 +109,7 @@ class MilestoneService:
         Returns:
             [{"id": str, "name": str, "desc": str, "icon": str}]
         """
+        self._refresh()   # 写前同步
         if current_hour is None:
             current_hour = datetime.now().hour
 
@@ -147,6 +157,7 @@ class MilestoneService:
 
     def get_unlocked(self) -> List[Dict]:
         """获取所有已解锁的里程碑"""
+        self._refresh()
         result = []
         for ms_id, info in self._data["unlocked"].items():
             ms = MILESTONES.get(ms_id, {})
@@ -203,14 +214,17 @@ class MilestoneService:
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            self._data.update(loaded)
+            if isinstance(loaded, dict):
+                base = {"unlocked": {}, "exchange_count": 0,
+                        "chat_days": [], "last_stage": ""}
+                base.update(loaded)
+                self._data = base
         except Exception:
             pass
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, self._data)
+            self._note_signature()
         except Exception:
             pass

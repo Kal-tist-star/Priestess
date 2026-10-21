@@ -13,16 +13,24 @@ import json
 from datetime import datetime
 from ..utils.path_utils import data_root
 from ..utils.logger import get_logger
+from ..utils.synced_json import SyncedJsonState
+from ..utils.atomic_json import save_json_atomic
 
 logger = get_logger(__name__)
 
 
-class PersonaEvolution:
-    """AI人格进化追踪器"""
+class PersonaEvolution(SyncedJsonState):
+    """AI人格进化追踪器
+
+    落盘契约（2026-10-21 B 路线第三批）：`evolution_log` / `stage_history` /
+    `interaction_stats` 都是"读旧 + 追加/累加 + 整份覆盖"。两个 ChatManager
+    各持一份，不先刷新就写会互相抹掉对方记下的变化。
+    """
 
     def __init__(self, persona: str):
         self._persona = persona
         self._path = data_root() / "memories" / f"{persona}_evolution.json"
+        self._file_sig = None
         self._data = {
             "evolution_log": [],     # [{"time": str, "event": str, "detail": str}]
             "stage_history": [],     # [{"time": str, "from": str, "to": str}]
@@ -39,9 +47,11 @@ class PersonaEvolution:
             "created_at": datetime.now().isoformat(),
         }
         self._load()
+        self._note_signature()
 
     def record_stage_change(self, from_stage: str, to_stage: str):
         """记录关系阶段变化"""
+        self._refresh()   # 写前同步
         self._data["stage_history"].append({
             "time": datetime.now().isoformat(),
             "from": from_stage,
@@ -73,6 +83,7 @@ class PersonaEvolution:
             interaction_type: "snark" | "care" | "share" | "comfort" | "long" | "short"
             detail: 详情
         """
+        self._refresh()   # 写前同步：否则会把对方刚累计的次数抹掉
         stats = self._data["interaction_stats"]
         stats["total_exchanges"] += 1
 
@@ -93,6 +104,7 @@ class PersonaEvolution:
 
     def get_evolution_report(self) -> str:
         """生成人格进化报告"""
+        self._refresh()
         stats = self._data["interaction_stats"]
         total = stats["total_exchanges"]
 
@@ -136,6 +148,7 @@ class PersonaEvolution:
 
     def get_prompt_text(self) -> str:
         """获取注入 prompt 的文本"""
+        self._refresh()
         stats = self._data["interaction_stats"]
         total = stats["total_exchanges"]
 
@@ -208,14 +221,22 @@ class PersonaEvolution:
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            self._data.update(loaded)
+            # 整体替换：对方可能精简过 evolution_log，update 会留下已裁掉的行
+            if isinstance(loaded, dict):
+                base = {"stage_history": [], "evolution_log": [],
+                        "interaction_stats": {"total_exchanges": 0, "snark_count": 0,
+                                              "care_count": 0, "share_count": 0,
+                                              "comfort_count": 0, "long_replies": 0,
+                                              "short_replies": 0},
+                        "milestones": [], "created_at": ""}
+                base.update(loaded)
+                self._data = base
         except Exception:
             pass
 
     def _save(self):
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+            save_json_atomic(self._path, self._data)
+            self._note_signature()
         except Exception:
             pass
