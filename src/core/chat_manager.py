@@ -1382,13 +1382,13 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
 
                     entities=kw_result.get("entities", {}),
 
+                    owner_id=_scope or self._owner_contact_id(persona.name),
+
                 )
 
             except Exception:
 
                 pass
-
-
 
             # 关系成长
 
@@ -1413,8 +1413,6 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
             except Exception:
 
                 pass
-
-
 
             # 里程碑检查
 
@@ -1497,8 +1495,6 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
             except Exception:
 
                 pass
-
-
 
             # 情感锚点创建（高强度情感时刻）
 
@@ -1649,6 +1645,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
                         last_user_msg.content, clean_text, self.storage,
 
                         seen=seen_fps,
+
+                        owner_id=_scope or self._owner_contact_id(persona.name),
 
                     ))
 

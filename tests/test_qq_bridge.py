@@ -386,8 +386,15 @@ def test_dedup_index_actually_blocks_duplicates(storage):
 
 
 def test_ws_rejects_wrong_token(settings, storage, tmp_path):
-    """token 错了必须拒绝 —— 同机其它程序也能连 127.0.0.1。"""
+    """token 错了必须拒绝 —— 同机其它程序也能连 127.0.0.1。
+
+    2026-10-21 起拒绝点从"握手完成后 close(4001)"挪到**握手阶段**（HTTP 401）。
+    原因是真连 NapCat 时，4001 在客户端侧表现为"连上就被踢、日志无原因"，
+    排查时完全看不出是 token 问题。断言因此收紧：必须看到 401，不许只是
+    "随便抛了点什么都算通过"。
+    """
     from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
 
     gate = WriteGate(storage)
     b = QqBridge(settings, gate, state_path=str(tmp_path / "s.json"))
@@ -401,13 +408,16 @@ def test_ws_rejects_wrong_token(settings, storage, tmp_path):
                 async with connect(f"ws://127.0.0.1:{port}",
                                    additional_headers={"Authorization": "Bearer wrong"}):
                     await asyncio.sleep(0.2)
-            except Exception:
-                pass  # 被 4001 关掉，客户端这边表现为异常/断开
-            return b.stats["events"]
+                return "connected", b.stats["events"]
+            except InvalidStatus as exc:
+                return exc.response.status_code, b.stats["events"]
         finally:
             await b.stop()
 
-    assert asyncio.run(scenario()) == 0
+    status, events = asyncio.run(scenario())
+    assert status == 401, f"必须在握手阶段回 401，实际 {status}"
+    assert events == 0, "被拒的连接不许碰到事件通道"
+    assert b.stats["rejected"] == 1, "拒绝次数要留痕，否则排查时无从下手"
 
 
 def test_ws_end_to_end_delivers_to_inbox(settings, storage, tmp_path):
@@ -443,6 +453,55 @@ def test_ws_end_to_end_delivers_to_inbox(settings, storage, tmp_path):
     b.drain_once()
     assert chat.calls[0]["content"] == "晚上好"
     assert chat.calls[0]["contact_id"] == "qq:111"
+
+
+def test_call_action_returns_list_for_list_actions(settings, storage, tmp_path):
+    """`get_friend_list` / `get_group_list` 的 data 是**数组**，不许吞成 `{}`。
+
+    真连实测（2026-10-21 13:xx）：NapCat 明明返回了 2 个好友，
+    `call_action` 却给调用方一个空 dict，且没有任何报错 —— 任何读列表的
+    代码都会以为"一个好友都没有"。改坏方式：把 `data is None` 分支改回
+    `isinstance(data, dict)`。
+    """
+    from websockets.asyncio.client import connect
+
+    gate = WriteGate(storage)
+    b = QqBridge(settings, gate, state_path=str(tmp_path / "s.json"))
+    friends = [{"user_id": 99999, "nickname": "silver wolf"},
+               {"user_id": 12345, "nickname": "ㅤ"}]
+
+    async def scenario():
+        await b.start()
+        port = b.port()
+
+        async def fake_napcat():
+            async with connect(
+                f"ws://127.0.0.1:{port}",
+                additional_headers={"Authorization": "Bearer t0ken"},
+            ) as ws:
+                raw = json.loads(await ws.recv())
+                await ws.send(json.dumps({
+                    "status": "ok", "retcode": 0,
+                    "data": friends, "echo": raw["echo"],
+                }))
+                await asyncio.sleep(0.5)
+
+        try:
+            client = asyncio.ensure_future(fake_napcat())
+            for _ in range(100):
+                if b.connections:
+                    break
+                await asyncio.sleep(0.02)
+            data = await b.call_action("get_friend_list", {}, timeout=5.0)
+            # 客户端自己睡完 0.5s 就正常退出，不必取消
+            await client
+            return data
+        finally:
+            await b.stop()
+
+    got = asyncio.run(scenario())
+    assert isinstance(got, list), f"列表响应被吞成了 {type(got).__name__}: {got!r}"
+    assert [f["user_id"] for f in got] == [99999, 12345]
 
 
 def test_state_file_records_connection(tmp_path, settings, storage):

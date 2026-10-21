@@ -22,7 +22,20 @@ import json
 import logging
 import sqlite3
 import threading
+from datetime import datetime
 from typing import Any, Dict, List
+
+
+def _now_local() -> str:
+    """本地时间 `YYYY-MM-DD HH:MM:SS`。
+
+    **不许用 SQLite 的 `datetime('now')`**：它返回 UTC，而库里其它所有时间
+    （messages.timestamp / memories.timestamp）都是本地时间。差 8 小时的后果
+    不是显示难看 —— 对账时"这条 pending 是几分钟前还是明天"会算错，
+    按时间排序的排查也全乱。
+    """
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +86,9 @@ class WriteGate:
             try:
                 cursor.execute(
                     "INSERT INTO inbox (ts, kind, contact_id, payload, status, dedup_key) "
-                    "VALUES (datetime('now'), ?, ?, ?, 'pending', ?)",
-                    (kind, contact_id, json.dumps(payload, ensure_ascii=False),
+                    "VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (_now_local(), kind,
+                     contact_id, json.dumps(payload, ensure_ascii=False),
                      dedup_key),
                 )
             except sqlite3.IntegrityError:
@@ -151,9 +165,9 @@ class WriteGate:
     def _mark_consumed(self, inbox_id: int) -> None:
         with self._storage._get_connection() as conn:
             conn.execute(
-                "UPDATE inbox SET status = 'consumed', consumed_at = datetime('now') "
+                "UPDATE inbox SET status = 'consumed', consumed_at = ? "
                 "WHERE id = ?",
-                (inbox_id,),
+                (_now_local(), inbox_id),
             )
             conn.commit()
 
@@ -168,9 +182,9 @@ class WriteGate:
     def _mark_dropped(self, inbox_id: int, reason: str) -> None:
         with self._storage._get_connection() as conn:
             conn.execute(
-                "UPDATE inbox SET status = 'dropped', consumed_at = datetime('now'), "
+                "UPDATE inbox SET status = 'dropped', consumed_at = ?, "
                 "error = ? WHERE id = ?",
-                (f"dropped:{reason}"[:500], inbox_id),
+                (_now_local(), f"dropped:{reason}"[:500], inbox_id),
             )
             conn.commit()
 

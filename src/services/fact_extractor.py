@@ -88,9 +88,11 @@ def dedup_facts(facts, seen: set) -> tuple:
     return kept, new_fps
 
 
-def save_facts(storage, persona: str, facts) -> list:
+def save_facts(storage, persona: str, facts, owner_id: str = None) -> list:
     """事实走生产写入路径(提取关键词→分类→save_memory): user_msg=事实, ai_msg=（已记下）
 
+    owner_id: 这条事实归谁。不传则落 NULL，语义是"对所有对话可见"——
+    主人从 QQ 说话时就查不到桌面端刚写的事实。调用方必须给值。
     返回实际保存的指纹列表(供调用方并入已见集合)。
     """
     saved_fps = []
@@ -109,21 +111,33 @@ def save_facts(storage, persona: str, facts) -> list:
             emotion="",
             significance=f.get("significance", 0.6),
             entities=kw.get("entities", {}),
+            owner_id=owner_id,
         )
         saved_fps.append(fingerprint(fact))
     return saved_fps
 
 
-def read_recent_fingerprints(storage, persona: str, limit: int = 60) -> set:
-    """跨重启去重: 读最近的抽取事实(以 FACT_AI_MSG 标记)的指纹集合"""
+def read_recent_fingerprints(storage, persona: str, limit: int = 60,
+                             owner_id: str = None) -> set:
+    """跨重启去重: 读最近的抽取事实(以 FACT_AI_MSG 标记)的指纹集合
+
+    owner_id 给了就只读该归属的事实——否则会拿别人的事实当"已记过"，
+    导致这个人该记的事被静默跳过。
+    """
     try:
         with storage._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            sql = """
                 SELECT user_msg FROM memories
                 WHERE persona_id = ? AND ai_msg = ?
-                ORDER BY timestamp DESC LIMIT ?
-            """, (persona, FACT_AI_MSG, limit))
+            """
+            params = [persona, FACT_AI_MSG]
+            if owner_id is not None:
+                sql += " AND owner_id = ?"
+                params.append(owner_id)
+            sql += " ORDER BY timestamp DESC LIMIT ?"
+            params.append(limit)
+            cursor.execute(sql, tuple(params))
             return {fingerprint(r[0]) for r in cursor.fetchall()}
     except Exception:
         return set()
@@ -131,16 +145,17 @@ def read_recent_fingerprints(storage, persona: str, limit: int = 60) -> set:
 
 async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
                                  user_msg: str, ai_msg: str, storage,
-                                 seen: set = None) -> list:
+                                 seen: set = None, owner_id: str = None) -> list:
     """后台抽取编排: LLM → 解析 → 去重 → 落库。任何失败静默返回 []。
 
     seen: 会话级已见指纹集合(调用方持有, 原地更新); None 则新建(仅本轮内去重)。
+    owner_id: 事实归属, 透传给 save_facts 与跨重启去重查询。
     """
     import copy
     if seen is None:
         seen = set()
     try:
-        seen |= read_recent_fingerprints(storage, persona_name)
+        seen |= read_recent_fingerprints(storage, persona_name, owner_id=owner_id)
         analyst = copy.copy(persona_manager.get_persona(persona_name))
         analyst.system_prompt = (
             "你是事实抽取助手。从对话中提取值得长期记住的事实，"
@@ -159,7 +174,7 @@ async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
         kept, new_fps = dedup_facts(facts, seen)
         if not kept:
             return []
-        saved_fps = save_facts(storage, persona_name, kept)
+        saved_fps = save_facts(storage, persona_name, kept, owner_id=owner_id)
         seen |= set(saved_fps)
         return saved_fps
     except Exception:

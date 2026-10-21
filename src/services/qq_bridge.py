@@ -275,7 +275,7 @@ class QqBridge:
         self._echo_seq = 0
         self.stats: Dict[str, int] = {
             "events": 0, "accepted": 0, "duplicates": 0, "dropped": 0,
-            "actions": 0, "action_errors": 0,
+            "actions": 0, "action_errors": 0, "rejected": 0,
         }
 
     # ── 状态 ──
@@ -380,13 +380,13 @@ class QqBridge:
 
     # ── WebSocket 服务 ──
 
-    def _authorized(self, connection) -> bool:
-        """onebot 反向 WS 的两种带 token 方式：header 与 query。"""
+    def _authorized_request(self, request) -> bool:
+        """判一次握手的 token。`request` 是 websockets 的 `Request`（or `ServerConnection.request`）。"""
         token = self._settings.token
         if not token:
             return False
         try:
-            headers = connection.request.headers
+            headers = request.headers
         except Exception:
             headers = {}
         auth = ""
@@ -397,7 +397,7 @@ class QqBridge:
         if auth.startswith("Bearer ") and auth[7:] == token:
             return True
         try:
-            path = connection.request.path or ""
+            path = request.path or ""
         except Exception:
             path = ""
         if "access_token=" in path:
@@ -407,9 +407,35 @@ class QqBridge:
                 return True
         return False
 
+    def _authorized(self, connection) -> bool:
+        """onebot 反向 WS 的两种带 token 方式：header 与 query。"""
+        return self._authorized_request(connection.request)
+
+    def _reject_handshake(self, connection, request):
+        """握手阶段就拒绝 —— 返回 HTTP 401，连接根本不会升级成 WebSocket。
+
+        **为什么不能在 `_handler` 里判**：那样 NapCat 会先看到"连接成功"再被
+        4001 踢掉，客户端侧表现为"连上就断、没说原因"，日志里也只有一行
+        无关的 close。握手拒绝能带 HTTP 状态码，抓包/服务端日志都能对上。
+
+        签名必须是 `(connection, request)` —— websockets 把 `process_request`
+        当普通可调用对象调，不会替我们省掉 connection 那个参数。
+        """
+        if self._authorized_request(request):
+            return None
+        logger.warning("QQ 桥接拒绝连接：token 不匹配（握手阶段）")
+        self.stats["rejected"] += 1
+        from websockets.http11 import Response
+        from websockets.datastructures import Headers
+        return Response(401, "Unauthorized", Headers([("Content-Type", "text/plain"),
+                                                      ("Connection", "close")]),
+                        b"unauthorized")
+
     async def _handler(self, connection, *args) -> None:
+        # 兜底：正常路径已在 process_request 握手阶段拒掉，走到这里说明那条
+        # 钩子被绕过（例如以后换了 server 实现），仍然不许进对话逻辑。
         if not self._authorized(connection):
-            logger.warning("QQ 桥接拒绝连接：token 不匹配")
+            logger.warning("QQ 桥接拒绝连接：token 不匹配（handler 兜底）")
             try:
                 await connection.close(code=4001, reason="unauthorized")
             except Exception:
@@ -465,11 +491,17 @@ class QqBridge:
                 future.set_exception(RuntimeError(f"QQ 未连接：{reason}"))
 
     async def call_action(self, action: str, params: Dict[str, Any] = None,
-                          timeout: float = 15.0) -> Dict[str, Any]:
+                          timeout: float = 15.0) -> Any:
         """发一条 OneBot action 给 NapCat 并等响应。
 
         **这是唯一能与外部世界发生副作用的入口**，所以它只做传输：
         要不要发、发给谁、发什么，全由 `qq_sender` 与 outbox 状态机决定。
+
+        返回值与 OneBot 的 `data` 原样一致 —— 可能是 dict（get_login_info）、
+        list（get_friend_list / get_group_list）、str 甚至 None。以前这里写
+        `return data if isinstance(data, dict) else {}`，把列表响应用静默的
+        空 dict 吞掉：真连实测 get_friend_list 明明返回两个好友，调用方拿到的
+        是 `{}`，且没有任何报错。读列表的代码会以为"一个好友都没有"。
         """
         if self._conn is None:
             raise RuntimeError("QQ 未连接：NapCat 没有连上来")
@@ -493,7 +525,10 @@ class QqBridge:
                 f"QQ action {action} 返回错误: {raw.get('message') or raw.get('wording') or raw}"
             )
         data = raw.get("data")
-        return data if isinstance(data, dict) else {}
+        # data 缺失才是 {}；给了 None 也按空对象算（OneBot 有些 action 返回 null）
+        if data is None:
+            return {}
+        return data
 
     async def start(self) -> None:
         if self._server is not None:
@@ -505,6 +540,9 @@ class QqBridge:
             self._settings.listen_host,
             int(self._settings.listen_port),
             max_size=8 * 1024 * 1024,
+            # 变异方式：删掉这一行 → test_ws_rejects_wrong_token 变红
+            # （连接会被接受，然后才 4001 踢掉，客户端连上或超时）
+            process_request=self._reject_handshake,
         )
         self._save_state(force=True,
                          listening=True,

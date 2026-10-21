@@ -73,6 +73,7 @@ FAST = (
     "test_modernization_a3.py",
     "test_modernization_a5.py",
     "test_modernization_p0.py",
+    "test_memory_owner_write.py",
     "test_modernization_p2.py",
     "test_modernization_sdk.py",
     "test_no_dead_imports.py",

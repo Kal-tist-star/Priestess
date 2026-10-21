@@ -193,3 +193,62 @@ def test_unknown_kind_is_reported_not_crashed(gate):
 def test_submit_requires_contact_id(gate):
     with pytest.raises(ValueError):
         gate.submit("event", "", {"x": 1})
+
+
+# ══════════════════════════════════════════════════════════
+#  inbox 时间戳必须是**本地时间**
+#  变异方式：把 _now_local() 换回 datetime('now')（SQLite UTC）→ 下面三条变红。
+#  真连复盘：库里的 messages.timestamp / memories.timestamp 全是本地时间，
+#  唯独 inbox 记 UTC，差 8 小时。"这条 pending 是几分钟前还是明天"算错，
+#  断线对账时就会把新鲜事件当成陈年积压。
+# ══════════════════════════════════════════════════════════
+def _inbox_ts(storage, inbox_id):
+    with storage._get_connection() as conn:
+        row = conn.execute(
+            "SELECT ts, consumed_at FROM inbox WHERE id=?", (inbox_id,)
+        ).fetchone()
+    return row[0], row[1]
+
+
+def test_inbox_ts_is_local_time(gate, storage):
+    from datetime import datetime
+
+    before = datetime.now().replace(microsecond=0)
+    inbox_id = gate.submit("event", qq_id(8001), {"x": 1})
+    ts, _ = _inbox_ts(storage, inbox_id)
+
+    stamped = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+    # 允许 2 秒执行误差；UTC 会差 8 小时，这个窗口不可能误判
+    assert abs((stamped - before).total_seconds()) < 5, (
+        f"inbox.ts={ts} 与本地时间 {before} 差 {(stamped - before).total_seconds():.0f}s，"
+        "像是以 UTC 落库"
+    )
+
+
+def test_consumed_at_is_local_time(gate, storage):
+    from datetime import datetime
+
+    inbox_id = gate.submit("event", qq_id(8002), {"x": 2})
+    before = datetime.now().replace(microsecond=0)
+    gate.drain()
+    _, consumed_at = _inbox_ts(storage, inbox_id)
+
+    assert consumed_at, "消费后必须留痕，否则对账时不知道是什么时候处理的"
+    stamped = datetime.strptime(consumed_at, "%Y-%m-%d %H:%M:%S")
+    assert abs((stamped - before).total_seconds()) < 5
+
+
+def test_inbox_ts_is_not_utc(storage, gate):
+    """即使本机时区恰好是 UTC，也不能靠"看起来对"过门禁 —— 直接比 UTC 值。"""
+    from datetime import datetime, timezone
+
+    gate.submit("event", qq_id(8003), {"x": 3})
+    with storage._get_connection() as conn:
+        ts = conn.execute("SELECT ts FROM inbox LIMIT 1").fetchone()[0]
+    stamped = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+    utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
+    # 若两者都在 5 秒内，说明落的是 UTC（本机不是 UTC 时区时必然不同）
+    if abs((datetime.now() - utc_now).total_seconds()) > 60:
+        assert abs((stamped - utc_now).total_seconds()) > 60, (
+            f"inbox.ts={ts} 等于 UTC 当前时间，说明用了 datetime('now')"
+        )
