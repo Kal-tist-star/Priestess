@@ -21,7 +21,12 @@
   拿到的仍是同一个实例、同一份老文件
 """
 
-from ..contact_context import ContactContext, TIER_OWNER, TIER_UNKNOWN
+from ..contact_context import (
+    MAX_ACQUAINTANCES,
+    ContactContext,
+    TIER_OWNER,
+    TIER_UNKNOWN,
+)
 
 
 class ContactViewMixin:
@@ -76,7 +81,38 @@ class ContactViewMixin:
             owner_id=cid,
             trust_tier=tier,
             owner_facts=self._get_owner_facts(persona),
+            # 主人路径一次 SQL 都不多查：主人不需要从系统提示里知道"我认识谁"，
+            # 而且主人路径的提示必须逐字节不变（G-11）。
+            acquaintances=[] if is_owner else self._list_acquaintances(persona, cid),
         )
+
+    def _list_acquaintances(self, persona: str, current_cid: str):
+        """她在这条人设线上认识的人 —— 给系统提示的「你认识的人」段用
+
+        三道过滤都是**必要性**不是洁癖：
+        - 当前对话者本人：不能让 A 在自己的提示里读到"A 的档案"
+        - 主人行：主人就是对面那个人，列进"我认识的人"是自指
+        - 无名行：`qq:12345` 念出来比不说更怪，宁可跳过
+        """
+        try:
+            from ...services.contact_registry import ContactRegistry, owner_id
+            rows = ContactRegistry(self.storage).list_for_persona(persona)
+        except Exception:  # noqa: BLE001 - 档案库坏了不该让她开不了口
+            return []
+        out = []
+        owner_cid = owner_id(persona)
+        for row in rows:
+            rid = row.get("id") or ""
+            if not rid or rid == current_cid or rid == owner_cid:
+                continue
+            if row.get("trust_tier") == TIER_OWNER:
+                continue
+            if not str(row.get("display_name") or "").strip():
+                continue
+            out.append(row)
+            if len(out) >= MAX_ACQUAINTANCES:
+                break
+        return out
 
     def _current_contact_scope(self, persona: str):
         """当前对话者的 contact_id（None = 主人）—— 给"每人一份"的服务取件用

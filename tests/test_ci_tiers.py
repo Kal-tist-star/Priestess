@@ -89,9 +89,14 @@ def test_fast_tier_stays_fast():
     比 1s 线高 0.13s, 全部是首次 import 生活模拟器那一片的开销(setup 0.98s /
     用例本身 0.01s); 它守的是"别让她装忙拖回复"这条红线, 从提交门禁里挪出去
     不划算。
+
+    2026-10-22 再调到 64: 新增 `test_cross_contact_facts.py`(12 用例 / 2.4s),
+    跨联系人社交事实的边界门禁, 全假件 + tmp_path, 不碰 Qt。2.4s 里约 2s 是
+    `ChatManager` 首次 import, 用例本身 ~0.2s/条; 它守的是"不能说你说过什么",
+    值得在 pre-commit 就拦住。
     """
-    assert len(ci.FAST) <= 63, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 63 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 64, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 64 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

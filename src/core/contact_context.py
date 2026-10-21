@@ -17,8 +17,8 @@
 relation 是心理定位（可以是朋友），trust_tier 是权限（可能仍是陌生人）。
 """
 
-from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
 
 # 与 contact_registry.TIER_* 同源。这里不 import 是为了让 core 层不依赖
 # services 层的具体实现（prompt_builder 已经被 core 依赖，反向依赖会成环）。
@@ -33,6 +33,22 @@ _TIER_LABELS = {
     TIER_UNKNOWN: "陌生人",
     TIER_HOSTILE: "可疑的人",
 }
+
+# 关系档位的中文说法。与 `contact_registry.RELATIONS` 同源 —— 同样不 import，
+# 由 `tests/test_cross_contact_facts.py` 钉住"每个档位都翻得出人话"。
+_RELATION_LABELS = {
+    "stranger": "陌生人",
+    "acquaintance": "点头之交",
+    "friend": "朋友",
+    "close": "亲近",
+    "bestie": "挚友",
+}
+
+#: 「你认识的人」段最多列几个人。系统提示总预算 3200 token，这段是 p1 级，
+#: 一条名字+关系+40 字印象约 30 token，8 条 ≈ 240 token —— 再多会挤掉关系阶段。
+MAX_ACQUAINTANCES = 8
+#: 单条印象的字数上限（超过截断加省略号）
+MAX_IMPRESSION_CHARS = 40
 
 
 @dataclass
@@ -63,6 +79,10 @@ class ContactContext:
     #: B1 P3：这个人的「绝不能对外说」清单（OwnerFacts）。只在非主人路径注入，
     #: 主人为 None —— 主人不需要对自己打码。
     owner_facts: Any = None
+    #: 跨联系人社交事实（B1 收尾）：她**认识的人**的档案行（contacts 表的 dict）。
+    #: 只用来回答"你认识谁/他怎么样"，**不含任何对话内容** —— 数据源本身就只有
+    #: 名字/关系/信任层/印象，聊天记录从结构上进不来。
+    acquaintances: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def is_owner(self) -> bool:
@@ -88,8 +108,39 @@ class ContactContext:
 
         刻意**不**包含任何"你要对他更热情/更防备"的指令：态度由关系阶段
         （`RelationshipStage.describe_for_prompt()`）决定，这里只说事实。
+
+        空 `acquaintances` 时输出与 B1 P1 逐字节相同（老调用方零感知）。
         """
         if self.is_owner:
             return ""
         name = self.display_name or "这个人"
-        return f"## 正在跟你说话的人\n{name}（{self.trust_label}）"
+        parts = [f"## 正在跟你说话的人\n{name}（{self.trust_label}）"]
+        acq_lines = self._acquaintance_lines()
+        if acq_lines:
+            parts.append("## 你认识的人\n" + "\n".join(acq_lines))
+        return "\n".join(parts)
+
+    def _acquaintance_lines(self) -> List[str]:
+        """「你认识的人」每行一条。只读白名单字段，别的一概不碰。
+
+        白名单：display_name / relation / trust_tier / impression。
+        `note` / `boundaries` / `metadata` / `msg_count` 是**对这个人**的内容与
+        经营数据（note 可能是"他欠我钱"），不属于"我认识谁"这个事实层。
+        """
+        lines: List[str] = []
+        for a in self.acquaintances or []:
+            name = str(a.get("display_name") or "").strip()
+            if not name:
+                continue  # 没名字的行宁可不说，也不要把 qq:42 念出来
+            relation = _RELATION_LABELS.get(a.get("relation"), "陌生人")
+            tier = _TIER_LABELS.get(a.get("trust_tier"), "陌生人")
+            line = f"- {name}（{relation}，{tier}）"
+            impression = " ".join(str(a.get("impression") or "").split())
+            if impression:
+                if len(impression) > MAX_IMPRESSION_CHARS:
+                    impression = impression[:MAX_IMPRESSION_CHARS] + "…"
+                line += f"：{impression}"
+            lines.append(line)
+            if len(lines) >= MAX_ACQUAINTANCES:
+                break
+        return lines

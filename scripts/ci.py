@@ -115,6 +115,9 @@ FAST = (
     "test_speech_routing.py",
     # 门禁自身的门禁: 只读 ci.py 的表, 不跑任何用例(单文件 <0.1s)
     "test_ci_tiers.py",
+    # 跨联系人社交事实: 全假件 + tmp_path, 不碰 Qt
+    # (2.4s 里约 2s 是 ChatManager 首次 import, 12 条用例本身 ~0.2s/条)
+    "test_cross_contact_facts.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
