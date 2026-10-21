@@ -83,8 +83,10 @@ def _sandbox(monkeypatch, tmp_path, ui_theme=None):
     _sandbox_memory_dir(monkeypatch, tmp_path)
     # _db_health_check 经 project_root() 拼 <项目根>/data/cache/db_state.json ——
     # 不在 tmp 沙箱内, 且超 7 天时会起真线程重写它。
+    # _start_life_clock 会起 catch_up: 真调 LLM(要网络 API Key)并按人设写
+    # data/memories/*_life.json —— 沙箱外的真实副作用, 必须一起挡掉。
     for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
-                 "_update_realtime_info", "_db_health_check"):
+                 "_update_realtime_info", "_db_health_check", "_start_life_clock"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
     # 令牌层是**模块级全局状态**, 构造前显式归位, 让每个用例从同一个起点出发

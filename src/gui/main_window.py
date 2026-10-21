@@ -191,6 +191,11 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         # 一个套接字都不建、一个文件都不写 —— 零副作用靠"没东西可调"保证。
         QTimer.singleShot(3500, self._auto_start_qq_bridge)
 
+        # 生活时钟（A 线 P1）。排在 QQ 桥接之后：补算要调 LLM，别跟启动期的
+        # 网络活抢带宽；更要紧的是**先让界面出来**，她"这几天干了什么"晚 5 秒
+        # 知道完全没关系，但启动卡住一秒都看得见。
+        QTimer.singleShot(5000, self._start_life_clock)
+
     def _auto_start_wechat(self):
         """启动时自动连接微信"""
         try:
@@ -231,6 +236,63 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
                 _logging.getLogger(__name__).warning("QQ 桥接启动失败: %s", exc)
             except Exception:
                 pass
+
+    def _start_life_clock(self):
+        """起生活时钟：先补算离线空白，再开 60 秒轮询。
+
+        **两步的顺序不能反**：先 catch_up 再 start 定时器，否则定时器的第一次
+        `due()` 会看见"上次是三天前"而立刻 tick 一条 —— 于是三天的空白被压成
+        一条"刚才在打排位"，补算的白做了。
+        """
+        try:
+            import asyncio
+            from ..services.life_clock import LifeClock
+            names = []
+            try:
+                names = [p.name for p in self.persona_manager.get_all_personas()]
+            except Exception:
+                names = []
+            if not names:
+                pid = getattr(self.chat_manager.current_session, "persona_id", None)
+                names = [pid] if pid else ["银狼"]
+            self._life_clocks = [LifeClock(self.chat_manager, n) for n in names]
+            for clock in self._life_clocks:
+                # catch_up 内部已吞掉 LLM 失败；这里再兜一层，生活推进失败
+                # 不该弹出任何 UI（她"今天没动"比"桌面端报错"轻得多）
+                asyncio.ensure_future(self._safe_catch_up(clock))
+            self._life_timer.start(60000)
+        except Exception as exc:
+            self._life_clocks = []
+            try:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("生活时钟启动失败: %s", exc)
+            except Exception:
+                pass
+
+    @staticmethod
+    async def _safe_catch_up(clock):
+        try:
+            await clock.catch_up()
+        except Exception:
+            pass
+
+    def _check_life_clocks(self):
+        """60 秒一拍：到点的时钟各推进一步（没到点的一次 API 都不发）"""
+        import asyncio
+        for clock in list(getattr(self, "_life_clocks", []) or []):
+            try:
+                if not clock.due():
+                    continue
+                asyncio.ensure_future(self._safe_tick(clock))
+            except Exception:
+                continue
+
+    @staticmethod
+    async def _safe_tick(clock):
+        try:
+            await clock.tick()
+        except Exception:
+            pass
 
     def init_ui(self):
         self.setWindowTitle("PURESIS")
@@ -306,6 +368,14 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         self._sync_timer = QTimer(self)
         self._sync_timer.timeout.connect(self._check_wechat_sync)
         self._sync_timer.start(1500)  # 1.5秒同步一次（实时性提升）
+
+        # 生活时钟（60 秒问一次"到点没到"）。**不复用 _proactive_timer**：
+        # 那个问的是"要不要说话"，这个问的是"时间到没到"。合并会让"她刚过完
+        # 一件事，紧接着 5 分钟一次的主动检查就把新鲜事说出去"，跳过限流。
+        # 这里只建表不启动 —— 真正的启动在 _start_life_clock（要先 catch_up）。
+        self._life_timer = QTimer(self)
+        self._life_timer.timeout.connect(self._check_life_clocks)
+        self._life_clocks = []
 
         # 实时信息更新定时器（每12小时）
         self._realtime_timer = QTimer(self)

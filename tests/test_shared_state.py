@@ -83,7 +83,8 @@ def test_gs4_life_text_still_empty_when_no_file(tmp_path):
     p = tmp_path / "银狼_life.json"
     sim = LifeSimulator("银狼", path=p)
     assert sim.get_life_text() == ""
-    assert sim.data == {"recent": [], "last_activity": None, "last_sim": None}
+    assert sim.data == {"schema": 2, "recent": [], "last_activity": None,
+                        "last_sim": None, "events": []}
 
 
 # ── 认知块 ──

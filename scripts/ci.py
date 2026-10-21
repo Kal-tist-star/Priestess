@@ -68,6 +68,7 @@ FAST = (
     "test_image_source.py",
     "test_insights_and_semantic_merge.py",
     "test_life_simulator.py",
+    "test_life_clock.py",
     "test_memory_admin.py",
     "test_memory_eval_harness.py",
     "test_modernization_a3.py",

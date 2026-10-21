@@ -71,9 +71,13 @@ def test_fast_tier_stays_fast():
 
     2026-10-21 再调到 59: 新增 `test_shared_state_batch3.py`(17 用例 / 0.85s),
     九个共享人设级服务的跨实例门禁, 纯 tmp_path, 不碰 Qt。
+
+    2026-10-21 调到 60: 新增 `test_life_clock.py`(11 用例 / 0.72s),
+    生活时钟门禁, 全假件(tmp 里的 *_life.json + FakeAPI/FakeMood), 不碰 Qt。
+    按同一把尺子: 单文件 0.72s < 1s, 该收快档。
     """
-    assert len(ci.FAST) <= 59, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 59 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 60, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 60 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

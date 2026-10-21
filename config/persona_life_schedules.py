@@ -61,6 +61,44 @@ LIFE_SCHEDULES = {
 }
 
 
+# 事件效价关键词表（her-own-life 设计稿 §5.3）
+#
+# 为什么不信 LLM 自陈的 valence：它给出的是一个没有刻度的数，同一个"略爽"
+# 昨天是 0.3 今天是 0.7。词表是确定性的 —— 同一个句子永远算出同一个值。
+# 冲突时**关键词优先**（确定性 > 模型自陈），这条在 `valence_from_text` 里
+# 靠 `hits` 为空才回落到 LLM 值来保证。
+LIFE_VALENCE_HINTS = {
+    "negative": ("熬夜", "通宵", "输", "困", "累", "烦", "卡", "拖", "饿",
+                 "失眠", "加班", "头疼", "烦死"),
+    "positive": ("赢", "连胜", "手感", "开心", "有意思", "入神", "舒服",
+                 "顺", "过瘾", "满意"),
+}
+
+_VALENCE_POS = 0.35
+_VALENCE_NEG = -0.35
+
+
+def valence_from_text(text: str, fallback: float = 0.0) -> float:
+    """从事件文本算效价；没有关键词命中才回落到 LLM 给的值。
+
+    `fallback` 会被 clamp 到 [-1, 1]：模型偶尔吐出 3 或 -5，不夹住会一次
+    把心情顶到天花板。正负都命中时按命中次数多的一方算（"赢了但很累"）。
+    """
+    t = text or ""
+    pos = sum(1 for w in LIFE_VALENCE_HINTS["positive"] if w in t)
+    neg = sum(1 for w in LIFE_VALENCE_HINTS["negative"] if w in t)
+    if pos == neg:
+        # 都没命中 = 中性事件，用模型自陈；命中数打平也当"说不清"
+        if pos == 0:
+            try:
+                v = float(fallback)
+            except (TypeError, ValueError):
+                return 0.0
+            return max(-1.0, min(1.0, v))
+        return 0.0
+    return _VALENCE_POS if pos > neg else _VALENCE_NEG
+
+
 def get_schedule(persona: str) -> dict:
     """取角色日程; 未登记 → default 兜底"""
     return LIFE_SCHEDULES.get(persona) or _DEFAULT_ACTIVITIES

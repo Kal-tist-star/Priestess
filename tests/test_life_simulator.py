@@ -111,10 +111,12 @@ def test_g6_cooldown_and_roundtrip(tmp_path):
 
 def test_g7_life_text_format():
     sim = LifeSimulator.__new__(LifeSimulator)
-    sim._data = {"recent": [], "last_activity": None, "last_sim": None}
+    sim._data = {"recent": [], "last_activity": None, "last_sim": None,
+                 "events": []}
     assert sim.get_life_text() == ""
+    # 老文件 / 半对象没有 events 时用 recent 兜底（迁移与兼容路径）
     sim._data["recent"] = ["她在打排位"]
-    assert sim.get_life_text() == "## 你刚才的生活\n她在打排位"
+    assert sim.get_life_text() == "## 你最近的生活\n她在打排位"
 
 
 def test_g8_orchestration(tmp_path):

@@ -174,7 +174,10 @@ class MemoryAdminService:
     def clear_life(self, persona: str) -> tuple:
         try:
             p = self._life_path(persona)
-            data = {"recent": [], "last_activity": None, "last_sim": None}
+            # schema 2 起 `events` 才是真身（`recent` 只是兼容镜像）。只清 recent
+            # 的话下一次 `get_life_text()` 会从 events 里把刚"清空"的生活又读回来。
+            data = {"schema": 2, "recent": [], "last_activity": None,
+                    "last_sim": None, "events": []}
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = str(p) + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:

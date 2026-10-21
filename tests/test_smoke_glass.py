@@ -1289,7 +1289,7 @@ def main_window(qapp, tmp_path, monkeypatch):
     # —— 不在 tmp 沙箱内; 且该文件超过 7 天时会起真实线程去重写它(日期相关的沙箱逃逸,
     # 实测它确实在会话里跑过: 日志"数据库健康: 0.0MB, 9表")。
     for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
-                 "_update_realtime_info", "_db_health_check"):
+                 "_update_realtime_info", "_db_health_check", "_start_life_clock"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
     # 记录构造期 resolved_tokens() 实际返回的角色色 —— 头像环的断言只能钉
