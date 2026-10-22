@@ -15,6 +15,12 @@
 这一层**不判断该不该发**。它拿到的一定是 outbox 里 `approved` 的行
 （`claim_next()` 是唯一入口）；它只负责把已批准的东西送出去。
 
+审批来自三条路，`approved_by` 就是它们的账：
+
+    · 主人手点 → `owner`（L0，默认）
+    · 私聊白名单 / 信任层 → `auto:l1`
+    · 群聊自由发言（B3 前置）→ `auto:group`
+
 B2.2 起表情包有了真载体：``kind == sticker`` 的行由 ``QqReplySink`` 从
 ``[sticker:x]`` 标签拆出来，带着本地图片路径；发送时一律走 ``image`` 段。
 
@@ -218,10 +224,15 @@ class QqReplySink:
     `approved_by` 记 `auto:l1`。这是"她能不能自己说话"的开关，默认
     不开 —— None 与空集合语义不同：None = L0（谁都不放行），set() =
     L1 但名单为空（只有信任层能放行）。
+
+    群聊自由发言（B3 前置）：`group_autonomy=True` 时群回复也自动放行，
+    `approved_by` 记 `auto:group`。它与 `auto_approve_uins` **互相独立** ——
+    私聊仍是 L0 人工审、群里她自己说，这是两个场子。要分清哪个放行的，
+    看 `approved_by` 前缀就够了，不用再开一列。
     """
 
     def __init__(self, outbox, contact_registry, persona: str,
-                 auto_approve_uins=None):
+                 auto_approve_uins=None, group_autonomy: bool = False):
         self._outbox = outbox
         self._registry = contact_registry
         self._persona = persona
@@ -232,6 +243,7 @@ class QqReplySink:
         self._auto_approve_uins = (
             None if auto_approve_uins is None
             else {str(u).strip() for u in auto_approve_uins if str(u).strip()})
+        self._group_autonomy = bool(group_autonomy)
 
     def submit_reply(self, contact_id: str, text: str) -> int:
         """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
@@ -267,8 +279,10 @@ class QqReplySink:
                 contact_id, kind, payload, scrub_hits=hits)
             if not first_id:
                 first_id = outbox_id
-            if self._auto_approve_uins is not None:
-                self._maybe_auto_approve(contact_id, outbox_id, contact)
+            # 无条件问一次，让哨兵自己判断：私聊看白名单/信任层，群聊看
+            # `group_autonomy`。调用方不再各自判断"要不要问"，两处开关
+            # 就不会有一处忘了改。
+            self._maybe_auto_approve(contact_id, outbox_id, contact)
         return first_id
 
     def _outbound_segments(self, text: str):
@@ -302,14 +316,26 @@ class QqReplySink:
 
     def _maybe_auto_approve(self, contact_id: str, outbox_id: int,
                             contact: Dict[str, Any]) -> bool:
-        """L1：白名单命中就替主人放行；群聊与主人自己的号永不自动。
+        """替主人放行这一行（如果开关和对象都对得上）。
 
-        白名单命中条件（任一）：
-          · `qq:<uin>` 的 uin 在 `l1_allow` 里；
-          · 联系人在 B1 信任层里是 `trust_tier<=1`（主人/已认证）。
+        **两个场子，两套开关**：
+
+        - 私聊（`qq:<uin>`）：命中 `l1_allow` 白名单或 `trust_tier<=1`
+          就放行，记 `auto:l1`。白名单没配（None）时一律不碰。
+        - 群聊（`qq:group:<gid>`）：只看 `group_autonomy`，记 `auto:group`。
+          信任层与白名单都**不参与** —— 群里说话的是谁都可以，被约束的是
+          "她能不能自己开口"，不是"对方够不够格"。
+        - 主人自己的号（`owner:` 前缀）：永不自动 —— 那是桌面端，主人本来
+          就在看着。
         """
         cid = str(contact_id or "")
-        if not cid.startswith("qq:") or cid.startswith("qq:group:"):
+        if not cid.startswith("qq:"):
+            return False
+        if cid.startswith("qq:group:"):
+            if not self._group_autonomy:
+                return False
+            return bool(self._outbox.approve(outbox_id, "auto:group"))
+        if self._auto_approve_uins is None:
             return False
         uin = cid[3:]
         tier = (contact or {}).get("trust_tier")

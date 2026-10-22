@@ -159,6 +159,7 @@ class ContactViewMixin:
             # 才传名单；L0 传 None（一个字节的行为都不变）。改配置后重启生效，
             # 与 qq_bridge 的 validate 口径一致。
             auto_approve_uins = None
+            group_autonomy = False
             try:
                 cfg = getattr(self, "config_manager", None)
                 raw = (cfg.get("qq_bridge", {}) if cfg else {}) or {}
@@ -168,11 +169,16 @@ class ContactViewMixin:
                         for s in str(raw.get("l1_allow") or "").split(",")
                         if s.strip()
                     }
+                # 群聊自由发言是**独立开关**：它不看 mode（私聊放权与群里
+                # 说话是两个场子），只看自己那一项。
+                group_autonomy = bool(raw.get("group_autonomy"))
             except Exception:
                 auto_approve_uins = None
+                group_autonomy = False
             sink = QqReplySink(Outbox(self.storage),
                                ContactRegistry(self.storage), persona,
-                               auto_approve_uins=auto_approve_uins)
+                               auto_approve_uins=auto_approve_uins,
+                               group_autonomy=group_autonomy)
             self._qq_reply_sink = sink
             return sink
         except Exception:

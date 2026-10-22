@@ -33,7 +33,10 @@ B2.0 的 `_on_incoming` 只做了一件事：`chat_manager.add_user_message(text
 
 - **不发送**。回复只进 `outbox`（status=pending），等 L0 审核。这一层永远
   不碰 `QqSender`。
-- **不处理群聊**。用户已定「暂不进群」，群消息照旧只入库。
+- **群聊**：`group_autonomy=false`（默认）时群里只入库、不出声，与 B2 逐字节
+  相同；打开后群里也会生成，且由 sink 侧直接放行（用户 2026-10-22 定的
+  「群聊直接自由发，不问」）。节奏由 `group_min_interval_s` 控，被 @ 时应答
+  不受它限制 —— 点名叫她还不吭声，那是坏了不是有性格。
 - `enabled=false` 时 `build_bridge` 返回 None，本模块根本不会被构造（G-31）。
 """
 
@@ -41,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -58,12 +62,17 @@ class QqResponder:
         self._cm = chat_manager
         self._lock: Optional[asyncio.Lock] = None
         self._bg: set = set()  # 强引用后台任务，CPython 只持弱引用会把任务 GC 掉
+        # 每个群上一次开口的时刻（`group_min_interval_s` 用）。只在内存里，
+        # 重启后归零 —— 重启本来就该让她"重新进群"一次。
+        self._group_last: Dict[str, datetime] = {}
         self.stats: Dict[str, int] = {
             "incoming": 0,
             "replied": 0,
             "empty": 0,
             "skipped": 0,
             "errors": 0,
+            "group_spoke": 0,
+            "group_cooled": 0,
         }
 
     # ── 构造 ────────────────────────────────────────────────
@@ -98,8 +107,32 @@ class QqResponder:
 
     # ── 主路径 ──────────────────────────────────────────────
 
+    def _group_allowed(self, payload: dict, contact_id: str,
+                       now: Optional[datetime] = None) -> bool:
+        """群聊要不要接一句。
+
+        三道判断，顺序即优先级：
+
+        1. `group_autonomy` 关着 → 一律不接（B2 的「群里只入库」）。
+        2. **被 @ 了 → 接**，不看冷却。点名叫她还不吭声是坏了，不是有性格。
+        3. 否则看冷却：同一个群 `group_min_interval_s` 秒内只开口一次。
+           群比私聊吵一个数量级，没有这道闸，十条消息就是十次开口。
+        """
+        if not bool(getattr(self._settings, "group_autonomy", False)):
+            return False
+        if bool(payload.get("at_self")):
+            return True
+        gap = float(getattr(self._settings, "group_min_interval_s", 120) or 0)
+        if gap <= 0:
+            return True
+        last = self._group_last.get(contact_id)
+        if last is None:
+            return True
+        now = now or datetime.now()
+        return (now - last).total_seconds() >= gap
+
     async def handle(self, payload: dict, contact_id: str) -> Optional[str]:
-        """处理一条入站私聊。返回生成的文本（None = 没生成）。
+        """处理一条入站消息（私聊或群聊）。返回生成的文本（None = 没生成）。
 
         注意：**回复会由 `get_ai_response` 内部自动投进 outbox**
         （`chat_manager._route_reply_outbound` 在 `_current_contact_scope`
@@ -111,10 +144,17 @@ class QqResponder:
         if not text:
             self.stats["skipped"] += 1
             return None
-        if payload.get("is_group"):
-            # 群里只入库，不出声（B2 §12.3）
-            self.stats["skipped"] += 1
-            return None
+        is_group = bool(payload.get("is_group"))
+        if is_group:
+            if not self._group_allowed(payload, contact_id):
+                # 分清两种"没接"：开关关着算 skipped（本来就不该说话），
+                # 冷却中算 group_cooled（想说，忍住了）—— 后者才值得看数字。
+                if bool(getattr(self._settings, "group_autonomy", False)):
+                    self.stats["group_cooled"] += 1
+                else:
+                    self.stats["skipped"] += 1
+                return None
+            self._group_last[contact_id] = datetime.now()
 
         cm = self._ensure_cm()
         if cm is None:
@@ -150,6 +190,8 @@ class QqResponder:
             self.stats["empty"] += 1
             return None
         self.stats["replied"] += 1
+        if is_group:
+            self.stats["group_spoke"] += 1
         return content
 
 

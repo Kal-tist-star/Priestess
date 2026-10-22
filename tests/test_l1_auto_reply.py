@@ -48,8 +48,10 @@ def env(tmp_path):
     return storage, box, registry
 
 
-def _sink(box, registry, allow=None, persona: str = "银狼") -> QqReplySink:
-    return QqReplySink(box, registry, persona, auto_approve_uins=allow)
+def _sink(box, registry, allow=None, persona: str = "银狼",
+          group_autonomy: bool = False) -> QqReplySink:
+    return QqReplySink(box, registry, persona, auto_approve_uins=allow,
+                       group_autonomy=group_autonomy)
 
 
 def _status(box: Outbox, oid: int) -> str:
@@ -115,10 +117,67 @@ def test_l1_verified_tier_auto_approved(env):
 
 
 def test_l1_group_never_auto_approved(env):
+    """L1 白名单**不能**把群聊一并放开：群有它自己的开关。
+
+    变异方式：把 `_maybe_auto_approve` 里群聊前缀那一段删掉 ⇒ 群消息会
+    落到 L1 判定上，本用例红。
+    """
     _, box, registry = env
     sink = _sink(box, registry, allow={"123"})
     oid = sink.submit_reply("qq:group:777", "群消息")
     assert _status(box, oid) == STATUS_PENDING
+
+
+# ── 群聊自由发言（B3 前置）──────────────────────────────────
+
+
+def test_group_autonomy_approves_group_reply(env):
+    """开了群聊开关，群回复不经人点也能发；`approved_by` 记 `auto:group`。
+
+    变异方式：把 `_maybe_auto_approve` 里 `if not self._group_autonomy:
+    return False` 去掉（恒放行）⇒ `test_group_autonomy_off_keeps_pending` 红。
+    """
+    _, box, registry = env
+    sink = _sink(box, registry, allow=None, group_autonomy=True)
+    oid = sink.submit_reply("qq:group:777", "群里我自己说")
+
+    assert _status(box, oid) == STATUS_APPROVED
+    assert (box.get(oid) or {}).get("approved_by") == "auto:group"
+
+
+def test_group_autonomy_off_keeps_pending(env):
+    """开关关着（默认）时群回复必须等审 —— B2 的旧行为逐字节不变。
+
+    变异方式：把群聊分支改成无条件 `approve(outbox_id, "auto:group")` ⇒ 红。
+    """
+    _, box, registry = env
+    sink = _sink(box, registry, allow=None)
+    oid = sink.submit_reply("qq:group:777", "群消息")
+
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_group_autonomy_does_not_open_private(env):
+    """群开关不许顺带把私聊放开：两个场子两套开关。
+
+    变异方式：把群聊分支的判断去掉、让所有 `qq:` 都走 `auto:group` ⇒ 红。
+    """
+    _, box, registry = env
+    sink = _sink(box, registry, allow=None, group_autonomy=True)
+    oid = sink.submit_reply("qq:20001", "私聊还是等审")
+
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_group_auto_rows_are_listed_for_audit(env):
+    """群聊自动发的行也要能事后查出来（`list_auto` 认 `auto:` 前缀）。"""
+    _, box, registry = env
+    sink = _sink(box, registry, allow=None, group_autonomy=True)
+    oid = sink.submit_reply("qq:group:777", "群里一句")
+
+    rows = box.list_auto(limit=10)
+    assert [r["id"] for r in rows] == [oid]
+    assert rows[0]["approved_by"] == "auto:group"
 
 
 def test_l1_empty_text_returns_zero(env):
@@ -201,14 +260,20 @@ def test_settings_parses_allowlist():
 
 
 def test_get_qq_reply_sink_reads_mode(monkeypatch):
-    """`get_qq_reply_sink` 按 settings 的 mode 决定传不传白名单。"""
+    """`get_qq_reply_sink` 按 settings 的 mode 决定传不传白名单。
+
+    顺带钉住群聊开关的**独立性**：`mode=L1` 而没配 `group_autonomy` 时，
+    `group_autonomy` 必须是 False —— 私聊放权不该顺手把群也放开。
+    """
     from src.core.chat_parts.contact_view import ContactViewMixin
 
     storage = StorageService(db_path=":memory:")
     sentinel = object()
 
-    def _fake_sink(box, reg, persona, auto_approve_uins=None):
+    def _fake_sink(box, reg, persona, auto_approve_uins=None,
+                   group_autonomy=False):
         assert auto_approve_uins == {"123"}
+        assert group_autonomy is False
         return sentinel
 
     monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)

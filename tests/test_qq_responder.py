@@ -124,7 +124,7 @@ def settings():
     )
 
 
-def _payload(text="在吗", is_group=False, trust_tier=2):
+def _payload(text="在吗", is_group=False, trust_tier=2, at_self=False):
     return {
         "persona_id": "银狼",
         "text": text,
@@ -133,6 +133,7 @@ def _payload(text="在吗", is_group=False, trust_tier=2):
         "trust_tier": trust_tier,
         "is_group": is_group,
         "group_id": "qq:group:7" if is_group else "",
+        "at_self": at_self,
         "message_id": 1,
     }
 
@@ -227,13 +228,20 @@ def test_g34b_silence_produces_no_outbox_row(storage):
     assert resp.stats["empty"] == 1
 
 
-# ── G-35 群聊不回复 ────────────────────────────────────────
+# ── 群聊（B3 前置：自由发言）──────────────────────────────────
+#
+# 口径由用户定：**群聊直接自由发，不问**。所以这里不再是"群消息绝不出声"
+# 一条铁律，而是拆成三件事各自上闸：
+#   1. 开关关着 → 一个字都不说（B2 的旧行为逐字节不变）；
+#   2. 开关开着 → 说，并且回复照旧投进 outbox；
+#   3. 被 @ → 不受冷却限制（人点名叫她，不该被"刚说过话"堵住）。
 
 
-def test_g35_group_message_is_not_answered(storage):
-    """用户已定"暂不进群"。群消息可以入库，但绝不出声。
+def test_group_message_silent_when_autonomy_off(storage):
+    """`group_autonomy` 默认关：群消息仍只入库、不出声。
 
-    变异方式：删掉 `handle` 里的 `if payload.get("is_group")` 分支 ⇒ 红。
+    变异方式：把 `_group_allowed` 的第一道判断（`group_autonomy` 为假就
+    False）删掉 ⇒ 本用例红。
     """
     cm = _FakeChatManager(storage)
     resp = QqResponder(settings=QqBridgeSettings(
@@ -245,6 +253,89 @@ def test_g35_group_message_is_not_answered(storage):
     assert Outbox(storage).list(limit=10) == []
     assert resp.stats["skipped"] == 1
     assert cm.switched_to == [], "群消息连会话都不该切"
+
+
+def test_group_message_answered_when_autonomy_on(storage):
+    """开关打开后群消息照常生成回复（并进 outbox 等发）。
+
+    变异方式：删掉 `handle` 里群聊那段（回退成无条件 `return None`）⇒ 红。
+    """
+    cm = _FakeChatManager(storage, reply="这句我接了")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True,
+    ), chat_manager=cm)
+    out = _run(resp.handle(_payload("群里说话", is_group=True), "qq:group:7"))
+
+    assert out == "这句我接了"
+    assert resp.stats["group_spoke"] == 1
+    assert resp.stats["skipped"] == 0
+    assert cm.switched_to == [("银狼", "qq:group:7")], "群聊要用群自己的会话槽"
+    rows = Outbox(storage).list(limit=10)
+    assert len(rows) == 1 and rows[0]["contact_id"] == "qq:group:7"
+
+
+def test_group_cooldown_blocks_second_speak(storage):
+    """同一个群 `group_min_interval_s` 内只开口一次 —— 否则十条消息她开十次口。
+
+    变异方式：把 `_group_allowed` 里冷却判断整段删掉（恒 True）⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="嗯")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_min_interval_s=600,
+    ), chat_manager=cm)
+
+    first = _run(resp.handle(_payload("第一句", is_group=True), "qq:group:7"))
+    second = _run(resp.handle(_payload("第二句", is_group=True), "qq:group:7"))
+
+    assert first == "嗯"
+    assert second is None, "冷却期内不该再开口"
+    assert resp.stats["group_spoke"] == 1
+    assert resp.stats["group_cooled"] == 1
+    # 别的群不受这个群的影响
+    other = _run(resp.handle(_payload("别的群", is_group=True), "qq:group:8"))
+    assert other == "嗯"
+
+
+def test_group_at_self_ignores_cooldown(storage):
+    """被 @ 了就看不出冷却 —— 点名叫她还不应声是坏了，不是有性格。
+
+    变异方式：把 `_group_allowed` 里 `if payload.get("at_self"): return True`
+    删掉 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="在")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_min_interval_s=600,
+    ), chat_manager=cm)
+
+    _run(resp.handle(_payload("闲聊", is_group=True), "qq:group:7"))
+    called = _run(resp.handle(
+        _payload("叫你一下", is_group=True, at_self=True), "qq:group:7"))
+
+    assert called == "在"
+    assert resp.stats["group_spoke"] == 2
+    assert resp.stats["group_cooled"] == 0
+
+
+def test_group_autonomy_does_not_leak_into_private(storage):
+    """群开关打开不该让私聊也变自动 —— 两个场子两套开关。
+
+    这里的判据在生成侧：私聊回复的 `approved_by` 仍为空（pending），
+    因为 `QqResponder` 从来不 approve，放行在 sink 里按联系人类型分流。
+    """
+    cm = _FakeChatManager(storage, reply="私聊回一句")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True,
+    ), chat_manager=cm)
+    _run(resp.handle(_payload("私聊"), "qq:20001"))
+
+    rows = Outbox(storage).list(limit=10)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "pending", "群开关顺手把私聊也放行了"
+    assert resp.stats["group_spoke"] == 0
 
 
 # ── G-36 无事件循环时不崩 ───────────────────────────────────

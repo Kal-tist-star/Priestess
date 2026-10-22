@@ -75,6 +75,13 @@ class QqBridgeSettings:
     owner_uin: str = ""
     mode: str = "L0"
     l1_allow: str = ""
+    # 群聊自由发言（B3 前置）。默认关 = B2 的「群里只入库不出声」逐字节不变；
+    # 打开后群里任何人说话都可能被她接一句，且**不经审核直接发出去**。
+    # 它不挂在 `mode` 上：私聊仍受 L0/L1 约束，群聊是她自己的场子。
+    group_autonomy: bool = False
+    # 同一个群两次开口的最小间隔（秒）。0 = 不限。群比私聊吵得多，没有这一道
+    # 冷却，十条消息就会让她连开十次口 —— 那是机器人，不是人。
+    group_min_interval_s: int = 120
     max_out_per_10min: int = 6
     typing_delay_ms_per_char: int = 45
     typing_delay_max_ms: int = 3000
@@ -116,8 +123,13 @@ class QqBridgeSettings:
 # ── 事件归一化 ──────────────────────────────────────────────────
 
 
-def _segments_text(message: Any) -> tuple:
-    """从 OneBot 消息段里取纯文本，并收集图片段。"""
+def _segments_text(message: Any, self_uin: str = "") -> tuple:
+    """从 OneBot 消息段里取纯文本，并收集图片段。
+
+    `self_uin` 是「她自己的 QQ 号」：给了就**认得出来哪一条 @ 是 @ 她**，
+    并把 `@你` 写进正文。B2 时这里恒为空串，于是别人的 @ 一律渲染成
+    `@某人` —— 她自己都不知道有人在叫她，群聊也就无从谈起「接一句」。
+    """
     if isinstance(message, str):
         return message, []
     if not isinstance(message, list):
@@ -134,7 +146,12 @@ def _segments_text(message: Any) -> tuple:
         elif seg_type == "at":
             qq = str(data.get("qq") or "")
             # 只留可见的 @ 文案，QQ 号本身不塞进正文（正文要进 prompt 与记忆）
-            parts.append("@你" if qq == "all" else "@某人")
+            if qq == "all":
+                parts.append("@你")
+            elif qq and self_uin and qq == str(self_uin):
+                parts.append("@你")
+            else:
+                parts.append("@某人")
         elif seg_type == "image":
             images.append({
                 "file": str(data.get("file") or ""),
@@ -154,6 +171,26 @@ def _segments_text(message: Any) -> tuple:
             continue  # 引用关系记在 payload["quote_of"]
     text = "".join(parts).strip()
     return text[:MAX_TEXT_LEN], images
+
+
+def at_self(message: Any, self_uin: str) -> bool:
+    """这条消息里有没有 @ 到她自己（`@全体` 也算 —— 那是一声吆喝）。
+
+    单独成函数而不是在 `_segments_text` 里返回第二个值，是因为调用方只有
+    群聊那一个分支需要它；塞进文本里表达「被叫到了」只能靠约定字符串，
+    一改渲染文案就静默失效。
+    """
+    own = str(self_uin or "").strip()
+    if not own or not isinstance(message, list):
+        return False
+    for seg in message:
+        if not isinstance(seg, dict) or seg.get("type") != "at":
+            continue
+        data = seg.get("data") or {}
+        qq = str(data.get("qq") or "")
+        if qq == "all" or qq == own:
+            return True
+    return False
 
 
 def sender_display_name(raw: Dict[str, Any]) -> str:
@@ -197,7 +234,8 @@ def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, 
         user = str(raw.get("user_id") or "")
         if not user:
             return None
-        text, images = _segments_text(raw.get("message"))
+        text, images = _segments_text(raw.get("message"),
+                                      self_uin=str(settings.self_uin or ""))
         is_owner = bool(owner) and user == owner
         tier = TIER_OWNER if is_owner else TIER_UNKNOWN
         base = {
@@ -221,9 +259,14 @@ def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, 
             group = str(raw.get("group_id") or "")
             if not group:
                 return None
-            return dict(base, kind=_GROUP_MSG,
-                        contact_id=qq_id(f"group:{group}"),
-                        is_group=True, group_id=group)
+            return dict(
+                base, kind=_GROUP_MSG,
+                contact_id=qq_id(f"group:{group}"),
+                is_group=True, group_id=group,
+                # 群聊自由发言（B3 前置）用它判断「她是被叫到的，还是自己凑上去」。
+                # 私聊分支不带这个键 —— 那个语境下「被 @"没有意义。
+                at_self=at_self(raw.get("message"), settings.self_uin),
+            )
         return dict(base, kind=_PRIVATE_MSG,
                     contact_id=owner_id(persona) if is_owner else qq_id(user),
                     is_group=False, group_id="")

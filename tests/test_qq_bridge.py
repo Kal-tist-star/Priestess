@@ -335,6 +335,85 @@ def test_segments_text_and_images(settings):
     assert ev["images"][0]["file"] == "a.jpg"
 
 
+def test_segments_text_recognizes_at_self(settings):
+    """别人的 @ 与 @她的，正文里都要能分开 —— 她得知道有人在叫她。
+
+    `settings.self_uin` 是 "10000"。@10000 渲染 `@你`、@其他号渲染 `@某人`、
+    @全体也渲染 `@你`。
+
+    变异方式：把 `_segments_text` 里的 `self_uin` 判断删掉（一律 `@某人`）
+    ⇒ 本用例红。
+    """
+    raw = {
+        "post_type": "message", "message_type": "private", "user_id": 111,
+        "message_id": 42,
+        "message": [
+            {"type": "at", "data": {"qq": "10000"}},
+            {"type": "text", "data": {"text": " 在吗 "}},
+            {"type": "at", "data": {"qq": "22222"}},
+            {"type": "at", "data": {"qq": "all"}},
+        ],
+    }
+    ev = normalize_event(raw, settings)
+    assert ev["text"] == "@你 在吗 @某人@你"
+
+
+def test_at_self_flag_only_on_group_events(settings):
+    """群聊事件才带 `at_self`；私聊分支不带那个键。
+
+    私聊里没有"@我"这个语境，硬塞一个字段只会让下游以为它有含义。
+
+    变异方式：把 `at_self` 塞进 `base` ⇒ `"at_self" in ev` 对私聊也成立 ⇒ 红。
+    """
+    called = _group("789", "111", "叫你", message_id=43)
+    called["message"] = [
+        {"type": "at", "data": {"qq": "10000"}},
+        {"type": "text", "data": {"text": "叫你"}},
+    ]
+    ev = normalize_event(called, settings)
+    assert ev["at_self"] is True
+    assert ev["group_id"] == "789"
+
+    plain = normalize_event(_group("789", "111", "闲聊", message_id=44), settings)
+    assert plain["at_self"] is False
+
+    private = normalize_event(_private("111", "私聊", message_id=45), settings)
+    assert "at_self" not in private
+
+
+def test_at_self_counts_all_mention(settings):
+    """@全体成员也算叫她 —— 那是一声吆喝，不是背景噪音。"""
+    raw = _group("789", "111", "集合", message_id=46)
+    raw["message"] = [
+        {"type": "at", "data": {"qq": "all"}},
+        {"type": "text", "data": {"text": " 集合"}},
+    ]
+    assert normalize_event(raw, settings)["at_self"] is True
+
+
+def test_at_self_requires_configured_self_uin(settings):
+    """没配 `self_uin` 时不许瞎猜：全 False（不知道自己的号，就认不出是在叫自己）。
+
+    变异方式：去掉 `at_self()` 里的 `if not own: return False` ⇒ 用空
+    `self_uin` 比对时 `qq == ""` 不成立，实际结果仍是 False —— 所以这条
+    还钉了 `@全体` 那一路，避免它被"碰巧过"糊住。
+    """
+    from dataclasses import replace
+
+    from src.services.qq_bridge import at_self
+
+    no_uin = replace(settings, self_uin="")
+    saying = [{"type": "at", "data": {"qq": "10000"}},
+              {"type": "text", "data": {"text": "叫你"}}]
+    assert at_self(saying, "") is False
+    assert at_self(saying, "10000") is True
+    assert at_self([{"type": "at", "data": {"qq": "all"}}], "") is False
+    assert normalize_event(
+        {"post_type": "message", "message_type": "group", "group_id": 789,
+         "user_id": 111, "message_id": 47, "message": saying},
+        no_uin)["at_self"] is False
+
+
 def test_long_text_is_truncated(settings):
     raw = _private("111", "啊" * 9000, message_id=41)
     ev = normalize_event(raw, settings)
