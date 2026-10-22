@@ -65,7 +65,7 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2681  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 2452  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
 #                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
 #                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
@@ -74,6 +74,9 @@ _LOC_PIN = 2681  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 
 #                 2026-10-22 批 2 把 C4 文本后处理（_humanize_response）搬进
 #                 src/core/chat_parts/text_postprocess.py：-125 行，+2 行 import/基类，
 #                 净 -123 → 2681。
+#                 2026-10-22 批 3 把 C7/C8/C9（游戏回退/屏幕监听/杂项 14 个方法）搬进
+#                 src/core/chat_parts/game_misc.py：-230 行，+2 行 import/基类，
+#                 净 -228 → 2452。
 #                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
@@ -148,6 +151,34 @@ def test_text_postprocess_lives_in_mixin_not_chatmanager():
 def test_text_postprocess_reachable_on_chatmanager():
     """② 公开面: _humanize_response 在 ChatManager 上照样可达"""
     for name in _TEXT_METHODS:
+        assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
+
+
+# ── chat_manager 拆分批 3 门禁（2026-10-22）────────────────────────────
+# C7/C8/C9（游戏回退 / 屏幕监听 / 杂项 14 个方法）已迁 src/core/chat_parts/game_misc.py。
+# 行为锁定在 tests/test_chat_game_misc.py（拆前基线快照）。
+
+_GAME_MISC = (
+    "_build_game_context_fallback", "init_screen_service", "start_screen_monitoring",
+    "_on_teammate_speech", "stop_screen_monitoring", "add_teammate_speech",
+    "get_game_screen_summary", "toggle_game_mode", "set_game_mode",
+    "_switch_tts_for_game_mode", "_ensure_session", "get_session_stats",
+    "export_session", "get_all_persona_sessions",
+)
+_GM_MIXIN_PATH = "src/core/chat_parts/game_misc.py"
+
+
+def test_game_misc_lives_in_mixin_not_chatmanager():
+    """① C7/C8/C9 方法归 mixin；ChatManager 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_GM_MIXIN_PATH, "GameMiscMixin")
+    cm_defs = _class_body_defs(_CM_PATH, "ChatManager")
+    assert set(_GAME_MISC) <= mixin_defs, "游戏/屏幕/杂项方法流失在 mixin 之外"
+    assert not (set(_GAME_MISC) & cm_defs), "游戏/屏幕/杂项方法回流 ChatManager 类体"
+
+
+def test_game_misc_reachable_on_chatmanager():
+    """② 公开面: 14 名在 ChatManager 上照样可达"""
+    for name in _GAME_MISC:
         assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
 
 

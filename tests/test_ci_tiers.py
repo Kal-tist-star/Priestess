@@ -112,9 +112,13 @@ def test_fast_tier_stays_fast():
     chat_manager 拆分批 2 的配对快照: `_humanize_response` 拆进
     `src/core/chat_parts/text_postprocess.py` 前后逐字节一致。纯正则/字符串,
     不 import Qt, 按同一把尺子该收快档。
+
+    2026-10-22 再调到 69: 新增 `test_chat_game_misc.py`(13 用例 / ~0.8s),
+    chat_manager 拆分批 3 的拆前基线快照: 游戏知识过期判定/队友语音去重/
+    屏幕摘要/导出/所有会话五组纯逻辑, 不 import Qt。
     """
-    assert len(ci.FAST) <= 68, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 68 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 69, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 69 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

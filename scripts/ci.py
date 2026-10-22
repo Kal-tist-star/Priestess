@@ -128,6 +128,8 @@ FAST = (
     # L1 放权: 15 条用例, 真 Outbox/ContactRegistry + 主窗方法体。
     # 守"L0 不变/白名单才放行/群聊不自动/每轮同步钟 drain"四条语义。
     "test_l1_auto_reply.py",
+    # chat_manager 拆分批 3: 13 条快照探针, 拆前基线锁定, 逐参数 fail-loud。
+    "test_chat_game_misc.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
