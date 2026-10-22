@@ -65,7 +65,7 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2245  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 1849  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
 #                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
 #                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
@@ -80,6 +80,9 @@ _LOC_PIN = 2245  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 
 #                 2026-10-22 批 4 把 C2 会话管理（7 个方法）搬进
 #                 src/core/chat_parts/session_ops.py：-208 行，+2 行 import/基类，
 #                 净 -206 → 2245。
+#                 2026-10-22 批 5 把 C5 系统提示构建 + 记忆总结（5 个方法）搬进
+#                 src/core/chat_parts/prompt_context.py：-395 行，+1 行 import，
+#                 类声明同行追加基类，净 -396 → 1849。
 #                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
@@ -207,6 +210,32 @@ def test_session_ops_lives_in_mixin_not_chatmanager():
 def test_session_ops_reachable_on_chatmanager():
     """② 公开面: 7 名在 ChatManager 上照样可达"""
     for name in _SESSION_OPS:
+        assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
+
+
+# ── chat_manager 拆分批 5 门禁（2026-10-22）────────────────────────────
+# C5 系统提示构建 + 记忆总结（5 个方法）已迁 src/core/chat_parts/prompt_context.py。
+# 这些方法依赖 PromptBuilder/Storage/API 等外部服务，行为由既有全量用例覆盖；
+# 这里只钉「归位 mixin、不在类体回流、ChatManager 上可达」。
+
+_PROMPT_METHODS = (
+    "_build_full_system_prompt", "_build_game_context", "_ai_self_reflection",
+    "_summarize_conversation", "_ai_summarize_memories",
+)
+_PC_MIXIN_PATH = "src/core/chat_parts/prompt_context.py"
+
+
+def test_prompt_context_lives_in_mixin_not_chatmanager():
+    """① C5 方法归 mixin；ChatManager 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_PC_MIXIN_PATH, "PromptContextMixin")
+    cm_defs = _class_body_defs(_CM_PATH, "ChatManager")
+    assert set(_PROMPT_METHODS) <= mixin_defs, "C5 系统提示/记忆总结方法流失在 mixin 之外"
+    assert not (set(_PROMPT_METHODS) & cm_defs), "C5 系统提示/记忆总结方法回流 ChatManager 类体"
+
+
+def test_prompt_context_reachable_on_chatmanager():
+    """② 公开面: 5 名在 ChatManager 上照样可达"""
+    for name in _PROMPT_METHODS:
         assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
 
 
