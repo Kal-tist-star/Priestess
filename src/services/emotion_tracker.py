@@ -40,6 +40,43 @@ class EmotionTracker:
         """获取最近n条情感状态"""
         return self._history[-n:]
 
+    @property
+    def current(self) -> EmotionState:
+        """最近一次的情感状态；还没更新过时给中性默认值。
+
+        存在理由：`PromptBuilder.build()` 拿 `emotion_trend.current.discrete`
+        做情绪标签，而 QQ 那条路传进来的是 tracker 本身（见
+        `chat_parts/contact_view.py` 的 `build_contact_context`）。没有这个
+        属性时那句会 AttributeError 并**静默进 except**，情绪标签永远是空串。
+        """
+        if self._history:
+            return self._history[-1]
+        return EmotionState()
+
+    def snapshot(self) -> EmotionTrend:
+        """按当前历史算一次趋势，**不**追加新状态。
+
+        与 `update()` 的区别只有一条：`update()` 会先 append 再算。这里给
+        只读消费者用（系统提示构建每轮都跑，不能因为拼提示就污染轨迹）。
+        """
+        return EmotionTrend(
+            current=self.current,
+            trend=self._calculate_trend(),
+            velocity=self._calculate_velocity(),
+            turning_point=self._detect_turning(),
+            dominant_recent=self._dominant_emotion(),
+        )
+
+    def describe_trend(self) -> str:
+        """自然语言描述走势 —— 与 `EmotionTrend.describe_trend()` 同接口。
+
+        历史不足两条时返回空串：那时说不出任何有信息量的走势，编一句
+        "情绪平稳" 只是噪声。
+        """
+        if len(self._history) < 2:
+            return ""
+        return self.snapshot().describe_trend()
+
     def clear(self):
         """清空历史（切换会话时用）"""
         self._history.clear()

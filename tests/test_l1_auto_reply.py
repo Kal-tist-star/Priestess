@@ -286,3 +286,75 @@ def test_get_qq_reply_sink_reads_mode(monkeypatch):
     cm.get_qq_reply_sink = ContactViewMixin.get_qq_reply_sink.__get__(
         cm, SimpleNamespace)
     assert cm.get_qq_reply_sink() is sentinel
+
+
+def test_get_qq_reply_sink_reads_config_through_the_real_chatmanager(monkeypatch):
+    """**真机回归**：`ChatManager` 上没有 `config_manager` 属性。
+
+    `ChatManager.__init__` 把注入的 ConfigManager 存进 `self._cfg`
+    （`src/core/chat_manager.py:221`）。上一版 `get_qq_reply_sink` 写的是
+    `getattr(self, "config_manager", None)` —— 在真 ChatManager 上恒 None，
+    于是 `raw` 恒 `{}`，`group_autonomy` 恒 False。
+
+    这条用例必须**用真的 `ChatManager`**：上面那条假件按 `config_manager`
+    这个名字注入，恰好绕过了真缺陷，2026-10-23 真机验证（群消息进 outbox
+    后停在 pending、`approved_by=None`）才把它抓出来。
+    """
+    from src.core.chat_parts.contact_view import ContactViewMixin
+    from src.core.chat_manager import ChatManager
+
+    storage = StorageService(db_path=":memory:")
+    seen = {}
+
+    def _fake_sink(box, reg, persona, auto_approve_uins=None,
+                   group_autonomy=False):
+        seen["auto"] = auto_approve_uins
+        seen["group"] = group_autonomy
+        return object()
+
+    monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)
+
+    class _Cfg:
+        def get(self, key, default=None):
+            if key == "qq_bridge":
+                return {"mode": "L1", "l1_allow": "123",
+                        "group_autonomy": True}
+            return default
+
+    cm = ChatManager.__new__(ChatManager)
+    cm.storage = storage
+    cm.current_session = SimpleNamespace(persona_id="银狼")
+    cm._cfg = _Cfg()
+
+    # 真 ChatManager 上确实没有这个属性 —— 这正是缺陷的土壤
+    assert not hasattr(cm, "config_manager")
+
+    sink = ContactViewMixin.get_qq_reply_sink.__get__(
+        cm, SimpleNamespace)()
+    assert sink is not None, "配置读不到 → sink 建不出来"
+    assert seen["auto"] == {"123"}, "L1 白名单没读到"
+    assert seen["group"] is True, "group_autonomy 没读到（群里会永远 pending）"
+
+
+def test_get_qq_reply_sink_falls_back_to_config_manager_attr(monkeypatch):
+    """老替身按 `config_manager` 打名字时仍要走通（不破坏既有调用面）。"""
+    from src.core.chat_parts.contact_view import ContactViewMixin
+
+    storage = StorageService(db_path=":memory:")
+    seen = {}
+
+    def _fake_sink(box, reg, persona, auto_approve_uins=None,
+                   group_autonomy=False):
+        seen["group"] = group_autonomy
+        return object()
+
+    monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)
+    cm = SimpleNamespace(
+        storage=storage,
+        current_session=SimpleNamespace(persona_id="银狼"),
+        config_manager=SimpleNamespace(
+            get=lambda key, default=None: {"group_autonomy": True}),
+    )
+    assert ContactViewMixin.get_qq_reply_sink.__get__(
+        cm, SimpleNamespace)() is not None
+    assert seen["group"] is True

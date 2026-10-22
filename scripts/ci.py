@@ -93,6 +93,9 @@ FAST = (
     "test_no_shadowed_methods.py",
     "test_outbox.py",
     "test_owner_facts.py",
+    # 情感接口一致性: EmotionTracker 与 EmotionTrend 可互换, 且经 ContactContext
+    # 走一遍真机链路不抛 (2026-10-23 群里说话炸 describe_trend 的回归门禁)
+    "test_emotion_trend_interface.py",
     "test_pet_emotion.py",
     "test_prompt_owner_baseline.py",
     "test_realtime_info.py",

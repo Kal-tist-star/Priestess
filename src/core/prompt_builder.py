@@ -193,9 +193,20 @@ class PromptBuilder:
             sections.append(("p1", relationship.describe_for_prompt()))
 
         if emotion_trend:
-            # 优先使用详细的 prompt 文本
+            # 优先使用详细的 prompt 文本。
+            #
+            # 第二条路有两种可能，都必须容得下：
+            #   · `EmotionTracker`（QQ 路径经 ContactContext 传进来的就是它）：
+            #     历史不足两条时 `describe_trend()` 返回空串 —— 那时说不出任何
+            #     有信息量的走势，这里就不该为它留一个只有标题的空段。
+            #   · `EmotionTrend`（桌面路径）：`get_prompt_text()` 恒非空，走不到这里。
             detailed = emotion_trend.get_prompt_text()
-            sections.append(("p1", detailed if detailed else f"## 用户的情感状态\n{emotion_trend.describe_trend()}"))
+            if detailed:
+                sections.append(("p1", detailed))
+            else:
+                trend_text = emotion_trend.describe_trend()
+                if trend_text:
+                    sections.append(("p1", f"## 用户的情感状态\n{trend_text}"))
 
         # 用户画像
         if user_profile:

@@ -465,12 +465,19 @@ def build(..., conversation_mode: str = None,
 class ContactContext:
     contact: dict                 # contacts 行
     relationship: RelationshipStage
-    emotion_trend: Optional[EmotionTrend]
+    emotion_trend: Any            # 实际传 EmotionTracker（2026-10-23 更正，见下）
     user_profile: Optional[UserProfile]
     episodic: Optional[EpisodicMemory]
     owner_id: str                 # 检索过滤用
     trust_tier: int
 ```
+
+> **2026-10-23 更正**：`emotion_trend` 里实际装的是**有状态的 `EmotionTracker`**
+> （它自己记轨迹、能 `update()`），不是上面写的 `EmotionTrend`；字段注解因此是
+> `Any`（`src/core/contact_context.py:72`）。两个实现必须保持 `current` /
+> `get_prompt_text()` / `describe_trend()` 三个成员一致 —— 缺一个就是运行时
+> `AttributeError`，而它在提示构建里会表现为「群里完全不回复」（2026-10-23 真机）。
+> 门禁：`tests/test_emotion_trend_interface.py`。
 
 新增一个 `src/core/chat_parts/prompt_layers.py` 负责"从全局/对话者两层装配 sections"，`prompt_builder.build()` 里原有的 26 个分支保持不动，只在最前面插一句"如果有 contact_context，就用分层装配的 sections 替换 P1 段"。实现上更干净的做法是让 `build()` 内部调用 `_build_sections()`，但 B1 优先保证**零回归**：插入式 if，不动缩进。
 

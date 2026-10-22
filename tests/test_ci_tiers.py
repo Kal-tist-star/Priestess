@@ -135,9 +135,15 @@ def test_fast_tier_stays_fast():
     边界: 建档不提升权限 / 不覆盖已有的名字 / 群消息归说话人不归群。它是
     "表在、门禁绿、功能不生效"那类事故的防线 —— contacts 从 B1 P0 起零写入
     整整一个周期, 而当时全量门禁是绿的。
+    2026-10-23 再调到 74: 新增 `test_emotion_trend_interface.py`(10 用例 /
+    ~0.7s, 纯 dataclass 假件, 不碰 Qt)。守 QQ 路径把 `EmotionTracker` 当
+    `emotion_trend` 传进提示构建的两颗雷: 空历史 fallback 调 `describe_trend()`
+    会 AttributeError(群里直接不回复), `current` 缺失被静默吞成"情绪标签永远
+    空串"。两者都只在**真 ChatManager + 真 contact_context** 组合下才现形,
+    值得在 pre-commit 拦住。
     """
-    assert len(ci.FAST) <= 73, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 73 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 74, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 74 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

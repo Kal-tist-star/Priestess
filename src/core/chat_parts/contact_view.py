@@ -155,13 +155,29 @@ class ContactViewMixin:
             # `switch_persona(persona, contact_id)` 切会话, 这里跟着走就不会串。
             session = getattr(self, "current_session", None)
             persona = getattr(session, "persona_id", None) or "银狼"
-            # L1 白名单：配置在 config_manager 的 qq_bridge 段。mode==L1 时
-            # 才传名单；L0 传 None（一个字节的行为都不变）。改配置后重启生效，
-            # 与 qq_bridge 的 validate 口径一致。
+            # L1 白名单 / 群聊开关：配置在 ConfigManager 的 qq_bridge 段。
+            # mode==L1 时才传名单；L0 传 None（一个字节的行为都不变）。改配置
+            # 后重启生效，与 qq_bridge 的 validate 口径一致。
+            #
+            # **取配置要走 `_get_config()`，不能读 `self.config_manager`**：
+            # ChatManager 把构造时注入的 ConfigManager 存进 `self._cfg`
+            # （chat_manager.py:221），根本没有 `config_manager` 这个属性。
+            # 2026-10-23 真机验证抓到的正是这一处 —— 读不到配置时 `raw` 恒 `{}`，
+            # `group_autonomy` 于是恒 False，群里说话永远停在 pending。
+            # 门禁当初测绿是因为假件用 SimpleNamespace 注入了这个不存在的属性。
+            # `config_manager` 仍作兜底：老测试与外部替身是按这个名字打的。
             auto_approve_uins = None
             group_autonomy = False
             try:
-                cfg = getattr(self, "config_manager", None)
+                cfg = None
+                try:
+                    getter = getattr(self, "_get_config", None)
+                    if callable(getter):
+                        cfg = getter()
+                except Exception:  # noqa: BLE001 - 取不到就走下面的兜底
+                    cfg = None
+                if cfg is None:
+                    cfg = getattr(self, "config_manager", None)
                 raw = (cfg.get("qq_bridge", {}) if cfg else {}) or {}
                 if str(raw.get("mode") or "L0") == "L1":
                     auto_approve_uins = {
