@@ -51,6 +51,7 @@ FAST = (
     # 纯逻辑/契约/AST 门禁(不碰 Qt, 不建窗口)
     "test_api_client_stream.py",
     "test_chat_manager.py",
+    "test_chat_text_postprocess.py",
     "test_config.py",
     "test_config_security.py",
     "test_contact_isolation.py",

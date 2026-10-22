@@ -107,9 +107,14 @@ def test_fast_tier_stays_fast():
     2026-10-22 再调到 67: 新增 `test_l1_auto_reply.py`(15 用例 / 2.4s),
     L1 放权的"L0 不变 / 白名单才放行 / 群聊不自动 / 每轮同步钟 drain"
     四条语义。真 Outbox/ContactRegistry + 主窗方法体, 与 B2.4 同一套手法。
+
+    2026-10-22 再调到 68: 新增 `test_chat_text_postprocess.py`(15 用例 / ~2.2s),
+    chat_manager 拆分批 2 的配对快照: `_humanize_response` 拆进
+    `src/core/chat_parts/text_postprocess.py` 前后逐字节一致。纯正则/字符串,
+    不 import Qt, 按同一把尺子该收快档。
     """
-    assert len(ci.FAST) <= 67, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 67 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 68, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 68 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

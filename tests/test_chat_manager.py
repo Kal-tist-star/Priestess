@@ -65,12 +65,15 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2806  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 2681  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
 #                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
 #                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
 #                 2026-10-21 A 线 P4 在 add_user_message 里挂 note_user_tapped +7、
 #                 并行压掉 14 个连续空行 -14，净 -7 → 2806。
+#                 2026-10-22 批 2 把 C4 文本后处理（_humanize_response）搬进
+#                 src/core/chat_parts/text_postprocess.py：-125 行，+2 行 import/基类，
+#                 净 -123 → 2681。
 #                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
@@ -124,6 +127,28 @@ def test_split_gates_have_teeth(tmp_path):
         pass
     else:
         raise AssertionError("棘轮比较器吃掉了超限反例 —— 判据失明")
+
+
+# ── chat_manager 拆分批 2 门禁（2026-10-22）────────────────────────────
+# C4 文本后处理（_humanize_response）已迁 src/core/chat_parts/text_postprocess.py。
+# 行为锁定在 tests/test_chat_text_postprocess.py（拆前基线快照）。
+
+_TEXT_METHODS = ("_humanize_response",)
+_TP_MIXIN_PATH = "src/core/chat_parts/text_postprocess.py"
+
+
+def test_text_postprocess_lives_in_mixin_not_chatmanager():
+    """① C4 方法归 mixin；ChatManager 类体不得再定义 _humanize_response"""
+    mixin_defs = _class_body_defs(_TP_MIXIN_PATH, "TextPostprocessMixin")
+    cm_defs = _class_body_defs(_CM_PATH, "ChatManager")
+    assert set(_TEXT_METHODS) <= mixin_defs, "C4 文本后处理方法流失在 mixin 之外"
+    assert not (set(_TEXT_METHODS) & cm_defs), "C4 文本后处理方法回流 ChatManager 类体"
+
+
+def test_text_postprocess_reachable_on_chatmanager():
+    """② 公开面: _humanize_response 在 ChatManager 上照样可达"""
+    for name in _TEXT_METHODS:
+        assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
 
 
 # ── A 线 P4 接线: add_user_message 是打断的唯一入口 ──

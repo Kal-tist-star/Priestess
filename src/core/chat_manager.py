@@ -27,6 +27,7 @@ from ..utils.logger import get_logger
 
 from .chat_parts.service_getters import ServiceGettersMixin
 from .chat_parts.contact_view import ContactViewMixin
+from .chat_parts.text_postprocess import TextPostprocessMixin
 
 
 logger = get_logger(__name__)
@@ -179,7 +180,7 @@ def _proactive_search(text: str, persona_name: str) -> str:
     return ""
 
 
-class ChatManager(ServiceGettersMixin, ContactViewMixin):
+class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin):
 
     """聊天管理器
 
@@ -2447,132 +2448,6 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin):
         except Exception as e:
 
             logger.warning(f"AI记忆总结失败: {e}")
-
-
-
-    def _humanize_response(self, text: str) -> str:
-
-        """后处理：去AI味——基于中文AI写作模式库"""
-
-        import re as _re
-
-
-
-        # 1. 去掉全角长动作描述（8字以上=舞台剧，短的保留=自然肢体动作）
-
-        text = _re.sub(r'（[^）]{8,30}）', '', text)
-
-
-
-        # 2. 去掉半角长动作描述
-
-        text = _re.sub(r'\([^)]{5,20}\)', '', text)
-
-
-
-        # 3. 中文AI味模式替换——去"舞台剧感"
-
-        _cn_slop = [
-
-            # 结构套话
-
-            (r'首先[，,]?\s*', ''),
-
-            (r'其次[，,]?\s*', ''),
-
-            (r'再次[，,]?\s*', ''),
-
-            (r'最后[，,]?\s*', ''),
-
-            (r'总[之的][，,]?\s*', ''),
-
-            (r'综上[所而]述[，,]?\s*', ''),
-
-            # AI废话
-
-            (r'值得注意的[是事][，,]?\s*', ''),
-
-            (r'在当今社会[背景环]?境?下[，,]?\s*', ''),
-
-            (r'从某种[意角]义?[上来]?说[，,]?\s*', ''),
-
-            (r'不可否认[的的是]?[，,]?\s*', ''),
-
-            (r'不得不说[，,]?\s*', ''),
-
-            (r'众所周[知周][，,]?\s*', ''),
-
-            # 客服语气
-
-            (r'希望[以这]?[能对]?[您你]有[所帮]?[帮助益][！。]?\s*', ''),
-
-            (r'如果[您你]还有[其任]何?[问他疑][题问惑][，,]\s*[请欢]?[随时]?[联咨][系询][我咱][。！]?\s*', ''),
-
-            (r'很高兴[能为能]?[您你][服解]?[务答][。！]?\s*', ''),
-
-            # 报告句式
-
-            (r'根据[我我]?的?分[析数]?[据显]?[示明][，,]?\s*', ''),
-
-            (r'通过[以对]?上?[分研调]?[析究查][，,]?\s*', ''),
-
-            (r'让我[们来]?深入[分了]?[析解][一以]?下[。！]?\s*', ''),
-
-            # 讨好语
-
-            (r'这是一个[非很]?[常好]的?[问想][题法][！。，]?\s*', ''),
-
-            (r'你说[得的][非很]?[对好][！。，]?\s*', ''),
-
-            (r'你提[出到]的[这个]?[问观][题点][非很]?[有帮]?[意助][义思][。！]?\s*', ''),
-
-            # 幼儿园老师
-
-            (r'让我们[一起]?[共努]?[同力][吧！。]?\s*', ''),
-
-            (r'我[们相]?[信相]?[你您]?[一能]?定[可会]?[以的][！。]?\s*', ''),
-
-            # AI独有标签
-
-            (r'作[为作]?一[个名位]?AI[语助模言手型模]?[型手]?[，,]?\s*', ''),
-
-            (r'我理解[您你]的[感心][受情][，,]?\s*', ''),
-
-        ]
-
-        for pattern, replacement in _cn_slop:
-
-            text = _re.sub(pattern, replacement, text, flags=_re.IGNORECASE)
-
-
-
-        # 4. 去多余标点（连续逗号、多余空格）
-
-        text = _re.sub(r'[，,]{2,}', '，', text)
-
-        text = _re.sub(r'[。！]{2,}', '。', text)
-
-        text = _re.sub(r'\s{2,}', ' ', text)
-
-
-
-        # 5. 长度控制——放宽到200字，保留AI完整表达能力
-
-        if len(text) > 200:
-
-            cut = text[:200]
-
-            for sep in ['。', '？', '！', '\n', '\r']:
-
-                idx = cut.rfind(sep)
-
-                if idx > 60:
-
-                    return text[:idx + 1]
-
-            return text[:280] + '...'
-
-        return text.strip()
 
 
 
