@@ -65,7 +65,7 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 2452  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 2245  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
 #                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
 #                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
@@ -77,6 +77,9 @@ _LOC_PIN = 2452  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 
 #                 2026-10-22 批 3 把 C7/C8/C9（游戏回退/屏幕监听/杂项 14 个方法）搬进
 #                 src/core/chat_parts/game_misc.py：-230 行，+2 行 import/基类，
 #                 净 -228 → 2452。
+#                 2026-10-22 批 4 把 C2 会话管理（7 个方法）搬进
+#                 src/core/chat_parts/session_ops.py：-208 行，+2 行 import/基类，
+#                 净 -206 → 2245。
 #                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
@@ -179,6 +182,31 @@ def test_game_misc_lives_in_mixin_not_chatmanager():
 def test_game_misc_reachable_on_chatmanager():
     """② 公开面: 14 名在 ChatManager 上照样可达"""
     for name in _GAME_MISC:
+        assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
+
+
+# ── chat_manager 拆分批 4 门禁（2026-10-22）────────────────────────────
+# C2 会话管理（7 个方法）已迁 src/core/chat_parts/session_ops.py。
+
+_SESSION_OPS = (
+    "switch_persona", "_auto_backup_if_needed", "backup_now",
+    "ensure_initial_session", "new_session_for_current_persona",
+    "_build_session", "_maybe_update_session_title",
+)
+_SO_MIXIN_PATH = "src/core/chat_parts/session_ops.py"
+
+
+def test_session_ops_lives_in_mixin_not_chatmanager():
+    """① C2 方法归 mixin；ChatManager 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_SO_MIXIN_PATH, "SessionOpsMixin")
+    cm_defs = _class_body_defs(_CM_PATH, "ChatManager")
+    assert set(_SESSION_OPS) <= mixin_defs, "会话管理方法流失在 mixin 之外"
+    assert not (set(_SESSION_OPS) & cm_defs), "会话管理方法回流 ChatManager 类体"
+
+
+def test_session_ops_reachable_on_chatmanager():
+    """② 公开面: 7 名在 ChatManager 上照样可达"""
+    for name in _SESSION_OPS:
         assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
 
 
