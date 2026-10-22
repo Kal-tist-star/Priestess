@@ -12,6 +12,7 @@
 两份会各自漂。
 """
 
+import ast
 from pathlib import Path
 
 from test_chat_manager import (_assert_loc_within, _class_body_defs,
@@ -28,7 +29,10 @@ _MW_PATH = "src/gui/main_window.py"
 # 2026-10-22 批 3 把消息流 17 个方法（用户输入→回复落屏/朗读/桌宠 + 四只轻量心跳）
 # 搬进 src/gui/message_flow.py：-327 行（含随迁的分节头一行），+1 行 import，
 # 净 -327 → 2170。
-_LOC_PIN = 2170
+# 2026-10-22 批 4 把抽屉宿主机制（两张类级表 + 7 个方法 + eventFilter）搬进
+# src/gui/drawer_host.py：-117 行（含随迁的分节头一行与尾部空行），+1 行 import，
+# 净 -116 → 2054。
+_LOC_PIN = 2054
 
 
 # ── 批 1：后台接线（微信 / QQ / 生活时钟）──────────────────────────────
@@ -147,6 +151,83 @@ def test_message_flow_reachable_on_mainwindow():
     for name in _FLOW_METHODS:
         assert hasattr(MainWindow, name), f"MainWindow 丢失 {name}"
         assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
+
+
+# ── 批 4：抽屉宿主机制（几何 / 生命周期 / 遮罩认领）──────────────────────
+# 搬进 src/gui/drawer_host.py 的 DrawerHostMixin。
+# 这一组的边界是「机制 vs 内容」：放到哪、多宽、怎么收、怎么拆、遮罩点了算什么，
+# 是机制；抽屉里画什么（_build_*_into / _refresh_*）是内容，留原地。
+# 两张类级表跟过来是因为它们就是机制的输入（宽度 + opener），
+# `type(win)._DRAWER_WIDTHS` 经 MRO 照样取得到。
+
+_DRAWER_METHODS = (
+    "_drawer_width", "_drawer_anchor", "_drawer",
+    "_watch_drawer_backdrop", "_hide_other_drawers",
+    "_dispose_drawer", "_rebuild_drawer_content",
+    "eventFilter",
+)
+_DRAWER_MIXIN_PATH = "src/gui/drawer_host.py"
+
+
+def test_drawer_host_lives_in_mixin_not_mainwindow():
+    """① 8 名归 mixin；MainWindow 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_DRAWER_MIXIN_PATH, "DrawerHostMixin")
+    mw_defs = _class_body_defs(_MW_PATH, "MainWindow")
+    assert set(_DRAWER_METHODS) <= mixin_defs, "抽屉机制方法流失在 mixin 之外"
+    assert not (set(_DRAWER_METHODS) & mw_defs), "抽屉机制回流 MainWindow 类体"
+
+
+def test_drawer_tables_live_with_the_mechanism():
+    """② 两张表跟着机制走：在 mixin 类体里，且 MainWindow 类体不再重定义
+
+    **这条不是形式主义**：`_DRAWER_WIDTHS` 是「抽屉集合的一处真相」，
+    `_hide_other_drawers` / `resizeEvent` / `_propagate_theme` 三处都遍历它。
+    如果它被复制回 MainWindow 类体（两处同名常量），MRO 会让 MainWindow 那份
+    赢 —— 而 `test_drawer_tables_are_keyed_alike` 读的是 `type(win)._DRAWER_WIDTHS`，
+    它照旧绿：断言根本不区分「哪一层的表」。所以这里必须钉「只有一处定义」。
+
+    `_DRAWER_OPENERS` 漏补一行只会让「切角色跟随」静默失效，没有任何断言会红，
+    回迁同样是静默的 —— 故两张表一起钉。
+    """
+    mixin_tree = ast.parse(Path(_DRAWER_MIXIN_PATH).read_text(encoding="utf-8"),
+                           _DRAWER_MIXIN_PATH)
+    mixin_cls = next(n for n in mixin_tree.body
+                     if isinstance(n, ast.ClassDef)
+                     and n.name == "DrawerHostMixin")
+    mixin_assigns = {t.targets[0].id for t in mixin_cls.body
+                     if isinstance(t, ast.Assign)
+                     and isinstance(t.targets[0], ast.Name)}
+    assert {"_DRAWER_WIDTHS", "_DRAWER_OPENERS"} <= mixin_assigns, \
+        "两张抽屉表不在 DrawerHostMixin 类体里"
+
+    mw_tree = ast.parse(Path(_MW_PATH).read_text(encoding="utf-8"), _MW_PATH)
+    mw_cls = next(n for n in mw_tree.body
+                  if isinstance(n, ast.ClassDef) and n.name == "MainWindow")
+    mw_assigns = {t.targets[0].id for t in mw_cls.body
+                  if isinstance(t, ast.Assign)
+                  and isinstance(t.targets[0], ast.Name)}
+    assert not ({"_DRAWER_WIDTHS", "_DRAWER_OPENERS"} & mw_assigns), \
+        "抽屉表回流 MainWindow 类体 —— 副本会压掉 mixin 那份，且既有门禁看不出来"
+
+
+def test_drawer_host_reachable_on_mainwindow():
+    """③ 公开面：8 名在 MainWindow 上照样可达
+
+    这批全是**热路径**：七个导航方法各自 `_hide_other_drawers(attr)`，`resizeEvent`
+    每像素调 `_drawer_anchor()`，四只抽屉的 builder 里 `clicked.connect(self._hide_*)`
+    在构造期按 bound method 取，`init_ui` 里 `_hide_other_drawers` 也直接在
+    `_on_nav_history` 等入口用。名字一丢就是点导航时 AttributeError。
+
+    更要紧的是 `eventFilter`：它是 Qt 虚函数，`QObject` 基类自带实现 —— 名字若
+    没在 MRO 上，`super().eventFilter(...)` 那条路还在（`QMainWindow` 的实现），
+    **点击遮罩会静默失效**，而 `installEventFilter` 照装不误、不报任何错。
+    """
+    from src.gui.main_window import MainWindow
+    for name in _DRAWER_METHODS:
+        assert hasattr(MainWindow, name), f"MainWindow 丢失 {name}"
+        assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
+    assert MainWindow._DRAWER_WIDTHS["_persona_drawer"] == 330
+    assert MainWindow._DRAWER_OPENERS["_persona_drawer"] == "_show_persona_panel"
 
 
 def test_mainwindow_loc_ratchet():
