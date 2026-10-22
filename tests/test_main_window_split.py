@@ -23,7 +23,9 @@ _MW_PATH = "src/gui/main_window.py"
 # 2026-10-22 批 1 把 8 个后台接线方法（微信自动连接 / QQ 桥接 / QQ 自我形象同步 /
 # 生活时钟）搬进 src/gui/background_wiring.py：-137 行，+1 行 import，
 # 类声明同行追加基类，净 -136 → 2566。
-_LOC_PIN = 2566
+# 2026-10-22 批 2 把 QQ 出站审核 5 个方法（抽屉三件 + 补发/重连对账两件）搬进
+# src/gui/qq_panel.py：-69 行（含随迁的分节头一行），+1 行 import，净 -69 → 2497。
+_LOC_PIN = 2497
 
 
 # ── 批 1：后台接线（微信 / QQ / 生活时钟）──────────────────────────────
@@ -66,10 +68,45 @@ def test_background_wiring_reachable_on_mainwindow():
         assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
 
 
-def test_mainwindow_loc_ratchet():
-    """③ god file 只许瘦：行数 ≤ 批 1 后实测值"""
-    _assert_loc_within(_MW_PATH, _LOC_PIN)
+# ── 批 2：QQ 出站审核（抽屉 + 补发/对账）──────────────────────────────
+# 搬进 src/gui/qq_panel.py 的 QqPanelMixin。
+# 这 5 个方法改的是同一组 `_qq_*` 状态，抽屉与补发通过
+# `QqReviewPanel(on_changed=self._drain_qq_outbox)` 咬在一起。
 
+_QQ_METHODS = (
+    "_show_qq_panel", "_build_qq_into", "_refresh_qq_panel",
+    "_drain_qq_outbox", "_check_qq_reconnect",
+)
+_QQ_MIXIN_PATH = "src/gui/qq_panel.py"
+
+
+def test_qq_panel_lives_in_mixin_not_mainwindow():
+    """① 5 名归 mixin；MainWindow 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_QQ_MIXIN_PATH, "QqPanelMixin")
+    mw_defs = _class_body_defs(_MW_PATH, "MainWindow")
+    assert set(_QQ_METHODS) <= mixin_defs, "QQ 出站审核方法流失在 mixin 之外"
+    assert not (set(_QQ_METHODS) & mw_defs), "QQ 出站审核方法回流 MainWindow 类体"
+
+
+def test_qq_panel_reachable_on_mainwindow():
+    """② 公开面：5 名在 MainWindow 上照样可达
+
+    这批被**测试直接绑方法体**用：`tests/test_qq_reconnect_drain.py` 里
+    `MainWindow._check_qq_reconnect.__get__(win, SimpleNamespace)`、
+    `tests/test_l1_auto_reply.py` 里 `MainWindow._sync_qq_profile.__get__(...)`。
+    名字一丢那些用例就 ImportError/AttributeError —— 但那是"测试炸"，
+    真正要防的是 `QqReviewPanel(on_changed=self._drain_qq_outbox)` 这种
+    **构造期取 bound method**：丢了就是开抽屉时 AttributeError。
+    """
+    from src.gui.main_window import MainWindow
+    for name in _QQ_METHODS:
+        assert hasattr(MainWindow, name), f"MainWindow 丢失 {name}"
+        assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
+
+
+def test_mainwindow_loc_ratchet():
+    """③ god file 只许瘦：行数 ≤ 最新一批后实测值"""
+    _assert_loc_within(_MW_PATH, _LOC_PIN)
 
 def test_gui_mixins_have_no_undefined_globals():
     """④ 分片 mixin 里当全局读的名字，必须在本文件导入/定义
