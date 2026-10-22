@@ -37,8 +37,9 @@ class BackgroundWiringMixin:
                 return
             self._qq_bridge = bridge
             self._qq_last_connections = 0
-            # B2.2: 收藏表情同步要先建 —— 发送器要拿它的 `face_by_tag`
-            # 才能把表情包发成原生 mface（而不是一张图片）。
+            # B2.2: 收藏表情同步器。它把本地表情包推进 QQ 收藏（手机 QQ 里
+            # 也能选），并给收藏里那些她发得出去的图写上描述。**发送链路
+            # 不依赖它** —— 出站一律发本地图片，理由见 qq_sender 模块头。
             try:
                 from ..services.sticker_sync import StickerSync
                 persona = getattr(bridge.settings, "persona", "") or \
@@ -51,11 +52,8 @@ class BackgroundWiringMixin:
             try:
                 from ..services.outbox import Outbox
                 from ..services.qq_sender import QqSender
-                sticker_sync = getattr(self, "_qq_sticker_sync", None)
                 self._qq_sender = QqSender(
-                    bridge, Outbox(self.chat_manager.storage), bridge.settings,
-                    sticker_faces=(sticker_sync.face_by_tag
-                                   if sticker_sync is not None else None))
+                    bridge, Outbox(self.chat_manager.storage), bridge.settings)
             except Exception:
                 self._qq_sender = None
             asyncio.ensure_future(bridge.start())

@@ -171,12 +171,29 @@ get_ai_response() 产出文本
 | 内容 | 消息段 | 备注 |
 |---|---|---|
 | 普通文本 | `text` | 长文按句拆 1–3 条，不整段轰过去 |
-| 表情包（她的收藏） | **`mface`** | 需要 `emoji_id` + `package_id`，来自 §6 的 ledger |
-| 表情包（ledger 缺参数） | `image`（`file://` 本地路径） | 降级，效果一样但对方点不开详情 |
+| 表情包（她的收藏） | `image`（`file://` 本地路径） | **实测唯一可行形态**，见下方勘误 |
 | 图片 | `image` | 她换头像用的候选图等 |
 | 语音 | `record` | NapCat 内置 ffmpeg 转 silk，B2 不开放（见 §12） |
 
-**`mface` 优先于 `image`**：收藏表情发出去是原生表情，对方能看到表情包详情；`image` 只是一张图。门禁 G-26 锁这个优先级。
+> **2026-10-22 勘误（真机实测，推翻了本节原来的 `mface` 方案）**：
+> `fetch_custom_face_detail` 返回的是**个人收藏表情**（`personal_emoji`），
+> 20 个字段里没有 `package_id` / `key`；实测项形状为
+> `{uin, emoId, emoPath, isExist, isThumbExist, resId, url, md5,
+> emoOriginalPath, thumbPath, RomaingType, isAPNG, isMarkFace, eId, epId,
+> ocrWord, modifyWord, exposeNum, clickNum, desc}`。硬拼一个 `mface` 段发出去，
+> NTQQ 内核直接拒：`retcode 1200`、`EventChecker Failed`、
+> `EventRet.result = -13100`；**同一条消息里的 `image` 段正常送达**
+> （`retcode 0`，`message_id` 有值）。所以出站一律走 `image`，
+> 不存在"原生优先、拼不出才降级"——那两档在真机上只有一档。
+> 门禁 G-26 随之改写为「表情行发成 `image`、绝不发 `mface`」。
+
+`add_custom_face` 的返回值同样不可依赖：实测只有
+`{"result":0,"errMsg":"","isExist":0}`，**不含 `resId`**。所以推送后先记
+`md5:<hex>` 占位键，再由下一次 `fetch` 按 md5 认领成真 `resId`；
+占位键永远不送去 `set_custom_face_desc` / `delete_custom_face`（拿假键操作
+收藏夹等于盲删）。`set_custom_face_desc` 另有三个实测约束：`md5` **必填**、
+`emoji_id` **不参与定位**（`emoId`/`epId`/`eId`/`resId`/空串都成功）、
+`res_id` 必须是真的。
 
 ### 4.3 人类节奏
 
@@ -215,10 +232,10 @@ NapCat 没有搜索接口（扩展动作里关于表情的只有 `ocr_image` / `
 
 | action | 底层方法 | 能力 |
 |---|---|---|
-| `fetch_custom_face_detail` | `fetchFavEmojiList(count)` | 读收藏列表（`emojiId` / `packageId` / `resId` / `md5` / `desc`） |
-| `add_custom_face` | `addFavEmoji({...})` | **本地图片 → 她的收藏表情**（`is_mark_face=false, is_origin=true`） |
-| `set_custom_face_desc` | `modifyFavEmojiDesc(...)` | **写描述，QQ 客户端可见** |
-| `delete_custom_face` | `deleteFavEmoji(ids)` | 删除（需先取 `resId`，md5 不能直删） |
+| `fetch_custom_face_detail` | `fetchFavEmojiList(count)` | 读收藏列表（实测字段：`resId` / `md5` / `emoId` / `epId` / `desc` / `url` 等 20 个，**没有 `packageId`**） |
+| `add_custom_face` | `addFavEmoji({...})` | **本地图片 → 她的收藏表情**（`is_mark_face=false, is_origin=true`）；返回 `{result, errMsg, isExist}`，**不含 resId** |
+| `set_custom_face_desc` | `modifyFavEmojiDesc(...)` | **写描述，QQ 客户端可见**；`md5` 必填、`emoji_id` 不参与定位 |
+| `delete_custom_face` | `deleteFavEmoji(ids)` | 删除（需先取 `resId`，md5 不能直删；`res_id` 收单个字符串或列表都可以） |
 
 这条链把"图从哪来"彻底解开：ChineseBQB / 聊天记录导出 / ComfyUI 现生成，都能进她的收藏。
 
@@ -240,21 +257,27 @@ class StickerSync:
   "schema_version": 1,
   "synced_at": "2026-10-21T03:00:00",
   "faces": {
-    "<resId>": {
+    "<resId 或 md5:&lt;hex&gt; 占位键>": {
       "tag": "smug",
       "md5": "…",
-      "emoji_id": 0,
-      "package_id": 0,
+      "emoji_id": "0",
       "desc": "得意，嘴角上扬",
-      "source": "assets|chinese_bqb|chat_export|comfyui",
+      "source": "assets|qq",
       "added_at": "2026-10-21T03:00:00",
-      "expires_at": null
+      "expires_at": null,
+      "placeholder": false
     }
   }
 }
 ```
 
+键的两态是实测逼出来的：`add_custom_face` 不回 `resId`，所以刚推上去的项
+先用 `md5:<hex>` 占位（`placeholder: true`），下一次 `pull()` 按 md5 换成真
+`resId`。`package_id`/`key` 字段**已删** —— 个人收藏表情里根本没有它们。
+
 `source != "assets"` 的条目必须有 `expires_at`（人设图永久，公共梗有寿命）。
+`source == "qq"` 表示"她在 QQ 收藏里本来就有的"，程序不猜它的 tag（留空），
+标注是人的活。
 
 ### 5.4 寿命与容量
 
@@ -280,7 +303,8 @@ class StickerSync:
 P4 已经做完：三件套标注、`should_offer_sticker` 时机、频控、`understand_sticker`。B2 只改**载体**：
 
 - 候选池从 `assets/stickers/{persona}/` 扩到"本地目录 ∪ ledger 里未过期的收藏"
-- 发送从"返回 tag 让 GUI 画图"变成"返回 tag → 查 ledger → `mface` 段"
+- 发送从"返回 tag 让 GUI 画图"变成"返回 tag → 拆成独立的 `image` 行"（原计划的
+  `mface` 段已被 2026-10-22 真机实测推翻，见 §4.2 勘误）
 - `stickers.json` 的 `emotion/description/recommendation` 复用为 `set_custom_face_desc` 的文本源
 
 **不改** `should_offer_sticker` 的判据（P4 已定，改它等于改人设频率）。
@@ -343,8 +367,8 @@ NapCat 会断：NTQQ 更新、网络抖动、机器休眠、Windows 更新重启
 | G-22 | 群聊 `contact_id` 是群、`sender_id` 是人 | 两者取同一个值 |
 | G-23 | L0 未审核的消息零次调用 NapCat | 跳过 `approved_by` 检查 |
 | G-24 | 同一联系人 10 分钟超上限即拒发 | 删掉节流判断 |
-| G-25 | `pull()` 连跑两次不重复 `add_custom_face` | 去掉 md5 比对 |
-| G-26 | 有 ledger 项时优先 `mface` | 强制走 `image` |
+| G-25 | 同一个文件（md5 相同）只推一次 `add_custom_face` | 去掉 md5 比对 |
+| G-26 | 表情行发成 `image`、**绝不**发 `mface`；占位键不送去 desc/delete | 改回发 `mface`；把 `is_placeholder_res_id` 恒返回 False |
 | G-27 | `prune()` 只删过期且非 assets | 去掉 `source == "assets"` 保护 |
 | G-28 | `scrub_outgoing` 必经，手机号必被替换 | 注释掉调用 |
 | G-29 | 断线期间 pending 不丢，重启后仍在 | drain 后直接删行 |

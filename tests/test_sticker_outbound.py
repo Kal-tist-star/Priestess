@@ -1,24 +1,26 @@
 """B2.2 出站门禁 —— 她说"就这"+甩一张嘲讽脸时，QQ 那边真的收到两样东西。
 
-这组用例守的是"**收藏表情真的能在 QQ 里发出来，而不是发成一串标签或一张图**"。
+这组用例守的是"**表情标签真的变成了一张能看的图，而不是一串字符**"。
 三个环节各有一条硬边界：
 
   1. **切行**（`QqReplySink._outbound_segments`）：``[sticker:x]`` 必须变成
      独立的 ``kind=sticker`` 行，前后文本各成一行、**顺序不能颠倒**。
      不切的话标签原样飞出去，对方看到 ``[sticker:smug]`` 这串字符 ——
      那是 B2.1 就存在的显形 bug，只是当时没有载体能把它变成真表情。
-  2. **原生优先**（`QqSender._send_one`）：台账里拼得出完整 ``mface``
-     就发原生表情；拼不出才退回 ``image``。图片是**降级**不是等价物。
-  3. **不硬凑**（`sticker_sync.face_segment` 的调用方）：字段缺一个就
-     宁可发图片 —— schema 校验失败会让整条消息发不出去，比降级糟。
+  2. **出站形态是 image**：表情行由 ``QqSender._send_one`` 发成 ``image`` 段，
+     指向本地文件。**不发 ``mface``** —— 2026-10-22 用真 QQ 实测，个人收藏
+     表情拼不出可渲染的 mface 段（内核 ``retcode 1200`` /
+     ``EventRet.result = -13100`` 拒收），同一条消息里的 image 段发得掉。
+  3. **没有本地图就别造行**：发不出去的表情行只会在 outbox 里烂掉，
+     不但没意义，还会让 L1 的自动放行多出一条注定失败的行。
 
 变异方式（改坏实现，这里必须红）：
 
   · `submit_reply` 里不切段、整条当文本提交 → `test_sticker_becomes_its_own_row` 红；
   · 切段顺序改成"文本全在前、表情全在后" → `test_segments_keep_speaking_order` 红；
-  · `_send_one` 永远走 image → `test_sender_prefers_native_mface` 红；
-  · `_mface_segment` 缺字段也硬拼 → `test_sender_falls_back_when_face_incomplete` 红；
-  · 没有本地图的表情标签保留成行 → `test_tag_without_local_file_is_dropped` 红。
+  · `_send_one` 对 sticker 不带上本地路径而只发文本 → `test_sticker_row_sends_the_local_image` 红；
+  · 没有本地图的表情标签保留成行 → `test_tag_without_local_file_is_dropped` 红；
+  · `_qq_sticker_rounds % 10 == 1` 改成 `== 0` → `test_sticker_tick_runs_on_its_own_cadence` 红。
 """
 
 from __future__ import annotations
@@ -181,69 +183,37 @@ def _face_lookup(table: Dict[str, Optional[Dict[str, Any]]]):
     return lambda tag: table.get(str(tag or "").lower())
 
 
-FACE = {
-    "package_id": 1,
-    "emoji_id": "abc123",
-    "key": "k1",
-    "desc": "嘲讽",
-}
-
-
-def test_sender_prefers_native_mface(env, local_files):
-    storage, box, registry = env
-    QqReplySink(box, registry, "银狼").submit_reply("qq:10001", "[sticker:smug]")
-    _approve_all(box)
-    bridge = FakeBridge()
-    sender = QqSender(bridge, box, FakeSettings(),
-                      sticker_faces=_face_lookup({"smug": FACE}))
-    asyncio.run(sender.send_approved())
-    action, params = bridge.calls[0]
-    assert action == "send_private_msg"
-    seg = params["message"][0]
-    assert seg["type"] == "mface"
-    assert seg["data"] == {
-        "emoji_package_id": 1, "emoji_id": "abc123", "key": "k1",
-        "summary": "嘲讽",
-    }
-
-
-def test_sender_falls_back_when_face_incomplete(env, local_files):
-    """台账项缺 key —— 必须退回 image，不能硬凑一个发不出去的 mface。"""
-    storage, box, registry = env
-    QqReplySink(box, registry, "银狼").submit_reply("qq:10001", "[sticker:smug]")
-    _approve_all(box)
-    bridge = FakeBridge()
-    sender = QqSender(bridge, box, FakeSettings(),
-                      sticker_faces=_face_lookup({"smug": {"package_id": 1}}))
-    asyncio.run(sender.send_approved())
-    seg = bridge.calls[0][1]["message"][0]
-    assert seg["type"] == "image"
-    assert seg["data"]["file"].startswith("file:///")
-
-
-def test_sender_without_ledger_keeps_b21_behavior(env, local_files):
-    """没有台账（B2.0/B2.1 链路）→ 发图片，行为与 B2.2 之前一致。"""
+def test_sticker_row_sends_the_local_image(env, local_files):
+    """表情行出站形态是 ``image`` + 本地绝对路径。"""
     storage, box, registry = env
     QqReplySink(box, registry, "银狼").submit_reply("qq:10001", "[sticker:smug]")
     _approve_all(box)
     bridge = FakeBridge()
     asyncio.run(QqSender(bridge, box, FakeSettings()).send_approved())
-    assert bridge.calls[0][1]["message"][0]["type"] == "image"
+
+    action, params = bridge.calls[0]
+    assert action == "send_private_msg"
+    seg = params["message"][0]
+    assert seg["type"] == "image"
+    assert seg["data"]["file"] == "file:///" + local_files["smug"].lstrip("/")
 
 
-def test_sender_survives_broken_ledger(env, local_files):
-    """台账查询抛异常只该降级，不该让消息发不出去。"""
+def test_sticker_row_is_never_sent_as_mface(env, local_files):
+    """哪怕台账里有"像 mface"的字段，也绝不发 ``mface``。
+
+    这条钉的是实测结论：个人收藏表情（``personal_emoji``）的 ``fetch``
+    返回里没有 ``package_id``/``key``，硬拼的 mface 会被 NTQQ 内核以
+    ``-13100`` 拒收，而 image 段正常送达。多一条 mface 分支就会多一次
+    静默失败。
+    """
     storage, box, registry = env
     QqReplySink(box, registry, "银狼").submit_reply("qq:10001", "[sticker:smug]")
     _approve_all(box)
-
-    def _boom(tag):
-        raise RuntimeError("台账坏了")
-
     bridge = FakeBridge()
-    asyncio.run(QqSender(bridge, box, FakeSettings(),
-                         sticker_faces=_boom).send_approved())
-    assert bridge.calls[0][1]["message"][0]["type"] == "image"
+    asyncio.run(QqSender(bridge, box, FakeSettings()).send_approved())
+    seg = bridge.calls[0][1]["message"][0]
+    assert seg["type"] != "mface"
+    assert "emoji_package_id" not in seg.get("data", {})
 
 
 def test_sender_keeps_text_and_sticker_together(env, local_files):
@@ -253,11 +223,9 @@ def test_sender_keeps_text_and_sticker_together(env, local_files):
     sink.submit_reply("qq:10001", "就这[sticker:smug]")
     _approve_all(box)
     bridge = FakeBridge()
-    sender = QqSender(bridge, box, FakeSettings(),
-                      sticker_faces=_face_lookup({"smug": FACE}))
-    asyncio.run(sender.send_approved())
+    asyncio.run(QqSender(bridge, box, FakeSettings()).send_approved())
     kinds = [c[1]["message"][0]["type"] for c in bridge.calls]
-    assert kinds == ["text", "mface"]
+    assert kinds == ["text", "image"]
 
 
 def test_l1_auto_approve_covers_sticker_rows(env, local_files):
@@ -303,10 +271,11 @@ class _FakeSync:
         return {}
 
 
-def test_wiring_builds_sticker_sync_and_hands_it_to_sender(monkeypatch):
-    """桥起来时同时建 StickerSync，并把 `face_by_tag` 交给发送器。
+def test_wiring_builds_sticker_sync_for_its_own_cadence(monkeypatch):
+    """桥起来时建 StickerSync，并挂到窗口上供 5 分钟对账钟用。
 
-    没有这一步，表情永远发成图片 —— 台账会被建出来但没人读。
+    它**不参与发送链路**（出站一律本地图片），但台账是它的：没有这一步
+    收藏表情永远不会被推进 QQ，手机 QQ 里也就选不到她常发的那几张。
     """
     from types import SimpleNamespace
 
@@ -315,16 +284,12 @@ def test_wiring_builds_sticker_sync_and_hands_it_to_sender(monkeypatch):
     captured = {}
 
     class _Sender:
-        def __init__(self, bridge, box, settings, owner_facts=None,
-                     sticker_faces=None):
-            captured["sticker_faces"] = sticker_faces
+        def __init__(self, bridge, box, settings, owner_facts=None):
+            captured["sender_built"] = True
 
     class _Sync:
         def __init__(self, bridge, persona):
             captured["sync_persona"] = persona
-
-        def face_by_tag(self, tag, now=None):
-            return {"tag": tag}
 
     class _Bridge:
         settings = SimpleNamespace(persona="银狼")
@@ -358,7 +323,8 @@ def test_wiring_builds_sticker_sync_and_hands_it_to_sender(monkeypatch):
     win._auto_start_qq_bridge()
 
     assert captured["sync_persona"] == "银狼"
-    assert callable(captured["sticker_faces"])
+    assert captured["sender_built"] is True
+    assert isinstance(win._qq_sticker_sync, _Sync)
 
 
 def test_sticker_tick_runs_on_its_own_cadence(monkeypatch):

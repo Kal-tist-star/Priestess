@@ -11,13 +11,33 @@ NapCat 提供了收藏表情的读写接口（``fetch_custom_face_detail`` /
 于是"载体"可以扩展成「本地目录 ∪ QQ 收藏」。这一层只做**搬运与记账**，
 不判断该不该发图 —— 那是 P4 ``should_offer_sticker`` 的活，改它等于改人设频率。
 
+这一层同步的是**个人收藏表情**（``personal_emoji``），不是商城表情包
+------------------------------------------------------------------
+2026-10-22 用真 QQ 实测过 ``fetch_custom_face_detail``：返回项里有
+``resId`` / ``md5`` / ``emoId`` / ``epId`` / ``eId`` / ``desc`` / ``emoPath``，
+**没有** ``package_id`` / ``emoji_id`` / ``key`` 这套商城表情字段。相应地
+``mface`` 段发不出去 —— 构造出来的段被 NTQQ 内核以
+``result: -13100`` 拒掉（对照组的 ``image`` 段同一条消息里发得掉）。
+所以出站**一律走 ``image`` 段**，本模块不提供 mface 拼装（曾经有过一个
+``face_segment()``，实测后删掉了：它拼出的段 100% 发不出去）。
+
+那这套同步还有什么用？收藏夹是**账号级**的：推上去的图在手机 QQ、
+其它客户端里都能看到、能直接选着发。这是"她的表情包不只在桌面端存在"
+的落点，不是"让她在 QQ 里发原生表情"。
+
 台账（``data/memories/{persona}_qq_faces.json``）
 ------------------------------------------------
 ``resId`` 是 QQ 侧的唯一键，``md5`` 是本地文件的唯一键，两者都可能变
-（换了图/重新收藏），所以台账同时存两边，对账时任一命中即为同一张：
+（换了图/重新收藏），所以台账同时存两边：
 
-    ``faces[res_id] = {tag, md5, emoji_id, package_id, desc,
+    ``faces[res_id] = {tag, md5, emoji_id, desc, rtype,
                        source, added_at, expires_at}``
+
+**add 拿不到 resId**（实测 ``add_custom_face`` 只回
+``{"result": 0, "errMsg": "", "isExist": 0}``），所以推送成功后立刻
+``fetch`` 一次、按 md5 认领自己刚加的那条，拿到真实 resId 再写描述。
+认领不到就先落 ``md5:<hex>`` 占位键，下次 ``pull`` 按 md5 把它提升成
+真 resId —— 台账里不会因此出现两行同一张图。
 
 ``source`` 决定寿命：``assets``（人设自带图）永久，其余（公共梗图库、
 聊天记录导出、现生成）必须有 ``expires_at``。半年后还在发去年的梗，
@@ -25,15 +45,17 @@ NapCat 提供了收藏表情的读写接口（``fetch_custom_face_detail`` /
 
 三条硬边界（对应 spec §9 的 G-25/26/27）
 ----------------------------------------
-* **G-25 幂等**：``push()`` 对已在台账里的 (tag, md5) 不再调
-  ``add_custom_face`` —— QQ 收藏重复叠加会被主人一眼看出来。
-* **G-26 不降级**：发出去必须是 ``mface``（原图神态在），查不到 ledger 项时
-  ``face_segment()`` 返回 None，由调用方退回 ``image``；绝不用图片冒充表情。
+* **G-25 幂等**：``push()`` 对已在台账里的 md5 不再调 ``add_custom_face``
+  —— QQ 收藏重复叠加会被主人一眼看出来。
+* **G-26 定位不猜**：``set_custom_face_desc`` / ``delete_custom_face``
+  都必须拿到**真实的** ``resId`` + ``md5``（实测 md5 是硬性必填、
+  ``emoji_id`` 反而不参与匹配）。占位键（``md5:<hex>``）不许拿去调这两
+  个接口 —— 那等于盲删/盲改。
 * **G-27 只删自己的**：``prune()`` 永不删 ``source == "assets"``。
 
 断线语义与 B2.3 一致：``bridge.connections == 0`` 时一次 action 都不发，
-返回 ``not_connected``，台账不动。失败项也不推进台账 —— "以为推成功了"的
-代价是永远不一致。
+返回 ``not_connected``，台账不动。失败项也不推进台账 —— "以为推成功了"
+的代价是永远不一致。
 """
 
 from __future__ import annotations
@@ -42,7 +64,7 @@ import hashlib
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from ..utils.atomic_json import load_json_or, save_json_atomic
 from ..utils.path_utils import data_root
@@ -80,34 +102,19 @@ def md5_of(path: str) -> str:
     return h.hexdigest()
 
 
-def face_segment(face: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """台账项 → OneBot ``mface`` 段；缺关键字段时返回 None（调用方退回图片）。
+def is_placeholder_res_id(res_id: str) -> bool:
+    """``md5:<hex>`` 是"推进去了但还没认领到真 resId"的占位键。
 
-    ``mface`` 段的四个必填字段是 NapCat 的 schema 定的
-    （``emoji_package_id`` / ``emoji_id`` / ``key`` / ``summary``）——
-    少一个就会被 schema 校验拒掉，而拒掉的表现是"消息没发出去"，
-    比发成图片糟得多。所以这里宁可不给。
+    这类键**不能**拿去调 ``set_custom_face_desc`` / ``delete_custom_face``：
+    实测这两个接口靠 ``res_id`` + ``md5`` 定位，拿占位值去调等于盲操作。
     """
-    if not isinstance(face, dict):
-        return None
-    package_id = face.get("package_id")
-    emoji_id = str(face.get("emoji_id") or "")
-    key = str(face.get("key") or "")
-    if package_id in (None, "") or not emoji_id or not key:
-        return None
-    try:
-        package_int = int(package_id)
-    except (TypeError, ValueError):
-        return None
-    return {
-        "type": "mface",
-        "data": {
-            "emoji_package_id": package_int,
-            "emoji_id": emoji_id,
-            "key": key,
-            "summary": str(face.get("desc") or face.get("tag") or "[表情]"),
-        },
-    }
+    return str(res_id or "").startswith("md5:")
+
+
+def mask_res_id(res_id: str) -> str:
+    """日志里只露前 12 位：resId 里带着主人 QQ 号。"""
+    text = str(res_id or "")
+    return text if len(text) <= 12 else text[:12] + "…"
 
 
 class StickerSync:
@@ -149,77 +156,70 @@ class StickerSync:
     def faces(self) -> Dict[str, Dict[str, Any]]:
         return dict((self.load_ledger().get("faces") or {}))
 
-    def face_by_tag(self, tag: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-        """按 tag 找一条**未过期**的收藏项；找不到返回 None。
-
-        这就是 ``QqSender`` 要的东西：有则发 mface（G-26 不降级），
-        没有则由发送层退回图片。多个 resId 命中同一 tag 时取最新的。
-        """
-        now = _now(now)
-        best = None
-        best_at = ""
-        for res_id, face in self.faces().items():
-            if not isinstance(face, dict):
-                continue
-            if str(face.get("tag") or "") != str(tag):
-                continue
-            if _expired(face, now):
-                continue
-            at = str(face.get("added_at") or "")
-            if best is None or at >= best_at:
-                best = dict(face, res_id=res_id)
-                best_at = at
-        return best
-
     # ── 读：QQ 收藏 → 台账 ────────────────────────────────────
 
     async def pull(self, count: int = 96) -> Dict[str, Any]:
-        """拉一次 QQ 收藏列表，把不认识的项记账（``source="qq"``）。
+        """拉一次 QQ 收藏列表，认领/登记条目。
 
-        **不覆盖已有条目**：台账里已经标注过的（``tag`` 非空）以本地为准，
-        这里的职责只是"让台账知道 QQ 上还有什么"。新项 ``tag`` 留空 ——
-        标注是人的活（spec §5.5 的半自动补货），程序不猜。
+        两件事：
+
+        1. **认领占位键**（``md5:<hex>``）：``add_custom_face`` 不给 resId，
+           推送后只能先占位；这里按 md5 把占位行换成真 resId。认领时保留
+           原来的 ``tag``/``source``/``expires_at`` —— 那是我写的，比 QQ
+           回读的权威。
+        2. **登记陌生项**（``source="qq"``，``tag`` 留空）：标注是人的活
+           （spec §5.5 的半自动补货），程序不猜。
         """
         if not getattr(self._bridge, "connections", 0):
             return {"ok": False, "reason": "not_connected",
-                    "added": 0, "seen": 0}
+                    "added": 0, "claimed": 0, "seen": 0}
         try:
             data = await self._bridge.call_action(ACTION_FETCH, {"count": count})
         except Exception as exc:  # noqa: BLE001 - 接口不存在是常态
             logger.debug("%s 不可用（%s）", ACTION_FETCH, exc)
-            return {"ok": False, "reason": "unsupported", "added": 0, "seen": 0}
+            return {"ok": False, "reason": "unsupported",
+                    "added": 0, "claimed": 0, "seen": 0}
 
         items = _extract_face_list(data)
         if items is None:
             return {"ok": False, "reason": "unexpected_shape",
-                    "added": 0, "seen": 0}
+                    "added": 0, "claimed": 0, "seen": 0}
 
         ledger = self.load_ledger()
         faces: Dict[str, Dict[str, Any]] = ledger.setdefault("faces", {})
+        by_md5 = {}
+        for res_id, face in faces.items():
+            if isinstance(face, dict) and face.get("md5"):
+                by_md5.setdefault(str(face["md5"]), res_id)
+
         added = 0
+        claimed = 0
         for item in items:
             res_id = _face_res_id(item)
             if not res_id:
                 continue
+            md5 = str(item.get("md5") or item.get("md5Str") or "")
             if res_id in faces:
                 continue
-            faces[res_id] = {
-                "tag": "",
-                "md5": str(item.get("md5") or item.get("md5Str") or ""),
-                "emoji_id": str(item.get("emojiId") or item.get("emoji_id") or ""),
-                "package_id": _as_int(item.get("emojiPackageId")
-                                      if "emojiPackageId" in item
-                                      else item.get("packageId", item.get("package_id"))),
-                "key": str(item.get("emojiKey") or item.get("key") or ""),
-                "desc": str(item.get("desc") or item.get("faceName") or ""),
-                "source": "qq",
-                "added_at": _now().isoformat(timespec="seconds"),
-                "expires_at": None,
-            }
+            holder = by_md5.get(md5) if md5 else None
+            if holder is not None and is_placeholder_res_id(holder):
+                # 认领：占位行的内容留下，键换成真 resId
+                face = dict(faces.pop(holder))
+                face["md5"] = md5 or face.get("md5") or ""
+                face["emoji_id"] = _face_emoji_id(item)
+                face["placeholder"] = False
+                faces[res_id] = face
+                by_md5[md5] = res_id
+                claimed += 1
+                continue
+            faces[res_id] = _face_from_item(item)
+            if md5:
+                by_md5.setdefault(md5, res_id)
             added += 1
-        if added:
+        if added or claimed:
             self._save_ledger(ledger)
-        return {"ok": True, "added": added, "seen": len(items)}
+        return {"ok": True, "added": added, "claimed": claimed,
+                "seen": len(items)}
 
     # ── 写：本地图 → QQ 收藏 ──────────────────────────────────
 
@@ -249,6 +249,8 @@ class StickerSync:
 
         pushed: List[str] = []
         errors: Dict[str, str] = {}
+        fresh_md5: List[str] = []
+        desc = self._local_desc(tag)
         for path in files:
             if not Path(path).exists():
                 errors[path] = "本地文件不存在"
@@ -268,38 +270,94 @@ class StickerSync:
                 errors[path] = str(exc)
                 logger.warning("收藏表情推送失败（%s）: %s", path, exc)
                 continue
-            res_id = _added_res_id(res, digest)
-            face = {
+            if not _added_ok(res):
+                errors[path] = _added_message(res)
+                continue
+            # add 不回 resId（实测只有 {"result":0,"errMsg":"","isExist":0}），
+            # 先落占位键；下面一次性 fetch 认领成真 resId。
+            faces[f"md5:{digest}"] = {
                 "tag": str(tag),
                 "md5": digest,
                 "emoji_id": "",
-                "package_id": 0,
-                "key": "",
-                # 描述取本地标注：主人在 QQ 收藏夹里也能看懂这张图是干嘛的，
-                # 且 pull() 读回时能靠它认出"这是我推上去的"。
-                "desc": self._local_desc(tag),
+                # 描述取本地标注：主人在 QQ 收藏夹里也能看懂这张图是干嘛的。
+                "desc": desc,
                 "source": str(source),
                 "added_at": now.isoformat(timespec="seconds"),
                 "expires_at": expires,
+                "placeholder": True,
             }
-            faces[res_id] = face
             known_md5.add(digest)
-            pushed.append(res_id)
-            await self._write_desc(res_id, face, tag)
+            fresh_md5.append(digest)
+            pushed.append(f"md5:{digest}")
+
+        if fresh_md5:
+            # 一次 fetch 认领整批：比每张图各查一次省一半 action。
+            claimed = await self._claim(fresh_md5, ledger)
+            # pushed 里原本是占位键；认领成功的换成真 resId，没认领到的
+            # 保留占位键（图确实推进去了，只是这次没查到）。
+            pushed = [claimed.get(md5, f"md5:{md5}") for md5 in fresh_md5
+                      if claimed.get(md5) or f"md5:{md5}" in faces]
+            for digest in fresh_md5:
+                res_id = claimed.get(digest)
+                if not res_id:
+                    continue
+                face = faces.get(res_id)
+                if isinstance(face, dict):
+                    await self._write_desc(res_id, face, tag)
 
         if pushed or errors:
             self._save_ledger(ledger)
         return {"ok": not errors, "pushed": pushed, "errors": errors}
 
+    async def _claim(self, digests: Sequence[str],
+                     ledger: Dict[str, Any]) -> Dict[str, str]:
+        """拉一次收藏列表，把占位键按 md5 换成真 ``resId``。
+
+        返回 ``{md5: res_id}``（没认领到的 md5 不在里面）。认领失败不是错误：
+        那张图确实推进去了，只是这次没查到，下次 ``pull()`` 会补上。
+        """
+        try:
+            data = await self._bridge.call_action(ACTION_FETCH, {"count": 96})
+        except Exception as exc:  # noqa: BLE001
+            logger.info("认领收藏表情跳过（fetch 失败）: %s", exc)
+            return {}
+        items = _extract_face_list(data) or []
+        faces: Dict[str, Dict[str, Any]] = ledger.setdefault("faces", {})
+        want = {str(d) for d in digests}
+        got: Dict[str, str] = {}
+        for item in items:
+            md5 = str(item.get("md5") or item.get("md5Str") or "")
+            if not md5 or md5 not in want or md5 in got:
+                continue
+            res_id = _face_res_id(item)
+            if not res_id:
+                continue
+            holder = f"md5:{md5}"
+            face = faces.pop(holder, None)
+            if not isinstance(face, dict):
+                continue
+            face["md5"] = md5
+            face["emoji_id"] = _face_emoji_id(item)
+            face["placeholder"] = False
+            faces[res_id] = face
+            got[md5] = res_id
+        return got
+
     async def _write_desc(self, res_id: str, face: Dict[str, Any], tag: str) -> None:
         """把标注里的描述写到 QQ 收藏（``set_custom_face_desc``）。
 
+        三个参数是实测出来的（2026-10-22，真 QQ）：
+          · ``md5`` **必填** —— 省掉会被 schema 拒（``Expected required
+            property``）；
+          · ``emoji_id`` **不参与定位** —— 传 ``emoId`` / ``epId`` / ``eId`` /
+            ``resId`` 甚至空串都成功，这里填台账里读到的 ``emo_id``；
+          · ``res_id`` 必须是真的（占位键跳过，见 ``is_placeholder_res_id``）。
+
         失败不抛：描述是锦上添花（主人在 QQ 里能看懂这张图是干嘛的），
-        没写成功不影响她能不能发出去。台账里记下写失败的原因不划算 ——
-        下次 push 会跳过已存在的 md5，所以这里只打一条 info。
+        没写成功不影响她能不能发出去。
         """
         desc = str(face.get("desc") or "").strip()
-        if not desc:
+        if not desc or is_placeholder_res_id(res_id):
             return
         try:
             await self._bridge.call_action(ACTION_SET_DESC, {
@@ -309,7 +367,8 @@ class StickerSync:
                 "desc": desc,
             })
         except Exception as exc:  # noqa: BLE001
-            logger.info("收藏表情描述写入跳过（%s）: %s", tag, exc)
+            logger.info("收藏表情描述写入跳过（%s / %s）: %s",
+                        tag, mask_res_id(res_id), exc)
 
     # ── 删：过期的公共梗 ──────────────────────────────────────
 
@@ -333,6 +392,10 @@ class StickerSync:
                 continue
             if str(face.get("source") or "") == SOURCE_ASSETS:
                 continue
+            # 占位键（md5:<hex>）不是 QQ 的 resId，拿它去删等于盲删别人
+            # 收藏夹里的随机一项。这种行留给下次 pull() 认领。
+            if is_placeholder_res_id(res_id):
+                continue
             if _expired(face, now):
                 doomed.append(res_id)
 
@@ -341,7 +404,8 @@ class StickerSync:
             rest = [(str(f.get("added_at") or ""), rid)
                     for rid, f in faces.items()
                     if isinstance(f, dict) and rid not in doomed
-                    and str(f.get("source") or "") != SOURCE_ASSETS]
+                    and str(f.get("source") or "") != SOURCE_ASSETS
+                    and not is_placeholder_res_id(rid)]
             rest.sort()
             need = len(faces) - len(doomed) - soft_cap
             doomed.extend(rid for _at, rid in rest[:max(0, need)])
@@ -352,7 +416,8 @@ class StickerSync:
         try:
             await self._bridge.call_action(ACTION_DELETE, {"res_id": doomed})
         except Exception as exc:  # noqa: BLE001 - 整批失败也算孤儿
-            logger.warning("收藏表情删除失败（%s 项）: %s", len(doomed), exc)
+            logger.warning("收藏表情删除失败（%s 项，首个 %s）: %s",
+                           len(doomed), mask_res_id(doomed[0]), exc)
             for res_id in doomed:
                 if isinstance(faces.get(res_id), dict):
                     faces[res_id]["orphan"] = True
@@ -431,13 +496,6 @@ def _expired(face: Dict[str, Any], now: datetime) -> bool:
         return False
 
 
-def _as_int(value: Any) -> Any:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return value
-
-
 def _extract_face_list(data: Any) -> Optional[List[Dict[str, Any]]]:
     """从 ``fetch_custom_face_detail`` 的响应里取列表。
 
@@ -465,22 +523,52 @@ def _face_res_id(item: Dict[str, Any]) -> str:
     return ""
 
 
-def _added_res_id(res: Any, fallback: str) -> str:
-    """``add_custom_face`` 的返回值形状不固定，取得到 resId 就用，取不到用 md5。
+def _face_emoji_id(item: Dict[str, Any]) -> str:
+    """收藏项里的 ``emoji_id``。
 
-    用 md5 兜底是有意的：它本身就是"这张图"的稳定身份，台账以它为主键
-    也能工作；等下次 ``pull`` 读回真实 resId 时，两条记录靠 md5 合并
-    （见 ``pull`` 中"已存在则跳过"的语义，md5 相同的那条会被保留）。
+    实测 ``EmojiInfo`` 里能当 emoji_id 用的是 ``emoId``（int 0）与 ``epId``
+    （str "0"）；``eId`` 是空串。``emoji_id`` 不参与 ``set_custom_face_desc``
+    的定位（五个变体都成功），存它只是让台账看得出这条是哪来的。
     """
+    for key in ("emoId", "emojiId", "epId", "eId"):
+        value = item.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def _face_from_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """``fetch_custom_face_detail`` 的一项 → 台账项（陌生项，``tag`` 留空）。"""
+    return {
+        "tag": "",
+        "md5": str(item.get("md5") or item.get("md5Str") or ""),
+        "emoji_id": _face_emoji_id(item),
+        "desc": str(item.get("desc") or item.get("modifyWord") or ""),
+        "source": "qq",
+        "added_at": _now().isoformat(timespec="seconds"),
+        "expires_at": None,
+    }
+
+
+def _added_ok(res: Any) -> bool:
+    """``add_custom_face`` 是否成功。
+
+    ``call_action`` 已经把 ``status != ok`` 变成异常了，走到这里的都是
+    ``status=ok`` 的响应；但它的 ``data`` 里还带着自己的 ``result``
+    （实测 0 = 成功，-1 = 已存在/失败），非 0 不能当作推进去了。
+    """
+    if not isinstance(res, dict):
+        return True
+    if "result" not in res:
+        return True
+    try:
+        return int(res.get("result")) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _added_message(res: Any) -> str:
     if isinstance(res, dict):
-        for key in ("resId", "res_id", "faceId"):
-            value = res.get(key)
-            if value:
-                return str(value)
-        inner = res.get("data")
-        if isinstance(inner, dict):
-            for key in ("resId", "res_id"):
-                value = inner.get(key)
-                if value:
-                    return str(value)
-    return f"md5:{fallback}"
+        return str(res.get("errMsg") or res.get("message") or res)
+    return str(res)
+

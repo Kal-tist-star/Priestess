@@ -15,9 +15,15 @@
 这一层**不判断该不该发**。它拿到的一定是 outbox 里 `approved` 的行
 （`claim_next()` 是唯一入口）；它只负责把已批准的东西送出去。
 
-B2.2 起多了一件事：``kind == sticker`` 时先问一遍收藏表情台账，能拼出
-完整 ``mface`` 段就发原生表情，拼不出才退回 ``image``（降级，不是等价）。
-台账本身由 `sticker_sync.StickerSync` 维护，这一层只读。
+B2.2 起表情包有了真载体：``kind == sticker`` 的行由 ``QqReplySink`` 从
+``[sticker:x]`` 标签拆出来，带着本地图片路径；发送时一律走 ``image`` 段。
+
+**为什么不发 mface**：2026-10-22 用真 QQ 实测过。``fetch_custom_face_detail``
+返回的是**个人收藏表情**（``personal_emoji``），项里没有 ``package_id`` /
+``emoji_id`` / ``key`` 这套商城表情字段；硬拼一个 ``mface`` 段发出去，NTQQ
+内核直接拒（``retcode 1200``，``EventRet.result = -13100``），而同一条消息里
+的 ``image`` 段发得掉。所以这里不存在"降级"——图片是**唯一可行形态**。
+收藏夹同步（``sticker_sync``）的价值在别处：账号级可见，手机 QQ 里也能选。
 """
 
 from __future__ import annotations
@@ -94,21 +100,13 @@ def merge_texts(texts: List[str]) -> List[str]:
 
 
 class QqSender:
-    """把 outbox 的已批准行发出去。一个实例对应一个桥的当前连接。
+    """把 outbox 的已批准行发出去。一个实例对应一个桥的当前连接。"""
 
-    ``sticker_faces`` 是 B2.2 的挂点：``tag -> 台账项 dict`` 的查询函数
-    （通常就是 ``StickerSync.face_by_tag``）。**不做成必需参数**：B2.0/B2.1
-    的链路里没有收藏表情台账，缺了它就退回发图片，行为与 B2.2 之前逐字节
-    相同 —— 这也是 G-26 变异（强制走 image）要红的那条分支。
-    """
-
-    def __init__(self, bridge, outbox, settings, owner_facts=None,
-                 sticker_faces=None):
+    def __init__(self, bridge, outbox, settings, owner_facts=None):
         self._bridge = bridge
         self._outbox = outbox
         self._settings = settings
         self._owner_facts = owner_facts
-        self._sticker_faces = sticker_faces
         self._sent_window: Dict[str, List[datetime]] = {}
         self.last_error: Optional[str] = None
 
@@ -144,50 +142,22 @@ class QqSender:
             params["message"] = [{"type": "text", "data": {"text": text}}]
         elif kind in (KIND_STICKER, KIND_IMAGE):
             path = payload.get("path") or ""
+            if not path:
+                raise ValueError(f"{kind} 消息缺 path")
             segments = []
             if text:
                 segments.append({"type": "text", "data": {"text": text}})
-            # B2.2：表情包优先发原生 ``mface``（对方能看到表情包详情），
-            # 只有查不到台账项时才退回图片。图片是**降级**不是等价物 ——
-            # 收图方点不开表情详情，也不好回一个同款。
-            face_segment_data = None
-            if kind == KIND_STICKER:
-                face_segment_data = self._mface_segment(payload)
-            if face_segment_data is not None:
-                segments.append(face_segment_data)
-            else:
-                if not path:
-                    raise ValueError(f"{kind} 消息缺 path")
-                segments.append({
-                    "type": "image",
-                    "data": {"file": "file:///" + str(path).lstrip("/")},
-                })
+            # 表情包与图片走同一条路：都是 ``image`` 段。表情包**不**发
+            # ``mface`` —— 个人收藏表情拼不出可渲染的 mface（实测内核
+            # ``-13100`` 拒绝），见模块 docstring。
+            segments.append({
+                "type": "image",
+                "data": {"file": "file:///" + str(path).lstrip("/")},
+            })
             params["message"] = segments
         else:
             raise ValueError(f"未知出站类型: {kind}")
         await self._bridge.call_action(api, params)
-
-    def _mface_segment(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """按 ``payload["tag"]`` 查台账，能拼出完整 ``mface`` 段就返回它。
-
-        查不到、拼不全、查询函数抛异常 —— 一律返回 None（走图片）。这里
-        **绝不**用残缺数据硬凑一个段：schema 校验失败会让整条消息发不出去，
-        比降级成图片糟得多。
-        """
-        if self._sticker_faces is None:
-            return None
-        tag = str(payload.get("tag") or "")
-        if not tag:
-            return None
-        try:
-            face = self._sticker_faces(tag)
-        except Exception as exc:  # noqa: BLE001 - 台账坏了不该让消息发不出
-            logger.warning("查收藏表情台账失败（%s）: %s", tag, exc)
-            return None
-        if not face:
-            return None
-        from .sticker_sync import face_segment
-        return face_segment(face)
 
     async def send_approved(self, limit: int = 5) -> Dict[str, Any]:
         """把当前所有 `approved` 的行发出去。返回统计 dict。
