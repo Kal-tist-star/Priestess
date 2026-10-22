@@ -116,9 +116,16 @@ def test_fast_tier_stays_fast():
     2026-10-22 再调到 69: 新增 `test_chat_game_misc.py`(13 用例 / ~0.8s),
     chat_manager 拆分批 3 的拆前基线快照: 游戏知识过期判定/队友语音去重/
     屏幕摘要/导出/所有会话五组纯逻辑, 不 import Qt。
+
+    2026-10-22 再调到 70: 新增 `test_main_window_split.py`(4 用例 / 2.9s),
+    main_window 拆分批 1 的归位/可达/棘轮/漏导入四条判据。2.9s 里约 2.5s 是
+    `src.gui.main_window` 首次 import(GUI 栈), 用例本身一条 <0.05s —— 与
+    `test_qq_reconnect_drain.py` 同一种账。它守的是"搬走的方法在 MainWindow
+    上照样可达"(启动期 AttributeError)与"mixin 没有漏导入的名字"(被
+    `except Exception: pass` 吞掉的 NameError), 两条都值得在 pre-commit 拦住。
     """
-    assert len(ci.FAST) <= 69, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 69 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 70, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 70 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

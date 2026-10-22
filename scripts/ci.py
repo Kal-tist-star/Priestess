@@ -130,6 +130,10 @@ FAST = (
     "test_l1_auto_reply.py",
     # chat_manager 拆分批 3: 13 条快照探针, 拆前基线锁定, 逐参数 fail-loud。
     "test_chat_game_misc.py",
+    # main_window 拆分批 1: 4 条归位/可达/棘轮/漏导入判据, 纯 AST + 一次 import。
+    # 2.9s 里约 2.5s 是 `src.gui.main_window` 首次 import(GUI 栈), 用例本身
+    # 一条 <0.05s —— 与 test_qq_reconnect_drain.py 同一种账。
+    "test_main_window_split.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
