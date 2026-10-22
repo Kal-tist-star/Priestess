@@ -202,6 +202,17 @@ class Outbox:
                                (status,)).fetchone()
         return int(row[0] if row else 0)
 
+    def list_auto(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """L1 自动放行的记录（事后审计用，含还没发出去的 approved）。"""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM outbox WHERE approved_by LIKE 'auto:%' "
+                "AND status IN (?, ?, ?, ?) ORDER BY id DESC LIMIT ?",
+                (STATUS_APPROVED, STATUS_SENT, STATUS_FAILED, STATUS_STALE,
+                 int(limit)),
+            ).fetchall()
+        return [self._row(r) for r in rows]
+
     # ── 内部 ────────────────────────────────────────────────────
 
     def _transition(self, outbox_id: int, *, from_status: str, to_status: str,

@@ -103,10 +103,43 @@ class QqReviewPanel(QWidget):
         rows: List[dict] = self._box.list(STATUS_PENDING, limit=50)
         if not rows:
             self._hint.setText("没有待审的话。她发出去之前都会先出现在这里。")
+        else:
+            self._hint.setText(f"{len(rows)} 条待审 —— 通过才会发送，丢掉就永远不发。")
+            for row in rows:
+                self._list.addWidget(self._card(row))
+        self._render_auto_rows()
+
+    def _render_auto_rows(self):
+        """L1 自动放行的记录：只读，给主人事后回看（含还没发出去的）。"""
+        rows: List[dict] = self._box.list_auto(limit=5)
+        if not rows:
             return
-        self._hint.setText(f"{len(rows)} 条待审 —— 通过才会发送，丢掉就永远不发。")
+        tokens = resolved_tokens()
+        sep = QLabel("最近自动放行（L1，只读）")
+        sep.setObjectName("qqAutoTitle")
+        sep.setStyleSheet(
+            f"#qqAutoTitle {{ color:{tokens['text_secondary']};background:transparent; }}")
+        apply_px_font(sep, 12, "sans", bold=True)
+        self._list.addWidget(sep)
         for row in rows:
-            self._list.addWidget(self._card(row))
+            self._list.addWidget(self._auto_line(row))
+
+    def _auto_line(self, row: dict) -> QLabel:
+        tokens = resolved_tokens()
+        contact = row.get("contact_id") or "?"
+        info = self._registry.get(contact) or {}
+        name = info.get("display_name") or contact
+        text = str((row.get("payload") or {}).get("text", ""))[:60]
+        status = {
+            "approved": "待发", "sent": "已发", "failed": "失败", "stale": "过期",
+        }.get(str(row.get("status") or ""), str(row.get("status") or ""))
+        label = QLabel(f"自动放行 · {name} · {status} · {row.get('ts', '')} — {text}")
+        label.setObjectName("qqAutoLine")
+        label.setWordWrap(True)
+        label.setStyleSheet(
+            f"#qqAutoLine {{ color:{tokens['text_secondary']};background:transparent; }}")
+        apply_px_font(label, 11, "sans")
+        return label
 
     def _card(self, row: dict) -> QWidget:
         tokens = resolved_tokens()

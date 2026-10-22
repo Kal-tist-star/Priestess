@@ -103,9 +103,13 @@ def test_fast_tier_stays_fast():
     断线对账的"0→1 补发一次 / 稳定不重复 / 断着不发"三条语义。3.5s 里
     大头是 `src.gui.main_window` 首次 import(GUI 栈), 用例本身 ~0.1s/条;
     它守的是"断线时批的行不会烂在库里", 值得在 pre-commit 就拦住。
+
+    2026-10-22 再调到 67: 新增 `test_l1_auto_reply.py`(15 用例 / 2.4s),
+    L1 放权的"L0 不变 / 白名单才放行 / 群聊不自动 / 每轮同步钟 drain"
+    四条语义。真 Outbox/ContactRegistry + 主窗方法体, 与 B2.4 同一套手法。
     """
-    assert len(ci.FAST) <= 66, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 66 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 67, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 67 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

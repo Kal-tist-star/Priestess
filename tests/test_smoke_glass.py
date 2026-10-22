@@ -340,7 +340,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 79   # 2026-10-22 RVC 拆除: 删 GlowCard 连带 `#glowCard` 内联锚 (80 → 79)
+_ANCHOR_INVENTORY_READING = 81   # 2026-10-22 L1 放权: 审核面板加自动放行区 (79 → 81, #qqAutoTitle/#qqAutoLine)
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;

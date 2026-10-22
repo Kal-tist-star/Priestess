@@ -258,6 +258,10 @@ class MainWindow(HistoryPanelMixin, QMainWindow):
         """
         # B2.4：先看桥是不是刚从"断"变"通"，断了就把积压的 approved 补发。
         self._check_qq_reconnect()
+        # L1：自动放行的行不会有人点审核面板 —— 每轮同步钟都让发送器
+        # 扫一眼。没有 approved 行时 `claim_next` 立刻返回 None，开销只是
+        # 一次 SQLite 查询。断着的时候 `_drain_qq_outbox` 自己会挡。
+        self._drain_qq_outbox()
         sync = getattr(self, "_qq_profile_sync", None)
         if sync is None:
             return

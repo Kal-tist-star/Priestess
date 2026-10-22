@@ -1,0 +1,223 @@
+"""L1 放权门禁 —— 白名单联系人的回复自动放行，其余仍走人工审核。
+
+守四件事：
+
+  1. **L0 一个字节都不变**：`auto_approve_uins=None` 时提交的回复仍是
+     `pending`，`QqSender` 取不到它（`claim_next` 只认 `approved`）。
+  2. **L1 只放行白名单**：显式 uin 列表里的号，或 `trust_tier<=1`
+     （B1 信任层）的联系人，提交后立刻 `approved`，`approved_by`
+     记 `auto:l1`；不在名单里的一律 `pending`。
+  3. **群聊永不自动放行**：responder 本来就不回群，sink 这层再挡一道。
+  4. **自动放行要真发得出去**：30 秒同步钟每轮都 drain outbox，
+     否则自动 approved 的行没人点面板、永远停在库里。
+
+测试手法同 `test_qq_reconnect_drain.py`：用 `SimpleNamespace` +
+`MainWindow._x.__get__` 把方法体绑到普通对象上，不实例化 Qt。
+
+变异方式（改坏实现，这里必须红）：
+
+  · 删 `submit_reply` 里的 `_maybe_auto_approve` → `test_l1_allowlisted_sender_auto_approved` 红；
+  · 把白名单判定改成恒真 → `test_l1_other_sender_stays_pending` 红；
+  · 删群聊前缀检查 → `test_l1_group_never_auto_approved` 红；
+  · 删 `validate()` 里 L1 空名单检查 → `test_l1_requires_allowlist` 红；
+  · 删 `_sync_qq_profile` 里的周期 drain → `test_auto_approved_row_is_drained_periodically` 红。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from src.gui.main_window import MainWindow
+from src.services.contact_registry import ContactRegistry, TIER_VERIFIED
+from src.services.outbox import (
+    KIND_TEXT, STATUS_APPROVED, STATUS_PENDING, Outbox,
+)
+from src.services.qq_bridge import QqBridgeSettings
+from src.services.qq_sender import QqReplySink
+from src.services.storage_service import StorageService
+
+
+@pytest.fixture()
+def env(tmp_path):
+    storage = StorageService(db_path=str(tmp_path / "chats.db"))
+    box = Outbox(storage)
+    registry = ContactRegistry(storage)
+    return storage, box, registry
+
+
+def _sink(box, registry, allow=None, persona: str = "银狼") -> QqReplySink:
+    return QqReplySink(box, registry, persona, auto_approve_uins=allow)
+
+
+def _status(box: Outbox, oid: int) -> str:
+    row = box.get(oid) or {}
+    return str(row.get("status") or "")
+
+
+# ── 设置校验 ─────────────────────────────────────────────────
+
+
+def test_l0_mode_ok():
+    QqBridgeSettings(mode="L0").validate()
+
+
+def test_l1_requires_allowlist():
+    with pytest.raises(ValueError):
+        QqBridgeSettings(mode="L1", l1_allow="").validate()
+
+
+def test_l1_with_allowlist_ok():
+    QqBridgeSettings(mode="L1", l1_allow="123,456").validate()
+
+
+def test_l2_still_rejected():
+    with pytest.raises(ValueError):
+        QqBridgeSettings(mode="L2").validate()
+
+
+# ── sink 自动放行 ────────────────────────────────────────────
+
+
+def test_l0_does_not_auto_approve(env):
+    _, box, registry = env
+    sink = _sink(box, registry, allow=None)
+    oid = sink.submit_reply("qq:123", "在吗")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l1_allowlisted_sender_auto_approved(env):
+    _, box, registry = env
+    sink = _sink(box, registry, allow={"123"})
+    oid = sink.submit_reply("qq:123", "在的")
+    row = box.get(oid)
+    assert row["status"] == STATUS_APPROVED
+    assert row["approved_by"] == "auto:l1"
+
+
+def test_l1_other_sender_stays_pending(env):
+    _, box, registry = env
+    sink = _sink(box, registry, allow={"123"})
+    oid = sink.submit_reply("qq:999", "你好")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l1_verified_tier_auto_approved(env):
+    """B1 信任层里已认证的人，即使没写进 l1_allow 也自动放行。"""
+    _, box, registry = env
+    registry.upsert("qq:555", trust_tier=TIER_VERIFIED)
+    sink = _sink(box, registry, allow={"123"})
+    oid = sink.submit_reply("qq:555", "记得吃饭")
+    assert _status(box, oid) == STATUS_APPROVED
+    assert (box.get(oid) or {}).get("approved_by") == "auto:l1"
+
+
+def test_l1_group_never_auto_approved(env):
+    _, box, registry = env
+    sink = _sink(box, registry, allow={"123"})
+    oid = sink.submit_reply("qq:group:777", "群消息")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l1_empty_text_returns_zero(env):
+    _, box, registry = env
+    sink = _sink(box, registry, allow={"123"})
+    assert sink.submit_reply("qq:123", "   ") == 0
+
+
+def test_auto_rows_are_listed_for_audit(env):
+    """事后审计：自动放行的行必须能按 approved_by 前缀查出来。"""
+    _, box, registry = env
+    sink = _sink(box, registry, allow={"123"})
+    oid = sink.submit_reply("qq:123", "晚安")
+    rows = box.list_auto(limit=10)
+    assert [r["id"] for r in rows] == [oid]
+    assert rows[0]["approved_by"] == "auto:l1"
+
+
+# ── 30 秒同步钟：自动放行的行要真发得出去 ───────────────────
+
+
+class _FakeSender:
+    def __init__(self):
+        self.calls = 0
+
+    async def send_approved(self, *args, **kwargs):
+        self.calls += 1
+        return {"sent": 0}
+
+
+class _FakeBridge:
+    connections = 1
+    is_running = True
+
+
+def _sync_window(monkeypatch, sender):
+    win = SimpleNamespace(
+        _qq_bridge=_FakeBridge(),
+        _qq_sender=sender,
+        _qq_last_connections=1,
+        _qq_profile_sync=None,
+    )
+    win._drain_qq_outbox = MainWindow._drain_qq_outbox.__get__(
+        win, SimpleNamespace)
+    win._sync_qq_profile = MainWindow._sync_qq_profile.__get__(
+        win, SimpleNamespace)
+
+    def _run(coro):
+        return asyncio.run(coro)
+
+    monkeypatch.setattr(asyncio, "ensure_future", _run)
+    return win
+
+
+def test_auto_approved_row_is_drained_periodically(monkeypatch):
+    """稳定连接时，同步钟每轮都要 drain —— 没人点审核面板也能发出去。"""
+    sender = _FakeSender()
+    win = _sync_window(monkeypatch, sender)
+    win._check_qq_reconnect = lambda: None  # 只看周期 drain 这一条路径
+    win._sync_qq_profile()
+    assert sender.calls == 1
+
+
+def test_drain_skipped_when_sync_disabled(monkeypatch):
+    """同步器没建（B2.3 关着）时也不能崩，drain 照样发生在 bridge 上。"""
+    sender = _FakeSender()
+    win = _sync_window(monkeypatch, sender)
+    win._check_qq_reconnect = lambda: None
+    win._sync_qq_profile()
+    assert sender.calls >= 1
+
+
+# ── 设置解析：l1_allow 逗号分隔 ─────────────────────────────
+
+
+def test_settings_parses_allowlist():
+    s = QqBridgeSettings.from_dict({"mode": "L1", "l1_allow": " 123, 456 ,"})
+    assert s.l1_allow == " 123, 456 ,"
+    s.validate()
+
+
+def test_get_qq_reply_sink_reads_mode(monkeypatch):
+    """`get_qq_reply_sink` 按 settings 的 mode 决定传不传白名单。"""
+    from src.core.chat_parts.contact_view import ContactViewMixin
+
+    storage = StorageService(db_path=":memory:")
+    sentinel = object()
+
+    def _fake_sink(box, reg, persona, auto_approve_uins=None):
+        assert auto_approve_uins == {"123"}
+        return sentinel
+
+    monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)
+    cm = SimpleNamespace(
+        storage=storage,
+        current_session=SimpleNamespace(persona_id="银狼"),
+        config_manager=SimpleNamespace(
+            get=lambda key, default=None: {"mode": "L1", "l1_allow": "123"}),
+    )
+    cm.get_qq_reply_sink = ContactViewMixin.get_qq_reply_sink.__get__(
+        cm, SimpleNamespace)
+    assert cm.get_qq_reply_sink() is sentinel

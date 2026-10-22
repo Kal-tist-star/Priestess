@@ -74,6 +74,7 @@ class QqBridgeSettings:
     self_uin: str = ""
     owner_uin: str = ""
     mode: str = "L0"
+    l1_allow: str = ""
     max_out_per_10min: int = 6
     typing_delay_ms_per_char: int = 45
     typing_delay_max_ms: int = 3000
@@ -86,11 +87,19 @@ class QqBridgeSettings:
 
     def validate(self) -> None:
         """启动前自检。宁可起不来，也不要在"以为开了"的状态下静默空转。"""
-        if self.mode != "L0":
+        if self.mode not in ("L0", "L1"):
             raise ValueError(
-                f"qq_bridge.mode 只允许 'L0'（人工审核后发送），收到 {self.mode!r}。"
-                "B2 没有 L1/L2 —— 把这里改成 L2 不会让她变成全自动，只会让程序起不来。"
+                f"qq_bridge.mode 只允许 'L0'（人工审核）或 'L1'（白名单自动放行），"
+                f"收到 {self.mode!r}。L2 全自动不存在 —— 把这里改成 L2 不会让"
+                "她变成全自动，只会让程序起不来。"
             )
+        if self.mode == "L1":
+            allow = [s.strip() for s in str(self.l1_allow or "").split(",") if s.strip()]
+            if not allow:
+                raise ValueError(
+                    "qq_bridge.l1_allow 必填：L1 是白名单自动回复，空名单等于"
+                    "对所有人放行。先把信任的 QQ 号填进去再开 L1。"
+                )
         if not self.enabled:
             return
         if not self.token:

@@ -155,8 +155,24 @@ class ContactViewMixin:
             # `switch_persona(persona, contact_id)` 切会话, 这里跟着走就不会串。
             session = getattr(self, "current_session", None)
             persona = getattr(session, "persona_id", None) or "银狼"
+            # L1 白名单：配置在 config_manager 的 qq_bridge 段。mode==L1 时
+            # 才传名单；L0 传 None（一个字节的行为都不变）。改配置后重启生效，
+            # 与 qq_bridge 的 validate 口径一致。
+            auto_approve_uins = None
+            try:
+                cfg = getattr(self, "config_manager", None)
+                raw = (cfg.get("qq_bridge", {}) if cfg else {}) or {}
+                if str(raw.get("mode") or "L0") == "L1":
+                    auto_approve_uins = {
+                        s.strip()
+                        for s in str(raw.get("l1_allow") or "").split(",")
+                        if s.strip()
+                    }
+            except Exception:
+                auto_approve_uins = None
             sink = QqReplySink(Outbox(self.storage),
-                               ContactRegistry(self.storage), persona)
+                               ContactRegistry(self.storage), persona,
+                               auto_approve_uins=auto_approve_uins)
             self._qq_reply_sink = sink
             return sink
         except Exception:

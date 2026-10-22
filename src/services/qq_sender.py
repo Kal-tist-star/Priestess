@@ -193,12 +193,23 @@ class QqReplySink:
       · 从 `contact_id` 反查联系人（决定打不打码、发给谁）；
       · `scrub_outgoing`（隐私硬边界）——**在任何存储之前**；
       · 写 outbox 并带上 scrub_hits 供审核面板展示。
+
+    L1（白名单自动放行）：`auto_approve_uins` 不是 None 时，白名单内
+    （显式 uin 或 `trust_tier<=1`）的私聊联系人提交后立刻 `approved`，
+    `approved_by` 记 `auto:l1`。这是"她能不能自己说话"的开关，默认
+    不开 —— None 与空集合语义不同：None = L0（谁都不放行），set() =
+    L1 但名单为空（只有信任层能放行）。
     """
 
-    def __init__(self, outbox, contact_registry, persona: str):
+    def __init__(self, outbox, contact_registry, persona: str,
+                 auto_approve_uins=None):
         self._outbox = outbox
         self._registry = contact_registry
         self._persona = persona
+        # None = L0；set = L1 白名单（显式 uin）。信任层判定另算，见
+        # `_maybe_auto_approve`。
+        self._auto_approve_uins = (
+            None if auto_approve_uins is None else set(auto_approve_uins))
 
     def submit_reply(self, contact_id: str, text: str) -> int:
         from .source_trust import scrub_outgoing
@@ -214,5 +225,31 @@ class QqReplySink:
         except Exception:  # noqa: BLE001
             owner_facts = None
         cleaned, hits = scrub_outgoing(text, contact, owner_facts=owner_facts)
-        return self._outbox.submit(contact_id, KIND_TEXT, {"text": cleaned},
-                                   scrub_hits=hits)
+        outbox_id = self._outbox.submit(
+            contact_id, KIND_TEXT, {"text": cleaned}, scrub_hits=hits)
+        if self._auto_approve_uins is not None:
+            self._maybe_auto_approve(contact_id, outbox_id, contact)
+        return outbox_id
+
+    def _maybe_auto_approve(self, contact_id: str, outbox_id: int,
+                            contact: Dict[str, Any]) -> bool:
+        """L1：白名单命中就替主人放行；群聊与主人自己的号永不自动。
+
+        白名单命中条件（任一）：
+          · `qq:<uin>` 的 uin 在 `l1_allow` 里；
+          · 联系人在 B1 信任层里是 `trust_tier<=1`（主人/已认证）。
+        """
+        cid = str(contact_id or "")
+        if not cid.startswith("qq:") or cid.startswith("qq:group:"):
+            return False
+        uin = cid[3:]
+        tier = (contact or {}).get("trust_tier")
+        try:
+            tier = int(tier) if tier is not None else None
+        except (TypeError, ValueError):
+            tier = None
+        allowed = uin in self._auto_approve_uins or (
+            tier is not None and tier <= 1)
+        if not allowed:
+            return False
+        return bool(self._outbox.approve(outbox_id, "auto:l1"))
