@@ -130,9 +130,14 @@ def test_fast_tier_stays_fast():
     原生 mface 优先 / 没图退回文本。3.9s 里大头是 `src.gui.main_window`
     首次 import(GUI 栈), 与 `test_qq_reconnect_drain.py` 同一种账。
     两者都直接关系到"发错话/发成图"这类线上可见的错误, 值得在 pre-commit 拦住。
+    2026-10-22 再调到 73: 新增 `test_contact_roster.py`(19 用例 / ~1.1s,
+    真 sqlite 临时库 + 真 bridge 跑 handle_event/drain_once)。守入站建档的三条
+    边界: 建档不提升权限 / 不覆盖已有的名字 / 群消息归说话人不归群。它是
+    "表在、门禁绿、功能不生效"那类事故的防线 —— contacts 从 B1 P0 起零写入
+    整整一个周期, 而当时全量门禁是绿的。
     """
-    assert len(ci.FAST) <= 72, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 72 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 73, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 73 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

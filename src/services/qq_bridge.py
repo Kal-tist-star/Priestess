@@ -156,6 +156,25 @@ def _segments_text(message: Any) -> tuple:
     return text[:MAX_TEXT_LEN], images
 
 
+def sender_display_name(raw: Dict[str, Any]) -> str:
+    """从 OneBot 事件里取"这个人怎么称呼自己"。
+
+    只读事件自带的 `sender.card`（群名片）与 `sender.nickname`，**不调任何
+    action** —— `get_stranger_info` 要多一次网络往返，且 NapCat 的事件里本来
+    就有这两个字段。群名片优先：群里他自称什么比 QQ 昵称更贴近当下语境。
+
+    纯函数：没有 sender 段就返回空串，调用方据此决定"建档但先不取名"。
+    """
+    sender = raw.get("sender")
+    if not isinstance(sender, dict):
+        return ""
+    for key in ("card", "nickname"):
+        value = str(sender.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, Any]]:
     """OneBot 11 事件 → 统一 dict。不认识的事件返回 None（丢弃）。
 
@@ -186,6 +205,8 @@ def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, 
             "text": text,
             "images": images,
             "sender_id": qq_id(user),
+            # 建档用的称呼（B1 §2.1）。群名片优先于昵称，取不到就是空串。
+            "sender_name": sender_display_name(raw),
             "trust_tier": tier,
             "tier_name": TIER_NAMES.get(tier, ""),
             "raw_message_id": raw.get("message_id"),
@@ -351,6 +372,9 @@ class QqBridge:
             "text": event["text"],
             "images": event["images"],
             "sender_id": event["sender_id"],
+            # 建档时用的称呼。存进 inbox 而不是消费时再回头找原始事件：
+            # inbox 可能跨重启被 drain，那时原始事件早没了。
+            "sender_name": event.get("sender_name") or "",
             "trust_tier": event["trust_tier"],
             "is_group": event["is_group"],
             "group_id": event["group_id"],
@@ -609,17 +633,33 @@ def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
     responder = build_responder(settings, chat_manager=None)
 
     def _on_incoming(payload: dict, contact_id: str) -> None:
-        """一条私聊进来了 —— 交给 QQ 侧自己的会话视图，**不碰桌面端**。
+        """一条私聊进来了 —— 先建档，再交给 QQ 侧自己的会话视图。
 
-        这里刻意不调 `chat_manager.add_user_message`：那个方法写的是
-        `self.current_session`，即桌面端此刻正打开的那条会话。曾经这么干过，
-        结果是朋友的一句话直接插进了你和她的聊天记录里，而
-        `get_ai_response()` 只认 `current_session`，她永远看不见别人的私聊。
+        建档放在**文字为空判断之前**：只发了一张图也算"这个人出现了一次"，
+        通讯录该记他一笔；而生成回复必须有文字（空文本连 LLM 都不用调）。
 
         `responder` 内部会 `switch_persona(persona, contact_id=...)` 建出
         "人设 × 这个人"的独立会话，再落库、再生成。取首条消息也不会丢：
         新会话的第一条就是它。
+
+        建档失败一律吞掉：通讯录写不进去不该让回复也发不出来。
         """
+        try:
+            from .contact_registry import ContactRegistry
+            from .contact_roster import note_incoming
+            note_incoming(
+                ContactRegistry(chat_manager.storage),
+                persona_id=payload.get("persona_id") or settings.persona or "",
+                contact_id=contact_id,
+                sender_id=payload.get("sender_id") or "",
+                sender_name=payload.get("sender_name") or "",
+                group_id=payload.get("group_id") or "",
+                is_group=bool(payload.get("is_group")),
+                trust_tier=payload.get("trust_tier"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("联系人建档失败（%s）: %s", contact_id, exc)
+
         text = payload.get("text") or ""
         if not text.strip():
             return

@@ -55,6 +55,10 @@ FAST = (
     "test_config.py",
     "test_config_security.py",
     "test_contact_isolation.py",
+    # 入站建档的三条边界（建档不提升权限 / 不覆盖名字 / 群聊归说话人）。
+    # 守的是"表在、功能不生效"那类事故：B1 P0 起 contacts 零写入整整一个
+    # 周期，门禁全绿但「你认识的人」段永远是空的。
+    "test_contact_roster.py",
     "test_contacts.py",
     "test_core_memory.py",
     "test_crash_digest.py",
