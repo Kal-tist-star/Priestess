@@ -308,16 +308,24 @@ def test_pet_emotion_comes_from_metadata_not_from_scanning_the_text():
             f"命中, 只会把**用户自己打的**括号词当成 AI 的情绪")
 
     # 调用处: 传进去的必须是 **metadata**, 不能再是正文 —— 这正是"读的是哪个"的判据
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+    #
+    # 两条调用路径(图片那条 / 文字那条)在 main_window 拆分批 3 之后位于
+    # `src/gui/message_flow.py`(MessageFlowMixin), 定义仍在 main_window。
+    # 判据不弱化: 仍然要求**合计** ≥2 处、每处只传一个参数、且是 `.metadata`
+    # —— 放宽到"两个文件随便哪边有就行"就等于把这条门禁做空了。
+    flow_src, flow_tree = _read_ast("src/gui/message_flow.py")
+    calls = [(src, n) for n in ast.walk(tree) if isinstance(n, ast.Call)
              and getattr(n.func, "attr", None) == "_update_pet_emotion"]
+    calls += [(flow_src, n) for n in ast.walk(flow_tree) if isinstance(n, ast.Call)
+              and getattr(n.func, "attr", None) == "_update_pet_emotion"]
     assert len(calls) >= 2, (
         f"只找到 {len(calls)} 个 _update_pet_emotion 调用处(期望 ≥2: 图片那条 / "
         f"文字那条)—— 少了就是有一条回复路径不再驱动桌宠")
     bad = []
-    for c in calls:
-        seg = ast.get_source_segment(src, c.args[0]) if c.args else None
+    for own_src, c in calls:
+        seg = ast.get_source_segment(own_src, c.args[0]) if c.args else None
         if len(c.args) != 1 or not (seg or "").endswith(".metadata"):
-            bad.append(f"{src[c.lineno - 1].strip()[:72]}")
+            bad.append(f"{own_src[c.lineno - 1].strip()[:72]}")
     assert not bad, (
         f"这些调用处传的不是 metadata(情绪在**入库前**就被剥离了, 正文里根本没有; "
         f"传正文 = 桌宠再也收不到信号): {bad}")

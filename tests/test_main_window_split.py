@@ -25,7 +25,10 @@ _MW_PATH = "src/gui/main_window.py"
 # 类声明同行追加基类，净 -136 → 2566。
 # 2026-10-22 批 2 把 QQ 出站审核 5 个方法（抽屉三件 + 补发/重连对账两件）搬进
 # src/gui/qq_panel.py：-69 行（含随迁的分节头一行），+1 行 import，净 -69 → 2497。
-_LOC_PIN = 2497
+# 2026-10-22 批 3 把消息流 17 个方法（用户输入→回复落屏/朗读/桌宠 + 四只轻量心跳）
+# 搬进 src/gui/message_flow.py：-327 行（含随迁的分节头一行），+1 行 import，
+# 净 -327 → 2170。
+_LOC_PIN = 2170
 
 
 # ── 批 1：后台接线（微信 / QQ / 生活时钟）──────────────────────────────
@@ -100,6 +103,48 @@ def test_qq_panel_reachable_on_mainwindow():
     """
     from src.gui.main_window import MainWindow
     for name in _QQ_METHODS:
+        assert hasattr(MainWindow, name), f"MainWindow 丢失 {name}"
+        assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
+
+
+# ── 批 3：消息流（输入 → 回复 → 落屏/朗读/桌宠 + 四只心跳）────────────
+# 搬进 src/gui/message_flow.py 的 MessageFlowMixin。
+# 这一组在 main_window 里本来就是连续一整块（1804-2130），且都只摸
+# chat_manager / chat_view / storage —— 整片剪切，最容易逐字节核对。
+
+_FLOW_METHODS = (
+    "_handle_user_message", "_handle_image_message",
+    "_check_proactive", "_db_health_check",
+    "_update_realtime_info", "_check_wechat_sync",
+    "_async_handle_image_message", "_async_handle_message",
+    "_handle_stop", "_handle_call_toggle",
+    "_handle_voice_toggle", "_handle_pet_toggle",
+    "_on_voice_recognized", "_on_voice_error", "_on_speaking_status",
+    "_async_handle_message_stream", "_maybe_speak",
+)
+_FLOW_MIXIN_PATH = "src/gui/message_flow.py"
+
+
+def test_message_flow_lives_in_mixin_not_mainwindow():
+    """① 17 名归 mixin；MainWindow 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_FLOW_MIXIN_PATH, "MessageFlowMixin")
+    mw_defs = _class_body_defs(_MW_PATH, "MainWindow")
+    assert set(_FLOW_METHODS) <= mixin_defs, "消息流方法流失在 mixin 之外"
+    assert not (set(_FLOW_METHODS) & mw_defs), "消息流方法回流 MainWindow 类体"
+
+
+def test_message_flow_reachable_on_mainwindow():
+    """② 公开面：17 名在 MainWindow 上照样可达
+
+    这批是**真·热路径**（每发一条消息都走），也是被测试直接绑方法体用的一批：
+    `tests/test_smoke_glass.py:1282` / `tests/test_chat_glass.py:2751` /
+    `tests/test_chat_theme_switch.py:89` 都 `monkeypatch.setattr(MainWindow,
+    "_update_realtime_info", ...)` 之类把它们换成空实现 —— 名字若不在 MainWindow
+    的 MRO 上，setattr 会**静默成功**造出一个新属性，定时回调照跑，门禁全绿而
+    沙箱漏风。所以这一对必须同时钉「归 mixin」与「在 MainWindow 可达」。
+    """
+    from src.gui.main_window import MainWindow
+    for name in _FLOW_METHODS:
         assert hasattr(MainWindow, name), f"MainWindow 丢失 {name}"
         assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
 
