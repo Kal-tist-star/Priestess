@@ -368,6 +368,11 @@ def test_memory_writes_get_the_cleaned_text_too():
     读 `r['ai_msg']` 回注给模型 —— 那正是本机制要防的"把机器指令喂回模型"。
     用户可见面只有"记忆回注"这一条(记忆面板只渲染 user 那侧), 但口径得一致:
     **记忆记的是说出口的话**, 与入库那条同一个来源。
+
+    2026-10-22 批 6: 这四个调用随回复后副作用扇出搬进了
+    `src/core/chat_parts/post_reply_fanout.py::_run_post_reply_fanout` —— 扫描面
+    相应扩成"`get_ai_response` + 扇出方法"两个子树。判据本身一字未动:
+    仍然要求四个调用一个不少、四个都不许送 `response_text`。
     """
     src, tree = _read_ast("src/core/chat_manager.py")
     fns = [n for n in ast.walk(tree)
@@ -375,18 +380,25 @@ def test_memory_writes_get_the_cleaned_text_too():
            and n.name == "get_ai_response"]
     assert len(fns) == 1, f"get_ai_response 找到 {len(fns)} 个(期望 1)"
 
+    fan_src, fan_tree = _read_ast("src/core/chat_parts/post_reply_fanout.py")
+    fan_fns = [n for n in ast.walk(fan_tree)
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and n.name == "_run_post_reply_fanout"]
+    assert len(fan_fns) == 1, f"_run_post_reply_fanout 找到 {len(fan_fns)} 个(期望 1)"
+
     targets = {"save_memory", "try_encode", "record_exchange", "_calculate_significance"}
     seen, bad = set(), []
-    for node in ast.walk(fns[0]):
-        if not isinstance(node, ast.Call):
-            continue
-        name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-        if name not in targets:
-            continue
-        seen.add(name)
-        for a in ast.walk(node):
-            if isinstance(a, ast.Name) and a.id == "response_text":
-                bad.append(f"{name}(...) 在第 {a.lineno} 行送的是 response_text")
+    for fn_node in [fns[0], fan_fns[0]]:
+        for node in ast.walk(fn_node):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name not in targets:
+                continue
+            seen.add(name)
+            for a in ast.walk(node):
+                if isinstance(a, ast.Name) and a.id == "response_text":
+                    bad.append(f"{name}(...) 送的是 response_text")
 
     assert seen == targets, (
         f"这些调用没找齐({sorted(targets - seen)}) —— 改名/搬家了本门禁会**静默空跑**, "

@@ -3,8 +3,6 @@
 
 import asyncio
 
-import os
-
 import copy
 
 from typing import List, Optional
@@ -29,6 +27,7 @@ from .chat_parts.text_postprocess import TextPostprocessMixin
 from .chat_parts.game_misc import GameMiscMixin
 from .chat_parts.session_ops import SessionOpsMixin
 from .chat_parts.prompt_context import PromptContextMixin
+from .chat_parts.post_reply_fanout import PostReplyFanoutMixin
 
 
 logger = get_logger(__name__)
@@ -181,7 +180,7 @@ def _proactive_search(text: str, persona_name: str) -> str:
     return ""
 
 
-class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, GameMiscMixin, SessionOpsMixin, PromptContextMixin):
+class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, GameMiscMixin, SessionOpsMixin, PromptContextMixin, PostReplyFanoutMixin):
 
     """聊天管理器
 
@@ -1094,393 +1093,34 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
             # 就该是清洗后的正文(与入库那条同一个口径)。
 
-            if mem:
+            self._run_post_reply_fanout(
 
-                try:
+                persona=persona,
 
-                    mem.record_exchange(persona.name, last_user_msg.content, clean_text, user_emotion)
+                last_user_msg=last_user_msg,
 
-                except Exception:
+                clean_text=clean_text,
 
-                    pass
+                response_text=response_text,
 
+                user_emotion=user_emotion,
 
+                emotion_trend=emotion_trend,
 
-            # 情景记忆编码
+                mood_engine=mood_engine,
 
-            try:
+                relationship=relationship,
 
-                exchange_count = getattr(self, '_exchange_count', 0) + 1
+                episodic=episodic,
 
-                self._exchange_count = exchange_count
+                mem=mem,
 
-                episodic.try_encode(last_user_msg.content, clean_text, user_emotion,
+                anchor_svc=anchor_svc,
 
-                                    {"exchange_count": exchange_count})
+                _scope=_scope,
 
-            except Exception:
+            )
 
-                pass
-
-
-
-            # 保存到记忆数据库（关键词 + 分类索引）
-
-            try:
-
-                from ..services.keyword_extractor import extract_keywords, determine_category
-
-                kw_result = extract_keywords(last_user_msg.content)
-
-                significance = episodic._calculate_significance(
-
-                    last_user_msg.content, clean_text, user_emotion
-
-                ) if episodic else 0.5
-
-                category = determine_category(
-
-                    kw_result.get("entities", {}),
-
-                    set(kw_result.get("topics", [])),
-
-                )
-
-                self.storage.save_memory(
-
-                    persona_id=persona.name,
-
-                    user_msg=last_user_msg.content,
-
-                    ai_msg=clean_text,
-
-                    keywords=kw_result["keywords"],
-
-                    topics=kw_result.get("topics", []),
-
-                    category=category,
-
-                    emotion=user_emotion.discrete,
-
-                    significance=significance,
-
-                    session_id=self.current_session.id,
-
-                    entities=kw_result.get("entities", {}),
-
-                    owner_id=_scope or self._owner_contact_id(persona.name),
-
-                )
-
-            except Exception:
-
-                pass
-
-            # 关系成长
-
-            try:
-
-                old_stage = relationship.get_stage() if relationship else "stranger"
-
-                relationship.add_intimacy(0.3 + min(len(last_user_msg.content) / 500, 0.5))
-
-                relationship.decay_novelty()
-
-                new_stage = relationship.get_stage() if relationship else "stranger"
-
-                # 记录阶段变化
-
-                if old_stage != new_stage:
-
-                    evolution = self._get_persona_evolution(persona.name)
-
-                    evolution.record_stage_change(old_stage, new_stage)
-
-            except Exception:
-
-                pass
-
-            # 里程碑检查
-
-            try:
-
-                milestone_svc = self._get_milestone_service(persona.name)
-
-                new_milestones = milestone_svc.check(
-
-                    exchange_count=exchange_count,
-
-                    current_stage=relationship.get_stage() if relationship else "stranger",
-
-                )
-
-                if new_milestones:
-
-                    for ms in new_milestones:
-
-                        logger.info(f"🏆 里程碑解锁: {ms['icon']} {ms['name']} - {ms['desc']}")
-
-                    # 存储待显示的里程碑通知
-
-                    if not hasattr(self, '_pending_milestones'):
-
-                        self._pending_milestones = []
-
-                    self._pending_milestones.extend(new_milestones)
-
-            except Exception:
-
-                pass
-
-
-
-            # 对话质量评分（异步，不阻塞）
-
-            try:
-
-                scorer = self._get_quality_scorer(persona.name)
-
-                quality_result = scorer.score_exchange(
-
-                    user_msg=last_user_msg.content,
-
-                    ai_msg=clean_text,
-
-                    user_emotion=user_emotion.discrete,
-
-                    ai_mood=mood_engine.mood,
-
-                )
-
-            except Exception:
-
-                quality_result = {"overall": 0}
-
-
-
-            # 情感仪表盘记录
-
-            try:
-
-                dashboard = self._get_dashboard(persona.name)
-
-                dashboard.record_exchange(
-
-                    user_emotion=user_emotion.discrete,
-
-                    ai_mood=mood_engine.mood,
-
-                    intimacy=relationship.intimacy if relationship else 0,
-
-                    trust=relationship.trust if relationship else 0,
-
-                    quality_score=quality_result.get("overall", 0),
-
-                )
-
-            except Exception:
-
-                pass
-
-            # 情感锚点创建（高强度情感时刻）
-
-            try:
-
-                anchor_svc.check_and_create(
-
-                    user_msg=last_user_msg.content,
-
-                    ai_msg=clean_text,
-
-                    emotion_valence=user_emotion.valence,
-
-                    emotion_intensity=user_emotion.intensity,
-
-                    emotion_discrete=user_emotion.discrete,
-
-                    turning_point=emotion_trend.turning_point if emotion_trend else None,
-
-                )
-
-            except Exception:
-
-                pass
-
-
-
-            # 人格进化记录
-
-            try:
-
-                evolution = self._get_persona_evolution(persona.name)
-
-                # 分类互动类型
-
-                if len(clean_text) > 100:
-
-                    evolution.record_interaction("long")
-
-                elif len(clean_text) < 10:
-
-                    evolution.record_interaction("short")
-
-                if any(w in clean_text for w in ["啧", "切", "哈", "你才", "滚"]):
-
-                    evolution.record_interaction("snark")
-
-                if any(w in clean_text for w in ["注意", "小心", "别太累", "早点睡"]):
-
-                    evolution.record_interaction("care")
-
-                if any(w in clean_text for w in ["我也是", "我也", "说实话", "其实我"]):
-
-                    evolution.record_interaction("share")
-
-                if any(w in clean_text for w in ["抱抱", "心疼", "会好的", "别难过"]):
-
-                    evolution.record_interaction("comfort")
-
-            except Exception:
-
-                pass
-
-
-
-            # 每10轮对话触发AI记忆总结 + 每20轮触发自我反思
-
-            if exchange_count % 10 == 0:
-
-                self._spawn(self._ai_summarize_memories(persona.name))
-
-            if exchange_count % 20 == 0:
-
-                self._spawn(self._ai_self_reflection(persona.name, response_text))
-
-
-
-            # 对话摘要：当未摘要消息数超过阈值时，异步压缩旧消息
-
-            if SummaryService.should_summarize(self.current_session):
-
-                self._spawn(self._summarize_conversation(persona.name))
-
-
-
-            # 每50轮对话触发记忆衰减
-
-            if exchange_count % 50 == 0:
-
-                try:
-
-                    self.storage.decay_memories(persona.name)
-
-                except Exception:
-
-                    pass
-
-
-
-            # 语义证据累积（批次 8B）: 每50轮, 规则式合并的语义补漏
-
-            # （BGE-M3 找漏网相似对 + LLM 判重 → evidence 累积 + 低 sig 软退役;
-
-            #   开关 PURESIS_CONSOLIDATE_SEM; embedding/LLM 失败静默返回 0）
-
-            if (exchange_count % 50 == 0
-
-                    and os.environ.get("PURESIS_CONSOLIDATE_SEM", "1") == "1"
-
-                    and not self._is_local):
-
-                from ..services.memory_consolidator import MemoryConsolidator
-
-                _consolidator = MemoryConsolidator()
-
-                self._spawn(_consolidator.upgrade_semantic_evidence(
-
-                    persona.name, self.storage, self.api_client, self.persona_manager,
-
-                ))
-
-
-
-            # 事实抽取（批次 3, ADD-only）: 每轮后台蒸馏原子事实（仅 API 提供商;
-
-            # 本地队列串行会拖慢下一轮回复 —— 登记边界）。失败静默, 原有整对保存不动。
-
-            if (os.environ.get("PURESIS_FACT_EXTRACT", "1") == "1"
-
-                    and not self._is_local):
-
-                from ..services import fact_extractor
-
-                seen_fps = getattr(self, "_fact_fingerprints", None)
-
-                if seen_fps is None:
-
-                    seen_fps = set()
-
-                    self._fact_fingerprints = seen_fps
-
-                self._spawn(
-
-                    fact_extractor.maybe_extract_and_save(
-
-                        self.api_client, self.persona_manager, persona.name,
-
-                        last_user_msg.content, clean_text, self.storage,
-
-                        seen=seen_fps,
-
-                        owner_id=_scope or self._owner_contact_id(persona.name),
-
-                    ))
-
-
-
-            # 自编辑 core memory（批次 5, MemGPT 式）: 每 5 轮后台维护认知块
-
-            # （冷却在 maybe_apply_edits 内; 仅 API 提供商同 fact_extractor; 失败静默）
-
-            if (os.environ.get("PURESIS_CORE_EDIT", "1") == "1"
-
-                    and not self._is_local):
-
-                from ..services import core_memory
-
-                self._spawn(
-
-                    core_memory.maybe_apply_edits(
-
-                        self.api_client, self.persona_manager, persona.name,
-
-                        last_user_msg.content, clean_text, exchange_count,
-
-                    ))
-
-
-
-            # 生活模拟（批次 6, B 方案）: 空闲 ≥4h 懒触发, 后台生成她的生活片段
-
-            # （冷却在 maybe_simulate 内; mood 作输入影响语气; 失败静默）
-
-            if (os.environ.get("PURESIS_LIFE_SIM", "1") == "1"
-
-                    and not self._is_local):
-
-                from ..services import life_simulator
-
-                self._spawn(
-
-                    life_simulator.maybe_simulate(
-
-                        self.api_client, self.persona_manager, persona.name,
-
-                        mood_desc=str(mood_engine.mood),
-
-                        recent_dialog=last_user_msg.content,
-
-                    ))
 
 
 

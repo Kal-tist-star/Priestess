@@ -7,6 +7,8 @@
 
 from ...utils.logger import get_logger
 
+from ...services.summary_service import SummaryService
+
 logger = get_logger(__name__)
 
 

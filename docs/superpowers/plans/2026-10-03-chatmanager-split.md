@@ -77,3 +77,50 @@
 - chat_manager 存留 1 条既有 pyflakes 告警（`conv_mode` 未用变量，HEAD 同款、非本批引入），未触碰。
 
 **批 2–7**：待用户过目本批 diff 后逐一放行（计划原文：批 2 = C4 文本后处理，须配同进程配对探针）。
+
+---
+
+## 批 2–6 执行记录（2026-10-22 一并补记）
+
+批 2–6 在 2026-10-22 一天内连续落地，**每批独立提交、独立过门禁**，公开面零变化。批次表的原始行量估算与最终实测有出入（原表按方法量估，实测按物理行），以实测为准：
+
+| 批 | 提交 | 内容 | 新片 | chat_manager 行数 |
+|---|---|---|---|---|
+| 2 | `cf3d4c1` | C4 文本后处理（`_humanize_response`） | `text_postprocess.py` | 2806 → 2681 |
+| 3 | `3e5f300` | C7/C8/C9 游戏回退 / 屏幕监听 / 杂项（14 方法） | `game_misc.py` | 2681 → 2452 |
+| 4 | `db46745` | C2 会话管理（7 方法） | `session_ops.py` | 2452 → 2245 |
+| 5 | `7f5e217` | C5 系统提示构建 + 记忆总结（5 方法） | `prompt_context.py` | 2245 → 1849 |
+| 6 | 本批 | C6 回复后副作用扇出（`get_ai_response` 内 387 行 / 33 条顶层语句） | `post_reply_fanout.py` | 1849 → 1489 |
+
+**累计：3187 → 1489 行（−1698，−53%）**，公开面零变化，全量门禁 937 通过。
+
+### 各批的执行要点（与批 1 的差异）
+
+- **批 2**：唯一需要「配对快照」的一批（`tests/test_chat_text_postprocess.py` 15 条，期望值 = 拆前同进程实测输出）。快照顺带暴露三处既有行为——`根据我的分析，` / `这是一个非常好的问题！` / `让我们一起共同努力吧！` 原正则本就匹配不到、原样保留。这属于既有行为，不在拆批范围，**未改**。
+- **批 3**：`game_misc.py` 首次出现「一批多职责」的情况（游戏回退 + 屏幕监听 + 杂项 14 方法），按原文件的连续分节边界搬，未按语义再切。
+- **批 4**：`uuid` 的归属随 `_build_session` 一起迁走；`chat_manager` 侧删死 import。**行尾**：批 2/3 新建的片是 LF，本批统一转 CRLF（项目源码树 EOL 约定）。
+- **批 5**：这批方法依赖 PromptBuilder / Storage / API 等外部服务，**没有独立快照门禁**，行为只由既有全量用例覆盖。事后证明这是唯一的薄弱点，见下条。
+- **批 6**：扇出段不是独立方法而是 `get_ai_response` 里的一整段（10 个各自吞异常的 `try` + 23 条普通语句），抽成方法后**调用点必须留在原 `try:` 里** —— 段内 10 个 `try` 各吞各的，但段外语句仍靠外层 `except Exception as e: logger.error(f"AI 回复失败: {e}")` 兜底，搬走就等于改异常边界。新增门禁 `test_post_reply_fanout_call_stays_inside_outer_try` 钉住。随迁两个 import：`import os`（全文件只在扇出段用，chat_manager 侧删除）与 `SummaryService`（chat_manager 另有两处用，保留）。
+
+### 批 5 留下的一处真 bug（批 6 发现并修复）
+
+`_summarize_conversation` 搬进 `prompt_context.py` 后，它引用的 `SummaryService` 导入**没跟着走**，仍留在 `chat_manager.py`。后果：`await SummaryService.summarize(...)` 每次调用都是 `NameError`，而这个 `NameError` 被该函数自己的 `except Exception` 吃掉，只记一条日志——**全量用例照样全绿**。
+
+为什么门禁没抓到：分片 mixin 没有 `__init__` 可兜底，测试也从不进这条路径（要真跑摘要）。批 6 修了导入，并补了两条通用门禁（`tests/test_chat_manager.py`）：
+
+- `test_chat_parts_mixins_have_no_undefined_globals` —— 用 `symtable` 扫 `src/core/chat_parts/*.py`，凡是「函数里当全局读、但模块级既没赋值也没导入」的名字一律报出来。实测该判据在 `HEAD` 版 `prompt_context.py` 上确实报 `['SummaryService']`，在修复后为空；全 `src/` 126 个文件扫下来只剩 `__file__` 这种 dunder 误报（已加白名单）。
+- `test_undefined_global_scanner_has_teeth` —— 漏导入必须红、正常导入必须绿。
+
+**教训（给后续批次）**：逐字节搬移的「唯一例外」不止相对导入深度。**方法里引用的每一样东西都要核对归属**——尤其是那些「搬走方还留着一份、所以看起来还在」的 import。批 1–4 没出事只是因为被搬的方法恰好没用到 chat_manager 独有的导入。
+
+---
+
+## 批 7：判定不做（2026-10-22）
+
+原表把批 7 写成「C3 `get_ai_response` 编排 + stream 去重 | 最大 | 最高（主菜最后动）」，只有这一行，从无执行详案。做完批 6 后判定**不做**，三条理由：
+
+1. **剩下的是主菜，不是可搬的整块**。批 6 之后 `get_ai_response` 余下约 859 行，结构是「准备段（算她带着什么状态开口）约 450 行 + `api_client.chat` 主调用 + `ChatMessage` 构造与返回」。准备段在逻辑上就是一件事，再切成 mixin 只会得到一堆共享十几个局部变量的 `_xxx_part1/2/3`。
+2. **「与 stream 去重」是改语义，不是搬移**。`get_ai_response` 与 `get_ai_response_stream` 实测确实有 54 条语句逐字相同（占 stream 107 条非空语句的 50%）、6 段连续 ≥3 行共 34 行，但两边的 `api_messages` 构造、`recent` 切片、`max_history` 处理有微妙差异。抽公共准备函数就得统一这些差异 —— 那是行为变更，需要重新定义两档的语义边界，不属于「只改住在哪」的拆批。
+3. **现有门禁会整片塌**。`tests/test_pet_emotion.py` 有 5 条 AST 门禁直接锚这两个方法名的子树：`:257`/`:376` 断言 `get_ai_response` 只有 1 个、`:422` 是 stream 版、`:272` 要求 `clean_for_storage` 在该函数子树内、`:378-395` 要求 `save_memory`/`try_encode`/`record_exchange`/`_calculate_significance` 四个调用都在该函数内且不送 `response_text`、`:438-442` 要求 `clean_text` 只来自 `clean_for_storage`。搬出去就要把扫描面扩到跨 mixin（批 6 对 E8 已经这么做过一次，但那是因为那四个调用**整体**迁走、判据本身没变），而批 7 是**拆散**主调用，等于把「这些写入必须和主调用在同一个函数里」这条判据直接废除。
+
+收益不成立（拆完仍剩 900 行主逻辑），风险最高，判据要弱化 —— 三条都指向不做。`main_window`（2434 行）/ `chat_view`（1485 行）是更有价值的下一批目标。

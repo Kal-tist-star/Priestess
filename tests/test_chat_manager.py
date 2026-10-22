@@ -65,7 +65,7 @@ _GETTERS = (
 )
 _CM_PATH = "src/core/chat_manager.py"
 _MIXIN_PATH = "src/core/chat_parts/service_getters.py"
-_LOC_PIN = 1849  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
+_LOC_PIN = 1489  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 B2.1 三条回复
 #                 出口各挂一行 _route_reply_outbound +2（功能性新增，逻辑在 chat_parts/
 #                 contact_view.py）；2026-10-21 A 线 P3 在 add_user_message 里挂
 #                 note_user_reply +3、同时把该函数内多余空行压掉 -6，净 -3 → 2813。
@@ -83,6 +83,10 @@ _LOC_PIN = 1849  # 批 1 拆后 2810；2026-10-19 P0 补 scene= +4；2026-10-21 
 #                 2026-10-22 批 5 把 C5 系统提示构建 + 记忆总结（5 个方法）搬进
 #                 src/core/chat_parts/prompt_context.py：-395 行，+1 行 import，
 #                 类声明同行追加基类，净 -396 → 1849。
+#                 2026-10-22 批 6 把 C6 回复后副作用扇出（get_ai_response 里 387 行
+#                 的 33 条顶层语句）搬进 src/core/chat_parts/post_reply_fanout.py：
+#                 -387 行，+9 行调用块，+1 行 import，+1 行 `import os` 移出，
+#                 净 -360 → 1489。
 #                 此后仍只许下降；每完成一批拆分下调到新实测值
 
 
@@ -237,6 +241,117 @@ def test_prompt_context_reachable_on_chatmanager():
     """② 公开面: 5 名在 ChatManager 上照样可达"""
     for name in _PROMPT_METHODS:
         assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
+
+
+# ── chat_manager 拆分批 6 门禁（2026-10-22）────────────────────────────
+# C6 回复后副作用扇出（记忆/关系/里程碑/情绪仪表盘/人格进化/总结，387 行 33 条顶层
+# 语句）已迁 src/core/chat_parts/post_reply_fanout.py 的 _run_post_reply_fanout()。
+# 调用点仍留在 get_ai_response 原来的 `try:` 里 —— 段内 10 个 try 各自吞异常，但
+# 段外的语句仍要靠外层的 except 兜底，搬走 try 就等于改变异常边界。
+
+_POST_REPLY = ("_run_post_reply_fanout",)
+_PR_MIXIN_PATH = "src/core/chat_parts/post_reply_fanout.py"
+
+
+def test_post_reply_fanout_lives_in_mixin_not_chatmanager():
+    """① 扇出方法归 mixin；ChatManager 类体不得再定义它"""
+    mixin_defs = _class_body_defs(_PR_MIXIN_PATH, "PostReplyFanoutMixin")
+    cm_defs = _class_body_defs(_CM_PATH, "ChatManager")
+    assert set(_POST_REPLY) <= mixin_defs, "回复后副作用扇出流失在 mixin 之外"
+    assert not (set(_POST_REPLY) & cm_defs), "回复后副作用扇出回流 ChatManager 类体"
+
+
+def test_post_reply_fanout_reachable_on_chatmanager():
+    """② 公开面: _run_post_reply_fanout 在 ChatManager 上照样可达"""
+    for name in _POST_REPLY:
+        assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
+
+
+def test_post_reply_fanout_call_stays_inside_outer_try():
+    """③ 调用点必须仍在 get_ai_response 的 try 块内(异常边界不变)
+
+    反例自检: 把调用挪到 try 之外, 段外的失败就会越过
+    `except Exception as e: logger.error(f"AI 回复失败: {e}")` 直接抛给调用方。
+    """
+    tree = ast.parse(Path(_CM_PATH).read_text(encoding="utf-8"), _CM_PATH)
+    fn = None
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "ChatManager":
+            for item in node.body:
+                if isinstance(item, ast.AsyncFunctionDef) and item.name == "get_ai_response":
+                    fn = item
+    assert fn is not None, "ChatManager 里没找到 get_ai_response"
+
+    calls_inside = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "_run_post_reply_fanout":
+            calls_inside.append(node)
+
+    assert len(calls_inside) == 1, f"扇出调用点有 {len(calls_inside)} 处(期望 1)"
+
+    handlers = [n for n in ast.walk(fn) if isinstance(n, ast.Try)]
+    inside = any(c in ast.walk(t) for t in handlers for c in calls_inside)
+    assert inside, "扇出调用点不在任何 try 块里 —— 异常边界被改宽了"
+
+
+
+# ── 拆分批的通用门禁: mixin 不得引用没导入的名字 ────────────────────────
+# 由来: 批 5 把 _summarize_conversation 搬进 prompt_context.py 时, 它引用的
+# SummaryService 导入留在 chat_manager.py 没跟着走 —— 一调用就是 NameError,
+# 而那个 NameError 被函数自己的 `except Exception` 吃掉, 全量用例照样全绿。
+# 分片 mixin 没有 __init__ 可兜底, 靠跑测试发现不了, 只能静态钉。
+
+
+def _unresolved_globals(src, path):
+    """返回函数里当全局读、但模块级既没赋值也没导入的名字(不含 builtin)。"""
+    import builtins
+    import symtable
+
+    top = symtable.symtable(src, path, "exec")
+    known = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__"}
+    for sym in top.get_symbols():
+        if sym.is_assigned() or sym.is_imported() or sym.is_namespace():
+            known.add(sym.get_name())
+
+    missing = []
+
+    def walk(tbl):
+        if tbl.get_type() == "function":
+            for sym in tbl.get_symbols():
+                if sym.is_global() and sym.get_name() not in known:
+                    missing.append(sym.get_name())
+        for child in tbl.get_children():
+            walk(child)
+
+    walk(top)
+    return sorted(set(missing))
+
+
+def test_chat_parts_mixins_have_no_undefined_globals():
+    """每个分片 mixin 里被当全局读的名字都必须在本文件导入/定义"""
+    offenders = {}
+    for path in sorted(Path("src/core/chat_parts").glob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        missing = _unresolved_globals(src, str(path))
+        if missing:
+            offenders[str(path)] = missing
+    assert not offenders, (
+        "分片 mixin 引用了没导入的名字, 调用时才会 NameError(且常被 except 吞掉): "
+        f"{offenders}"
+    )
+
+
+def test_undefined_global_scanner_has_teeth(tmp_path):
+    """区分度自检: 漏导入必须红, 正常导入必须绿"""
+    bad = tmp_path / "bad.py"
+    bad.write_text(
+        "import os\n\n\ndef f():\n    return UndefinedThing(os.sep)\n", encoding="utf-8")
+    assert _unresolved_globals(bad.read_text(encoding="utf-8"), str(bad)) == ["UndefinedThing"]
+
+    good = tmp_path / "good.py"
+    good.write_text("import os\n\n\ndef f():\n    return os.sep\n", encoding="utf-8")
+    assert _unresolved_globals(good.read_text(encoding="utf-8"), str(good)) == []
 
 
 # ── A 线 P4 接线: add_user_message 是打断的唯一入口 ──
