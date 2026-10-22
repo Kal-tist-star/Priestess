@@ -37,13 +37,25 @@ class BackgroundWiringMixin:
                 return
             self._qq_bridge = bridge
             self._qq_last_connections = 0
+            # B2.2: 收藏表情同步要先建 —— 发送器要拿它的 `face_by_tag`
+            # 才能把表情包发成原生 mface（而不是一张图片）。
+            try:
+                from ..services.sticker_sync import StickerSync
+                persona = getattr(bridge.settings, "persona", "") or \
+                    self._current_persona_name()
+                self._qq_sticker_sync = StickerSync(bridge, persona)
+            except Exception:
+                self._qq_sticker_sync = None
             # B2.1: 发送器跟着桥一起建 —— 它要 outbox 与 settings, 单例挂窗口上,
             # 审核面板批准后由 _drain_qq_outbox 驱动它把话送出去
             try:
                 from ..services.outbox import Outbox
                 from ..services.qq_sender import QqSender
-                self._qq_sender = QqSender(bridge, Outbox(self.chat_manager.storage),
-                                           bridge.settings)
+                sticker_sync = getattr(self, "_qq_sticker_sync", None)
+                self._qq_sender = QqSender(
+                    bridge, Outbox(self.chat_manager.storage), bridge.settings,
+                    sticker_faces=(sticker_sync.face_by_tag
+                                   if sticker_sync is not None else None))
             except Exception:
                 self._qq_sender = None
             asyncio.ensure_future(bridge.start())
@@ -80,19 +92,51 @@ class BackgroundWiringMixin:
         # 一次 SQLite 查询。断着的时候 `_drain_qq_outbox` 自己会挡。
         self._drain_qq_outbox()
         sync = getattr(self, "_qq_profile_sync", None)
-        if sync is None:
-            return
-        try:
-            import asyncio
-            asyncio.ensure_future(self._qq_sync_tick(sync))
-        except Exception:
-            pass
+        if sync is not None:
+            try:
+                import asyncio
+                asyncio.ensure_future(self._qq_sync_tick(sync))
+            except Exception:
+                pass
+        # B2.2：表情台账与形象同步器分开跑 —— 后者建不起来时台账仍应对账。
+        self._qq_sticker_rounds = getattr(self, "_qq_sticker_rounds", 0) + 1
+        if self._qq_sticker_rounds % 10 == 1:
+            try:
+                import asyncio
+                asyncio.ensure_future(self._qq_sticker_tick())
+            except Exception:
+                pass
 
     async def _qq_sync_tick(self, sync):
         await sync.sync_once()
         self._qq_sync_rounds = getattr(self, "_qq_sync_rounds", 0) + 1
         if self._qq_sync_rounds % 10 == 1:
             await sync.pull()
+
+    async def _qq_sticker_tick(self):
+        """每 5 分钟对一次收藏表情台账（B2.2）。
+
+        **台账必须有人填**：发送器只从 `StickerSync.face_by_tag` 读，
+        台账空着的话表情永远发成图片。这里不另起定时器 —— 借用已有的
+        30 秒同步钟（每 10 轮 = 5 分钟），少一个心跳少一处竞态。
+
+        它挂在 `_sync_qq_profile` 上而**不是** `_qq_sync_tick` 里：
+        后者只在自我形象同步器建起来时才会跑，而台账与那个同步器无关 ——
+        形象同步失败不该连带表情也永远同步不到。
+
+        失败一律吞掉：对账失败不该影响聊天，下次 5 分钟后再试。
+        """
+        stickers = getattr(self, "_qq_sticker_sync", None)
+        if stickers is None:
+            return
+        try:
+            await stickers.sync_once()
+        except Exception as exc:  # noqa: BLE001
+            try:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("收藏表情同步失败: %s", exc)
+            except Exception:
+                pass
 
     def _start_life_clock(self):
         """起生活时钟：先补算离线空白，再开 60 秒轮询。

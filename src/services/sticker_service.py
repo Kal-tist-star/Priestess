@@ -288,6 +288,21 @@ def get_sticker_path(emotion: str, persona: str = "") -> Optional[str]:
     return None
 
 
+def get_sticker_files(tag: str, persona: str = "") -> List[str]:
+    """某个 tag 下的全部图片绝对路径（**稳定顺序**，给同步层用）
+
+    与 ``get_sticker_path`` 的区别：那个随机挑一张（显示要变化），这个按扫描
+    顺序全给（同步要对账 —— 同一个 tag 两次推不同文件，md5 永远对不上）。
+    """
+    stickers = _get_stickers_for_persona(persona or "银狼")
+    out: List[str] = []
+    for filename in stickers.get(tag) or []:
+        path = filename if os.path.isabs(filename) else str(CHIBI_DIR / filename)
+        if os.path.exists(path):
+            out.append(path)
+    return out
+
+
 def get_all_sticker_paths(persona: str = "") -> List[str]:
     """返回所有可用贴纸的路径列表"""
     stickers = _get_stickers_for_persona(persona or "银狼")
@@ -338,6 +353,31 @@ def iter_sticker_tags(text: str) -> List[str]:
 def strip_sticker_tags(text: str) -> str:
     """移除所有表情包标签（用于微信端）"""
     return _STICKER_RE.sub('', text).strip()
+
+
+def iter_sticker_segments(text: str) -> List[Tuple[str, str]]:
+    """按出现顺序切成 ``("text", 文本)`` / ``("sticker", tag)`` 段。
+
+    出站链路要的正是这个顺序：她说"就这"然后甩一张嘲讽脸，两段的前后
+    关系是有意义的，先拼文本再补表情会让语义反过来。空文本段不产出。
+
+    与 ``parse_stickers`` 的区别是**不查本地图库**：出站要的是标签本身，
+    "有没有图"由 ``QqSender`` / ``QqReplySink`` 各自判（前者决定发原生
+    ``mface`` 还是退回 ``image``，后者决定要不要产生这一行）。在这里查图
+    会提前把"没有本地文件但有收藏表情"判死。
+    """
+    segments: List[Tuple[str, str]] = []
+    cursor = 0
+    for m in _STICKER_RE.finditer(text or ""):
+        chunk = text[cursor:m.start()]
+        if chunk.strip():
+            segments.append(("text", chunk.strip()))
+        segments.append(("sticker", m.group(1).strip().lower()))
+        cursor = m.end()
+    tail = (text or "")[cursor:]
+    if tail.strip():
+        segments.append(("text", tail.strip()))
+    return segments
 
 
 def detect_emotion_from_text(text: str) -> Optional[str]:

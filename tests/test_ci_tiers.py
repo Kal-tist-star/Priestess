@@ -123,9 +123,16 @@ def test_fast_tier_stays_fast():
     `test_qq_reconnect_drain.py` 同一种账。它守的是"搬走的方法在 MainWindow
     上照样可达"(启动期 AttributeError)与"mixin 没有漏导入的名字"(被
     `except Exception: pass` 吞掉的 NameError), 两条都值得在 pre-commit 拦住。
+    2026-10-22 再调到 72: 新增 B2.2 两条 —— `test_sticker_sync.py`(21 用例 /
+    ~1.0s, 全假桥 + tmp_path) 与 `test_sticker_outbound.py`(18 用例 / ~3.9s,
+    真 Outbox + 假桥 + monkeypatch 取图)。前者守 md5 幂等 / 缺字段不硬凑 /
+    prune 只删自己的 / 失败不推进; 后者守标签切成独立行 / 顺序不颠倒 /
+    原生 mface 优先 / 没图退回文本。3.9s 里大头是 `src.gui.main_window`
+    首次 import(GUI 栈), 与 `test_qq_reconnect_drain.py` 同一种账。
+    两者都直接关系到"发错话/发成图"这类线上可见的错误, 值得在 pre-commit 拦住。
     """
-    assert len(ci.FAST) <= 70, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 70 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 72, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 72 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

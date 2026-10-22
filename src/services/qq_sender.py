@@ -14,6 +14,10 @@
 
 这一层**不判断该不该发**。它拿到的一定是 outbox 里 `approved` 的行
 （`claim_next()` 是唯一入口）；它只负责把已批准的东西送出去。
+
+B2.2 起多了一件事：``kind == sticker`` 时先问一遍收藏表情台账，能拼出
+完整 ``mface`` 段就发原生表情，拼不出才退回 ``image``（降级，不是等价）。
+台账本身由 `sticker_sync.StickerSync` 维护，这一层只读。
 """
 
 from __future__ import annotations
@@ -90,13 +94,21 @@ def merge_texts(texts: List[str]) -> List[str]:
 
 
 class QqSender:
-    """把 outbox 的已批准行发出去。一个实例对应一个桥的当前连接。"""
+    """把 outbox 的已批准行发出去。一个实例对应一个桥的当前连接。
 
-    def __init__(self, bridge, outbox, settings, owner_facts=None):
+    ``sticker_faces`` 是 B2.2 的挂点：``tag -> 台账项 dict`` 的查询函数
+    （通常就是 ``StickerSync.face_by_tag``）。**不做成必需参数**：B2.0/B2.1
+    的链路里没有收藏表情台账，缺了它就退回发图片，行为与 B2.2 之前逐字节
+    相同 —— 这也是 G-26 变异（强制走 image）要红的那条分支。
+    """
+
+    def __init__(self, bridge, outbox, settings, owner_facts=None,
+                 sticker_faces=None):
         self._bridge = bridge
         self._outbox = outbox
         self._settings = settings
         self._owner_facts = owner_facts
+        self._sticker_faces = sticker_faces
         self._sent_window: Dict[str, List[datetime]] = {}
         self.last_error: Optional[str] = None
 
@@ -132,18 +144,50 @@ class QqSender:
             params["message"] = [{"type": "text", "data": {"text": text}}]
         elif kind in (KIND_STICKER, KIND_IMAGE):
             path = payload.get("path") or ""
-            if not path:
-                raise ValueError(f"{kind} 消息缺 path")
             segments = []
             if text:
                 segments.append({"type": "text", "data": {"text": text}})
-            # 表情包当图片发：mface 需要 QQ 商城内部 emoji_id，拿不到；
-            # 当图片发出去对方看到的是一张图，效果等价。
-            segments.append({"type": "image", "data": {"file": "file:///" + str(path).lstrip("/")}})
+            # B2.2：表情包优先发原生 ``mface``（对方能看到表情包详情），
+            # 只有查不到台账项时才退回图片。图片是**降级**不是等价物 ——
+            # 收图方点不开表情详情，也不好回一个同款。
+            face_segment_data = None
+            if kind == KIND_STICKER:
+                face_segment_data = self._mface_segment(payload)
+            if face_segment_data is not None:
+                segments.append(face_segment_data)
+            else:
+                if not path:
+                    raise ValueError(f"{kind} 消息缺 path")
+                segments.append({
+                    "type": "image",
+                    "data": {"file": "file:///" + str(path).lstrip("/")},
+                })
             params["message"] = segments
         else:
             raise ValueError(f"未知出站类型: {kind}")
         await self._bridge.call_action(api, params)
+
+    def _mface_segment(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """按 ``payload["tag"]`` 查台账，能拼出完整 ``mface`` 段就返回它。
+
+        查不到、拼不全、查询函数抛异常 —— 一律返回 None（走图片）。这里
+        **绝不**用残缺数据硬凑一个段：schema 校验失败会让整条消息发不出去，
+        比降级成图片糟得多。
+        """
+        if self._sticker_faces is None:
+            return None
+        tag = str(payload.get("tag") or "")
+        if not tag:
+            return None
+        try:
+            face = self._sticker_faces(tag)
+        except Exception as exc:  # noqa: BLE001 - 台账坏了不该让消息发不出
+            logger.warning("查收藏表情台账失败（%s）: %s", tag, exc)
+            return None
+        if not face:
+            return None
+        from .sticker_sync import face_segment
+        return face_segment(face)
 
     async def send_approved(self, limit: int = 5) -> Dict[str, Any]:
         """把当前所有 `approved` 的行发出去。返回统计 dict。
@@ -194,6 +238,11 @@ class QqReplySink:
       · `scrub_outgoing`（隐私硬边界）——**在任何存储之前**；
       · 写 outbox 并带上 scrub_hits 供审核面板展示。
 
+    B2.2 起还做第四件事：把回复里的 ``[sticker:x]`` 标签**切成独立行**
+    （``kind=sticker``）。不切的话标签会原样飞出去，对方看到的是
+    ``[sticker:smug]`` 这串字符 —— 那是 B2.1 就存在的一个显形 bug，
+    只是当时没有载体能把它变成真表情。
+
     L1（白名单自动放行）：`auto_approve_uins` 不是 None 时，白名单内
     （显式 uin 或 `trust_tier<=1`）的私聊联系人提交后立刻 `approved`，
     `approved_by` 记 `auto:l1`。这是"她能不能自己说话"的开关，默认
@@ -207,11 +256,19 @@ class QqReplySink:
         self._registry = contact_registry
         self._persona = persona
         # None = L0；set = L1 白名单（显式 uin）。信任层判定另算，见
-        # `_maybe_auto_approve`。
+        # `_maybe_auto_approve`。统一转成字符串：`contact_id` 切出来的 uin
+        # 永远是 str，配置里写成数字（JSON 反序列化常见）时用 int 比对会
+        # **静默不命中** —— 那种"配了却没生效"最难查。
         self._auto_approve_uins = (
-            None if auto_approve_uins is None else set(auto_approve_uins))
+            None if auto_approve_uins is None
+            else {str(u).strip() for u in auto_approve_uins if str(u).strip()})
 
     def submit_reply(self, contact_id: str, text: str) -> int:
+        """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
+
+        一条回复可能拆成多行：文本段一行、每个表情标签各一行。返回值保持
+        "一个 int"是为了不破坏既有调用方（面板、L1 门禁都只看有没有落库）。
+        """
         from .source_trust import scrub_outgoing
         text = (text or "").strip()
         if not text:
@@ -224,12 +281,54 @@ class QqReplySink:
             owner_facts = facts or None
         except Exception:  # noqa: BLE001
             owner_facts = None
-        cleaned, hits = scrub_outgoing(text, contact, owner_facts=owner_facts)
-        outbox_id = self._outbox.submit(
-            contact_id, KIND_TEXT, {"text": cleaned}, scrub_hits=hits)
-        if self._auto_approve_uins is not None:
-            self._maybe_auto_approve(contact_id, outbox_id, contact)
-        return outbox_id
+
+        first_id = 0
+        for kind, content in self._outbound_segments(text):
+            if kind == KIND_TEXT:
+                cleaned, hits = scrub_outgoing(
+                    content, contact, owner_facts=owner_facts)
+                if not str(cleaned).strip():
+                    continue
+                payload = {"text": cleaned}
+            else:
+                cleaned, hits = "", []
+                payload = dict(content)  # {"tag":..., "path":...}
+            outbox_id = self._outbox.submit(
+                contact_id, kind, payload, scrub_hits=hits)
+            if not first_id:
+                first_id = outbox_id
+            if self._auto_approve_uins is not None:
+                self._maybe_auto_approve(contact_id, outbox_id, contact)
+        return first_id
+
+    def _outbound_segments(self, text: str):
+        """把回复切成 ``(kind, 内容)``；表情段还会带上本地图片路径。
+
+        没有本地图片的表情标签直接丢掉：既发不出 ``mface``（台账里的项
+        都是由本地文件推上去的），也没有 ``image`` 可退回，留着只会变成
+        一条注定 ``mark_failed`` 的行，白烧一次重试额度。
+        """
+        try:
+            from .sticker_service import get_sticker_path, iter_sticker_segments
+            segments = iter_sticker_segments(text)
+        except Exception:  # noqa: BLE001 - 素材模块坏了照发文本
+            return [(KIND_TEXT, text)]
+        out = []
+        for kind, content in segments:
+            if kind == "text":
+                out.append((KIND_TEXT, content))
+                continue
+            try:
+                path = get_sticker_path(content, self._persona)
+            except Exception:  # noqa: BLE001
+                path = None
+            if not path:
+                continue
+            out.append((KIND_STICKER, {"tag": content, "path": str(path)}))
+        if not out:
+            # 整条回复只有一个表情标签且没图 —— 退回原文，至少不静默丢话。
+            return [(KIND_TEXT, text)]
+        return out
 
     def _maybe_auto_approve(self, contact_id: str, outbox_id: int,
                             contact: Dict[str, Any]) -> bool:

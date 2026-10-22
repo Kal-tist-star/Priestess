@@ -134,6 +134,12 @@ FAST = (
     # 2.9s 里约 2.5s 是 `src.gui.main_window` 首次 import(GUI 栈), 用例本身
     # 一条 <0.05s —— 与 test_qq_reconnect_drain.py 同一种账。
     "test_main_window_split.py",
+    # 收藏表情同步(B2.2): 21 条, 全假桥 + tmp_path, 不碰 Qt/网络。
+    # 守"md5 幂等/缺字段不硬凑/prune 只删自己的/失败不推进"四条语义。
+    "test_sticker_sync.py",
+    # 收藏表情出站(B2.2): 18 条, 真 Outbox + 假桥 + monkeypatch 取图。
+    # 守"标签切独立行/顺序不颠倒/原生 mface 优先/没图退回文本"四条语义。
+    "test_sticker_outbound.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
