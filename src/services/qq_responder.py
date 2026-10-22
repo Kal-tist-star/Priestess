@@ -35,8 +35,9 @@ B2.0 的 `_on_incoming` 只做了一件事：`chat_manager.add_user_message(text
   不碰 `QqSender`。
 - **群聊**：`group_autonomy=false`（默认）时群里只入库、不出声，与 B2 逐字节
   相同；打开后群里也会生成，且由 sink 侧直接放行（用户 2026-10-22 定的
-  「群聊直接自由发，不问」）。节奏由 `group_min_interval_s` 控，被 @ 时应答
-  不受它限制 —— 点名叫她还不吭声，那是坏了不是有性格。
+  「群聊直接自由发，不问」）。节奏由 `merge_window_s`（同人连发合并）和
+  `group_min_interval_s`（默认 0 = 不限）共同决定；被 @ 时应答不受冷却限制
+  —— 点名叫她还不吭声，那是坏了不是有性格。
 - `enabled=false` 时 `build_bridge` 返回 None，本模块根本不会被构造（G-31）。
 """
 
@@ -65,6 +66,16 @@ class QqResponder:
         # 每个群上一次开口的时刻（`group_min_interval_s` 用）。只在内存里，
         # 重启后归零 —— 重启本来就该让她"重新进群"一次。
         self._group_last: Dict[str, datetime] = {}
+        # 连发合并的缓冲与窗口。默认 3 秒（用户 2026-10-23 定）：
+        # 人在 QQ 上连着打字，三句话是一条意思，逐条生成会得到三次各说各话。
+        # 0 = 关掉合并（每条立即生成）；配错类型就退回默认，别让配置把服务带崩。
+        try:
+            self._merge_window_s = max(
+                0.0, float(getattr(settings, "merge_window_s", 3.0))
+            )
+        except (TypeError, ValueError):
+            self._merge_window_s = 3.0
+        self._pending: Dict[str, dict] = {}
         self.stats: Dict[str, int] = {
             "incoming": 0,
             "replied": 0,
@@ -195,14 +206,81 @@ class QqResponder:
         return content
 
 
+    # ── 连发合并 ────────────────────────────────────────────
+
+    def _enqueue(self, loop: asyncio.AbstractEventLoop, payload: dict,
+                 contact_id: str) -> None:
+        """挂进合并缓冲；窗口内再来一条就重置计时。
+
+        键里带 `sender_id` 是刻意的：群聊的 `contact_id` 是**群**，不带发送者
+        的话 A、B 两个人先后说话会被合成一句，她会回成"你们俩在说啥"。按人
+        分组之后，群里仍是每人各回一次（用户 2026-10-23：「群里别人说话也接，
+        同一人连发只回一次」）。
+        """
+        if self._merge_window_s <= 0:
+            # 显式关掉合并：每条仍是独立的生成，只是不再等窗口
+            task = loop.create_task(self.handle(payload, contact_id))
+            self._bg.add(task)
+            task.add_done_callback(self._bg.discard)
+            return
+        sender = str(payload.get("sender_id") or "")
+        key = f"{contact_id}|{sender}"
+        buf = self._pending.get(key)
+        if buf is None:
+            buf = {
+                "contact_id": contact_id,
+                "texts": [],
+                "payload": payload,
+                "at_self": False,
+                "images": [],
+                "timer": None,
+            }
+            self._pending[key] = buf
+        text = (payload.get("text") or "").strip()
+        if text:
+            buf["texts"].append(text)
+        buf["payload"] = payload
+        # 窗口里任一条 @ 了她，合并后的整条就算被 @
+        buf["at_self"] = bool(buf["at_self"]) or bool(payload.get("at_self"))
+        buf["images"] = list(buf.get("images") or []) + list(
+            payload.get("images") or []
+        )
+        if buf["timer"] is not None:
+            buf["timer"].cancel()
+        buf["timer"] = loop.call_later(
+            self._merge_window_s, self._flush, key
+        )
+
+    def _flush(self, key: str) -> None:
+        """窗口到期：把攒下的几句拼成一段，交给 `handle()`。"""
+        buf = self._pending.pop(key, None)
+        if buf is None:
+            return
+        payload = dict(buf["payload"])
+        payload["text"] = "\n".join(buf["texts"])
+        payload["at_self"] = bool(buf["at_self"])
+        payload["images"] = list(buf.get("images") or [])
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            self.stats["skipped"] += 1
+            return
+        if loop.is_closed():
+            self.stats["skipped"] += 1
+            return
+        task = loop.create_task(self.handle(payload, buf["contact_id"]))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
     # ── 同步入口 ────────────────────────────────────────────
 
     def submit(self, payload: dict, contact_id: str) -> None:
-        """给 `WriteGate` 的同步 handler 用：扔进事件循环，立刻返回。
+        """给 `WriteGate` 的同步 handler 用：扔进合并缓冲，立刻返回。
 
         `drain()` 是同步的（跑在事件循环的 tick 里），直接 `await` 会把整条
         消费回路卡在一次 LLM 调用上 —— 期间 NapCat 的新消息全堆在 inbox 里。
-        所以这里只负责调度，真正的串行由 `handle()` 里的 Lock 保证。
+        所以这里只负责调度；真正的串行由 `handle()` 里的 Lock 保证，而
+        "同一个人连发算一次"由 `_enqueue()` 的窗口保证。
 
         没有运行中的循环时（比如纯脚本自检）静默跳过：宁可这条不回复，
         也不要在 `asyncio.ensure_future` 上抛异常把 `drain()` 带崩。
@@ -216,9 +294,7 @@ class QqResponder:
         if loop.is_closed():
             self.stats["skipped"] += 1
             return
-        task = loop.create_task(self.handle(payload, contact_id))
-        self._bg.add(task)
-        task.add_done_callback(self._bg.discard)
+        self._enqueue(loop, payload, contact_id)
 
 
 def build_responder(settings, chat_manager=None) -> QqResponder:

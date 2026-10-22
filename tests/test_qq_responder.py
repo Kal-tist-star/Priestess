@@ -71,6 +71,9 @@ class _FakeChatManager:
         self.silence = False
         self._outbox = Outbox(storage)
         self._registry = ContactRegistry(storage)
+        # 连发合并的判据：她到底生成了几次、每次看到的是不是合并后的文本
+        self.calls = 0
+        self.received = []
 
     def switch_persona(self, persona_name, contact_id=None):
         self.switched_to.append((persona_name, contact_id))
@@ -83,6 +86,7 @@ class _FakeChatManager:
         return self.current_session
 
     def add_user_message(self, content, contact_id=None, trust_tier=None):
+        self.received.append(content)
         meta = {"is_game_mode": False}
         if contact_id:
             meta["contact_id"] = contact_id
@@ -94,6 +98,7 @@ class _FakeChatManager:
         # 真实现在这里调 LLM；替身直接产出，并仿真出站路由
         from src.services.qq_sender import QqReplySink
 
+        self.calls += 1
         if self.silence:
             # 真实现里沉默决策命中时仍会产出一条"内部"消息，只是带
             # metadata["silence"]=True，由调用方决定不发。这里照抄该形状，
@@ -338,6 +343,146 @@ def test_group_autonomy_does_not_leak_into_private(storage):
     assert resp.stats["group_spoke"] == 0
 
 
+# ── 连发合并（2026-10-23 用户定：同一个人连发多条算一次）────────
+
+
+def test_group_zero_interval_speaks_back_to_back(storage):
+    """冷却**默认**就是 0（「取消冷却限制」）：连说两次就回两次。
+
+    不传 `group_min_interval_s`，测的就是 dataclass 默认值本身 —— 谁把它
+    改回 120，这条会红。
+    """
+    cm = _FakeChatManager(storage, reply="嗯")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True,
+    ), chat_manager=cm)
+
+    assert _run(resp.handle(_payload("第一句", is_group=True), "qq:group:7")) == "嗯"
+    assert _run(resp.handle(_payload("第二句", is_group=True), "qq:group:7")) == "嗯"
+    assert resp.stats["group_spoke"] == 2
+    assert resp.stats["group_cooled"] == 0
+
+
+def test_merge_same_sender_burst_generates_once(storage):
+    """同一个人窗口内连发两句 → 只生成一次，且两句一起给她看。
+
+    变异方式：把 `submit` 改回每条直接 `create_task(handle)` ⇒ 本用例红
+    （`cm.calls` 变成 2，她看到的是两条独立的"我先说一句"）。
+    """
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        merge_window_s=0.15,
+    ), chat_manager=cm)
+
+    async def go():
+        resp.submit(_payload("我先说一句"), "qq:20001")
+        resp.submit(_payload("再说一句"), "qq:20001")
+        await asyncio.sleep(0.45)
+
+    _run(go())
+    assert cm.calls == 1, "同人连发被生成了两次"
+    assert cm.received == ["我先说一句\n再说一句"]
+
+
+def test_merge_keeps_different_senders_separate(storage):
+    """群里 A、B 各说一句不能合成一句 —— 合并键里必须带 sender_id。
+
+    变异方式：把 `_enqueue` 的 key 改成只用 `contact_id` ⇒ 本用例红
+    （群里两个人被合并成一次，她只回一次，而且回成"你们俩在说啥"）。
+    """
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, merge_window_s=0.15,
+    ), chat_manager=cm)
+    a = _payload("A 说", is_group=True)
+    b = _payload("B 说", is_group=True)
+    b["sender_id"] = "qq:30001"
+
+    async def go():
+        resp.submit(a, "qq:group:7")
+        resp.submit(b, "qq:group:7")
+        await asyncio.sleep(0.45)
+
+    _run(go())
+    assert cm.calls == 2
+    assert sorted(cm.received) == ["A 说", "B 说"]
+
+
+def test_merge_window_restarts_on_every_message(storage):
+    """窗口内再来一条要重置计时：从**最后一条**算满窗口才生成。
+
+    变异方式：只保留第一个计时器（`if buf["timer"] is None: call_later`），
+    或者不 cancel 旧计时器 ⇒ 本用例红 —— 第一条的窗口一到就生成，
+    第二条只顾得上等 0.13 秒。
+    """
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        merge_window_s=0.2,
+    ), chat_manager=cm)
+
+    async def go():
+        resp.submit(_payload("一"), "qq:20001")
+        await asyncio.sleep(0.12)
+        resp.submit(_payload("二"), "qq:20001")
+        # t≈0.25：第一条的窗口（0.2s）已过，第二条的窗口（≈0.32s）还没到
+        await asyncio.sleep(0.13)
+        assert cm.calls == 0, "窗口没有从最后一条重新计时"
+        await asyncio.sleep(0.25)
+        assert cm.calls == 1
+        assert cm.received == ["一\n二"]
+
+    _run(go())
+
+
+def test_merge_keeps_at_self_flag(storage):
+    """窗口里只要有一条 @ 了她，合并后整条就算被 @（它决定跳不跳冷却）。"""
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, merge_window_s=0.15,
+    ), chat_manager=cm)
+    seen = []
+    orig = resp.handle
+
+    async def spy(payload, contact_id):
+        seen.append(dict(payload))
+        return await orig(payload, contact_id)
+
+    resp.handle = spy
+
+    async def go():
+        # @ 在前、闲聊在后：只记"最后一条"的实现会把 at_self 丢掉
+        resp.submit(_payload("叫你一下", is_group=True, at_self=True), "qq:group:7")
+        resp.submit(_payload("闲聊", is_group=True), "qq:group:7")
+        await asyncio.sleep(0.45)
+
+    _run(go())
+    assert len(seen) == 1
+    assert seen[0]["at_self"] is True
+
+
+def test_merge_window_zero_disables_merging(storage):
+    """`merge_window_s=0` = 关掉合并，每条消息各自生成（配置层的"关"要真能关）。"""
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        merge_window_s=0,
+    ), chat_manager=cm)
+
+    async def go():
+        resp.submit(_payload("一"), "qq:20001")
+        resp.submit(_payload("二"), "qq:20001")
+        await asyncio.sleep(0.2)
+
+    _run(go())
+    assert cm.calls == 2
+    assert cm.received == ["一", "二"]
+
+
 # ── G-36 无事件循环时不崩 ───────────────────────────────────
 
 
@@ -364,6 +509,7 @@ def test_g36b_submit_dispatches_on_running_loop(storage):
     cm = _FakeChatManager(storage, reply="收到")
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        merge_window_s=0.05,  # 默认 3 秒的合并窗口，测试里缩到 50ms
     ), chat_manager=cm)
 
     async def scenario():
