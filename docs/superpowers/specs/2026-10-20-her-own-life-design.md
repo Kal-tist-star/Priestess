@@ -1,6 +1,6 @@
 # 让她有自己的生活 —— 详细设计
 
-- 状态：**P1/P2/P3 已实现，P4 未做**（2026-10-23 更正）
+- 状态：**P1–P4 全部已实现**（2026-10-23 更正）
 - 日期：2026-10-20
 - 上游问题：用户要求"有自己的生活"（不是"替我做点事"）
 - 影响面：`src/services/life_simulator.py`、`mood_engine.py`、`proactive_system.py`、`src/core/chat_manager.py`、`src/core/prompt_builder.py`、`src/gui/main_window.py`、`run_wechat_bot.py`、`config/persona_life_schedules.py`
@@ -10,8 +10,10 @@
 > 实现落点：P1 独立时钟 = `566c6f3`（2026-10-21 21:51）；P3 主动分享 + 无人回应收敛 =
 > `0cdcfdd`（2026-10-21 22:38）；P2「心情由事件推导」= `ff90b36`（10-22）。
 > 门禁 G-1..G-12 均已落测试（G-9 于 2026-10-23 补入 `tests/test_life_clock.py`）。
-> **P4（可打断）仍未做。** 真机证据：`data/memories/银狼_life.json`
-> （schema 2，2026-10-23 早上 07:22/07:45/08:10 三条 tick 事件）。
+> P4 可打断 = `56303c7`（10-21「A 线 P4: 她在忙的时候说得出口, 也放得下手」），
+> 门禁 11 条 = `tests/test_life_busy.py` 9 条（G-13/G-14）+ `tests/test_chat_manager.py:357-413` 2 条
+> （`test_p4_interrupt_pushes_mood` / `test_p4_interrupt_never_delays_the_reply`）。
+> 真机证据：`data/memories/银狼_life.json`（schema 2，2026-10-23 早上 07:22/07:45/08:10 三条 tick 事件）。
 
 ---
 
@@ -481,6 +483,11 @@ def get_life_text(self) -> str:
 - `current_activity()` / `mark_interrupted()`
 - 提示词"## 你现在"段
 - 门禁补 2 条（busy 注入、中断标记）
+
+**真机验收（2026-10-23）**：造一条 `duration_min=30` 的「在打排位」事件后，问「在干嘛」→
+她答「嗯……打排位 手没停 你呢」（"## 你现在"注入生效，且即时回复无延迟）；再发「哦」→
+`life.json` 该事件 `interrupted=true`、`mood valence` 净变化 −0.10
+（打断 +0.05 被「哦」的负面传染 −0.15 盖住，数值自洽）。
 
 四阶段互不依赖可实现，P1 是其余的前置。
 
