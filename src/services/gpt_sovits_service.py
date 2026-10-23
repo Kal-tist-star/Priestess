@@ -283,9 +283,13 @@ def _ensure_ft_global() -> bool:
 
 
 def is_available() -> bool:
-    """GPT-SoVITS 服务在不在线（探活，不抛）。"""
+    """GPT-SoVITS 服务在不在线（探活，不抛）。
+
+    探 `/docs`（FastAPI 自带，200 = 服务活着）：`GET /tts` 不是有效路由，
+    回了 500 —— 之前用它探活会让语音永远发不出去（2026-10-23 真机踩到）。
+    """
     try:
-        return _SESSION.get(f"{_API_BASE}/tts", timeout=(2, 5)).status_code == 200
+        return _SESSION.get(f"{_API_BASE}/docs", timeout=(2, 5)).status_code == 200
     except Exception:  # noqa: BLE001
         return False
 

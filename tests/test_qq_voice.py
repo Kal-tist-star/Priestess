@@ -198,3 +198,21 @@ def test_voice_request_only_consumes_once(storage, voice_on):
     _run(r.handle({"text": "二", "is_group": False}, "qq:20001"))
     kinds = [it["kind"] for it in _items(storage)]
     assert kinds == [KIND_VOICE, KIND_TEXT]
+
+
+def test_is_available_probes_a_real_route(monkeypatch):
+    """探活必须打服务真有的路由（2026-10-23 真机：`GET /tts` 恒 500 → 永不发语音）。"""
+    import src.services.gpt_sovits_service as gs
+
+    seen = []
+
+    class _Resp:
+        status_code = 200
+
+    def fake_get(url, timeout=None, **kw):
+        seen.append(url)
+        return _Resp()
+
+    monkeypatch.setattr(gs._SESSION, "get", fake_get)
+    assert gs.is_available() is True
+    assert seen and seen[0].endswith("/docs"), f"探活打了 {seen}"
