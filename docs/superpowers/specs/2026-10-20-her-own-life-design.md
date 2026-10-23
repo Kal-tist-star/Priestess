@@ -1,10 +1,17 @@
 # 让她有自己的生活 —— 详细设计
 
-- 状态：设计稿（未实现，待批准）
+- 状态：**P1/P2/P3 已实现，P4 未做**（2026-10-23 更正）
 - 日期：2026-10-20
 - 上游问题：用户要求"有自己的生活"（不是"替我做点事"）
 - 影响面：`src/services/life_simulator.py`、`mood_engine.py`、`proactive_system.py`、`src/core/chat_manager.py`、`src/core/prompt_builder.py`、`src/gui/main_window.py`、`run_wechat_bot.py`、`config/persona_life_schedules.py`
 - 不做 UI 改动，不动色值/几何/字号
+
+> **状态更正（2026-10-23）**：本稿原写"设计稿（未实现，待批准）"，已过期。
+> 实现落点：P1 独立时钟 = `566c6f3`（2026-10-21 21:51）；P3 主动分享 + 无人回应收敛 =
+> `0cdcfdd`（2026-10-21 22:38）；P2「心情由事件推导」= `ff90b36`（10-22）。
+> 门禁 G-1..G-12 均已落测试（G-9 于 2026-10-23 补入 `tests/test_life_clock.py`）。
+> **P4（可打断）仍未做。** 真机证据：`data/memories/银狼_life.json`
+> （schema 2，2026-10-23 早上 07:22/07:45/08:10 三条 tick 事件）。
 
 ---
 

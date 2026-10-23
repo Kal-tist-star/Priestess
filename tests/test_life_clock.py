@@ -278,6 +278,39 @@ def test_catchup_feeds_mood_once_with_half_weight(tmp_path):
     assert mood.applied[0]["weight"] == 0.5
 
 
+# ── G-9 情景记忆不污染（her-own-life §9）──
+
+def test_g9_life_events_stay_out_of_episodic_memory(tmp_path, monkeypatch):
+    """生活事件留在 `life.json`，不进 `EpisodicMemory._episodes`。
+
+    理由见 spec §9：情景记忆的语义是「对话情景」，恒定低 significance 的生活
+    条目会把「你说你要辞职」这类真事件挤掉。正确接线是「分享被用户回应后走
+    原有 try_encode」，而不是把生活事件直接塞进去。
+
+    变异方式：在 `catch_up()` 末尾加一句 `EpisodicMemory(...).try_encode(...)`
+    → 磁盘出现 episodes 文件 → 本用例红。
+    """
+    import asyncio
+    from src.services.episodic_memory import EpisodicMemory
+
+    monkeypatch.setattr("src.services.episodic_memory.data_root", lambda: tmp_path)
+    em = EpisodicMemory("银狼")
+    assert em._episodes == []
+
+    clock, sim, _ = _clock(
+        tmp_path,
+        last_sim=datetime(2026, 10, 18, 12, 0, 0),
+        api=FakeAPI("昨天|在便利店买了两盒泡面\n今天上午|睡到中午才起"),
+    )
+    events = asyncio.run(clock.catch_up(now=datetime(2026, 10, 21, 12, 0, 0)))
+    assert events and sim.data["events"], "生活事件必须落在 life.json"
+
+    assert em._episodes == [], "生活事件不许进情景记忆"
+    assert not em._persistence_path.exists(), (
+        "catch-up 不许生成 episodes 文件（那意味着生活事件被编码成了情景记忆）"
+    )
+
+
 # ── 解析器 ──
 
 def test_tick_payload_parser():
