@@ -45,8 +45,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
+
+from .gpt_sovits_service import is_available, synthesize_text
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +79,15 @@ class QqResponder:
         except (TypeError, ValueError):
             self._merge_window_s = 3.0
         self._pending: Dict[str, dict] = {}
+        # 语音消息（B4，2026-10-23）：情绪重或刚有生活事件时把回复合成语音。
+        # `_voice_last` 是每个联系人的上次语音时刻（30 分钟频率闸）；
+        # `_voice_avail_at` 缓存服务探活结果，别让每条回复都多等一次 HTTP。
+        self._voice_last: Dict[str, datetime] = {}
+        self._voice_avail_at: Tuple[float, bool] = (0.0, False)
+        try:
+            self._voice_enabled = bool(getattr(settings, "voice_enabled", True))
+        except Exception:  # noqa: BLE001
+            self._voice_enabled = True
         self.stats: Dict[str, int] = {
             "incoming": 0,
             "replied": 0,
@@ -84,6 +96,7 @@ class QqResponder:
             "errors": 0,
             "group_spoke": 0,
             "group_cooled": 0,
+            "voice": 0,
         }
 
     # ── 构造 ────────────────────────────────────────────────
@@ -142,6 +155,54 @@ class QqResponder:
         now = now or datetime.now()
         return (now - last).total_seconds() >= gap
 
+    def _should_speak_voice(self, contact_id: str,
+                            now: Optional[datetime] = None) -> bool:
+        """这一条回复要不要改发语音。
+
+        两个触发（用户 2026-10-23 定「情绪/生活事件触发」）：
+
+        · 两小时内有没分享过的生活事件 —— 她刚经历了什么，用声音说更真；
+        · 当前心情强度大（`|valence| >= 0.5`）—— 高兴/低落时的语气比字面
+          更有信息，这正是文字丢掉的那层。
+
+        再加一道频率闸：同一个联系人 30 分钟内最多一条。语音太占注意力，
+        每条都发会从「有性格」变成「烦人」。
+
+        合成服务不可用时直接 False：语音是锦上添花，不能让每条回复都
+        多等一次 HTTP 超时。
+        """
+        if not self._voice_enabled:
+            return False
+        now = now or datetime.now()
+        last = self._voice_last.get(contact_id)
+        if last is not None and (now - last).total_seconds() < 1800:
+            return False
+        # 探活带 60 秒缓存：服务没开时不能让每条回复都等一次连接超时。
+        at, ok = self._voice_avail_at
+        if time.monotonic() - at > 60:
+            ok = bool(is_available())
+            self._voice_avail_at = (time.monotonic(), ok)
+        if not ok:
+            return False
+        cm = self._ensure_cm()
+        if cm is None:
+            return False
+        persona = getattr(self._settings, "persona", "") or "银狼"
+        try:
+            sim = cm._get_life_sim(persona)
+            if sim is not None and sim.unshared_event(within_hours=2, now=now):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            mood = cm._get_mood_engine(persona)
+            valence = float(getattr(mood, "valence", 0.0) or 0.0)
+            if abs(valence) >= 0.5:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
     async def handle(self, payload: dict, contact_id: str) -> Optional[str]:
         """处理一条入站消息（私聊或群聊）。返回生成的文本（None = 没生成）。
 
@@ -173,6 +234,17 @@ class QqResponder:
             return None
 
         persona = getattr(self._settings, "persona", "") or "银狼"
+        # 语音判定放在生成之前：sink 那一侧要靠 `request_voice` 把这一条
+        # 文本"改签"成语音，`get_ai_response` 内部投递时才拦得住。
+        # 替身 sink（测试/外部）没有这套方法时直接当"不发语音"处理。
+        sink = cm.get_qq_reply_sink()
+        want_voice = bool(
+            sink is not None
+            and hasattr(sink, "request_voice")
+            and self._should_speak_voice(contact_id)
+        )
+        if want_voice:
+            sink.request_voice(contact_id)
         async with self._ensure_lock():
             try:
                 # 1) 切到"人设 × 这个人"的会话。这一步同时保证了
@@ -188,6 +260,10 @@ class QqResponder:
                 response = await cm.get_ai_response()
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
+                if sink is not None:
+                    cancel = getattr(sink, "cancel_voice", None)
+                    if callable(cancel):
+                        cancel()
                 logger.warning("QQ 回复生成失败（%s）: %s", contact_id, exc)
                 return None
 
@@ -203,6 +279,35 @@ class QqResponder:
         self.stats["replied"] += 1
         if is_group:
             self.stats["group_spoke"] += 1
+
+        # 语音：普通 `qq:` 联系人的文字已被 sink 拦下（`take_voice_text` 取回）；
+        # 主人私聊走 `owner:` 那条线不经过 sink，这里直接改投 `qq:<owner_uin>`。
+        # 合成失败或被隐私闸拦下就回退成文字 —— 已经被拦过一次的文字必须补投。
+        voiced = None
+        if sink is not None:
+            take = getattr(sink, "take_voice_text", None)
+            if callable(take):
+                voiced = take()
+        owner_voice_target = ""
+        if (want_voice and voiced is None and sink is not None
+                and str(contact_id).startswith("owner:")):
+            uin = str(getattr(self._settings, "owner_uin", "") or "")
+            if uin:
+                voiced, owner_voice_target = content, f"qq:{uin}"
+        if voiced and sink is not None:
+            target = owner_voice_target or contact_id
+            path = await asyncio.to_thread(synthesize_text, voiced, persona)
+            if path and sink.submit_voice(target, voiced, path):
+                self._voice_last[contact_id] = datetime.now()
+                self.stats["voice"] += 1
+                return content
+            sink.submit_reply(target, voiced)
+            return content
+
+        if sink is not None:
+            cancel = getattr(sink, "cancel_voice", None)
+            if callable(cancel):
+                cancel()  # 没走语音（silence / 空 / 未命中），别留残余请求
         # 主人从 QQ 私聊来：回复也投一份回主人 QQ（2026-10-23 用户选「2」）。
         # 桌面端那条会话照旧显示 —— 这里只是多投一份，两条线互不影响。
         self._maybe_echo_to_owner_qq(contact_id, content)

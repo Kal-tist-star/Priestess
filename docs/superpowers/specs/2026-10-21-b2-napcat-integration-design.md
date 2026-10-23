@@ -173,7 +173,7 @@ get_ai_response() 产出文本
 | 普通文本 | `text` | 长文按句拆 1–3 条，不整段轰过去 |
 | 表情包（她的收藏） | `image`（`file://` 本地路径） | **实测唯一可行形态**，见下方勘误 |
 | 图片 | `image` | 她换头像用的候选图等 |
-| 语音 | `record` | NapCat 内置 ffmpeg 转 silk，B2 不开放（见 §12） |
+| 语音 | `record` | NapCat 内置 ffmpeg 转 silk；B4 已开放（见 §12 注记），发 `{"type": "record", "data": {"file": "file:///<绝对路径>"}}` |
 
 > **2026-10-22 勘误（真机实测，推翻了本节原来的 `mface` 方案）**：
 > `fetch_custom_face_detail` 返回的是**个人收藏表情**（`personal_emoji`），
@@ -419,6 +419,13 @@ NapCat 会断：NTQQ 更新、网络抖动、机器休眠、Windows 更新重启
    > （contact_id 必填，广播没有收件人），用独立台账
    > `data/memories/{persona}_qzone.json`。门禁 `tests/test_qzone_publisher.py`。
 2. **语音**：NapCat 转 silk 能用，但 TTS 与 SoVITS/CosyVoice 都在桌面端，链路长且本地 GPU 占用高，留 B3。
+   > 2026-10-23 注记：语音已按 B4 落地 —— `src/services/qq_responder.py`
+   > 的 `_should_speak_voice()` 决定「这一条改成语音」（2h 内还有未分享的生活
+   > 事件，或心情 `|valence|>=0.5`，再叠同一联系人 30 分钟的频率闸）；
+   > `gpt_sovits_service.synthesize_text()` 合成 wav，`qq_sender._send_one` 发
+   > OneBot `record` 段（`file:///绝对路径`，silk 交给 NapCat 转）。服务没起 /
+   > 合成失败一律退回文字，不丢消息；语音也过 `scrub_outgoing` 隐私闸，命中
+   > 整条不发。门禁 `tests/test_qq_voice.py`（8 条，变异 5 组全红）。
 3. **群聊主动发言**：B2 只回 @。什么时候该插话是独立问题（需要"未读摘要 + 话题判断"），留 B3。
 4. **L1 白名单自动回复 / L2 全自动**：留 B3/B4。
    > 2026-10-22 注记：L1 已按 B3 的最小形态提前落地 —— `qq_bridge.mode="L1"`

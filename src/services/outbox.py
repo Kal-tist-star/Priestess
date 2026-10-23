@@ -34,6 +34,9 @@ STATUS_DROPPED = "dropped"
 KIND_TEXT = "text"
 KIND_STICKER = "sticker"
 KIND_IMAGE = "image"
+# 语音消息（2026-10-23 B4）：payload 里 `path` 指向 GPT-SoVITS 合成出来的
+# wav，`text` 保留原文（审核面板要看"她说了什么"，光看文件名看不出来）。
+KIND_VOICE = "voice"
 
 # 审核通过后多久还没发出去就算过期。**不自动重发**：半夜漏发的"晚安"
 # 早上补发没有意义，不如让主人自己决定。

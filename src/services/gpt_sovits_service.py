@@ -10,6 +10,7 @@
 
 import os
 import threading
+from typing import Optional
 
 import requests
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -240,3 +241,102 @@ class GptSovitsService(QObject):
         # 失败 → 权重状态存疑(可能服务刚重启回默认权重), 下次重新校验切换
         self._ft_loaded = False
         return None
+
+
+# ── QQ 桥用的模块级入口（不依赖 QObject / 信号）──────────────────────
+# `QqResponder` 跑在服务层，手里没有 main_window 那条 QObject 图；直接 new
+# 一个 GptSovitsService 在无 QApplication 的进程里会让 pyqtSignal 告警。
+# 把 HTTP 逻辑抽成模块级函数，和实例方法共用同一套权重切换与请求参数：
+# 两边读的是同一份 `_FT_DIR` / `_API_BASE` / `_PERSONA_REFS`，不会漂。
+
+_ft_global = False
+_ft_global_lock = threading.Lock()
+
+
+def _ensure_ft_global() -> bool:
+    """模块级版的 `_ensure_finetuned`（幂等，失败返回 False）。"""
+    global _ft_global
+    with _ft_global_lock:
+        if _ft_global:
+            return True
+        if not (os.path.exists(_FT_GPT_WEIGHTS) and os.path.exists(_FT_SOVITS_WEIGHTS)):
+            logger.warning("微调权重不存在(%s)，银狼将使用零样本权重", _FT_DIR)
+            _ft_global = True
+            return True
+        try:
+            for endpoint, path in (
+                ("set_gpt_weights", _FT_GPT_WEIGHTS),
+                ("set_sovits_weights", _FT_SOVITS_WEIGHTS),
+            ):
+                r = _SESSION.get(
+                    f"{_API_BASE}/{endpoint}", params={"weights_path": path},
+                    timeout=(3, 120),
+                )
+                if "success" not in r.text:
+                    logger.warning("%s 失败: %s", endpoint, r.text[:120])
+                    return False
+            _ft_global = True
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("加载微调权重失败: %s", e)
+            return False
+
+
+def is_available() -> bool:
+    """GPT-SoVITS 服务在不在线（探活，不抛）。"""
+    try:
+        return _SESSION.get(f"{_API_BASE}/tts", timeout=(2, 5)).status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def synthesize_text(text: str, persona_name: str = None) -> Optional[str]:
+    """合成一段语音，返回 wav 路径；失败/不支持该人设返回 None。
+
+    调用方（QQ 桥）负责在 None 时回退文字。这里**不抛**：一条语音没合成
+    出来，不该把整轮回复也带崩。
+    """
+    cfg = _PERSONA_REFS.get(persona_name)
+    if cfg is None:
+        return None
+    if not _ensure_ft_global():
+        return None
+    ref_dir = _REFERENCE_DIR / "silver_wolf"
+    try:
+        prompt_txt = (ref_dir / cfg["prompt_txt"]).read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return None
+    payload = {
+        "text": text,
+        "text_lang": "zh",
+        "ref_audio_path": str(ref_dir / cfg["primary"]),
+        "aux_ref_audio_paths": [str(ref_dir / a) for a in cfg["aux"]],
+        "prompt_text": prompt_txt,
+        "prompt_lang": "zh",
+        "text_split_method": "cut5",
+        "media_type": "wav",
+        "parallel_infer": True,
+        "batch_size": 1,
+        "speed_factor": 1.0,
+        "seed": -1,
+        "top_k": 5,
+        "top_p": 1.0,
+        "temperature": 1.0,
+        "repetition_penalty": 1.35,
+    }
+    try:
+        resp = _SESSION.post(f"{_API_BASE}/tts", json=payload, timeout=(3, 180))
+        if resp.status_code == 200 and len(resp.content) > 100:
+            out_dir = cache_root() / "gpt_sovits"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = str(out_dir / f"gs_{os.urandom(4).hex()}.wav")
+            with open(out_path, "wb") as f:
+                f.write(resp.content)
+            return out_path
+        logger.warning("GPT-SoVITS 合成失败: HTTP %s", resp.status_code)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("GPT-SoVITS 合成失败: %s", e)
+    # 失败 → 权重状态存疑（服务可能刚重启回默认权重），下次重新校验切换
+    global _ft_global
+    _ft_global = False
+    return None

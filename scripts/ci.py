@@ -101,6 +101,8 @@ FAST = (
     "test_realtime_info.py",
     "test_qq_bridge.py",
     "test_qq_responder.py",
+    # B4 语音消息: 该发才发 / 合成失败补投文字 / 隐私闸整条不发 (2026-10-23)
+    "test_qq_voice.py",
     # B4 发说说: 一天一条 / 窗口外不发 / 发送失败素材留着 (2026-10-23)
     "test_qzone_publisher.py",
     "test_relative_time_inject.py",

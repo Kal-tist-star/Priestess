@@ -39,7 +39,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from .outbox import KIND_IMAGE, KIND_STICKER, KIND_TEXT
+from .outbox import KIND_IMAGE, KIND_STICKER, KIND_TEXT, KIND_VOICE
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +161,16 @@ class QqSender:
                 "data": {"file": "file:///" + str(path).lstrip("/")},
             })
             params["message"] = segments
+        elif kind == KIND_VOICE:
+            path = payload.get("path") or ""
+            if not path:
+                raise ValueError("语音消息缺 path")
+            # OneBot v11 的语音段。NapCat 拿到本地 wav 会自己转 silk，
+            # 这里不用预先编码（2026-10-23 真机验证）。
+            params["message"] = [{
+                "type": "record",
+                "data": {"file": "file:///" + str(path).lstrip("/")},
+            }]
         else:
             raise ValueError(f"未知出站类型: {kind}")
         await self._bridge.call_action(api, params)
@@ -253,6 +263,58 @@ class QqReplySink:
         # L2：只对 QQ 好友全自动。名单由 QqBridge 连上后拉取、存在
         # `qq_friends` 里；这里只持开关，判定时现查（名单可能热更新）。
         self._full_auto_friends = bool(full_auto_friends)
+        # 语音抑制：`request_voice(contact_id)` 之后，下一条投给这个联系人的
+        # 文本**不落 outbox**，而是暂存在 `_voice_text` 里交给调用方去合成。
+        # 只影响那一个人、只消费一次 —— 群聊里 A 的语音不该吃掉 B 的文字。
+        self._voice_request: Optional[str] = None
+        self._voice_text: Optional[str] = None
+
+    # ── 语音（B4，2026-10-23）──────────────────────────────
+
+    def request_voice(self, contact_id: str) -> None:
+        """请求把下一条回复改成语音（只消费一次）。"""
+        self._voice_request = str(contact_id)
+
+    def take_voice_text(self) -> Optional[str]:
+        """取走被抑制成语音的文本；没有则 None。"""
+        text = self._voice_text
+        self._voice_text = None
+        return text
+
+    def cancel_voice(self) -> None:
+        """丢弃未消费的语音请求（生成失败时调用，防止残留到下一轮）。"""
+        self._voice_request = None
+        self._voice_text = None
+
+    def submit_voice(self, contact_id: str, text: str, path: str) -> int:
+        """投一条语音消息，返回 outbox id；不该发时返回 0。
+
+        语音是"已经说过的话"的另一种形态，所以照样过隐私闸。但**音频没法
+        打码** —— 一旦 `scrub_outgoing` 认为原文需要改，整条语音就不发，
+        让调用方回退成打码后的文字。宁可少一条语音，也不让敏感事实以音频
+        形式飞出去。
+        """
+        text = (text or "").strip()
+        path = str(path or "")
+        if not text or not path:
+            return 0
+        from .source_trust import scrub_outgoing
+        contact = self._registry.get(contact_id) or {}
+        owner_facts = None
+        try:
+            from .owner_facts import OwnerFacts
+            facts = OwnerFacts(self._persona).scrub_facts()
+            owner_facts = facts or None
+        except Exception:  # noqa: BLE001
+            owner_facts = None
+        cleaned, hits = scrub_outgoing(text, contact, owner_facts=owner_facts)
+        if hits or cleaned != text:
+            return 0
+        outbox_id = self._outbox.submit(
+            contact_id, KIND_VOICE, {"text": text, "path": path},
+            scrub_hits=hits)
+        self._maybe_auto_approve(contact_id, outbox_id, contact)
+        return outbox_id
 
     def submit_reply(self, contact_id: str, text: str) -> int:
         """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
@@ -263,6 +325,12 @@ class QqReplySink:
         from .source_trust import scrub_outgoing
         text = (text or "").strip()
         if not text:
+            return 0
+        # 语音请求：这一条被"改签"成语音，不落文本行。`take_voice_text`
+        # 由调用方在合成成功/失败后取走 —— 失败时它会把同一段文字退回来。
+        if self._voice_request and self._voice_request == contact_id:
+            self._voice_request = None
+            self._voice_text = text
             return 0
         contact = self._registry.get(contact_id) or {}
         owner_facts = None

@@ -144,9 +144,12 @@ def test_fast_tier_stays_fast():
     2026-10-23 调到 75: 新增 `test_qzone_publisher.py`(9 用例 / ~0.7s, 假桥
     假生活模拟器, 不碰 Qt)。守 B4 发说说的三条边界: 一天一条、窗口外不发、
     发送失败时素材不许被 mark_shared 吃掉。
+    2026-10-23 调到 76: 新增 `test_qq_voice.py`(8 用例 / ~0.9s, 假 ChatManager
+    + 真 sink/outbox, 不碰 Qt)。守 B4 语音的三条边界: 该发才发(探活 + 频率闸)、
+    合成失败必须补投文字、隐私闸命中整条不发。
     """
-    assert len(ci.FAST) <= 75, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 75 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 76, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 76 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (
