@@ -55,6 +55,28 @@ def _clean(raw: str) -> str:
     return " ".join(lines)[:120]
 
 
+def qzone_options(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """把 `settings.qzone` 翻译成 `QzonePublisher` 的构造参数。
+
+    **0 是合法值**：`window_start=0` 表示从零点开始（即全天可发）。这里不能
+    写 `cfg.get(key, default) or default` —— `0 or 18` 会得到 18，把"全天"
+    静默改成"晚上 6 点后"，日志里也看不出任何异常（2026-10-23 真机踩到：
+    配 0-24，publisher 实际吃的是 18-24，due() 永远 False）。
+    """
+    cfg = dict(cfg or {})
+
+    def _num(key: str, default: int) -> int:
+        value = cfg.get(key, default)
+        return default if value is None else int(value)
+
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "daily_max": max(1, _num("daily_max", 1)),
+        "window_start": _num("window_start", 18),
+        "window_end": _num("window_end", 24),
+    }
+
+
 class QzonePublisher:
     """一个人设的发说说器。每次 `due()` 通过后 `publish()` 至多一条。"""
 

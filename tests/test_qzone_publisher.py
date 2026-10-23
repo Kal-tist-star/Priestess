@@ -186,3 +186,23 @@ def test_send_failure_sets_last_error(tmp_path):
     pub, api, bridge = _publisher(tmp_path, sim, bridge=_FakeBridge(fail=True))
     _run(pub)
     assert "模拟 QQ 未连接" in (pub.last_error or "")
+
+
+def test_window_start_zero_is_not_swallowed_by_or():
+    """2026-10-23 真机：`int(cfg.get("window_start", 18) or 18)` 把 0 当 falsy
+    换成 18，配 0-24 实际跑 18-24，due() 永远 False。`qzone_options` 不许用 or。"""
+    from src.services.qzone_publisher import qzone_options
+
+    opts = qzone_options({"enabled": True, "daily_max": 1, "window_start": 0, "window_end": 24})
+    assert opts["window_start"] == 0
+    assert opts["window_end"] == 24
+
+
+def test_qzone_options_fills_defaults():
+    from src.services.qzone_publisher import qzone_options
+
+    opts = qzone_options({})
+    assert opts["window_start"] == 18
+    assert opts["window_end"] == 24
+    assert opts["daily_max"] == 1
+    assert opts["enabled"] is True

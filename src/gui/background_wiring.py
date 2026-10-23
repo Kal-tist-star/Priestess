@@ -208,7 +208,7 @@ class BackgroundWiringMixin:
         if bridge is None:
             return
         try:
-            from ..services.qzone_publisher import QzonePublisher
+            from ..services.qzone_publisher import QzonePublisher, qzone_options
             from PyQt6.QtCore import QTimer
             # 定时器建在这里而不是 main_window.__init__：main_window 有 LOC
             # 棘轮（只许下降），这件事全部收在 mixin 里，窗口一行不加。
@@ -220,37 +220,35 @@ class BackgroundWiringMixin:
                 cfg = self.config_manager.get("qzone", {}) or {}
             except Exception:
                 cfg = {}
+            # 说说是发到**同一个 QQ 号**的空间：四个角色各发一条会互相抢，
+            # 所以只让当前人设发（她的生活、她的语气，一条就够）。
             names = []
             try:
-                names = [p.name for p in self.persona_manager.get_all_personas()]
+                cur = getattr(self.chat_manager.current_session, "persona_id", None)
+                if cur:
+                    names = [cur]
             except Exception:
                 names = []
             if not names:
-                pid = getattr(self.chat_manager.current_session, "persona_id", None)
-                names = [pid] if pid else ["银狼"]
+                names = ["银狼"]
+            opts = qzone_options(cfg)
             self._qzone_publishers = [
-                QzonePublisher(
-                    self.chat_manager, n, bridge,
-                    enabled=bool(cfg.get("enabled", True)),
-                    daily_max=int(cfg.get("daily_max", 1) or 1),
-                    window_start=int(cfg.get("window_start", 18) or 18),
-                    window_end=int(cfg.get("window_end", 24) or 24),
-                )
+                QzonePublisher(self.chat_manager, n, bridge, **opts)
                 for n in names
             ]
             self._qzone_timer.start(300000)
-        except Exception as exc:
+            from PyQt6.QtCore import QTimer as _QT
+            _QT.singleShot(3000, self._check_qzone_publishers)
+        except Exception as exc:  # noqa: BLE001
             self._qzone_publishers = []
-            try:
-                import logging as _logging
-                _logging.getLogger(__name__).warning("发说说启动失败: %s", exc)
-            except Exception:
-                pass
+            import logging as _logging
+            _logging.getLogger(__name__).warning("发说说启动失败: %s", exc)
 
     def _check_qzone_publishers(self):
         """5 分钟一拍：到期的人设各发一条（`due()` 不过的一次 API 都不调）。"""
         import asyncio
-        for pub in list(getattr(self, "_qzone_publishers", []) or []):
+        pubs = list(getattr(self, "_qzone_publishers", []) or [])
+        for pub in pubs:
             try:
                 if not pub.due():
                     continue
@@ -262,5 +260,5 @@ class BackgroundWiringMixin:
     async def _safe_publish(pub):
         try:
             await pub.publish()
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
