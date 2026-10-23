@@ -32,6 +32,13 @@ def storage(tmp_path):
     return StorageService(db_path=str(tmp_path / "chats.db"))
 
 
+@pytest.fixture(scope="module")
+def qapp():
+    """Qt 那个 app 由 conftest 的 session 级 fixture 握着，这里只借不造。"""
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
 @pytest.fixture()
 def box(storage):
     return Outbox(storage)
@@ -422,3 +429,85 @@ def test_port_probe_sees_a_real_listener():
         assert _port_open("127.0.0.1", port) is True
     finally:
         srv.close()
+
+
+# ══ 面板这一侧：结果真的回到主线程了吗 ═══════════════════════════════
+#
+# 为什么单独补这一层（2026-10-24 实测，代价是一次"全绿但功能是死的"）：
+# 上面那一批 service 用例全绿，可面板**永远停在"正在自检…"** —— 因为
+# `_emit()` 的签名要 `(signal, payload, gen)`，调用点却传 `(signal, (gen,
+# report))`，于是工作线程每次都抛 TypeError，而那个 TypeError 发生在
+# **面板自己的线程体里**，service 侧一个断言都碰不到它。
+# 教训很直白：测了数据生产者，没测"数据有没有被人接住"。
+#
+# 这两条刻意绕过 Qt 事件循环：直接调模块级 `_emit`，用假 signal 收；再跑
+# 一遍真 `refresh()`（后台线程）并轮询 `_on_finished` 的结果占位。这样在
+# offscreen / 无事件循环的宿主里也能红。
+
+
+def test_health_panel_emit_delivers_generation_and_report():
+    """`_emit` 必须把 `(gen, report)` 作为一个整体投出去。
+
+    变异：调用点写回 `_emit(signal, (gen, report))`（少传 gen）⇒ 本条直接
+    TypeError 红 —— 这正是那次真 bug 的形状。
+    """
+    from src.gui.health_panel import _emit
+
+    got = []
+
+    class _FakeSignal:
+        def emit(self, payload):
+            got.append(payload)
+
+    report = Report()
+    report.items = [CheckItem(key="db", title="数据库", status=OK)]
+    _emit(_FakeSignal(), report, 7)
+
+    assert got, "结果根本没投出去 —— 面板会永远停在“正在自检…”"
+    gen, delivered = got[0]
+    assert gen == 7 and delivered is report, f"投递的形状不对: {got[0]!r}"
+
+
+def test_health_panel_emit_wraps_exception_as_bad_item():
+    """线程里炸了也要有一条结果回去 —— 否则面板同样停在“正在自检…”。"""
+    from src.gui.health_panel import _emit
+
+    got = []
+    _emit(type("S", (), {"emit": lambda self, p: got.append(p)})(),
+          None, 3, ValueError("探测器坏了"))
+
+    gen, report = got[0]
+    assert gen == 3
+    assert report.items[0].status == BAD
+    assert "ValueError" in report.items[0].detail
+
+
+def test_health_panel_refresh_thread_lands_in_on_finished(qapp):
+    """端到端：`refresh()` 起的后台线程，结果必须走到 `_on_finished`。
+
+    变异：`refresh()` 里的 `_emit(...)` 参数顺序/个数写错 ⇒ 本条红（并且
+    面板会一直显示"正在自检…"，正是人眼看到的样子）。
+    """
+    import time
+
+    from src.gui.health_panel import HealthPanel
+    from src.services.health_service import _port_open
+
+    panel = HealthPanel(service=HealthCheckService(
+        storage=None, outbox=None, settings={"api": {}}))
+    landed = []
+    panel._finished.connect(lambda p: landed.append(p))
+
+    panel.refresh()                  # 构造函数自己也刷过一次，这里再刷 ⇒ 世代 +1
+    target = panel._gen
+    deadline = time.time() + 15
+    while not any(g == target for g, _ in landed) and time.time() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+
+    assert landed, "自检跑完了却没回主线程 —— 面板会一直卡在“正在自检…”"
+    current = [r for g, r in landed if g == target]
+    assert current, f"最新一代({target})没回来，回来的只有 {[g for g, _ in landed]}"
+    assert current[0].items, "投回来的是空报告"
+    assert not _port_open("127.0.0.1", 59_999)   # 顺带确认没留下坏状态
+    panel.close()

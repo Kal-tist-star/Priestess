@@ -58,15 +58,23 @@ def _emit(signal, payload, gen: int, exc: Exception = None):
 
     这里吞掉异常是**正确**的：没人接的结果本来就是废数据，让它把工作线程
     打死（pytest 会记成 unhandled thread exception）才是真噪音。
+
+    ⚠️ `gen` 是**必填**的：投递的永远是 `(gen, report)` 二元组，收端靠它丢
+    过期结果。曾经这里默认 None、调用点又只传两个参数 —— 于是线程每次都在
+    `_emit` 里抛 TypeError，面板永远停在"正在自检…"。那段代码 service 侧
+    测试全绿，因为出错的位置在面板自己的线程体里。门禁见
+    `tests/test_health_and_outbox_retry.py::test_health_panel_emit_delivers_generation_and_report`
+    （直接调 `_emit`，签名再错就红）。
     """
     if exc is not None:
         from ..services.health_service import CheckItem
-        payload = Report()
-        payload.items = [CheckItem(key="self", title="自检本身", status=BAD,
-                                   detail=f"{type(exc).__name__}: {exc}")]
-        payload = (gen, payload)
+        report = Report()
+        report.items = [CheckItem(key="self", title="自检本身", status=BAD,
+                                  detail=f"{type(exc).__name__}: {exc}")]
+    else:
+        report = payload
     try:
-        signal.emit(payload)
+        signal.emit((gen, report))
     except (AttributeError, RuntimeError, TypeError):
         pass
 
@@ -181,7 +189,7 @@ class HealthPanel(QDialog):
             except Exception as exc:  # noqa: BLE001 —— 理论上 run() 自己兜住了
                 _emit(signal, None, gen, exc)
                 return
-            _emit(signal, (gen, report))
+            _emit(signal, report, gen)
 
         threading.Thread(target=_work, daemon=True, name="health-check").start()
 
