@@ -411,6 +411,13 @@ NapCat 会断：NTQQ 更新、网络抖动、机器休眠、Windows 更新重启
 ## 12. 明确不做（B2 有意留白）
 
 1. **发说说**（`SendQzoneMsg`）：一对多广播，出错不可撤回，留 B3。
+   > 2026-10-23 注记：发说说已按 B4 落地 —— `src/services/qzone_publisher.py`，
+   > 用户口径「自动发，不用审」+「生活事件优先，没有就自由发挥」。接口是
+   > `send_qzone_msg`（payload `{content, images, ugc_right, target_uins}`，
+   > 返回 `{tid}`；删除 `delete_qzone_msg`）。三条硬约束：一天最多 1 条 /
+   > 素材优先 `unshared_event` / 发送失败不 `mark_shared`。说不进 outbox
+   > （contact_id 必填，广播没有收件人），用独立台账
+   > `data/memories/{persona}_qzone.json`。门禁 `tests/test_qzone_publisher.py`。
 2. **语音**：NapCat 转 silk 能用，但 TTS 与 SoVITS/CosyVoice 都在桌面端，链路长且本地 GPU 占用高，留 B3。
 3. **群聊主动发言**：B2 只回 @。什么时候该插话是独立问题（需要"未读摘要 + 话题判断"），留 B3。
 4. **L1 白名单自动回复 / L2 全自动**：留 B3/B4。

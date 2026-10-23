@@ -248,6 +248,11 @@ class AppConfig:
     # 抹掉 —— 症状是重开程序后 token 变空、桥接再也起不来。
     qq_bridge: Dict[str, Any] = field(default_factory=dict)
 
+    # QQ 空间发说说（B4）。同样必须进 dataclass：save_config() 整份重写，
+    # 不登记的顶层键会被下一次"改设置并保存"静默抹掉。
+    # 字段：enabled / daily_max / window_start / window_end
+    qzone: Dict[str, Any] = field(default_factory=dict)
+
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
         return {
@@ -309,7 +314,8 @@ class AppConfig:
                 "last_persona": self.last_persona,
                 "last_session_id": self.last_session_id
             },
-            "qq_bridge": dict(self.qq_bridge)
+            "qq_bridge": dict(self.qq_bridge),
+            "qzone": dict(self.qzone)
         }
 
     @classmethod
@@ -384,7 +390,9 @@ class AppConfig:
             last_session_id=state.get("last_session_id", ""),
 
             # QQ 桥接（原样透传，校验在 services/qq_bridge.QqBridgeSettings）
-            qq_bridge=dict(data.get("qq_bridge") or {})
+            qq_bridge=dict(data.get("qq_bridge") or {}),
+            # QQ 空间说说（原样透传，消费方 services/qzone_publisher）
+            qzone=dict(data.get("qzone") or {})
         )
 
 

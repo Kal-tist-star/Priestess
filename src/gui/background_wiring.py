@@ -160,6 +160,7 @@ class BackgroundWiringMixin:
                 # 不该弹出任何 UI（她"今天没动"比"桌面端报错"轻得多）
                 asyncio.ensure_future(self._safe_catch_up(clock))
             self._life_timer.start(60000)
+            self._start_qzone_publishers()
         except Exception as exc:
             self._life_clocks = []
             try:
@@ -190,5 +191,76 @@ class BackgroundWiringMixin:
     async def _safe_tick(clock):
         try:
             await clock.tick()
+        except Exception:
+            pass
+
+    # ── B4 发说说 ──
+
+    def _start_qzone_publishers(self):
+        """B4 发说说：每个人设一个发说说器，5 分钟问一次。
+
+        **bridge 没起来就什么都不建** —— 发送链路只有 `bridge.call_action`
+        一条，没桥等于只会白调 LLM。桥晚到时不补建：用户让 QQ 桥起来的那
+        一次会重启整个后台装配，这里宁可少发一条也不留没有出口的定时器。
+        """
+        bridge = getattr(self, "_qq_bridge", None)
+        self._qzone_publishers = []
+        if bridge is None:
+            return
+        try:
+            from ..services.qzone_publisher import QzonePublisher
+            from PyQt6.QtCore import QTimer
+            # 定时器建在这里而不是 main_window.__init__：main_window 有 LOC
+            # 棘轮（只许下降），这件事全部收在 mixin 里，窗口一行不加。
+            if getattr(self, "_qzone_timer", None) is None:
+                self._qzone_timer = QTimer(self)
+                self._qzone_timer.timeout.connect(self._check_qzone_publishers)
+            cfg = {}
+            try:
+                cfg = self.config_manager.get("qzone", {}) or {}
+            except Exception:
+                cfg = {}
+            names = []
+            try:
+                names = [p.name for p in self.persona_manager.get_all_personas()]
+            except Exception:
+                names = []
+            if not names:
+                pid = getattr(self.chat_manager.current_session, "persona_id", None)
+                names = [pid] if pid else ["银狼"]
+            self._qzone_publishers = [
+                QzonePublisher(
+                    self.chat_manager, n, bridge,
+                    enabled=bool(cfg.get("enabled", True)),
+                    daily_max=int(cfg.get("daily_max", 1) or 1),
+                    window_start=int(cfg.get("window_start", 18) or 18),
+                    window_end=int(cfg.get("window_end", 24) or 24),
+                )
+                for n in names
+            ]
+            self._qzone_timer.start(300000)
+        except Exception as exc:
+            self._qzone_publishers = []
+            try:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("发说说启动失败: %s", exc)
+            except Exception:
+                pass
+
+    def _check_qzone_publishers(self):
+        """5 分钟一拍：到期的人设各发一条（`due()` 不过的一次 API 都不调）。"""
+        import asyncio
+        for pub in list(getattr(self, "_qzone_publishers", []) or []):
+            try:
+                if not pub.due():
+                    continue
+                asyncio.ensure_future(self._safe_publish(pub))
+            except Exception:
+                continue
+
+    @staticmethod
+    async def _safe_publish(pub):
+        try:
+            await pub.publish()
         except Exception:
             pass
