@@ -241,7 +241,7 @@ class PromptBuilder:
 
         # 生活模拟片段（批次 6）—— 她空闲时自己过的生活, 让对话接得上
         if life_text:
-            sections.append(("p2", life_text))
+            sections.append(("p1", life_text))
 
         # 反思洞察（批次 8A）—— 每隔一段对话她自己沉淀的自省与认知, 注入防「写而不读」
         if insights_text:

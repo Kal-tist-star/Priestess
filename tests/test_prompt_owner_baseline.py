@@ -258,8 +258,33 @@ def test_g11c_baseline_actually_contains_the_sections(monkeypatch):
         "## 你对他的认知（你自己维护）",  # P1 认知块
         "现在的时间是2026年10月20日 20:00",  # P1 时间上下文（冻结值）
         "2天前",                        # 相对时间分支
-        "## 你最近的生活",              # P2 生活
+        "## 你最近的生活",              # P1 生活（2026-10-23 从 P2 提上来）
         "## 游戏上下文",                # P2 游戏
         "## 表情包使用指南",            # P2 表情包（已替换为固定串）
     ):
         assert marker in got, f"基线里缺了这一段: {marker!r}"
+
+
+def test_g11d_life_text_survives_p2_budget_cut(monkeypatch):
+    """生活段必须在 P1：P2 预算吃完时它仍留在 prompt 里
+
+    2026-10-23 P1 真机验收发现：`prompt_builder.py:355-361` 的 P2 裁剪是
+    `break` —— P0+P1 吃满 `MAX_TOKENS` 时第一个 P2 段（`life_text`）被整段
+    丢掉，生活等于没注入（日志 `P2 内容超出预算，已裁剪 (47 tokens)`）。
+    修法是把 `life_text` 提到 P1（P1 段直接拼，不参与预算裁剪）。
+
+    变异方式（应让本条变红）：把 `sections.append(("p1", life_text))`
+    改回 `("p2", life_text)`。
+    """
+    from src.core.prompt_builder import PromptBuilder
+
+    monkeypatch.setattr(PromptBuilder, "MAX_TOKENS", 200)
+    out = PromptBuilder.build(
+        base_prompt="你是银狼。",
+        persona_name="银狼",
+        life_text="## 你最近的生活\n[昨晚] 困得厉害，想消失一阵。",
+        recalled_memory="- " + "很长的回忆" * 80,   # P2 第一段，超预算
+    )
+
+    assert "## 你最近的生活" in out, "生活段被 P2 预算裁掉了 —— 它必须待在 P1"
+    assert "很长的回忆" not in out, "超预算的 P2 段没被裁，用例前提失效"

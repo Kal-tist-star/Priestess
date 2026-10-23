@@ -402,6 +402,7 @@ def get_life_text(self) -> str:
 - 最多注入 **2 条**历史（`events[-3:-1]` 中 `shared` 或 `text` 非空的），加 1 条"现在"；
 - 相对时间用 `episodic_memory._relative_time` 同一套口径（"昨晚/今天下午/3 天前"）；
 - **全空返回 `""`**——`prompt_builder.py:178-180` 的 `if life_text:` 判空语义必须保持不变，`test_g9_prompt_builder_injection` 直接依赖它。
+- **2026-10-23 更正**：注入段从 P2 提到 **P1**（`prompt_builder.py` 的 `sections.append(("p1", life_text))`）。起因是真机验收：P0+P1（人设卡 + 核心记忆 + 时间上下文）已吃满 `MAX_TOKENS = 3200`，`life_text` 作为第一个 P2 段每次都被 `break` 整段裁掉（日志 `P2 内容超出预算，已裁剪 (47 tokens)`），"生活注入"实际失效。门禁 `test_g11d_life_text_survives_p2_budget_cut` 守这条。
 
 ### 8.2 不改的东西
 
@@ -440,6 +441,7 @@ def get_life_text(self) -> str:
 | G-8 | **headless 可推**：`life_clock.py` 静态断言不 import PyQt6 | 加 `from PyQt6...` → 红 |
 | G-9 | **情景记忆不污染**：跑完 catch-up + share 后 `_episodes` 无生活条目 | 改成 `encode_life_event` → 红 |
 | G-10 | **提示词注入**：`get_life_text()` 多行格式正确；全空返回 `""`（复用 `test_g9`） | 返回 `"## 你刚才的生活\n"` 空壳 → 红 |
+| G-13 | **生活段扛得住 P2 裁剪**：`MAX_TOKENS` 压到 200、塞一条超长 `recalled_memory` 时，`## 你最近的生活` 仍在 prompt 里 | 改回 `("p2", life_text)` → 红 |
 | G-11 | **旧数据迁移**：schema 1 文件加载后 `events` 非空且 `shared=true`，`recent` 不丢 | 清空旧 `recent` → 红 |
 | G-12 | **相对时间口径**：`[昨晚]` / `[今天下午]` / `[3 天前]` 三档与 `_relative_time` 一致 | 全写成 `[最近]` → 红 |
 
