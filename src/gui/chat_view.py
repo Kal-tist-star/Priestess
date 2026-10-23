@@ -1142,9 +1142,12 @@ class ChatView(QWidget):
         if bubble._msg_role == "user":
             resend_action = menu.addAction("🔄 重新发送")
             resend_action.triggered.connect(lambda: self._resend_message(bubble._msg_content))
-        else:
-            regen_action = menu.addAction("🔄 重新生成")
-            regen_action.triggered.connect(self._regenerate_last)
+
+        # 2026-10-24 删除「🔄 重新生成」菜单项及其槽 _regenerate_last()。
+        # 它从来没有真正实现过重新生成：槽里只 emit 一句字面量
+        # "[重新生成上一条回复]"，下游把它当成**用户消息**落库并塞进 prompt，
+        # 于是点一次等于对 AI 说了一句"[重新生成上一条回复]"。
+        # 用户拍板：功能不要了，入口一并摘掉（此前曾要求"留着但不实现"，已推翻）。
 
         menu.addSeparator()
         quote_action = menu.addAction("💬 引用回复")
@@ -1190,10 +1193,6 @@ class ChatView(QWidget):
                 svc.add(msg_id, content, role)
         except Exception:
             pass
-
-    def _regenerate_last(self):
-        """重新生成最后一条 AI 回复"""
-        self.message_sent.emit("[重新生成上一条回复]")
 
     def _quote_message(self, content):
         """引用消息到输入框"""

@@ -1121,7 +1121,6 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
 
         返回: {"saved": N, "size": bytes, "dir": path}
         """
-        import shutil
         if backup_dir is None:
             from ..utils.path_utils import data_root
             backup_dir = str(data_root() / "backups")
@@ -1132,12 +1131,22 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
         total_size = 0
 
         # 备份数据库（最完整的格式）
+        #
+        # ⚠️ 必须走 sqlite3 的 backup API，不能用 shutil.copy2：
+        #    本库是 WAL 模式，已提交的事务可能还留在 -wal 文件里没合并进主库，
+        #    copy2 只拷主库文件 → 备份缺尾部数据（2026-10-24 实测 1149 条只拷到
+        #    1144 条，缺 5 条）。backup API 走 SQLite 的一致性快照，不受 WAL 影响。
         db_backup = backup_path / "chats.db"
         try:
-            shutil.copy2(self.db_path, db_backup)
+            with self._get_connection() as src_conn:
+                dst = sqlite3.connect(str(db_backup))
+                try:
+                    src_conn.backup(dst)
+                finally:
+                    dst.close()
             total_size += os.path.getsize(db_backup)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"数据库备份失败: {e}")
 
         # 备份每个活跃会话为 Markdown（人类可读）
         sessions = self.list_sessions(limit=500)

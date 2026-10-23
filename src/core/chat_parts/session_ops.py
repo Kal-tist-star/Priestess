@@ -12,6 +12,10 @@ from ...utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# 每写满多少轮回复触发一次全量备份 + 记忆巩固。
+# 提成模块常量是为了门禁能直接引用，不用在测试里写字面量 50。
+BACKUP_EVERY = 50
+
 
 class SessionOpsMixin:
 
@@ -33,7 +37,9 @@ class SessionOpsMixin:
 
             self.storage.save_session(self.current_session)
 
-            self._auto_backup_if_needed()
+            # 注意：备份**不**在这里触发。切人设是低频事件，而备份该跟"写了多少轮"
+            # 挂钩 —— 触发点已挪到 _run_post_reply_fanout 的轮次计数里，
+            # 见 note_exchange_and_maybe_backup()（2026-10-24）。
 
 
 
@@ -59,49 +65,63 @@ class SessionOpsMixin:
 
 
 
-    def _auto_backup_if_needed(self):
+    def _auto_backup_if_needed(self, exchange_count: int = None):
 
-        if not hasattr(self, '_exchange_count'):
+        """每满 BACKUP_EVERY 轮回复做一次全量备份 + 记忆巩固。
 
-            self._exchange_count = 0
+        2026-10-24 修：原实现自己维护 `_exchange_count` 并在 `switch_persona()`
+        里被调用 —— 计数在"每轮回复"增长、检查却在"切人设"发生，两个时机错位，
+        只要不切人设就**永远不备份**（实测 data/backups/chats.db 停更 5 个月）。
+        现在计数归 `_run_post_reply_fanout` 维护（它每轮回复都会跑），
+        由那里把最新轮次传进来；本方法只负责"到点没到点"的判断。
+        """
 
-        self._exchange_count += 1
+        if exchange_count is None:
 
-        if self._exchange_count % 50 == 0:
+            exchange_count = getattr(self, '_exchange_count', 0)
+
+        # 轮次 0 时取模也成立，必须显式排除，否则「刚起步」就备份一次
+        if not exchange_count or exchange_count % BACKUP_EVERY != 0:
+
+            return False
+
+        try:
+
+            result = self.storage.auto_backup_all()
+
+            logger.info(f"已自动备份 {result['saved']} 个会话")
+
+        except Exception as e:
+
+            logger.warning(f"自动备份失败: {e}")
+
+            return False
+
+        # 记忆巩固：同频合并相似记忆 + 清理低价值记忆
+
+        if self.current_session:
 
             try:
 
-                result = self.storage.auto_backup_all()
+                from ...services.memory_consolidator import MemoryConsolidator
 
-                logger.info(f"已自动备份 {result['saved']} 个会话")
+                consolidator = MemoryConsolidator()
+
+                report = consolidator.consolidate(
+
+                    self.current_session.persona_id, self.storage
+
+                )
+
+                if report.get("merged") or report.get("pruned"):
+
+                    logger.info(f"记忆巩固完成: 合并{report['merged']}对, 清理{report['pruned']}条")
 
             except Exception:
 
                 pass
 
-            # 记忆巩固：每50轮合并相似记忆 + 清理低价值记忆
-
-            if self.current_session:
-
-                try:
-
-                    from ...services.memory_consolidator import MemoryConsolidator
-
-                    consolidator = MemoryConsolidator()
-
-                    report = consolidator.consolidate(
-
-                        self.current_session.persona_id, self.storage
-
-                    )
-
-                    if report.get("merged") or report.get("pruned"):
-
-                        logger.info(f"记忆巩固完成: 合并{report['merged']}对, 清理{report['pruned']}条")
-
-                except Exception:
-
-                    pass
+        return True
 
 
 

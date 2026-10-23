@@ -384,6 +384,16 @@ class StorageMemoryMixin:
                 # ── 路径1: FTS5 全文搜索（毫秒级）──
 
 
+                # trigram 分词器的最小匹配单位是 3 个字符 —— 少于 3 字的词
+                # （最典型的就是中文双字词「游戏」「代码」「好难」）放进 MATCH 里
+                # **恒返回 0 条**，不报错、只是白跑。2026-10-24 实测：记忆关键词里
+                # 2 字纯中文占 23%。这类词统一交给路径3 的 LIKE 兜底。
+                #
+                # 注意它必须定义在 try 之外：路径1 抛异常时路径3 仍要读它，
+                # 放在 try 里会变成 NameError（被外层 except 吞掉 → 静默不兜底）。
+                short_terms = []
+
+
                 try:
 
 
@@ -405,13 +415,26 @@ class StorageMemoryMixin:
                         safe_kw = kw.replace('"', '').replace("'", "").strip()
 
 
-                        if len(safe_kw) >= 2:
+                        # trigram 下只有 ≥3 字才可能命中；1~2 字词交给 LIKE 兜底，
+                        # 绝不能塞进 fts_query —— 塞进去不只是无效，还会让
+                        # 「有 3 字词命中」的混合查询把短词那一路整体吃掉。
+                        #
+                        # 1 字词也必须收（2026-10-24 补）：库里 2514 个关键词片段
+                        # 里有 7 个是单字（"吃"/"累"），而单字恰恰是最典型、最该
+                        # 搜得到的那类 —— 先前只收 ==2，这 7 个两边都不进，静默丢失。
+                        if len(safe_kw) >= 3:
 
 
                             # 用双引号包裹做短语匹配，支持中文多字词
 
 
                             fts_terms.append(f'"{safe_kw}"')
+
+
+                        elif safe_kw:
+
+
+                            short_terms.append(safe_kw)
 
 
                     if fts_terms:
@@ -710,16 +733,28 @@ class StorageMemoryMixin:
 
 
 
-                # ── 路径3: FTS5 无结果时回退到关键词 LIKE 兜底 ──
+                # ── 路径3: 关键词 LIKE 兜底 ──
+                #
+                # 2026-10-24 修：原来只在 `not scored` 时才跑（即"整轮全空"才兜），
+                # 但 trigram 对 2 字词恒不命中 —— 一旦这一轮里有 ≥3 字的词命中，
+                # scored 就非空，2 字词那一路被整体跳过，对应记忆直接消失。
+                # 实测：库里有 "打游戏"(命中) + "代码"(2字, FTS 不中) 两条记忆，
+                # 查 ["打游戏","代码"] 只返回前者，后者丢失。
+                # 现在改成：只有当轮 FTS **确实跑了**并且**已经覆盖了本次查询的全部
+                # 关键词**时才跳过兜底；否则一律补一轮 LIKE。
+                like_words = [w for w in query_keywords[:5] if w and w.strip()]
+
+                needs_like_fallback = bool(like_words) and (
+                    not scored or bool(short_terms)
+                )
+
+                if needs_like_fallback:
 
 
-                if not scored:
+                    like_conditions = " OR ".join(["keywords LIKE ?"] * len(like_words))
 
 
-                    like_conditions = " OR ".join(["keywords LIKE ?"] * len(query_keywords[:5]))
-
-
-                    like_params = [f"%{kw}%" for kw in query_keywords[:5]]
+                    like_params = [f"%{kw}%" for kw in like_words]
 
 
                     cursor.execute(f"""

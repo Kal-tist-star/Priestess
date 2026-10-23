@@ -55,6 +55,20 @@ class PostReplyFanoutMixin:
 
             pass
 
+        # 自动备份 + 记忆巩固：每 BACKUP_EVERY 轮一次。
+        # 2026-10-24 从 switch_persona 挪到这里 —— 切人设是低频事件，备份该跟
+        # "写了多少轮"挂钩；两个时机错位时，只要不切人设就永远不备份
+        # （实测 data/backups/chats.db 停更 5 个月）。必须放在计入轮次**之后**，
+        # 且用 try 包住：备份失败不能连累这一轮回复的其余副作用。
+
+        try:
+
+            self._auto_backup_if_needed(getattr(self, '_exchange_count', 0))
+
+        except Exception:
+
+            pass
+
 
 
         # 保存到记忆数据库（关键词 + 分类索引）

@@ -151,6 +151,16 @@ FAST = (
     # 收藏表情出站(B2.2): 18 条, 真 Outbox + 假桥 + monkeypatch 取图。
     # 守"标签切独立行/顺序不颠倒/原生 mface 优先/没图退回文本"四条语义。
     "test_sticker_outbound.py",
+    # logger 树断链(2026-10-24): 19 条, 纯 logging + 读文件, 0.7s。
+    # 守"src.* 的 INFO 真落盘"——修复前 QQ 桥整条链的 INFO 一条都进不了文件。
+    "test_logger_tree_wiring.py",
+    # 自动备份(2026-10-24): 按回复轮数触发 + 用 sqlite backup API(不是 copy2)。
+    # 修复前 backup 只在切人设时检查, 而计数在每条回复 —— 5 个月没备份过一次。
+    "test_auto_backup.py",
+    # 记忆 2 字召回(2026-10-24): unigram 分词让"猫"这类单字词也能命中 FTS。
+    "test_memory_fts_chinese.py",
+    # 「重新生成」入口彻底移除(2026-10-24): 菜单项/槽函数/字面量都不许回来。
+    "test_regenerate_entry_removed.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────

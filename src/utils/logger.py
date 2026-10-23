@@ -129,6 +129,31 @@ def _setup_root_logger():
         root.error("未捕获的异常", exc_info=(exc_type, exc_value, exc_tb))
     sys.excepthook = excepthook
 
+    # 把 `src.*` 这棵子树也接到 handler 上（2026-10-24 修）
+    #
+    # 本仓有两套模块名：走 `get_logger(__name__)` 的会变成 `puresis.xxx`，
+    # 而直接 `logging.getLogger(__name__)` 的拿到的是 `src.gui.background_wiring`
+    # 这种真名 —— 后者不在 `puresis` 这棵树下，**一条 INFO 都进不了文件**
+    # （文件 handler 只挂在 `puresis` 上，root 是空的）。实测因此静默的模块
+    # 一度有 15 个，恰好覆盖 QQ 桥 / 发件 / outbox / 写入闸门这一整条最需要
+    # 排障的链路。
+    #
+    # 修法选在源头（给 `src` 挂同一个 handler）而不是逐个改模块：
+    # ① 模块自己怎么取名都不会再丢日志；② 不用去动 15 个文件的 import。
+    # `src` 的 level 必须是 DEBUG —— 它的默认 level 是 WARNING，会把子 logger
+    # 的 INFO **先在祖先这层过滤掉**（不是 handler 那层，改 handler level 没用）。
+    src_root = logging.getLogger("src")
+    src_root.setLevel(logging.DEBUG)
+    # **不要**关掉 propagate：root 上没有 app 的 handler（app 的 handler 只挂在
+    # `puresis` / `src` 两棵树上），冒泡到 root 不会再写一遍；而一旦关掉，
+    # 所有挂在 root 上的捕获（pytest 的 caplog、将来的崩溃上报）就看不见
+    # `src.*` 的日志了 —— 2026-10-24 实测：关掉后 test_design_tokens 里
+    # 那条 `set_persona_accent` 的 caplog 断言立刻变红。
+    # 两棵树的 propagate 都保持默认 True；重复写由 test_logger_tree_wiring 的
+    # G4（同一条记录只落盘一次）盯着。
+    for _h in root.handlers:
+        src_root.addHandler(_h)
+
 
 # ── crash.log(T8) ────────────────────────────────────────────────────────────
 # 与上面 logs/puresis.log 的 5MB×5 **刻意不同**: crash.log 只留一份 `.1`。

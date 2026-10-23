@@ -147,9 +147,17 @@ def test_fast_tier_stays_fast():
     2026-10-23 调到 76: 新增 `test_qq_voice.py`(8 用例 / ~0.9s, 假 ChatManager
     + 真 sink/outbox, 不碰 Qt)。守 B4 语音的三条边界: 该发才发(探活 + 频率闸)、
     合成失败必须补投文字、隐私闸命中整条不发。
+
+    2026-10-24 调到 80: 修 P0 时新增四个轻文件 —— `test_auto_backup.py`
+    (4 用例 / 0.75s)、`test_memory_fts_chinese.py`(5 用例 / 0.75s)、
+    `test_logger_tree_wiring.py`(20 用例 / 0.64s)、
+    `test_regenerate_entry_removed.py`(3 用例 / 0.67s)。四个都 <1s, 按同一把
+    尺子该收快档: 它们守的恰好是三条"绿着绿着就悄悄坏了"的语义 —— 备份
+    5 个月没跑过一次、2 字词永远搜不到、QQ 桥整条链的 INFO 全丢。数量到 80
+    的同时实测快档总耗时仍在预算内(见 `scripts/ci.py` 的 FAST_BUDGET_S=60)。
     """
-    assert len(ci.FAST) <= 76, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 76 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 80, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 80 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (
