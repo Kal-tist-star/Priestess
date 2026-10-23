@@ -169,6 +169,29 @@ class Outbox:
             conn.commit()
             return True
 
+    def requeue(self, outbox_id: int, approved_by: str = "owner") -> bool:
+        """把 `failed` / `stale` 重新排进待发队列（人工重试）。
+
+        为什么不让它自己起来：`mark_failed` 的 `retry=True` 只在 `MAX_RETRY`
+        以内自动回 `approved`，用完就落 `failed` 躺平 —— 那是刻意的，半夜
+        发不出去的"晚安"早上自动补发没有意义。重试必须由人按，所以这里
+        要求 `approved_by`（同 `approve`，不做匿名放行），并把 `retry_count`
+        清零：这一次是**新的一次尝试**，不是第 3 次。
+        """
+        who = (approved_by or "").strip()
+        if not who:
+            raise ValueError("requeue 必须给 approved_by：重试也要有人认账")
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE outbox SET status = ?, approved_by = ?, approved_at = ?, "
+                "error = ?, retry_count = 0 "
+                "WHERE id = ? AND status IN (?, ?)",
+                (STATUS_APPROVED, who, _now(), "", int(outbox_id),
+                 STATUS_FAILED, STATUS_STALE),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+
     def expire_stale(self, now: Optional[datetime] = None) -> int:
         """把审核通过太久还没发出的标成 `stale`。**不重发**，等人看。"""
         now = now or datetime.now()
@@ -204,6 +227,60 @@ class Outbox:
             row = conn.execute("SELECT COUNT(*) FROM outbox WHERE status = ?",
                                (status,)).fetchone()
         return int(row[0] if row else 0)
+
+    def summary(self) -> Dict[str, int]:
+        """各状态计数，**一次查完**。
+
+        面板角标和健康自检都要"还有多少条没出去"。挨个 `count()` 是 7 次
+        往返，而且两次 count 之间状态可能变了 —— 汇总数字自己就对不上。
+        """
+        out = {s: 0 for s in (STATUS_PENDING, STATUS_APPROVED, STATUS_SENDING,
+                              STATUS_SENT, STATUS_FAILED, STATUS_STALE,
+                              STATUS_DROPPED)}
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) FROM outbox GROUP BY status").fetchall()
+        for status, n in rows:
+            out[str(status)] = int(n)
+        return out
+
+    def list_many(self, statuses: List[str], limit: int = 50
+                  ) -> List[Dict[str, Any]]:
+        """一次取多个状态的行（旧 → 新）。
+
+        滞留视图要的是"所有还没落地成 sent 的"：approved（等着发）、sending
+        （卡在途中的半条）、failed（重试用完）、stale（通过太久没发）。分成
+        四次 `list()` 再拼，排序会乱，而这一页的全部价值就是"谁等最久"。
+        """
+        statuses = [str(s) for s in (statuses or [])]
+        if not statuses:
+            return []
+        marks = ",".join("?" for _ in statuses)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM outbox WHERE status IN ({marks}) ORDER BY id LIMIT ?",
+                (*statuses, int(limit)),
+            ).fetchall()
+        return [self._row(r) for r in rows]
+
+    def oldest_unsent(self) -> Optional[Dict[str, Any]]:
+        """还没发出去的行里**最老的那一条**（含积压了多久）。
+
+        健康自检要一句"最老的已经压了 N 小时"，而不是一个计数 —— 12 条
+        刚生成的和 12 条压了两天的，严重程度差一个数量级。
+        """
+        rows = self.list_many([STATUS_PENDING, STATUS_APPROVED, STATUS_SENDING,
+                               STATUS_FAILED, STATUS_STALE], limit=1)
+        if not rows:
+            return None
+        item = dict(rows[0])
+        try:
+            stamp = datetime.fromisoformat(str(item.get("ts") or ""))
+            item["age_hours"] = round(
+                (datetime.now() - stamp).total_seconds() / 3600.0, 1)
+        except (TypeError, ValueError):
+            item["age_hours"] = None
+        return item
 
     def list_auto(self, limit: int = 20) -> List[Dict[str, Any]]:
         """L1 自动放行的记录（事后审计用，含还没发出去的 approved）。"""

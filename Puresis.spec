@@ -8,6 +8,53 @@ import os
 ROOT = SPECPATH
 _join = lambda *p: os.path.join(ROOT, *p)
 
+# ── 用户数据：默认**不打包**（2026-10-24）───────────────────────────────
+# `data/chats.db` 与 `config/settings.json` 是**用户自己的东西**：前者是真实
+# 聊天记录（本机实测 926 条消息 / 164 条记忆），后者含 DPAPI 加密的 API 密钥
+# 密文。老版本直接 `_join('data','chats.db')` 打进包里 —— 于是任何一次
+# "把 exe 发给别人试试"都等于把自己的聊天记录和凭据副本一起发了出去。
+#
+# DPAPI 绑定当前 Windows 账户，换台机器解不开密钥（那部分还行），但聊天记录
+# 是明文 SQLite，谁都能读。
+#
+# 现在的口径:
+#   · `PURESIS_USER_DATA=1` → 仍走老行为（打自己的包自用），build.py 的
+#     `--with-user-data` 会显式设置它并打印警告；
+#   · 否则这两个文件来自 `PURESIS_STAGING`（build.py 生成的干净副本：
+#     空 schema 的库 + 脱敏的 settings.json）；
+#   · 都没有 → 干脆不打进 datas。运行时 `main.py.setup_environment()` 会在
+#     exe 旁建空目录、`StorageService` 自己建表，所以缺这两个文件**不会崩**，
+#     只是首次启动没有历史记录 —— 这正是新装用户该有的样子。
+_WITH_USER_DATA = os.environ.get("PURESIS_USER_DATA") == "1"
+_STAGING = os.environ.get("PURESIS_STAGING") or ""
+
+if _WITH_USER_DATA:
+    _cfg_src = _join("config", "settings.json")
+    _db_src = _join("data", "chats.db")
+elif _STAGING:
+    _cfg_src = os.path.join(_STAGING, "settings.json")
+    _db_src = os.path.join(_STAGING, "chats.db")
+else:
+    _cfg_src = None
+    _db_src = None
+
+_personas_src = os.path.join(_STAGING, "personas.json") if _STAGING else _join("data", "personas.json")
+if _STAGING and not os.path.exists(_personas_src):
+    _personas_src = _join("data", "personas.json")
+
+
+def _user_data_datas():
+    """用户数据那两条 datas —— 缺文件就不列，别让 PyInstaller 因找不到而中止。"""
+    out = []
+    if _cfg_src and os.path.exists(_cfg_src):
+        out.append((_cfg_src, "config"))
+    if _db_src and os.path.exists(_db_src):
+        out.append((_db_src, "data"))
+    if os.path.exists(_personas_src):
+        out.append((_personas_src, "data"))
+    return out
+
+
 
 def _vosk_binaries():
     """定位 vosk 包内的 DLL(随安装位置变化, 不能硬编码)"""
@@ -32,15 +79,12 @@ a = Analysis(
     binaries=_vosk_binaries(),
     datas=[(_join('config', 'default_personas.py'), 'config'),
            (_join('config', 'persona_language_skills.py'), 'config'),
-           (_join('config', 'settings.json'), 'config'),
            (_join('assets'), 'assets'),
-           (_join('data', 'personas.json'), 'data'),
-           (_join('data', 'chats.db'), 'data'),
            (_join('data', 'SenseVoiceSmall'), 'data/SenseVoiceSmall'),
            (_join('data', 'vosk-model-small-cn-0.22'), 'data/vosk-model-small-cn-0.22'),
            (_join('data', 'faster-whisper-small'), 'data/faster-whisper-small'),
            (_join('data', 'reference_audio'), 'data/reference_audio'),
-           (_join('tesseract'), 'tesseract')],
+           (_join('tesseract'), 'tesseract')] + _user_data_datas(),
     hiddenimports=['anthropic', 'openai', 'qasync', 'vosk',
                    'sounddevice', 'soundfile', 'edge_tts',
                    'pyautogui', 'psutil', 'pytesseract', 'PIL',

@@ -340,7 +340,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 81   # 2026-10-22 L1 放权: 审核面板加自动放行区 (79 → 81, #qqAutoTitle/#qqAutoLine)
+_ANCHOR_INVENTORY_READING = 88   # 2026-10-24 健康自检面板 + outbox 重试卡 (81 → 88: #HealthPanel/#HealthHeadline/#HealthHint/#HealthTable + #qqStuckTitle/#qqStuckHead/#qqStuckWhy)
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -1578,7 +1578,10 @@ def test_rail_more_menu_entries_are_live(main_window):
     QMessageBox.exec_(), 一 trigger 就把测试会话挂死, 故只验文本与可调用性。
     """
     actions = main_window._rail_more.menu().actions()
-    assert [a.text() for a in actions] == ["数据仪表盘", "新建会话"]
+    # 2026-10-24 新增「健康自检」: 静默失效(备份挂五个月/日志整链不落盘)不会
+    # 喊, 得有一个"主动去问一遍"的入口。三项都保持零参 bound method —— 这是
+    # 这条门禁真正在守的东西, 不是菜单项的数量。
+    assert [a.text() for a in actions] == ["数据仪表盘", "新建会话", "健康自检"]
     # 注意: 不要断言 callable(action) —— QAction 实测不可调用(PyQt5/Qt6 都一样, callable 为
     # False), 触发只能走 trigger()。这里改为断言两项都可用。
     assert all(a.isEnabled() for a in actions)
@@ -1597,6 +1600,18 @@ def test_rail_more_menu_entries_are_live(main_window):
     required = [p for p in params if p.default is p.empty]
     assert required == [params[0]], \
         f"「新建会话」处理器需要额外实参 {[p.name for p in required[1:]]} —— addAction 只传 0 个, 会 TypeError"
+
+    # 同理钉住「健康自检」: 它开的是一只非模态对话框, 不像新建会话那样会挂死
+    # 测试, 所以可以真 trigger —— 真点了、面板真建出来, 才算不是死入口。
+    params = list(inspect.signature(
+        type(main_window)._open_health_panel).parameters.values())
+    required = [p for p in params if p.default is p.empty]
+    assert required == [params[0]], \
+        f"「健康自检」处理器需要额外实参 {[p.name for p in required[1:]]} —— addAction 只传 0 个, 会 TypeError"
+    assert not hasattr(main_window, "_health_panel")
+    actions[2].trigger()
+    assert hasattr(main_window, "_health_panel"), "⋯「健康自检」是死入口(点了没反应)"
+    main_window._health_panel.close()
 
 
 def test_rail_width_is_imported_not_hardcoded():

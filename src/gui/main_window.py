@@ -41,6 +41,7 @@ from .background_wiring import BackgroundWiringMixin
 from .qq_panel import QqPanelMixin
 from .message_flow import MessageFlowMixin
 from .drawer_host import DrawerHostMixin
+from .health_panel_host import HealthPanelMixin
 
 # 图标栏图标的原生绘制尺寸。必须与按钮的 setIconSize 同源 —— P3A-3 质量审查实测:
 # _reset_nav_except 曾硬写 instance(24) 而按钮是 20, 于是首次点任意导航键, 三个
@@ -75,7 +76,7 @@ def _resolve_persona_accent(persona_name: str, mode: str) -> str:
     return resolve(persona_name, mode)["primary"]
 
 
-class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, MessageFlowMixin, DrawerHostMixin, QMainWindow):
+class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, MessageFlowMixin, DrawerHostMixin, HealthPanelMixin, QMainWindow):
     """主窗口 — 侧边栏 + 聊天区 + 浮动面板 + 粒子背景 + 霓虹呼吸边框"""
 
     theme_changed = pyqtSignal(str)
@@ -492,12 +493,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # 其他菜单都会下发样式(chat_view / history_panel / tray), 不发的这个在
         # 浅色模式下会脱离配色
         more_menu.setStyleSheet(get_menu_style())
-        # 必须包一层 lambda: QMenu.addAction(text, callable) 对 bound method 传
-        # **0 个实参**, 直接给 self._on_nav_data 会 TypeError(_on_nav_data 要 btn),
-        # 装 app 自带 logger hook 时表现为"面板永不打开", 默认 hook 下直接 abort
-        # 整个进程。且删掉 Rail 的数据按钮后, 这里是数据仪表盘唯一入口。
-        more_menu.addAction("数据仪表盘", lambda: self._on_nav_data(None))
-        more_menu.addAction("新建会话", self._new_session_from_sidebar)
+        # 菜单成员在 health_panel_host.py 的 _fill_more_menu 里 —— 见那边的注释:
+        # 这一块是"登记表"性质, 留在 2000 行文件的中段最容易漏改。
+        self._fill_more_menu(more_menu)
         self._rail_more.setMenu(more_menu)
         layout.addWidget(self._rail_more, 0, Qt.AlignmentFlag.AlignHCenter)
 

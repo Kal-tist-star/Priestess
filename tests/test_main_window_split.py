@@ -32,7 +32,13 @@ _MW_PATH = "src/gui/main_window.py"
 # 2026-10-22 批 4 把抽屉宿主机制（两张类级表 + 7 个方法 + eventFilter）搬进
 # src/gui/drawer_host.py：-117 行（含随迁的分节头一行与尾部空行），+1 行 import，
 # 净 -116 → 2054。
-_LOC_PIN = 2054
+# 2026-10-24 批 5 把 ⋯ 菜单成员登记表（3 行 addAction）与健康自检入口
+# `_open_health_panel`（+22 行）搬进 src/gui/health_panel_host.py：-25 行，
+# +1 行 import，类声明同行追加基类，净 -2 → 2052。
+# 注：这一批本来是**新增功能**（健康自检），照理会涨行数。之所以反而降了，
+# 是因为菜单成员那几行本来就是"登记表"、没有留在 god file 里的理由 ——
+# 顺手收走，让新功能净增行数落在棘轮刻度之内。棘轮只许下调，刻度就调到 2052。
+_LOC_PIN = 2052
 
 
 # ── 批 1：后台接线（微信 / QQ / 生活时钟）──────────────────────────────
@@ -228,6 +234,45 @@ def test_drawer_host_reachable_on_mainwindow():
         assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
     assert MainWindow._DRAWER_WIDTHS["_persona_drawer"] == 330
     assert MainWindow._DRAWER_OPENERS["_persona_drawer"] == "_show_persona_panel"
+
+
+# ── 批 5：⋯ 菜单成员登记表 + 健康自检入口 ─────────────────────────────
+# 搬进 src/gui/health_panel_host.py 的 HealthPanelMixin。
+# 这一批与批 1~4 不同：它不是"把已有代码搬走"，而是**新增功能**（健康自检）。
+# 之所以同样归到 mixin：god file 的棘轮只许下降，新功能往里塞就没法守了。
+# 顺手带走的三行 `addAction` 是"菜单里有哪些项"的登记表 —— 它散在 2000 行
+# 文件的中段，最容易出现"加了功能忘了挂入口"。
+
+_HEALTH_METHODS = ("_fill_more_menu", "_open_health_panel")
+_HEALTH_MIXIN_PATH = "src/gui/health_panel_host.py"
+
+
+def test_health_panel_lives_in_mixin_not_mainwindow():
+    """① 2 名归 mixin；MainWindow 类体不得再定义它们"""
+    mixin_defs = _class_body_defs(_HEALTH_MIXIN_PATH, "HealthPanelMixin")
+    mw_defs = _class_body_defs(_MW_PATH, "MainWindow")
+    assert set(_HEALTH_METHODS) <= mixin_defs, "健康自检入口流失在 mixin 之外"
+    assert not (set(_HEALTH_METHODS) & mw_defs), "健康自检入口回流 MainWindow 类体"
+
+
+def test_more_menu_entries_are_registered_in_one_place():
+    """② ⋯ 菜单成员只有一处登记：主窗口里不该再有裸 addAction
+
+    **这条是防"加了入口忘了挂"**：如果有人在 `main_window.py` 里另起一段
+    `more_menu.addAction(...)`，`_fill_more_menu` 就不再是唯一真相 ——
+    下次改菜单会出现"改了一处、另一处照旧"的静默不一致。
+    """
+    mw_src = Path(_MW_PATH).read_text(encoding="utf-8")
+    assert "more_menu.addAction" not in mw_src, (
+        "main_window.py 里出现裸 more_menu.addAction —— 菜单成员应只在 "
+        "HealthPanelMixin._fill_more_menu 登记"
+    )
+    assert "_fill_more_menu(more_menu)" in mw_src, "主窗口没调用 _fill_more_menu"
+
+    from src.gui.main_window import MainWindow
+    for name in _HEALTH_METHODS:
+        assert hasattr(MainWindow, name), f"MainWindow 丢失 {name}"
+        assert callable(getattr(MainWindow, name)), f"{name} 不可调用"
 
 
 def test_mainwindow_loc_ratchet():

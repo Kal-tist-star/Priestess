@@ -32,7 +32,14 @@ python scripts/preview_main.py      # 整窗预览（四角色 × 深浅）
 python scripts/probe_bubble_clip.py # 现场探针：**退出码 != 0 就是有缺陷**
 python scripts/token_ledger.py      # 会话 token 账单（只读；口径与实测基线写在 docstring 里）
 ```
-打包：`build.bat` 或 `pyinstaller Puresis.spec`。
+打包：`build.bat`（= `scripts/build.py` 的入口）。**默认打干净包**：空库 + 脱敏
+settings（凭证清空、去掉 `state.last_session_id`），构建后自检「包里不许有真实消息/
+密钥」，不通过退出码 2。要打含自己聊天记录的自用包：`build.bat --with-user-data`。
+`--skip-models` 跳过 1.4GB 模型复制，`--dry-run` 只看计划。
+**不要再手工 `pyinstaller Puresis.spec`**：spec 单独跑会走「既无 staging 也无
+staging 开关」的分支 → 两个用户数据文件都不打（能跑，但没有默认配置），
+用 build.py 才会带上脱敏配置。备份走 `sqlite3.Connection.backup()`，不是 copy2
+（WAL 下 copy2 实测丢 5/1149 条）。门禁：`tests/test_build_packaging.py`。
 
 ## 结构（只列会用到的）
 

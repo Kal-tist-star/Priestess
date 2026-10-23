@@ -155,9 +155,23 @@ def test_fast_tier_stays_fast():
     尺子该收快档: 它们守的恰好是三条"绿着绿着就悄悄坏了"的语义 —— 备份
     5 个月没跑过一次、2 字词永远搜不到、QQ 桥整条链的 INFO 全丢。数量到 80
     的同时实测快档总耗时仍在预算内(见 `scripts/ci.py` 的 FAST_BUDGET_S=60)。
+
+    2026-10-24 再调到 82: 新增 `test_health_and_outbox_retry.py`(21 用例 /
+    1.2s) 与 `test_single_instance.py`(18 用例 / 0.9s), 都不碰 Qt。**不是
+    放宽标准** —— 前者的 1.2s 是被这条门禁自己抓出来的: 初版用
+    `socket.create_connection(timeout=0.6)` 探两个没人听的端口, 实测整个文件
+    7.9s, 改成读系统监听表(psutil)后降到 1.2s。它守的是"发失败的话从界面上
+    消失"与"备份过期没人看得见"; 后者守的是 release 误删他人锁、PID 复用。
+    两条都是静默失效, 值得在 pre-commit 拦住。
+
+    2026-10-24 调到 83: 新增 `test_build_packaging.py`(16 用例 / 0.9s),
+    纯静态 AST + tmp_path, 不碰 Qt 不建窗口。它守的是**发布包不许带用户的
+    真实私聊**(实测老 build.bat 打出的包里 926 条 messages + 非空 deepseek
+    key) —— 这种事故只有构建时才知道, 而构建不会天天做, 只能靠门禁盯住
+    spec/脱敏/备份这三处实现。1 个文件的量, 换"发出去的包不泄私"很划算。
     """
-    assert len(ci.FAST) <= 80, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 80 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 83, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 83 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

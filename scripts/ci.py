@@ -161,6 +161,17 @@ FAST = (
     "test_memory_fts_chinese.py",
     # 「重新生成」入口彻底移除(2026-10-24): 菜单项/槽函数/字面量都不许回来。
     "test_regenerate_entry_removed.py",
+    # 健康自检 + outbox 重试/可见化(2026-10-24): 21 用例 / 1.2s。
+    # 守的是三条"静默失效"——备份过期只在自检里看得见、发失败的话会从
+    # 界面消失、探测无人监听的端口会白等(实测接线前 7.9s)。
+    "test_health_and_outbox_retry.py",
+    # 单实例锁(2026-10-24): 18 用例 / 0.9s，纯文件操作 + 假 ctypes。
+    # 守的是 release 只删自己的锁、PID 复用被创建时间识破。
+    "test_single_instance.py",
+    # 打包自动化(2026-10-24): 16 用例 / 0.9s，全静态 + tmp_path。
+    # 守的是"发布包不许带真实私聊/API 密钥"——实测老 build.bat 打出了
+    # 926 条真实消息 + 非空 deepseek key 的包。
+    "test_build_packaging.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────

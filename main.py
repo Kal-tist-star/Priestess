@@ -26,7 +26,6 @@ if not getattr(_sys0, 'frozen', False):
 import sys
 import os
 import asyncio
-import tempfile
 from pathlib import Path
 
 # 必须在**任何**三方 import 之前：没有可写临时目录的机器上，
@@ -220,85 +219,27 @@ async def main_async(dlog=None):
     # 单实例只是"别开两份"的体贴，不该有权力把程序打死，所以：
     #   ① 拿不到锁（任何 OSError）→ 放行，并在日志里留一句；
     #   ② 主位置不可写 → 依次换到"用户数据目录 / 临时目录"再试。
-    def _lock_candidates():
-        yield _app_root() / "instance.lock"
-        for _env in ("LOCALAPPDATA", "APPDATA"):
-            _v = os.environ.get(_env)
-            if _v:
-                yield Path(_v) / "Puresis" / "instance.lock"
-        try:
-            import tempfile
-            yield Path(tempfile.gettempdir()) / "Puresis" / "instance.lock"
-        except Exception:
-            pass
+    #
+    # 具体实现搬到 `src/utils/single_instance.py`（2026-10-24）。抽出去的原因：
+    # 这段逻辑原来一行测试都没有，而它错了就是静默的 —— 顺手钉出两个真 bug：
+    #   ① 退出时遍历**全部**候选路径 unlink，会把别的实例的锁也删掉 → 单实例失效；
+    #   ② 只用 PID 判活，Windows 复用 PID 后会假"已在运行"且没有任何提示。
+    # 现在锁文件记 `pid 创建时间`，退出只删自己拿到的那个。
+    from src.utils.single_instance import acquire_single_instance
 
+    _lock = acquire_single_instance(_app_root())
     import atexit as _atexit
-    _lock_paths = []
-    for _c in _lock_candidates():
-        _lock_paths.append(str(_c))
-    _LOCK_FILE = _lock_paths[0]
+    _atexit.register(_lock.release)
 
-    def _cleanup_lock():
-        for _p in _lock_paths:
-            try:
-                if os.path.exists(_p):
-                    os.unlink(_p)
-            except Exception:
-                pass
-    _atexit.register(_cleanup_lock)
-
-    def _try_lock(path):
-        """返回 True=拿到 / False=别的实例活着 / None=这个位置用不了"""
-        import ctypes, time
-        for _ in range(3):
-            try:
-                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            except FileExistsError:
-                try:
-                    with open(path) as f:
-                        pid = int(f.read().strip())
-                    h = ctypes.windll.kernel32.OpenProcess(0x0400, False, pid)
-                    if h:
-                        ctypes.windll.kernel32.CloseHandle(h)
-                        return False
-                except Exception:
-                    pass
-                try:
-                    os.unlink(path)
-                except Exception:
-                    pass
-                time.sleep(0.1)
-                continue
-            except OSError:
-                return None          # 目录不可写 / 路径非法 —— 换下一个候选
-            try:
-                os.write(fd, str(os.getpid()).encode())
-            except OSError:
-                pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            return True
-        return True
-
-    def _first_instance():
-        nonlocal _LOCK_FILE
-        for _c in _lock_paths:
-            _r = _try_lock(_c)
-            if _r is False:
-                return False
-            if _r is True:
-                _LOCK_FILE = _c
-                return True
-        return True              # 全都不让写 —— 放行，程序能开比"锁唯一"重要
-
-    if not _first_instance():
+    if not _lock.acquired and not _lock.degraded:
         if dlog:
             dlog("main_async: another instance is running, exiting")
         sys.exit(0)
     if dlog:
-        dlog(f"main_async: lock file at {_LOCK_FILE}")
+        if _lock.acquired:
+            dlog(f"main_async: lock file at {_lock.acquired}")
+        elif _lock.degraded:
+            dlog("main_async: no lock is usable, running without single-instance guard")
 
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)

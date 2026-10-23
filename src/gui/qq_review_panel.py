@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..services.contact_registry import ContactRegistry
-from ..services.outbox import STATUS_PENDING, Outbox
+from ..services.outbox import STATUS_FAILED, STATUS_PENDING, STATUS_STALE, Outbox
 from .styles import apply_px_font, resolved_tokens
 
 
@@ -107,7 +107,92 @@ class QqReviewPanel(QWidget):
             self._hint.setText(f"{len(rows)} 条待审 —— 通过才会发送，丢掉就永远不发。")
             for row in rows:
                 self._list.addWidget(self._card(row))
+        self._render_stuck_rows()
         self._render_auto_rows()
+
+    def _render_stuck_rows(self):
+        """发不出去的：`failed`（重试用完躺平）/ `stale`（通过太久没发）。
+
+        为什么必须在这一页出现：这两类行**永远不会自己再动** ——
+        `mark_failed` 用完 `MAX_RETRY` 就落 `failed` 不再重试，`expire_stale`
+        也只是打标记。旧版这一页只列 `pending`，于是"发失败的话"在界面上
+        彻底消失：它还在库里、还占着一条待办，主人却以为早就发出去了。
+        """
+        rows = self._box.list_many([STATUS_FAILED, STATUS_STALE], limit=20)
+        if not rows:
+            return
+        tokens = resolved_tokens()
+        sep = QLabel("发不出去的（需要重试或丢掉）")
+        sep.setObjectName("qqStuckTitle")
+        sep.setStyleSheet(
+            f"#qqStuckTitle {{ color:{tokens['warning']};background:transparent; }}")
+        apply_px_font(sep, 12, "sans", bold=True)
+        self._list.addWidget(sep)
+        for row in rows:
+            self._list.addWidget(self._stuck_card(row))
+
+    def _stuck_card(self, row: dict) -> QWidget:
+        tokens = resolved_tokens()
+        card = QFrame()
+        card.setObjectName("GlassCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(6)
+
+        contact = row.get("contact_id") or "?"
+        info = self._registry.get(contact) or {}
+        name = info.get("display_name") or contact
+        status_text = {
+            STATUS_FAILED: "发送失败", STATUS_STALE: "已过期",
+        }.get(str(row.get("status") or ""), str(row.get("status") or ""))
+        head = QLabel(f"[{status_text}] {name} · {row.get('ts', '')}")
+        head.setObjectName("qqStuckHead")
+        head.setStyleSheet(
+            f"#qqStuckHead {{ color:{tokens['warning']};background:transparent; }}")
+        apply_px_font(head, 11, "sans")
+        box.addWidget(head)
+
+        text = (row.get("payload") or {}).get("text", "")
+        body = QLabel(text)
+        body.setObjectName("qqReviewBody")
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body.setStyleSheet(
+            f"#qqReviewBody {{ color:{tokens['text_primary']};background:transparent; }}")
+        apply_px_font(body, 13, "sans")
+        box.addWidget(body)
+
+        # 失败原因：这行文字是主人判断"该不该重试"的唯一依据
+        reason = str(row.get("error_text") or "").strip()
+        if reason:
+            why = QLabel(f"原因：{reason[:200]}")
+            why.setObjectName("qqStuckWhy")
+            why.setWordWrap(True)
+            why.setStyleSheet(
+                f"#qqStuckWhy {{ color:{tokens['text_secondary']};background:transparent; }}")
+            apply_px_font(why, 11, "sans")
+            box.addWidget(why)
+
+        bar = QHBoxLayout()
+        tries = int(row.get("retry_count") or 0)
+        if tries:
+            count = QLabel(f"已试 {tries} 次")
+            count.setObjectName("qqStuckWhy")
+            count.setStyleSheet(
+                f"#qqStuckWhy {{ color:{tokens['text_secondary']};background:transparent; }}")
+            apply_px_font(count, 11, "sans")
+            bar.addWidget(count)
+        bar.addStretch()
+        outbox_id = int(row["id"])
+        for label, slot in (("丢掉", self._drop), ("重试", self._requeue)):
+            btn = QPushButton(label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setObjectName("GlassButton")
+            apply_px_font(btn, 12, "sans")
+            btn.clicked.connect(lambda _=False, i=outbox_id, f=slot: f(i))
+            bar.addWidget(btn)
+        box.addLayout(bar)
+        return card
 
     def _render_auto_rows(self):
         """L1 自动放行的记录：只读，给主人事后回看（含还没发出去的）。"""
@@ -200,6 +285,16 @@ class QqReviewPanel(QWidget):
 
     def _drop(self, outbox_id: int):
         self._box.drop(outbox_id, _operator())
+        self._after_change()
+
+    def _requeue(self, outbox_id: int):
+        """把发不出去的那条重新排回待发。
+
+        `requeue` 会清掉 `retry_count` —— 这一次是**新的一次尝试**，不是第 4 次。
+        签名用 `_operator()`（同 approve）：重试也要有人认账，半夜自动补发
+        没有意义，是主人看了原因之后决定再试。
+        """
+        self._box.requeue(outbox_id, _operator())
         self._after_change()
 
     def _after_change(self):

@@ -1,0 +1,448 @@
+# -*- coding: utf-8 -*-
+"""普瑞赛斯打包自动化 —— `build.bat` 的可编程版（2026-10-24）。
+
+## 为什么要重写
+
+老的 `build.bat` 有五步（备份 → PyInstaller → 恢复 → 复制模型 → 验证），
+但它有一个**默认就错**的地方：第 4 步把 `data/chats.db` 和
+`config/settings.json` 一起打进发布包 —— 前者是真实聊天记录，后者含
+DPAPI 加密的 API 密钥密文。于是"把 exe 拷给朋友试试"= 把自己的私聊发出去。
+
+这里把「打谁的包」变成一个显式的开关：
+
+  · 默认 → **干净包**：空 schema 的库 + 脱敏 settings.json（无任何密钥/token），
+    新装用户首启自己建表；
+  · `--with-user-data` → 老行为，但先打一段红色警告，并且**构建完成后仍会
+    自检**，把"包里含 N 条真实消息"印在结论里。
+
+## 备份为什么不用 copy2
+
+P0 修复时的实测（`D:\\AI\\tmp\\wal_backup_test.py`）：WAL 模式下 `shutil.copy2`
+拷在线库会丢尾部数据（1149 → 1144 条），必须用 `sqlite3.Connection.backup()`。
+老 `build.bat` 用的正是 `copy /Y` —— 所以它的"备份"本身就是坏的。
+
+## 用法
+
+    python scripts/build.py                  # 干净包（默认）
+    python scripts/build.py --with-user-data # 打自己的包自用
+    python scripts/build.py --dry-run        # 只打印计划，不真跑
+    python scripts/build.py --skip-models    # 不复制大模型（迭代时快很多）
+    python scripts/build.py --clean          # 先删 build/ 与 dist/
+
+退出码：0 成功；1 构建失败；2 自检不通过（例如该是空库却带了消息）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist" / "Puresis"
+INTERNAL = DIST / "_internal"
+STAGING = ROOT / "build" / "_staging"
+BACKUPS = ROOT / "data" / "backups"
+
+# 会被打成 datas 的大件。只影响 --skip-models，不影响正确性。
+_MODEL_DIRS = (
+    "data/vosk-model-small-cn-0.22",
+    "data/faster-whisper-small",
+    "data/faster-whisper-large-v3",
+    "data/SenseVoiceSmall",
+    "data/reference_audio",
+    "tesseract",
+)
+
+# 脱敏 settings.json 时**必须清空**的字段。按"值像是凭证"归并，
+# 不按名字猜 —— 名字会改名，`token`/`key`/`secret`/`password` 是通用形态。
+_SECRET_HINTS = ("key", "token", "secret", "password", "cookie", "passwd")
+
+
+def say(msg=""):
+    print(msg, flush=True)
+
+
+def step(n, total, msg):
+    say(f"\n[{n}/{total}] {msg}")
+
+
+# ─── 数据备份 ───────────────────────────────────────────────────────────
+
+def backup_db(src: Path, dst: Path) -> int:
+    """用 sqlite3 的在线备份 API 拷库 —— WAL 模式下 copy2 会丢尾部数据。
+
+    返回备份出来的消息条数（拿不到 -1）。
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        dst.unlink()
+    with sqlite3.connect(str(src)) as src_conn, sqlite3.connect(str(dst)) as dst_conn:
+        src_conn.backup(dst_conn)
+    try:
+        with sqlite3.connect(str(dst)) as conn:
+            return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    except sqlite3.Error:
+        return -1
+
+
+def _count_messages(db: Path) -> int:
+    try:
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    except sqlite3.Error:
+        return -1
+
+
+# ─── 干净的用户数据（staging）───────────────────────────────────────────
+
+def _scrub_secrets(node):
+    """递归清空看起来是凭证的字段，其余原样（保留用户的界面偏好）。"""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if isinstance(v, (dict, list)):
+                out[k] = _scrub_secrets(v)
+            elif any(h in str(k).lower() for h in _SECRET_HINTS):
+                out[k] = ""
+            else:
+                out[k] = v
+        return out
+    if isinstance(node, list):
+        return [_scrub_secrets(v) for v in node]
+    return node
+
+
+def make_staging(roots: dict) -> dict:
+    """生成干净的用户数据副本。返回 {"db": Path, "settings": Path, "personas": Path}。"""
+    STAGING.mkdir(parents=True, exist_ok=True)
+
+    # 1) 空 schema 的库：让 StorageService 在**临时目录**建一份，再用 sqlite3
+    #    在线备份搬到 staging 里。
+    #    这样表结构与本次源码**完全一致**，不会因为手写 DDL 而漂。
+    #
+    #    为什么不在 staging 里直接建、事后再删 -wal/-shm：
+    #    `StorageService` 把连接挂在 `threading.local()` 上、没有 close() 接口，
+    #    进程内它一直持有 chats.db-wal，Windows 上 unlink 会直接
+    #    `PermissionError: [WinError 32] 另一个程序正在使用此文件`（实测炸过）。
+    #    备份 API 写出来的是**单文件**，天然没有 -wal 残留。
+    empty_db = STAGING / "chats.db"
+    if empty_db.exists():
+        empty_db.unlink()
+    sys.path.insert(0, str(ROOT))
+    from src.services.storage_service import StorageService
+
+    tmpdir = tempfile.mkdtemp(prefix="puresis_staging_")
+    try:
+        seed = Path(tmpdir) / "seed.db"
+        StorageService(db_path=str(seed))
+        with sqlite3.connect(str(seed)) as src_conn, \
+                sqlite3.connect(str(empty_db)) as dst_conn:
+            src_conn.backup(dst_conn)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    # 2) 脱敏 settings.json
+    cfg_src = ROOT / "config" / "settings.json"
+    cfg_dst = STAGING / "settings.json"
+    if cfg_src.exists():
+        data = json.loads(cfg_src.read_text(encoding="utf-8"))
+        # state.* 记的是"上次用的是哪个会话/人设"——对买家没用，还泄露本机路径
+        if isinstance(data.get("state"), dict):
+            data["state"].pop("last_session_id", None)
+        data = _scrub_secrets(data)
+        cfg_dst.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+        roots["settings_scrubbed"] = True
+    else:
+        roots["settings_scrubbed"] = False
+
+    # 3) personas.json —— 用户自定义角色。默认**不带**（那是用户资产），
+    #    只有显式 --with-user-data 时才用原件。这里留一个空对象占位。
+    personas = STAGING / "personas.json"
+    personas.write_text("{}", encoding="utf-8")
+
+    return {"db": empty_db, "settings": cfg_dst, "personas": personas}
+
+
+# ─── 构建 ───────────────────────────────────────────────────────────────
+
+def _pyinstaller_cmd() -> list:
+    """优先用当前解释器的 PyInstaller 模块（不依赖 PATH 里的 pyinstaller）。"""
+    return [sys.executable, "-m", "PyInstaller", "Puresis.spec", "--noconfirm",
+            "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build")]
+
+
+def run_build(env: dict) -> int:
+    cmd = _pyinstaller_cmd()
+    say("  " + " ".join(cmd))
+    t0 = time.time()
+    proc = subprocess.run(cmd, cwd=str(ROOT), env=env)
+    say(f"  PyInstaller 退出码 {proc.returncode} · {time.time() - t0:.1f}s")
+    return proc.returncode
+
+
+# ─── 构建后处理与自检 ───────────────────────────────────────────────────
+
+def copy_runtime_extras(skip_models: bool):
+    """把 exe 旁需要的东西补上（PyInstaller 把它们放进了 _internal）。"""
+    (DIST / "data").mkdir(parents=True, exist_ok=True)
+    (DIST / "config").mkdir(parents=True, exist_ok=True)
+    (DIST / "data" / "memories").mkdir(parents=True, exist_ok=True)
+
+    if skip_models:
+        say("  -- skip-models：跳过模型资源")
+        return
+
+    for rel in _MODEL_DIRS:
+        src = ROOT / rel
+        if not src.is_dir():
+            say(f"  -- {rel} 不存在，跳过")
+            continue
+        # 大模型留在 _internal（只读引用），tesseract 例外：走 exe 旁
+        if rel.startswith("tesseract"):
+            dst = DIST / "tesseract"
+        else:
+            dst = INTERNAL / "data" / Path(rel).name
+        if dst.exists():
+            say(f"  ok {rel}")
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst)
+        say(f"  ok {rel}")
+
+    # 脚本随包走（同步用）
+    if (ROOT / "scripts").is_dir():
+        target = DIST / "scripts"
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(ROOT / "scripts", target,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        say("  ok scripts")
+
+
+def find_ffmpeg():
+    for cand in (shutil.which("ffmpeg"),
+                 r"F:\ffmpeg-8.1-full_build\bin\ffmpeg.exe",
+                 r"C:\ffmpeg\bin\ffmpeg.exe"):
+        if cand and Path(cand).exists():
+            return Path(cand)
+    return None
+
+
+def verify(with_user_data: bool, dist: Path = None, scan_secrets: bool = True) -> list:
+    """构建后自检。返回问题列表（空 = 通过）。
+
+    `dist` 可指定别处（测试用），默认就是真正的发布目录。
+    `scan_secrets=False` 跳过 settings.json 扫描（测试里造一个最小 exe 时用）。
+    """
+    dist = dist or DIST
+    internal = dist / "_internal"
+    root = dist.parent.parent if dist.parent.name == "dist" else ROOT
+    problems = []
+    exe = dist / "Puresis.exe"
+    if not exe.exists():
+        problems.append(f"{exe} 不存在")
+        return problems
+    say(f"  exe {exe.stat().st_size / 1e6:.1f} MB · "
+        f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(exe.stat().st_mtime))}")
+
+    # 1) 包里的库：默认必须是空的（否则等于把私聊打进了发布包）
+    for db in (internal / "data" / "chats.db", dist / "data" / "chats.db"):
+        if not db.exists():
+            continue
+        n = _count_messages(db)
+        if n < 0:
+            continue                       # 空库/没建表，算干净
+        if not with_user_data and n > 0:
+            problems.append(
+                f"{_rel(db, root)} 里有 {n} 条真实消息 —— "
+                f"默认构建不该带用户数据（用 --with-user-data 才是自用包）")
+        else:
+            say(f"  db {_rel(db, root)}: {n} 条消息")
+
+    if not scan_secrets:
+        return problems
+
+    # 2) 包里的 settings.json 不许留密钥
+    for cfg in (internal / "config" / "settings.json", dist / "config" / "settings.json"):
+        if not cfg.exists():
+            continue
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+        except Exception as exc:
+            problems.append(f"{_rel(cfg, root)} 不是合法 JSON: {exc}")
+            continue
+        if with_user_data:
+            continue
+        leaked = _leaked_secrets(data)
+        if leaked:
+            problems.append(
+                f"{_rel(cfg, root)} 里仍有非空凭证字段: {leaked} —— "
+                f"脱敏漏了")
+        else:
+            say(f"  cfg {_rel(cfg, root)}: 凭证字段已清空")
+
+    return problems
+
+
+def _rel(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _leaked_secrets(node, prefix="") -> list:
+    out = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, (dict, list)):
+                out.extend(_leaked_secrets(v, path))
+            elif any(h in str(k).lower() for h in _SECRET_HINTS) and str(v):
+                out.append(path)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            out.extend(_leaked_secrets(v, f"{prefix}[{i}]"))
+    return out
+
+
+def report_size():
+    total, files = 0, 0
+    if DIST.exists():
+        for p in DIST.rglob("*"):
+            if p.is_file():
+                total += p.stat().st_size
+                files += 1
+    say(f"  dist 合计 {total / 1024 / 1024:.1f} MB / {files} 个文件")
+
+
+# ─── 主流程 ─────────────────────────────────────────────────────────────
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="普瑞赛斯打包（PyInstaller onedir）")
+    ap.add_argument("--with-user-data", action="store_true",
+                    help="把你自己的 chats.db / settings.json / personas.json 打进包（自用）")
+    ap.add_argument("--skip-models", action="store_true", help="不复制大模型资源")
+    ap.add_argument("--clean", action="store_true", help="构建前删掉 build/ 与 dist/")
+    ap.add_argument("--dry-run", action="store_true", help="只打印计划")
+    args = ap.parse_args(argv)
+
+    say("=" * 60)
+    say("  普瑞赛斯 Build")
+    say("=" * 60)
+    mode = "自用包（含用户数据）" if args.with_user_data else "干净包（推荐：不含任何用户数据）"
+    say(f"  模式: {mode}")
+    if args.dry_run:
+        say("  dry-run：只打印计划，不做任何改动")
+
+    # ── 1. 备份在线库（sqlite3 在线备份，不是 copy2）──
+    step(1, 6, "备份当前数据")
+    db = ROOT / "data" / "chats.db"
+    if db.exists():
+        if args.dry_run:
+            say(f"  将用 sqlite3.backup() 备份 {db} → {BACKUPS / 'chats.db'}")
+        else:
+            try:
+                n = backup_db(db, BACKUPS / "chats.db")
+                say(f"  ok chats.db 已备份（{n} 条消息）→ data/backups/chats.db")
+            except Exception as exc:
+                say(f"  !! 备份失败: {exc} —— 中止，先别构建")
+                return 1
+        cfg = ROOT / "config" / "settings.json"
+        if cfg.exists() and not args.dry_run:
+            shutil.copy2(cfg, BACKUPS / "settings.json")
+            say("  ok settings.json 已备份")
+    else:
+        say("  -- 没有 data/chats.db，跳过")
+
+    # ── 2. 准备 staging（干净包用）──
+    step(2, 6, "准备打包源")
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    if args.with_user_data:
+        say("  ⚠️  --with-user-data：你的聊天记录与角色资产会被打进发布包！")
+        say("      只在自己机器上用，别把它发给别人。")
+        env["PURESIS_USER_DATA"] = "1"
+    else:
+        if args.dry_run:
+            say("  将生成 build/_staging/{chats.db(空), settings.json(脱敏)}")
+        else:
+            staged = make_staging({})
+            say(f"  ok 空库 {staged['db']}")
+            say(f"  ok 脱敏配置 {staged['settings']}")
+        env["PURESIS_STAGING"] = str(STAGING)
+        env.pop("PURESIS_USER_DATA", None)
+
+    # ── 3. 清理 ──
+    step(3, 6, "清理旧产物")
+    if args.clean:
+        for d in (ROOT / "build", ROOT / "dist"):
+            if d.exists():
+                say(f"  删除 {d}")
+                if not args.dry_run:
+                    shutil.rmtree(d, ignore_errors=True)
+        if not args.dry_run:
+            # --clean 会连 staging 一起删掉，重建一次
+            if not args.with_user_data:
+                make_staging({})
+    else:
+        say("  -- 未指定 --clean，PyInstaller 会增量覆盖")
+
+    # ── 4. 构建 ──
+    step(4, 6, "运行 PyInstaller")
+    if args.dry_run:
+        say("  " + " ".join(_pyinstaller_cmd()))
+        code = 0
+    else:
+        code = run_build(env)
+    if code != 0:
+        say(f"\n  !! 构建失败（退出码 {code}）")
+        return 1
+
+    # ── 5. 补齐运行时资源 ──
+    step(5, 6, "补齐 exe 旁资源")
+    if args.dry_run:
+        say("  将复制模型资源与 scripts/（--skip-models 可跳过）")
+    else:
+        copy_runtime_extras(args.skip_models)
+        ff = find_ffmpeg()
+        if ff:
+            INTERNAL.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ff, INTERNAL / "ffmpeg.exe")
+            say(f"  ok ffmpeg ← {ff}")
+        else:
+            say("  -- 没找到 ffmpeg（语音播放/Voice 转换会降级）")
+
+    # ── 6. 自检 ──
+    step(6, 6, "构建后自检")
+    if args.dry_run:
+        say("  （dry-run 跳过）")
+        say("\n计划打印完毕。")
+        return 0
+
+    problems = verify(args.with_user_data)
+    report_size()
+    if problems:
+        say("\n  ❌ 自检不通过:")
+        for p in problems:
+            say(f"     · {p}")
+        return 2
+
+    say("\n" + "=" * 60)
+    say(f"  构建完成 · {mode}")
+    say(f"  EXE: {DIST / 'Puresis.exe'}")
+    say("=" * 60)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
