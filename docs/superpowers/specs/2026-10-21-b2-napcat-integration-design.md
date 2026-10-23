@@ -424,8 +424,13 @@ NapCat 会断：NTQQ 更新、网络抖动、机器休眠、Windows 更新重启
    > 2026-10-22 注记：L1 已按 B3 的最小形态提前落地 —— `qq_bridge.mode="L1"`
    > + `l1_allow`（显式 QQ 号列表）+ 信任层 `trust_tier<=1` 的两路白名单，
    > 命中即 `approved_by="auto:l1"` 自动放行；群聊与主人自己的号永不自动放行。
-   > 审核面板新增只读的「最近自动放行」区供事后审计。L2（无白名单全自动）
-   > 仍然不做。
+   > 审核面板新增只读的「最近自动放行」区供事后审计。
+   > 2026-10-23 注记：L2 已落地，口径是「**只对 QQ 好友全自动**」而不是无差别全自动
+   > ——`src/services/qq_friends.py` 缓存 NapCat 的 `get_friend_list`（`QqBridge`
+   > 连上后拉一次），私聊命中好友才 `approved_by="auto:l2"`；名单没拉到时
+   > **fail closed** 退回人工审。L2 不碰群聊（群聊仍只认 `group_autonomy`），
+   > 主人号永远早退。`validate()` 放开 `L0/L1/L2` 三档。门禁
+   > `tests/test_l1_auto_reply.py` 的 6 条 L2 用例。
 5. **她的作息**：需要 A 线时钟，未实现。
 6. **主人查看她与别人私聊内容**：B1 §10 已定"默认只看元数据，看内容需二次确认并记 `last_viewed_by_owner`"。B2 只实现记账，不做 UI。
 

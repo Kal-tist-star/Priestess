@@ -99,11 +99,10 @@ class QqBridgeSettings:
 
     def validate(self) -> None:
         """启动前自检。宁可起不来，也不要在"以为开了"的状态下静默空转。"""
-        if self.mode not in ("L0", "L1"):
+        if self.mode not in ("L0", "L1", "L2"):
             raise ValueError(
-                f"qq_bridge.mode 只允许 'L0'（人工审核）或 'L1'（白名单自动放行），"
-                f"收到 {self.mode!r}。L2 全自动不存在 —— 把这里改成 L2 不会让"
-                "她变成全自动，只会让程序起不来。"
+                f"qq_bridge.mode 只允许 'L0'（人工审核）、'L1'（白名单自动放行）"
+                f"或 'L2'（只对 QQ 好友全自动），收到 {self.mode!r}。"
             )
         if self.mode == "L1":
             allow = [s.strip() for s in str(self.l1_allow or "").split(",") if s.strip()]
@@ -528,6 +527,13 @@ class QqBridge:
         self._save_state(force=True, connected_at=datetime.now().isoformat(timespec="seconds"))
         logger.info("QQ 桥接已连接（NapCat → 本机 %s:%s）",
                     self._settings.listen_host, self._settings.listen_port)
+        # L2 的好友名单只有在连上之后才拉得到；拉失败就算了，L2 退化为
+        # 人工审核（fail closed），不会把没验证过的号码当好友放出去。
+        if str(self._settings.mode) == "L2":
+            try:
+                asyncio.create_task(self._refresh_friends())
+            except RuntimeError:
+                pass
         try:
             async for message in connection:
                 try:
@@ -550,6 +556,30 @@ class QqBridge:
             self._save_state(force=True,
                              disconnected_at=datetime.now().isoformat(timespec="seconds"))
             logger.info("QQ 桥接断开，pending inbox: %d", self._gate.pending_count())
+
+    async def _refresh_friends(self) -> None:
+        """拉一次好友名单给 L2 用。
+
+        失败**不清空**已有名单（一次网络抖动不该把 L2 打回人工审核），但
+        启动后从没拉成功过就保持"未拉取"状态 —— `qq_friends.fetched()`
+        为 False 时 `is_friend()` 恒 False，L2 退化为人工审核。
+        """
+        try:
+            data = await self.call_action("get_friend_list", {}, timeout=10.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("QQ 好友名单拉取失败（L2 本次不生效）: %s", exc)
+            return
+        uins = set()
+        for item in data or []:
+            if isinstance(item, dict):
+                uid = item.get("user_id")
+                if uid is not None:
+                    uins.add(str(uid))
+            elif item is not None:
+                uins.add(str(item))
+        from .qq_friends import set_friends
+        set_friends(uins)
+        logger.info("QQ 好友名单已缓存：%d 人（L2 自动回复范围）", len(uins))
 
     # ── 出站 action（B2.1）──
 

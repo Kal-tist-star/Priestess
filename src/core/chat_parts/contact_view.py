@@ -155,9 +155,9 @@ class ContactViewMixin:
             # `switch_persona(persona, contact_id)` 切会话, 这里跟着走就不会串。
             session = getattr(self, "current_session", None)
             persona = getattr(session, "persona_id", None) or "银狼"
-            # L1 白名单 / 群聊开关：配置在 ConfigManager 的 qq_bridge 段。
-            # mode==L1 时才传名单；L0 传 None（一个字节的行为都不变）。改配置
-            # 后重启生效，与 qq_bridge 的 validate 口径一致。
+            # L1 白名单 / L2 好友开关 / 群聊开关：配置在 qq_bridge 段。
+            # mode==L1 传名单，mode==L2 传「只对好友全自动」开关，L0 全 None
+            # （一个字节的行为都不变）。改配置后重启生效，与 validate 口径一致。
             #
             # **取配置要走 `_get_config()`，不能读 `self.config_manager`**：
             # ChatManager 把构造时注入的 ConfigManager 存进 `self._cfg`
@@ -168,6 +168,7 @@ class ContactViewMixin:
             # `config_manager` 仍作兜底：老测试与外部替身是按这个名字打的。
             auto_approve_uins = None
             group_autonomy = False
+            full_auto_friends = False
             try:
                 cfg = None
                 try:
@@ -179,22 +180,30 @@ class ContactViewMixin:
                 if cfg is None:
                     cfg = getattr(self, "config_manager", None)
                 raw = (cfg.get("qq_bridge", {}) if cfg else {}) or {}
-                if str(raw.get("mode") or "L0") == "L1":
+                mode = str(raw.get("mode") or "L0")
+                if mode == "L1":
                     auto_approve_uins = {
                         s.strip()
                         for s in str(raw.get("l1_allow") or "").split(",")
                         if s.strip()
                     }
+                elif mode == "L2":
+                    # L2 没有名单可读：好友列表由 QqBridge 连上 NapCat 后
+                    # 现拉进 `qq_friends` 缓存，sink 那一刻查缓存（fail closed，
+                    # 没拉到时一律退回人工审）。
+                    full_auto_friends = True
                 # 群聊自由发言是**独立开关**：它不看 mode（私聊放权与群里
                 # 说话是两个场子），只看自己那一项。
                 group_autonomy = bool(raw.get("group_autonomy"))
             except Exception:
                 auto_approve_uins = None
                 group_autonomy = False
+                full_auto_friends = False
             sink = QqReplySink(Outbox(self.storage),
                                ContactRegistry(self.storage), persona,
                                auto_approve_uins=auto_approve_uins,
-                               group_autonomy=group_autonomy)
+                               group_autonomy=group_autonomy,
+                               full_auto_friends=full_auto_friends)
             self._qq_reply_sink = sink
             return sink
         except Exception:

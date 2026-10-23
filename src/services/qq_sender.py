@@ -225,6 +225,11 @@ class QqReplySink:
     不开 —— None 与空集合语义不同：None = L0（谁都不放行），set() =
     L1 但名单为空（只有信任层能放行）。
 
+    L2（只对 QQ 好友全自动）：`full_auto_friends=True` 时，私聊联系人若在
+    NapCat 的好友名单里，提交后立刻 `approved`，`approved_by` 记
+    `auto:l2`。名单没拉到（`qq_friends.fetched()` 为 False）时一个都不
+    放行 —— 宁可多审一条，也不把陌生人当好友。非好友仍进人工审核。
+
     群聊自由发言（B3 前置）：`group_autonomy=True` 时群回复也自动放行，
     `approved_by` 记 `auto:group`。它与 `auto_approve_uins` **互相独立** ——
     私聊仍是 L0 人工审、群里她自己说，这是两个场子。要分清哪个放行的，
@@ -232,7 +237,8 @@ class QqReplySink:
     """
 
     def __init__(self, outbox, contact_registry, persona: str,
-                 auto_approve_uins=None, group_autonomy: bool = False):
+                 auto_approve_uins=None, group_autonomy: bool = False,
+                 full_auto_friends: bool = False):
         self._outbox = outbox
         self._registry = contact_registry
         self._persona = persona
@@ -244,6 +250,9 @@ class QqReplySink:
             None if auto_approve_uins is None
             else {str(u).strip() for u in auto_approve_uins if str(u).strip()})
         self._group_autonomy = bool(group_autonomy)
+        # L2：只对 QQ 好友全自动。名单由 QqBridge 连上后拉取、存在
+        # `qq_friends` 里；这里只持开关，判定时现查（名单可能热更新）。
+        self._full_auto_friends = bool(full_auto_friends)
 
     def submit_reply(self, contact_id: str, text: str) -> int:
         """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
@@ -335,9 +344,20 @@ class QqReplySink:
             if not self._group_autonomy:
                 return False
             return bool(self._outbox.approve(outbox_id, "auto:group"))
-        if self._auto_approve_uins is None:
+        if self._auto_approve_uins is None and not self._full_auto_friends:
             return False
         uin = cid[3:]
+        # L2：好友名单命中才放行。名单未拉取时 `is_friend()` 恒 False，
+        # 自然退化为人工审核（fail closed）。
+        if self._full_auto_friends:
+            try:
+                from .qq_friends import is_friend
+                if is_friend(uin):
+                    return bool(self._outbox.approve(outbox_id, "auto:l2"))
+            except Exception:  # noqa: BLE001 - 名单模块坏了就退回人工审
+                pass
+        if self._auto_approve_uins is None:
+            return False
         tier = (contact or {}).get("trust_tier")
         try:
             tier = int(tier) if tier is not None else None

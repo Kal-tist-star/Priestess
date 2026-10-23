@@ -49,9 +49,11 @@ def env(tmp_path):
 
 
 def _sink(box, registry, allow=None, persona: str = "银狼",
-          group_autonomy: bool = False) -> QqReplySink:
+          group_autonomy: bool = False,
+          full_auto_friends: bool = False) -> QqReplySink:
     return QqReplySink(box, registry, persona, auto_approve_uins=allow,
-                       group_autonomy=group_autonomy)
+                       group_autonomy=group_autonomy,
+                       full_auto_friends=full_auto_friends)
 
 
 def _status(box: Outbox, oid: int) -> str:
@@ -75,9 +77,9 @@ def test_l1_with_allowlist_ok():
     QqBridgeSettings(mode="L1", l1_allow="123,456").validate()
 
 
-def test_l2_still_rejected():
-    with pytest.raises(ValueError):
-        QqBridgeSettings(mode="L2").validate()
+def test_l2_mode_ok():
+    """L2（只对 QQ 好友全自动）从 2026-10-23 起合法：名单由 NapCat 拉。"""
+    QqBridgeSettings(mode="L2").validate()
 
 
 # ── sink 自动放行 ────────────────────────────────────────────
@@ -126,6 +128,84 @@ def test_l1_group_never_auto_approved(env):
     sink = _sink(box, registry, allow={"123"})
     oid = sink.submit_reply("qq:group:777", "群消息")
     assert _status(box, oid) == STATUS_PENDING
+
+
+# ── L2：只对 QQ 好友全自动（2026-10-23）───────────────────────
+
+
+@pytest.fixture()
+def friends():
+    """隔离好友名单缓存；每个用例跑完清空，避免串味。"""
+    from src.services import qq_friends
+
+    qq_friends.clear()
+    yield qq_friends
+    qq_friends.clear()
+
+
+def test_l2_friend_sender_auto_approved(env, friends):
+    """好友名单里的人，私聊回复不经人点就发；`approved_by` 记 `auto:l2`。
+
+    变异方式：把 `_maybe_auto_approve` 里 `if self._full_auto_friends`
+    分支删掉 ⇒ 本用例红（退回 pending）。
+    """
+    _, box, registry = env
+    friends.set_friends({"123"})
+    sink = _sink(box, registry, allow=None, full_auto_friends=True)
+    oid = sink.submit_reply("qq:123", "在的")
+    row = box.get(oid)
+    assert row["status"] == STATUS_APPROVED
+    assert row["approved_by"] == "auto:l2"
+
+
+def test_l2_stranger_stays_pending(env, friends):
+    """名单里没有的人仍然要主人点头 —— L2 不是"谁都放行"。"""
+    _, box, registry = env
+    friends.set_friends({"123"})
+    sink = _sink(box, registry, allow=None, full_auto_friends=True)
+    oid = sink.submit_reply("qq:999", "你好")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l2_empty_list_fails_closed(env, friends):
+    """一次都没拉到名单时，L2 一个都不放行（fail closed）。
+
+    变异方式：把 `qq_friends.is_friend` 的未拉取判断改成 `return True`
+    ⇒ 本用例红。
+    """
+    _, box, registry = env
+    friends.clear()
+    sink = _sink(box, registry, allow=None, full_auto_friends=True)
+    oid = sink.submit_reply("qq:123", "在的")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l2_off_ignores_friend_list(env, friends):
+    """开关没开时，即使名单里有这个人也不放行（L0/L1 行为不变）。"""
+    _, box, registry = env
+    friends.set_friends({"123"})
+    sink = _sink(box, registry, allow=None, full_auto_friends=False)
+    oid = sink.submit_reply("qq:123", "在的")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l2_does_not_open_groups(env, friends):
+    """群聊不看好友名单：群有 `group_autonomy` 自己的开关。"""
+    _, box, registry = env
+    friends.set_friends({"777"})
+    sink = _sink(box, registry, allow=None, full_auto_friends=True)
+    oid = sink.submit_reply("qq:group:777", "群消息")
+    assert _status(box, oid) == STATUS_PENDING
+
+
+def test_l2_numeric_uins_match_string_ids(friends):
+    """NapCat 的 user_id 是数字，contact_id 里切出来是字符串。
+
+    变异方式：`set_friends` 不转 str ⇒ 数字好友永远匹配不上（静默失效）。
+    """
+    friends.set_friends([123, 456])
+    assert friends.is_friend("123") is True
+    assert friends.count() == 2
 
 
 # ── 群聊自由发言（B3 前置）──────────────────────────────────
@@ -271,9 +351,10 @@ def test_get_qq_reply_sink_reads_mode(monkeypatch):
     sentinel = object()
 
     def _fake_sink(box, reg, persona, auto_approve_uins=None,
-                   group_autonomy=False):
+                   group_autonomy=False, full_auto_friends=False):
         assert auto_approve_uins == {"123"}
         assert group_autonomy is False
+        assert full_auto_friends is False
         return sentinel
 
     monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)
@@ -307,9 +388,10 @@ def test_get_qq_reply_sink_reads_config_through_the_real_chatmanager(monkeypatch
     seen = {}
 
     def _fake_sink(box, reg, persona, auto_approve_uins=None,
-                   group_autonomy=False):
+                   group_autonomy=False, full_auto_friends=False):
         seen["auto"] = auto_approve_uins
         seen["group"] = group_autonomy
+        seen["full"] = full_auto_friends
         return object()
 
     monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)
@@ -344,7 +426,7 @@ def test_get_qq_reply_sink_falls_back_to_config_manager_attr(monkeypatch):
     seen = {}
 
     def _fake_sink(box, reg, persona, auto_approve_uins=None,
-                   group_autonomy=False):
+                   group_autonomy=False, full_auto_friends=False):
         seen["group"] = group_autonomy
         return object()
 
@@ -358,3 +440,36 @@ def test_get_qq_reply_sink_falls_back_to_config_manager_attr(monkeypatch):
     assert ContactViewMixin.get_qq_reply_sink.__get__(
         cm, SimpleNamespace)() is not None
     assert seen["group"] is True
+
+
+def test_get_qq_reply_sink_reads_l2_mode_from_config(monkeypatch):
+    """mode=L2 时 `full_auto_friends` 必须传进 sink，否则配置了也不生效。"""
+    from src.core.chat_parts.contact_view import ContactViewMixin
+    from src.core.chat_manager import ChatManager
+
+    storage = StorageService(db_path=":memory:")
+    seen = {}
+
+    def _fake_sink(box, reg, persona, auto_approve_uins=None,
+                   group_autonomy=False, full_auto_friends=False):
+        seen["auto"] = auto_approve_uins
+        seen["full"] = full_auto_friends
+        return object()
+
+    monkeypatch.setattr("src.services.qq_sender.QqReplySink", _fake_sink)
+
+    class _Cfg:
+        def get(self, key, default=None):
+            if key == "qq_bridge":
+                return {"mode": "L2"}
+            return default
+
+    cm = ChatManager.__new__(ChatManager)
+    cm.storage = storage
+    cm.current_session = SimpleNamespace(persona_id="银狼")
+    cm._cfg = _Cfg()
+
+    assert ContactViewMixin.get_qq_reply_sink.__get__(
+        cm, SimpleNamespace)() is not None
+    assert seen["auto"] is None, "L2 不该从 l1_allow 拿名单"
+    assert seen["full"] is True, "L2 开关没读到（好友回复会永远停在 pending）"

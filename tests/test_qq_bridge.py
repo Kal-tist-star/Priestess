@@ -294,13 +294,23 @@ def test_g31b_enabled_but_missing_token_refuses_to_start(storage):
         build_bridge(cfg, _RecordingChat(storage))
 
 
-def test_g31c_mode_other_than_l0_refuses_to_start(storage):
-    """把 mode 手改成 L2 不会变全自动，只会让程序起不来。"""
+def test_g31c_unknown_mode_refuses_to_start(storage):
+    """mode 写错（L3）仍要拒绝启动 —— L2 从 2026-10-23 起是合法的。"""
     cfg = _FakeConfig({"qq_bridge": {
-        "enabled": True, "token": "x", "owner_uin": "1", "mode": "L2",
+        "enabled": True, "token": "x", "owner_uin": "1", "mode": "L3",
     }})
     with pytest.raises(ValueError, match="L0"):
         build_bridge(cfg, _RecordingChat(storage))
+
+
+def test_g31c2_l2_mode_builds_a_bridge(storage):
+    """L2（只对 QQ 好友全自动）能正常建桥。"""
+    cfg = _FakeConfig({"qq_bridge": {
+        "enabled": True, "token": "x", "owner_uin": "1", "mode": "L2",
+    }})
+    bridge = build_bridge(cfg, _RecordingChat(storage))
+    assert isinstance(bridge, QqBridge)
+    assert bridge._settings.mode == "L2"
 
 
 def test_g31d_enabled_builds_a_bridge(storage):
