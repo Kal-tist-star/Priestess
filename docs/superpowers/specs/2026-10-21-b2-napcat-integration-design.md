@@ -431,6 +431,12 @@ NapCat 会断：NTQQ 更新、网络抖动、机器休眠、Windows 更新重启
    > **fail closed** 退回人工审。L2 不碰群聊（群聊仍只认 `group_autonomy`），
    > 主人号永远早退。`validate()` 放开 `L0/L1/L2` 三档。门禁
    > `tests/test_l1_auto_reply.py` 的 6 条 L2 用例。
+   > 2026-10-23 再注记（用户选「2」）：主人从 QQ 私聊来时，`QqResponder.handle`
+   > 在生成后额外投一份 `qq:<owner_uin>`（`_maybe_echo_to_owner_qq`），让主人
+   > 在手机 QQ 上也能收到回复；桌面那条 `owner:<persona>` 线照旧、且它自己仍然
+   > 不走出站。所以「主人号永不自动放行」现在只对桌面线成立——L2 好友名单里
+   > 有主人，那份回执会 `auto:l2` 自动发出。门禁
+   > `tests/test_qq_responder.py::test_owner_echo_*`（4 条）。
 5. **她的作息**：需要 A 线时钟，未实现。
 6. **主人查看她与别人私聊内容**：B1 §10 已定"默认只看元数据，看内容需二次确认并记 `last_viewed_by_owner`"。B2 只实现记账，不做 UI。
 

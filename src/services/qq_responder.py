@@ -203,7 +203,36 @@ class QqResponder:
         self.stats["replied"] += 1
         if is_group:
             self.stats["group_spoke"] += 1
+        # 主人从 QQ 私聊来：回复也投一份回主人 QQ（2026-10-23 用户选「2」）。
+        # 桌面端那条会话照旧显示 —— 这里只是多投一份，两条线互不影响。
+        self._maybe_echo_to_owner_qq(contact_id, content)
         return content
+
+    def _maybe_echo_to_owner_qq(self, contact_id: str, content: str) -> None:
+        """主人 QQ 私聊的回复，额外投进 outbox 发回主人 QQ。
+
+        `normalize_event` 把主人私聊归一成 `owner:<persona>`（桌面线），而
+        `chat_manager._route_reply_outbound` 只认 `qq:` 前缀 —— 所以那条回复
+        本来只在桌面窗口显示，主人在手机 QQ 上永远收不到。这里补一份
+        `qq:<owner_uin>` 的投递，让两条线都有。
+
+        只处理主人私聊：群聊/陌生人走正常 `qq:` 路由，不需要也不该多投。
+
+        变异方式：去掉 `contact_id.startswith("owner:")` ⇒ 陌生人的私聊也会
+        被回执（`test_owner_echo_is_only_for_owner_private` 红）。
+        """
+        if not str(contact_id).startswith("owner:"):
+            return
+        uin = str(getattr(self._settings, "owner_uin", "") or "")
+        if not uin:
+            return
+        try:
+            cm = self._ensure_cm()
+            sink = cm.get_qq_reply_sink() if cm is not None else None
+            if sink is not None:
+                sink.submit_reply(f"qq:{uin}", content)
+        except Exception:  # noqa: BLE001
+            logger.debug("回执主人 QQ 失败", exc_info=True)
 
 
     # ── 连发合并 ────────────────────────────────────────────

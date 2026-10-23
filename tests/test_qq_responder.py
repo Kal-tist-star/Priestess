@@ -53,6 +53,17 @@ class _Session:
         self.metadata = {}
 
 
+class _RecordingSink:
+    """记录 `submit_reply` 调用的替身（主人 QQ 回执用）。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def submit_reply(self, contact_id, text, **kwargs):
+        self.calls.append((contact_id, text))
+        return len(self.calls)
+
+
 class _FakeChatManager:
     """只实现 responder 用到的三个方法，但语义照真的抄。
 
@@ -74,6 +85,8 @@ class _FakeChatManager:
         # 连发合并的判据：她到底生成了几次、每次看到的是不是合并后的文本
         self.calls = 0
         self.received = []
+        # 主人 QQ 回执（`get_qq_reply_sink`）的替身
+        self._echo_sink = _RecordingSink()
 
     def switch_persona(self, persona_name, contact_id=None):
         self.switched_to.append((persona_name, contact_id))
@@ -114,6 +127,9 @@ class _FakeChatManager:
                 scope, self.reply
             )
         return msg
+
+    def get_qq_reply_sink(self):
+        return self._echo_sink
 
 
 @pytest.fixture
@@ -581,4 +597,70 @@ def test_g37_build_bridge_never_calls_desktop_add_user_message(storage):
 
     assert list(desktop.messages) == before, "build_bridge 仍在写桌面会话"
     assert cm.switched_to == []
+
+
+# ── 主人 QQ 私聊回执（2026-10-23 用户选「2」）───────────────────
+
+
+def _owner_payload(text="我回来了"):
+    p = _payload(text, is_group=False, trust_tier=0)
+    p["sender_id"] = "qq:99999"
+    return p
+
+
+def test_owner_echo_private_reply_goes_back_to_owner_qq(storage, settings):
+    """主人从 QQ 私聊来，回复要额外投一份 `qq:<owner_uin>`。
+
+    桌面线（`owner:<persona>`）的 `_route_reply_outbound` 只认 `qq:` 前缀，
+    所以那条回复本来只在桌面窗口显示 —— 主人在手机 QQ 上永远收不到。
+    """
+    cm = _FakeChatManager(storage, reply="又跑哪去了")
+    r = QqResponder(settings, cm)
+
+    out = _run(r.handle(_owner_payload(), "owner:银狼"))
+
+    assert out == "又跑哪去了"
+    assert cm._echo_sink.calls == [("qq:99999", "又跑哪去了")]
+
+
+def test_owner_echo_is_only_for_owner_private(storage, settings):
+    """陌生人的私聊不许被回执 —— 他们本来就走 `qq:` 正常路由。
+
+    变异方式：去掉 `_maybe_echo_to_owner_qq` 里的 `startswith("owner:")`
+    判断 ⇒ 本用例红（陌生人会被多投一份）。
+    """
+    cm = _FakeChatManager(storage)
+    r = QqResponder(settings, cm)
+
+    _run(r.handle(_payload("你好", is_group=False), "qq:20001"))
+
+    assert cm._echo_sink.calls == []
+
+
+def test_owner_echo_skipped_for_group_messages(storage, settings):
+    """群聊不许被回执 —— 群回复走 `qq:group:` 正常路由，多投会重复。"""
+    settings.group_autonomy = True
+    cm = _FakeChatManager(storage)
+    r = QqResponder(settings, cm)
+
+    _run(r.handle(_payload("在吗", is_group=True), "qq:group:7"))
+
+    assert cm._echo_sink.calls == []
+
+
+def test_owner_echo_skipped_without_owner_uin(storage):
+    """没配 `owner_uin` 时不许瞎猜一个空号往 QQ 发。
+
+    变异方式：删掉 `if not uin: return` ⇒ `qq:` 空串被投递，本用例红。
+    """
+    s = QqBridgeSettings(
+        enabled=True, token="t0ken", persona="银狼",
+        self_uin="10000", owner_uin="", mode="L0",
+    )
+    cm = _FakeChatManager(storage)
+    r = QqResponder(s, cm)
+
+    _run(r.handle(_owner_payload(), "owner:银狼"))
+
+    assert cm._echo_sink.calls == []
 
