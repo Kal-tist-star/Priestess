@@ -385,6 +385,65 @@ def test_spec_excludes_second_qt_binding():
         assert name in spec, f"Puresis.spec 的 excludes 里缺 {name}"
 
 
+def _spec_excludes() -> set:
+    """从 Puresis.spec 里解析出真实的 excludes 集合（**排除注释里的文字**）
+
+    这一点踩过一次：第一版门禁用 `"'pyarrow'" in spec` 判存在，结果注释里那句
+    `collect_submodules('pyarrow')` 就把它满足了 —— 把真正那一行删掉门禁照样绿。
+    """
+    tree = ast.parse((ROOT / "Puresis.spec").read_text(encoding="utf-8"))
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == "excludes":
+            for elt in getattr(node.value, "elts", []):
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    names.add(elt.value)
+    return names
+
+
+def test_spec_excludes_pyarrow_family():
+    """spec 必须排除 pyarrow/polars/datasets（它们谁都没 import，却会炸构建）
+
+    2026-10-24 实测：机器上装着 `datasets`，pyinstaller-hooks-contrib 就顺手去
+    `collect_submodules('pyarrow')`；那一步会真 import `pyarrow.parquet`，然后在
+    Analysis 阶段
+        CRITICAL: Failed to collect submodules for 'pyarrow.parquet'
+        ... command terminated unexpectedly (exit code: 3221226505)
+    3221226505 = 0xC0000409（栈缓冲溢出/快速失败）。连续两次复现（92.5s / 92.7s，
+    同一处），不是偶发；源码里对这三个包 0 引用（AST 扫过），排除不掉任何功能。
+    """
+    excludes = _spec_excludes()
+    for name in ("pyarrow", "polars", "datasets"):
+        assert name in excludes, (
+            f"Puresis.spec 的 excludes 里缺 {name} —— "
+            "装了这个包的环境上构建会以 0xC0000409 崩在 Analysis 阶段"
+        )
+
+
+def test_spec_excludes_nothing_the_source_imports():
+    """排除清单不能误伤源码真用到的包（尤其 pyarrow 这种"长得像但没用"的）
+
+    这条与上一条是一对：上一说"必须排"，这一说"排之前先确认真的没人用"。
+    """
+    excludes = {n.split(".")[0] for n in _spec_excludes()}
+    used = set()
+    for py in list((ROOT / "src").rglob("*.py")) + [ROOT / "main.py"]:
+        for node in ast.walk(ast.parse(py.read_text(encoding="utf-8", errors="replace"))):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    used.add(a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                used.add(node.module.split(".")[0])
+    # 历史上这批被排除是有据可查的：llama_cpp 有 hook 崩、PyQt5 撞 Qt 绑定、
+    # torch/transformers 是几百 MB 且不进包。它们都出现在源码里，但排除是对的。
+    KNOWN_INTENTIONAL = {
+        "llama_cpp", "PyQt5", "torch", "torchaudio", "torchvision",
+        "transformers", "pip", "pytest",
+    }
+    clash = (excludes & used) - KNOWN_INTENTIONAL
+    assert not clash, f"spec 排除了源码真在 import 的包（运行时会 ImportError）: {sorted(clash)}"
+
+
 def test_spec_keeps_console_false():
     """打包 exe 必须是 GUI 子系统（console=True 会弹黑框）
 

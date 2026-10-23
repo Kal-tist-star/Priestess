@@ -103,6 +103,17 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[_join('hooks', 'runtime_add_site_packages.py')],
     excludes=['onnxruntime', 'onnxruntime_gpu',
+              # pyarrow 家族（2026-10-24 实测）: 源里**没有任何模块 import 它们**,
+              # 是 pyinstaller-hooks-contrib 见磁盘上装着 `datasets` 就顺手去
+              # collect pyarrow 的子模块。collect_submodules('pyarrow') 会真
+              # import 一遍 `pyarrow.parquet`, 那一步在 16GB 机器上直接
+              #   `CRITICAL: Failed to collect submodules ... command terminated
+              #    unexpectedly (exit code: 3221226505)`  ← 0xC0000409 栈溢出
+              # 连续两次复现（92.5s / 92.7s 同一处），所以不是偶发。
+              # 排除后 import 会落回系统 site-packages（runtime hook 已把系统
+              # site-packages 加进 sys.path），与 llama_cpp 的取舍一致。
+              'pyarrow', 'pyarrow.config', 'pyarrow.parquet', 'pyarrow.dataset', 'pyarrow.compute',
+              'polars', 'datasets',
               # llama_cpp 必须排除, 否则打出来的包**启动即崩**（2026-10-20 实测）:
               # PyInstaller 会把 llama_cpp 的 .py 塞进 PYZ, 但没有任何 hook 去收集
               # llama_cpp/lib/*.dll（CUDA 轮子里是 ggml-base/ggml-cpu/ggml-cuda/

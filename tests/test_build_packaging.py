@@ -120,9 +120,88 @@ def test_make_staging_builds_empty_db_and_scrubbed_settings(tmp_path, monkeypatc
     assert "last_session_id" not in (data.get("state") or {}), (
         "state.last_session_id 会泄露本机上次用的会话"
     )
+    # 身份字段也必须干净（2026-10-24 实测漏网：干净包里带着真实 QQ 号）
+    assert build._leaked_identity(data) == [], (
+        f"脱敏后仍带本机身份/开关：{build._leaked_identity(data)}"
+    )
     # 偏好还在（新装用户不至于拿到白板）
     assert data.get("ui"), "settings 的 ui 段被清空了 —— 脱敏只该动凭证字段"
     assert out["personas"].read_text(encoding="utf-8").strip() == "{}"
+
+
+# ── 3b. 身份泄露：QQ 号与 qq_bridge 开关 ─────────────────────────────
+#
+# 由来（2026-10-24）：第一版 `_scrub_secrets` 只认 key/token/secret，
+# 于是干净包的 settings.json 里 `qq_bridge.owner_uin` 还是主人的真实号码、
+# `self_uin` 也在，而且 `enabled: true`。自检 `_leaked_secrets` 同样只扫
+# 凭证 ⇒ **打包与自检一起瞎**，全绿通过了。
+
+def test_clean_package_has_no_real_qq_number(tmp_path, monkeypatch):
+    """干净包里不许出现真实 QQ 号 —— 那是"这台机器上的那个人"
+
+    变异：把 `data = _scrub_identity(data)` 那行删掉 ⇒ 本条红。
+    """
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(build, "STAGING", tmp_path / "build" / "_staging")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.json").write_text(json.dumps({
+        "api": {"deepseek_api_key": "sk-real"},
+        "qq_bridge": {"enabled": True, "self_uin": "3901285918",
+                      "owner_uin": "172379699", "token": "t0k"},
+        "ui": {"theme": "dark"},
+    }, ensure_ascii=False), encoding="utf-8")
+
+    staged = build.make_staging({})
+    data = json.loads(Path(staged["settings"]).read_text(encoding="utf-8"))
+
+    assert data["qq_bridge"]["self_uin"] == "", "干净包里带着她的 QQ 号"
+    assert data["qq_bridge"]["owner_uin"] == "", "干净包里带着主人的 QQ 号"
+    assert data["qq_bridge"]["token"] == ""
+    assert data["api"]["deepseek_api_key"] == ""
+    # 偏好原样保留
+    assert data["ui"]["theme"] == "dark"
+
+
+def test_clean_package_disables_qq_bridge(tmp_path, monkeypatch):
+    """`qq_bridge.enabled` 在干净包里必须关掉
+
+    不是洁癖：对方机器上开着桥却没有 token/owner_uin，
+    `src/services/qq_bridge.py:114-122` 的 `validate()` 会抛 ValueError，
+    被 `src/gui/background_wiring.py:32` 吞掉 —— "QQ 就是不工作，日志也看不出"。
+    """
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(build, "STAGING", tmp_path / "build" / "_staging")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.json").write_text(json.dumps({
+        "qq_bridge": {"enabled": True, "owner_uin": "172379699"},
+    }), encoding="utf-8")
+
+    staged = build.make_staging({})
+    data = json.loads(Path(staged["settings"]).read_text(encoding="utf-8"))
+    assert data["qq_bridge"]["enabled"] is False
+
+
+def test_verify_catches_leaked_qq_number(tmp_path, monkeypatch):
+    """构建后自检必须能抓到"包里带着真实 QQ 号"。
+
+    自检自己也要被测 —— 否则它只是一段不会红的装饰代码，还会给人
+    "我已经检查过了"的错觉。变异：`_leaked_identity` 恒返回 [] ⇒ 本条红。
+    """
+    dist = tmp_path / "dist" / "Puresis"
+    internal = dist / "_internal"
+    (internal / "data").mkdir(parents=True)
+    (internal / "config").mkdir(parents=True)
+    (dist / "Puresis.exe").write_bytes(b"MZ")
+    (internal / "config" / "settings.json").write_text(json.dumps({
+        "qq_bridge": {"enabled": True, "owner_uin": "172379699"},
+    }), encoding="utf-8")
+
+    problems = build.verify(False, dist=dist)
+
+    assert problems, "自检没抓到包里的真实 QQ 号"
+    joined = "\n".join(problems)
+    assert "owner_uin" in joined
+    assert "qq_bridge.enabled" in joined
 
 
 def test_make_staging_leaves_no_wal_side_files(tmp_path, monkeypatch):
@@ -273,3 +352,63 @@ def test_dry_run_changes_nothing(tmp_path, monkeypatch):
     assert not (tmp_path / "build").exists(), "dry-run 建了 build/"
     assert not (tmp_path / "dist").exists(), "dry-run 建了 dist/"
     assert not (tmp_path / "data").exists(), "dry-run 建了 data/"
+
+
+# ══ 数据库句柄必须真的关掉 ═══════════════════════════════════════════
+#
+# 由来（2026-10-24，第一次真跑 --clean 构建时 0.6 秒就退出）：
+# `with sqlite3.connect(...) as conn:` **不关连接** —— 它只是事务的上下文
+# 管理器，退出时 commit/rollback，Connection 照样活着、文件句柄没放。
+# 于是 `--clean` 删掉 build/ 之后又要重建 staging，而 staging 的 chats.db
+# 还握在当前进程手里 ⇒
+#   `PermissionError: [WinError 32] 另一个程序正在使用此文件: '...\build\_staging\chats.db'`
+#
+# 走"不 --clean、文件已存在"的老路径反而不炸（不 unlink），所以这个 bug
+# 只在第一次干净构建时露头 —— 正是那种"平时都对，第一次用就死"的坑。
+
+
+def test_make_staging_can_run_twice(tmp_path, monkeypatch):
+    """连做两次 staging（= --clean 之后的重建）不许 WinError 32。
+
+    变异：把 `_connect()` 换回 `sqlite3.connect()`（with 但不 close）⇒
+    本条红，报 `PermissionError: [WinError 32] 另一个程序正在使用此文件`。
+    """
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(build, "STAGING", tmp_path / "build" / "_staging")
+    (tmp_path / "config").mkdir()
+
+    build.make_staging({})
+    build.make_staging({})          # 旧实现会在这里炸
+
+    assert (tmp_path / "build" / "_staging" / "chats.db").exists()
+
+
+def test_staging_db_handle_is_released(tmp_path, monkeypatch):
+    """staging 的库建完就没人占着 —— 能删掉就说明句柄放了。
+
+    变异：`_connect()` 换成裸 `sqlite3.connect()` 且不 close ⇒ 本条红。
+    """
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(build, "STAGING", tmp_path / "build" / "_staging")
+    (tmp_path / "config").mkdir()
+
+    staged = build.make_staging({})
+    assert Path(staged["db"]).exists()
+    Path(staged["db"]).unlink()     # Windows 上被占用就是 PermissionError
+    assert not Path(staged["db"]).exists()
+
+
+def test_backup_db_releases_its_handles(tmp_path):
+    """备份完源库和目标库都要能立刻删掉。"""
+    src = tmp_path / "chats.db"
+    src_conn = sqlite3.connect(str(src))
+    src_conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY)")
+    src_conn.execute("INSERT INTO messages DEFAULT VALUES")
+    src_conn.commit()
+    src_conn.close()
+
+    dst = tmp_path / "backup.db"
+    assert build.backup_db(src, dst) == 1
+    dst.unlink()                    # 被占用就 PermissionError
+    src.unlink()
+    assert not dst.exists()

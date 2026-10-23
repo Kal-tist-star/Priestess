@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,12 @@ _MODEL_DIRS = (
 # 不按名字猜 —— 名字会改名，`token`/`key`/`secret`/`password` 是通用形态。
 _SECRET_HINTS = ("key", "token", "secret", "password", "cookie", "passwd")
 
+# 另一类东西：不是凭证，但同样属于"这台机器上的那个人"——QQ 号。
+# 2026-10-24 实测漏网：干净包里 `qq_bridge.owner_uin` 还是主人的真实号码，
+# `self_uin` 也是。`_SECRET_HINTS` 永远认不出它（"uin" 里既没 key 也没
+# token），于是"脱敏"看起来全绿、实际把人家 QQ 号打进了要发给别人的包。
+_IDENTITY_HINTS = ("uin",)
+
 
 def say(msg=""):
     print(msg, flush=True)
@@ -76,6 +83,22 @@ def step(n, total, msg):
 
 # ─── 数据备份 ───────────────────────────────────────────────────────────
 
+def _connect(path, **kw):
+    """`sqlite3.connect` 的正确用法：**用完一定关**。
+
+    ⚠️ `with sqlite3.connect(...) as conn:` **不关连接** —— 它只是给事务用的
+    上下文管理器，退出时 commit/rollback，Connection 对象照样活着，句柄没放。
+    实测后果（2026-10-24）：`--clean` 里删掉 build/ 之后要重建 staging，而
+    staging 的 chats.db 还被当前进程占着 ⇒
+    `PermissionError: [WinError 32] 另一个程序正在使用此文件`，整个构建 0.6 秒
+    就退出。同一份代码在"不 --clean、文件已存在"的路径上反而不炸，所以这个
+    bug 只在第一次干净构建时露头。
+
+    统一走 `contextlib.closing`：退出即 close。
+    """
+    return closing(sqlite3.connect(path, **kw))
+
+
 def backup_db(src: Path, dst: Path) -> int:
     """用 sqlite3 的在线备份 API 拷库 —— WAL 模式下 copy2 会丢尾部数据。
 
@@ -84,10 +107,10 @@ def backup_db(src: Path, dst: Path) -> int:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.exists():
         dst.unlink()
-    with sqlite3.connect(str(src)) as src_conn, sqlite3.connect(str(dst)) as dst_conn:
+    with _connect(str(src)) as src_conn, _connect(str(dst)) as dst_conn:
         src_conn.backup(dst_conn)
     try:
-        with sqlite3.connect(str(dst)) as conn:
+        with _connect(str(dst)) as conn:
             return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
     except sqlite3.Error:
         return -1
@@ -95,7 +118,7 @@ def backup_db(src: Path, dst: Path) -> int:
 
 def _count_messages(db: Path) -> int:
     try:
-        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+        with _connect(f"file:{db}?mode=ro", uri=True) as conn:
             return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
     except sqlite3.Error:
         return -1
@@ -118,6 +141,37 @@ def _scrub_secrets(node):
     if isinstance(node, list):
         return [_scrub_secrets(v) for v in node]
     return node
+
+
+def _scrub_identity(data):
+    """把"这台机器上那个人"的痕迹从配置里拿掉。**在 `_scrub_secrets` 之后调。**
+
+    两类东西：
+      1. `*uin*` 字段（`self_uin` / `owner_uin`）= 真实 QQ 号；
+      2. `qq_bridge.enabled` —— 干净包里必须**关掉**。
+
+    为什么第 2 条不是"顺手"而是必须：
+    用户在 m02013 那台机器上 QQ 桥是开着的，配置原样带进包里以后，
+    买家/朋友双击 exe，程序会去连**他自己** 127.0.0.1:6700 上的 NapCat。
+    而 `src/services/qq_bridge.py:114-122` 的 `validate()` 在 enabled 且
+    没 token、没 owner_uin 时**抛 ValueError**，这个异常被
+    `src/gui/background_wiring.py:32` 的 try/except 吞掉 —— 表现为"QQ 莫名其妙
+    不工作，日志里也看不出为什么"。关掉它，对方要开再自己填。
+
+    `validate()` 里那句话本身就是结论：「`owner_uin` 是唯一能让 trust_tier=0
+    的号，不能从消息内容推断」—— 它既然不能推断，就更不该被我们打包送人。
+    """
+    if not isinstance(data, dict):
+        return data
+    for key, value in list(data.items()):
+        if isinstance(value, dict):
+            data[key] = _scrub_identity(value)
+        elif any(h in str(key).lower() for h in _IDENTITY_HINTS) and value:
+            data[key] = ""
+    bridge = data.get("qq_bridge")
+    if isinstance(bridge, dict):
+        bridge["enabled"] = False
+    return data
 
 
 def make_staging(roots: dict) -> dict:
@@ -143,8 +197,7 @@ def make_staging(roots: dict) -> dict:
     try:
         seed = Path(tmpdir) / "seed.db"
         StorageService(db_path=str(seed))
-        with sqlite3.connect(str(seed)) as src_conn, \
-                sqlite3.connect(str(empty_db)) as dst_conn:
+        with _connect(str(seed)) as src_conn, _connect(str(empty_db)) as dst_conn:
             src_conn.backup(dst_conn)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -158,6 +211,7 @@ def make_staging(roots: dict) -> dict:
         if isinstance(data.get("state"), dict):
             data["state"].pop("last_session_id", None)
         data = _scrub_secrets(data)
+        data = _scrub_identity(data)
         cfg_dst.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                            encoding="utf-8")
         roots["settings_scrubbed"] = True
@@ -290,6 +344,15 @@ def verify(with_user_data: bool, dist: Path = None, scan_secrets: bool = True) -
         else:
             say(f"  cfg {_rel(cfg, root)}: 凭证字段已清空")
 
+        # 3) 身份与开关：干净包里不许带这台机器的 QQ 号，qq_bridge 必须关着
+        leaked_id = _leaked_identity(data)
+        if leaked_id:
+            problems.append(
+                f"{_rel(cfg, root)} 里仍带着本机身份/开关: {leaked_id} —— "
+                f"干净包不该把主人的 QQ 号与开启状态送给别人")
+        else:
+            say(f"  cfg {_rel(cfg, root)}: 本机身份字段已清空、qq_bridge 已关闭")
+
     return problems
 
 
@@ -312,6 +375,27 @@ def _leaked_secrets(node, prefix="") -> list:
     elif isinstance(node, list):
         for i, v in enumerate(node):
             out.extend(_leaked_secrets(v, f"{prefix}[{i}]"))
+    return out
+
+
+def _leaked_identity(data) -> list:
+    """干净包里不许出现"这台机器上那个人"的东西。
+
+    2026-10-24 加：`_leaked_secrets` 当年只扫凭证，于是干净包带着真实
+    `owner_uin` / `self_uin` 与 `qq_bridge.enabled=true` 一路通过了自检 ——
+    自检自己也是瞎的，这比没有自检更糟（它给了"我已经检查过了"的错觉）。
+    """
+    out = []
+    if not isinstance(data, dict):
+        return out
+    for key, value in data.items():
+        if isinstance(value, dict):
+            out.extend(_leaked_identity(value))
+        elif any(h in str(key).lower() for h in _IDENTITY_HINTS) and str(value):
+            out.append(str(key))
+    bridge = data.get("qq_bridge")
+    if isinstance(bridge, dict) and bridge.get("enabled"):
+        out.append("qq_bridge.enabled")
     return out
 
 
