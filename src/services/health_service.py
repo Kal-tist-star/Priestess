@@ -80,10 +80,23 @@ class CheckItem:
     fix: Optional[str] = None
 
 
+#: 阻断级检查（批次 4）：这些项 BAD = 不满足"无人值守自动发"的前提。
+#: database 坏=聊天不可用；backup 停摆=最静默的史册事故（挂过五个月）；
+#: api_key 失效=生成全瘫。其余检查（模型/ffmpeg/qq/disk…）是 ADVISORY：
+#: 降级体验但不危险。
+BLOCKING_KEYS = frozenset({"database", "backup", "api_key"})
+
+
 @dataclass
 class Report:
     items: List[CheckItem] = field(default_factory=list)
     elapsed_ms: int = 0
+
+    @property
+    def blocking(self) -> List[CheckItem]:
+        """阻断级 BAD 项。非空 = 自动放行（L1/L2）不该继续。"""
+        return [i for i in self.items
+                if i.status == BAD and i.key in BLOCKING_KEYS]
 
     def count(self, status: str) -> int:
         return sum(1 for i in self.items if i.status == status)

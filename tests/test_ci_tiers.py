@@ -194,9 +194,13 @@ def test_fast_tier_stays_fast():
     2026-10-25 调到 89: 新增 `test_content_intake.py`(8 用例 / 1s, 批次 6a),
     纯逻辑 + tmp_path。它守"她今天真的在看东西"——OpenBiliClaw 素材
     入库/滚动裁剪/不可用时静默 noop(观测件纪律)/prompt 摄入段必须 P1。
+    2026-10-25 调到 90: 新增 `test_batch4_hygiene.py`(3 用例 / 0.7s,
+    批次 4), 纯逻辑。阻断级清单（库/备份/密钥）是"无人值守自动发"的
+    前提，动它要有事故依据；状态文档滞后 >25 笔提交即红——收尾的
+    第三件事从自觉变门禁。
     """
-    assert len(ci.FAST) <= 89, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 89 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 90, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 90 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

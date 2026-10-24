@@ -73,6 +73,17 @@ def main() -> int:
     chat_manager.switch_persona(default_persona)
     log.info("core: ChatManager 就绪（人设=%s）", default_persona)
 
+    # 批次 4：启动体检——阻断级问题（库/备份/密钥）必须大声说。
+    # 自动降级 L0 的接线需要细读桥接层，下一窗口做（见 plan 批次 4）。
+    try:
+        from src.services.health_service import HealthCheckService
+        report = HealthCheckService(root=ROOT).run()
+        for item in report.blocking:
+            log.error("core: 阻断级健康问题 [%s] %s —— %s",
+                      item.key, item.title, item.detail)
+    except Exception as exc:  # noqa: BLE001 —— 体检坏了不许拦启动
+        log.warning("core: 启动体检失败（不拦截）: %s", exc)
+
     from src.services.core_host import CoreRuntime, build_core_stack
     stack = build_core_stack(config_manager, chat_manager)
     if not stack.alive:
