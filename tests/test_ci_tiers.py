@@ -191,9 +191,12 @@ def test_fast_tier_stays_fast():
     核心宿主。纯逻辑 + 假桥假发送器 + tmp_path, 不碰 Qt 不开真套接字。
     它守"关掉 GUI 她还在": tick 语义与 GUI 逐拍对齐 / gui 与 core 两把
     角色锁共存 / DETACHED 拉起 / core.enabled 回退开关 / 拓扑断言。
+    2026-10-25 调到 89: 新增 `test_content_intake.py`(8 用例 / 1s, 批次 6a),
+    纯逻辑 + tmp_path。它守"她今天真的在看东西"——OpenBiliClaw 素材
+    入库/滚动裁剪/不可用时静默 noop(观测件纪律)/prompt 摄入段必须 P1。
     """
-    assert len(ci.FAST) <= 88, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 88 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 89, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 89 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

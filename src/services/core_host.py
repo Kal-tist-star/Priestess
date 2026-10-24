@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 TICK_SEC = 30          # 与 GUI 的 _qq_profile_timer 同拍
 QZONE_TICK_SEC = 300   # 与 GUI 的 _qzone_timer 同拍
 LIFE_TICK_SEC = 60     # 与 GUI 的 _life_timer 同拍（真正的节奏由 due() 决定）
+INTAKE_TICK_SEC = 3600  # 批次 6：每小时摄入一轮推荐素材
 
 
 @dataclass
@@ -54,6 +55,8 @@ class CoreStack:
     profile_sync: Any = None
     qzone_publishers: list = field(default_factory=list)
     life_clocks: list = field(default_factory=list)
+    intake_provider: Any = None   # 批次 6：None = 摄入关闭（默认）
+    persona_names: list = field(default_factory=list)
     persona: str = ""
 
     @property
@@ -71,10 +74,23 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
     try:
         from .life_clock import LifeClock
         names = _all_persona_names(chat_manager)
+        stack.persona_names = names
         stack.life_clocks = [LifeClock(chat_manager, n) for n in names]
     except Exception as exc:  # noqa: BLE001 —— 时钟失败不连坐桥
         stack.life_clocks = []
         logger.warning("core: 生活时钟构建失败: %s", exc)
+
+    # 摄入（批次 6a）：默认关，settings 的 content_intake.enabled=true 开
+    try:
+        cfg_intake = (config_manager.get("content_intake", {}) or {})
+        if cfg_intake.get("enabled"):
+            from .content_intake import OpenBiliClawProvider
+            stack.intake_provider = OpenBiliClawProvider(
+                api_base=cfg_intake.get("api_base", "http://127.0.0.1:8420"),
+                bridge_cmd=cfg_intake.get(
+                    "bridge_cmd", "openclaw recommend --limit {n}"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("core: 信息摄入装配失败: %s", exc)
 
     try:
         from .qq_bridge import build_bridge
@@ -247,8 +263,20 @@ class CoreRuntime:
                 logger.warning("core: [%s] 离线补算失败（不影响在线推进）: %s",
                                getattr(clock, "persona", "?"), exc)
 
+    async def intake_tick(self) -> None:
+        """每小时一拍：拉一轮推荐素材进每人设的素材库（批次 6a）。
+
+        provider 为 None（未启用）时零开销跳过；run_intake 自吞异常。
+        """
+        if self.stack.intake_provider is None:
+            return
+        from .content_intake import run_intake
+        names = self.stack.persona_names or \
+            [getattr(c, "persona", "银狼") for c in self.stack.life_clocks]
+        await asyncio.to_thread(run_intake, names, self.stack.intake_provider)
+
     async def run(self) -> None:
-        """主循环：桥 + 三拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
+        """主循环：桥 + 四拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
         await self.prime()
         tasks = [
             asyncio.ensure_future(self.stack.bridge.start())
@@ -256,6 +284,7 @@ class CoreRuntime:
             asyncio.ensure_future(self._loop(self.tick, TICK_SEC)),
             asyncio.ensure_future(self._loop(self.qzone_tick, QZONE_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.life_tick, LIFE_TICK_SEC)),
+            asyncio.ensure_future(self._loop(self.intake_tick, INTAKE_TICK_SEC)),
         ]
         tasks = [t for t in tasks if t is not None]
         try:

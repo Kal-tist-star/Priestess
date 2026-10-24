@@ -81,6 +81,7 @@ class PromptBuilder:
               user_profile=None,
               core_memory_text: str = None,
               life_text: str = None,
+              intake_text: str = None,
               insights_text: str = None,
               topic_chain=None,
               correction_learner=None,
@@ -271,6 +272,12 @@ class PromptBuilder:
         # （2026-10-23 从 P2 提到 P1：P2 断尾时它整段被裁，生活等于没注入）
         if life_text:
             sections.append(("p1", "life", life_text))
+
+        # 她最近关注的内容（批次 6a）—— 真实信息摄入的出口：今天刷到的
+        # 视频等素材。有界（top-3 由调用方排版），与 life 同级：这是
+        # "她今天真的在看东西"，不是配饰。
+        if intake_text:
+            sections.append(("p1", "intake", intake_text))
 
         # ── P1: 记忆段（2026-10-24 从 P2 保送上来）──
         # 它们是产品主体：她记得谁、想起什么、沉淀了什么。旧 P2 断尾 + 3200

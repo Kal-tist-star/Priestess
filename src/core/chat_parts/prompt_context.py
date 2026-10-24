@@ -97,6 +97,8 @@ class PromptContextMixin:
 
             life_text=self._get_life_sim(persona_name).get_life_text(),
 
+            intake_text=self._get_intake_text(persona_name),
+
             insights_text=self._get_insights_text(persona_name),
 
             topic_chain=self._get_topic_chain(persona_name),
@@ -131,6 +133,25 @@ class PromptContextMixin:
         return prompt
 
 
+
+    def _get_intake_text(self, persona_name: str):
+        """她最近关注的内容（批次 6a）：素材库 top-3 排成有界段。
+
+        观测件纪律：读不了/空库 → None（prompt 里整段不出现），
+        绝不让摄入层的问题影响聊天。
+        """
+        try:
+            from ...services.content_intake import top_items
+            items = top_items(persona_name, limit=3)
+            if not items:
+                return None
+            lines = [f"- [{i.get('source', 'bilibili')}] {i.get('title', '')}"
+                     + (f"：{i.get('summary', '')}" if i.get("summary") else "")
+                     for i in items]
+            return "## 你最近关注的内容\n（你今天刷到的，聊到了可以自然提起）\n" \
+                + "\n".join(lines)
+        except Exception:
+            return None
 
     def _build_game_context(self) -> str:
 

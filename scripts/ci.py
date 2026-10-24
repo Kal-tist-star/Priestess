@@ -105,6 +105,8 @@ FAST = (
     # 质量门禁 Layer1+3 (批次 1): 回放到 prompt 边界 + 后处理不破坏人设 +
     # 漂移检测器不瞎 + 记忆召回专项 —— 本仓首批"对话质量"门禁
     "test_companion_quality.py",
+    # 信息摄入(批次 6a): 素材入库/滚动/降级noop/prompt P1段 —— 她的眼睛
+    "test_content_intake.py",
     "test_memory_recall_e2e.py",
     # 核心宿主(批次 2a): tick语义/角色锁共存/拉起命令/回退开关/拓扑 —— 她不依赖窗口活着的门禁
     "test_puresis_core.py",
