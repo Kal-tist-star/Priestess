@@ -20,6 +20,8 @@
   G-B3: effective_budget 改回固定 MAX_TOKENS
   G-B4: 恢复 contact_hint 在非主人分支里的第二处 append
   G-B5: 删掉 HARD_CAP 的 ERROR
+  G-B6: 删掉每轮 INFO 装配摘要（批次 0-1）
+  G-B7: game 段分层判定改成恒 p2 / 恒 p1（批次 0-2 模式感知）
 """
 
 import logging
@@ -168,6 +170,54 @@ def test_gb4_contact_hint_not_duplicated():
     )
     tiers = {name: tier for tier, name in audit["sections"]}
     assert tiers.get("contact_who") == "p1"
+
+
+# ── G-B6: 每轮装配必有 INFO 摘要（"没裁"也要可见）──────────────────
+
+def test_gb6_info_summary_logged_every_build(caplog):
+    """批次 0-1：WARNING 只在裁剪时出现，"健康"要有常态账本可比。
+
+    变异方式（应让本条变红）：删掉 INFO 摘要，或降级为 debug。
+    """
+    with caplog.at_level(logging.INFO, logger="src.core.prompt_builder"):
+        PromptBuilder.build(base_prompt="你是银狼。", persona_name="银狼",
+                            life_text="## 你最近的生活\n在睡觉")
+    infos = [r for r in caplog.records
+             if r.levelno == logging.INFO and "prompt装配" in r.getMessage()]
+    assert infos, "每轮装配必须有一条 INFO 摘要 —— 没裁也要可见"
+    assert "全部在场" in infos[-1].getMessage() or "配饰" in infos[-1].getMessage()
+
+
+# ── G-B7: 游戏上下文是模式感知的（游戏模式 P1 保送）─────────────────
+
+def test_gb7_game_context_tier_depends_on_mode():
+    """批次 0-2：游戏模式里"看得见你在打什么"是产品主体，升 P1；
+    非游戏模式只算配饰（P2，可裁）。
+
+    变异方式（应让本条变红）：把 game_tier 的判定改成恒 "p2"。
+    """
+    big_game = "## 游戏上下文\n" + "他在打三角洲，" * 700   # ≈3700 tok，必超基础预算
+
+    audit_on = {}
+    out_on = PromptBuilder.build(
+        base_prompt="你是银狼。", persona_name="银狼",
+        game_context=big_game, is_game_mode=True, audit=audit_on,
+    )
+    tiers_on = {name: tier for tier, name in audit_on["sections"]}
+    assert tiers_on.get("game") == "p1", "游戏模式下 game 段必须 P1 保送"
+    assert "他在打三角洲" in out_on, "游戏模式下超大的游戏上下文被裁了"
+    assert not audit_on["dropped_p2"] or \
+        all(n != "game" for n, _ in audit_on["dropped_p2"])
+
+    audit_off = {}
+    out_off = PromptBuilder.build(
+        base_prompt="你是银狼。", persona_name="银狼",
+        game_context=big_game, is_game_mode=False, audit=audit_off,
+    )
+    tiers_off = {name: tier for tier, name in audit_off["sections"]}
+    assert tiers_off.get("game") == "p2", "非游戏模式 game 段只算配饰"
+    assert not ("他在打三角洲" in out_off), "超大配饰段没被裁，用例前提失效"
+    assert any(n == "game" for n, _ in audit_off["dropped_p2"])
 
 
 # ── G-B5: P0+P1 超硬顶必须 ERROR ───────────────────────────────────

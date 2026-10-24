@@ -57,7 +57,9 @@ class PromptBuilder:
     优先级（2026-10-24 重排，详见模块 docstring）：
       P0（必须）: 人设约束 + 心情 + 模式指令 + 纪律 + 安全边界
       P1（重要）: 关系阶段 + 用户情感 + 时间上下文 + **生活 + 全部记忆段**
-      P2（配饰，可裁但可见）: 游戏上下文 + 纠错教训 + 节奏 + 锚点 + 实时信息 + 表情包
+      P2（配饰，可裁但可见）: 纠错教训 + 节奏 + 锚点 + 实时信息 + 表情包
+    （game_context 是**模式感知**的：游戏模式里它是产品主体，升 P1 保送；
+    非游戏模式不传值，传了也只算配饰。）
     """
 
     MAX_TOKENS = 3200  # 基础预算（保底值；有效预算见 build() 尾部的动态计算）
@@ -72,6 +74,7 @@ class PromptBuilder:
               episodic=None, recalled_memory=None,
               mem=None,
               game_context: str = None,
+              is_game_mode: bool = False,
               last_message_time: datetime = None,
               user_query: str = None,
               storage=None,
@@ -320,9 +323,12 @@ class PromptBuilder:
                     f"自然地融入你的话语中，不需要逐条背诵。\n{ctx}"
                 ))
 
-        # ── P2: 配饰信息（可裁，但逐段裁 + 裁了必须 WARNING）──
+        # ── 配饰信息（可裁，但逐段裁 + 裁了必须 WARNING）──
+        # 游戏上下文是模式感知的（批次 0-2）：游戏模式里"看得见你在打什么"
+        # 就是产品主体，P1 保送；非游戏模式的偶发上下文只算配饰。
         if game_context:
-            sections.append(("p2", "game", game_context))
+            game_tier = "p1" if is_game_mode else "p2"
+            sections.append((game_tier, "game", game_context))
 
         # 纠错学习
         if correction_learner:
@@ -425,6 +431,15 @@ class PromptBuilder:
                 "身份段不裁，请瘦身人设/语言技能或收敛记忆段生成器",
                 total_est, PromptBuilder.HARD_CAP, persona_name,
             )
+
+        # 每轮一条 INFO 摘要（批次 0-1）：**"没裁"也要可见** —— 若只在裁剪时
+        # 才有日志，"健康"就无从对比。与 WARNING 的分工：WARNING 是警报，
+        # INFO 是常态账本。
+        logger.info(
+            "prompt装配 [人设=%s] P0+P1≈%d 有效预算=%d 总计≈%d 配饰=%s",
+            persona_name, p0p1_est, effective_budget, total_est,
+            ", ".join(f"{n}({t}tok)" for n, t in dropped_p2) or "全部在场",
+        )
 
         if audit is not None:
             audit["sections"] = [(tier, name) for tier, name, _ in sections]

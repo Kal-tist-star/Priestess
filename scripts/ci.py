@@ -100,6 +100,8 @@ FAST = (
     # 预算汇合点: 四人设记忆必到场 / 裁剪必 WARNING / 逐段不连坐 /
     # 预算随底座放大 / contact_hint 不重复 (2026-10-24 银狼记忆从未到场事故)
     "test_prompt_budget_gate.py",
+    # 装配台账 + 健康面板读数: 滚动裁剪 / 落盘失败不拖聊天 / 裁剪必上面板 (批次 0-1)
+    "test_prompt_audit_store.py",
     "test_prompt_owner_baseline.py",
     "test_realtime_info.py",
     "test_qq_bridge.py",

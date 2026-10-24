@@ -57,7 +57,11 @@ class PromptContextMixin:
         # B1 P1: 当前对话者（None = 主人/桌面端 → build 里那条分支完全不执行）
         contact_ctx = self._current_contact_context(persona_name)
 
-        return PromptBuilder.build(
+        # 批次 0-1: 装配事实出参 —— INFO 摘要与 WARNING 由 builder 自己打,
+        # 这里只负责把事实记进滚动台账（健康面板/事后排查读它）。
+        audit = {}
+
+        prompt = PromptBuilder.build(
 
             base_prompt=base_prompt,
 
@@ -78,6 +82,8 @@ class PromptContextMixin:
             mem=mem,
 
             game_context=game_ctx,
+
+            is_game_mode=self.is_game_mode,
 
             last_message_time=last_time,
 
@@ -111,7 +117,18 @@ class PromptContextMixin:
 
             contact_context=contact_ctx,
 
+            audit=audit,
+
         )
+
+        if audit:
+            try:
+                from ...services.prompt_audit_store import record_prompt_audit
+                record_prompt_audit(persona_name, audit)
+            except Exception:  # noqa: BLE001 —— 台账是观测件, 坏了不许拖聊天
+                pass
+
+        return prompt
 
 
 

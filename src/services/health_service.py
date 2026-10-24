@@ -116,6 +116,7 @@ class HealthCheckService:
         self._checks: List[Callable[[Report], None]] = [
             self._check_database,
             self._check_backup,
+            self._check_prompt_budget,
             self._check_outbox,
             self._check_logging,
             self._check_api_key,
@@ -205,6 +206,33 @@ class HealthCheckService:
             size_kb = latest.stat().st_size / 1024
             self._add(report, "backup", "自动备份", OK,
                       f"{age_days} 天前 · {size_kb:.0f} KB")
+
+    def _check_prompt_budget(self, report: Report):
+        """最近一轮系统提示装配：P0+P1 多大、配饰有没有被裁（批次 0-1）。
+
+        读 data/cache/prompt_audit.json（PromptBuilder 每轮滚动记录，
+        见 services/prompt_audit_store.py）。有裁剪不算 BAD —— 裁剪是
+        设计内行为且 builder 已打 WARNING；但面板必须让人看见
+        "哪一段这一轮没有到达模型"（2026-10-24 银狼记忆事故的教训：
+        静默的裁剪等于没裁给）。
+        """
+        from .prompt_audit_store import latest as latest_audit
+        entry = latest_audit()
+        if entry is None:
+            self._add(report, "prompt", "提示装配", WARN,
+                      "尚无装配记录（刚启动或还没聊过天）")
+            return
+        dropped = entry.get("dropped_p2") or []
+        head = (f"[{entry.get('persona')}] P0+P1≈{entry.get('p0p1_tokens')}tok"
+                f" / 预算{entry.get('effective_budget')}")
+        if dropped:
+            names = ", ".join(
+                f"{d.get('name')}({d.get('tokens')}tok)" for d in dropped)
+            self._add(report, "prompt", "提示装配", WARN,
+                      f"{head}，配饰被裁: {names} —— 这些内容该轮没有到达模型")
+        else:
+            self._add(report, "prompt", "提示装配", OK,
+                      f"{head}，配饰全部在场")
 
     def _check_outbox(self, report: Report):
         """发不出去的话积在这儿。压太久必须有人看见。"""
