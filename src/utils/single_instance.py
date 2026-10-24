@@ -41,24 +41,45 @@ from typing import List, Optional
 LOCK_NAME = "instance.lock"
 
 
-def default_candidates(app_root: Path) -> List[Path]:
+def _lock_name(role: str) -> str:
+    """锁文件名按角色区分（批次 2a）。
+
+    gui 用旧名 `instance.lock`（兼容已部署机器上正持有的锁）；core 用
+    `instance-core.lock`。**两个角色必须能同时活**：GUI 开着、core 常驻
+    是常态，一把锁会把对方顶掉。
+    """
+    return LOCK_NAME if role == "gui" else f"instance-{role}.lock"
+
+
+def default_candidates(app_root: Path, role: str = "gui") -> List[Path]:
     """候选锁路径，按优先级：应用根 → 用户目录 → 临时目录。
 
     应用根排第一（同机用同一个 exe 时最直观），但**经常不可写** ——
     打包到 Program Files、只读盘、低完整性令牌跑高完整性目录都会拒。
     所以后面必须有两个兜底。
     """
-    out = [Path(app_root) / LOCK_NAME]
+    name = _lock_name(role)
+    out = [Path(app_root) / name]
     for env in ("LOCALAPPDATA", "APPDATA"):
         value = os.environ.get(env)
         if value:
-            out.append(Path(value) / "Puresis" / LOCK_NAME)
+            out.append(Path(value) / "Puresis" / name)
     import tempfile
     try:
-        out.append(Path(tempfile.gettempdir()) / "Puresis" / LOCK_NAME)
+        out.append(Path(tempfile.gettempdir()) / "Puresis" / name)
     except Exception:
         pass
     return out
+
+
+def is_role_running(app_root: Path, role: str = "core") -> bool:
+    """这个角色现在有没有活着的持有者（批次 2a：GUI 拉起 core 前问一句）。
+
+    只读不抢：扫该角色的全部候选路径，任何一个锁的持有进程还活着即真。
+    与 InstanceLock._holder_alive 同一套僵尸判定（PID 活 + 创建时间对上）。
+    """
+    lock = InstanceLock(default_candidates(app_root, role))
+    return any(lock._holder_alive(p) for p in lock.candidates)
 
 
 def _process_start_time(pid: int) -> Optional[float]:
@@ -251,8 +272,12 @@ class InstanceLock:
         return False
 
 
-def acquire_single_instance(app_root: Path) -> InstanceLock:
-    """main.py 的唯一调用口。返回的锁对象要一直活着（atexit 里 release）。"""
-    lock = InstanceLock(default_candidates(app_root))
+def acquire_single_instance(app_root: Path, role: str = "gui") -> InstanceLock:
+    """唯一调用口。返回的锁对象要一直活着（atexit 里 release）。
+
+    role（批次 2a）："gui"（默认，旧锁名）或 "core"（instance-core.lock）。
+    GUI 与 core 是**两个角色两把锁**，同时活是常态。
+    """
+    lock = InstanceLock(default_candidates(app_root, role))
     lock.acquire()
     return lock

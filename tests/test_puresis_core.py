@@ -1,0 +1,340 @@
+# -*- coding: utf-8 -*-
+"""核心宿主门禁（批次 2a，2026-10-24）
+
+守的命题：**关掉 GUI，QQ 上的她还活着** —— 由三块组成：
+  ① CoreRuntime.tick 语义（与 GUI 侧 qq_panel 逐拍对齐，可互相替换）
+  ② 角色锁（gui 与 core 两把锁同时活；is_role_running 探测）
+  ③ GUI 分支（core.enabled 默认接管；false 回退旧路径）+ 拓扑断言
+
+变异方式（应让对应条变红）：
+  G-C1: tick 里删掉 conns>0 的门 / drain 只认 0→1
+  G-C2: build_core_stack 里某个挂件失败时 return（连坐）
+  G-C3: 锁名不按角色分（core 与 gui 共用一把）
+  G-C4: spawn_core 丢掉 DETACHED 标志 / frozen 分支
+  G-C5: _auto_start_qq_bridge 删掉 core 分支（拓扑断言红）
+"""
+
+import asyncio
+import inspect
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.services.core_host import (CoreRuntime, CoreStack, build_core_stack,
+                                    spawn_core)
+from src.utils.single_instance import (InstanceLock, acquire_single_instance,
+                                       default_candidates, is_role_running)
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+# ══════════════════════════════════════════════════════════
+#  假件
+# ══════════════════════════════════════════════════════════
+
+class _FakeSender:
+    def __init__(self):
+        self.sent = 0
+        self.fail = False
+
+    async def send_approved(self):
+        if self.fail:
+            raise RuntimeError("boom")
+        self.sent += 1
+
+
+class _FakeSync:
+    def __init__(self):
+        self.synced = self.pulled = 0
+
+    async def sync_once(self):
+        self.synced += 1
+
+    async def pull(self):
+        self.pulled += 1
+
+
+class _FakeBridge:
+    def __init__(self, connections=0):
+        self.connections = connections
+        self.started = 0
+
+    async def start(self):
+        self.started += 1
+        await asyncio.sleep(3600)
+
+
+def _stack(connections=1, sender=None, profile=None, sticker=None):
+    return CoreStack(bridge=_FakeBridge(connections),
+                     sender=sender or _FakeSender(),
+                     profile_sync=profile, sticker_sync=sticker,
+                     qzone_publishers=[], persona="银狼")
+
+
+# ── G-C1: tick 语义与 GUI 侧逐拍对齐 ────────────────────────────────
+
+def test_gc1_no_connection_no_drain():
+    """断着不硬发 —— 每行都会白烧 MAX_RETRY 额度（GUI 侧同款纪律）。"""
+    sender = _FakeSender()
+    rt = CoreRuntime(_stack(connections=0, sender=sender))
+    asyncio.run(rt.tick())
+    assert sender.sent == 0
+
+
+def test_gc1b_drain_every_tick_while_connected():
+    """连着就每拍 drain（不只 0→1 一次）—— GUI 侧 _sync_qq_profile 同款。"""
+    sender = _FakeSender()
+    rt = CoreRuntime(_stack(connections=1, sender=sender))
+    asyncio.run(rt.tick())
+    asyncio.run(rt.tick())
+    asyncio.run(rt.tick())
+    assert sender.sent == 3
+
+
+def test_gc1c_sender_failure_does_not_kill_tick():
+    sender = _FakeSender()
+    sender.fail = True
+    rt = CoreRuntime(_stack(connections=1, sender=sender))
+    asyncio.run(rt.tick())          # 不许抛
+    sender.fail = False
+    asyncio.run(rt.tick())          # 下一拍恢复
+    assert sender.sent == 1
+
+
+def test_gc1d_profile_sync_gated_on_connection_and_pull_cadence():
+    profile = _FakeSync()
+    rt = CoreRuntime(_stack(connections=1, profile=profile))
+    asyncio.run(rt.tick())                      # tick1: sync + pull(每10拍第1拍)
+    assert (profile.synced, profile.pulled) == (1, 1)
+    asyncio.run(rt.tick())                      # tick2: 只 sync
+    assert (profile.synced, profile.pulled) == (2, 1)
+
+
+def test_gc1e_qzone_tick_respects_due():
+    pub = SimpleNamespace(due=lambda: False, published=0)
+
+    async def _pub():
+        pub.published += 1
+
+    pub.publish = _pub
+    stack = _stack()
+    stack.qzone_publishers = [pub]
+    rt = CoreRuntime(stack)
+    asyncio.run(rt.qzone_tick())
+    assert pub.published == 0, "due() 不过也发 —— 违反『一次 API 都不调』"
+    pub.due = lambda: True
+    asyncio.run(rt.qzone_tick())
+    assert pub.published == 1
+
+
+# ── G-C2: 装配不连坐 ───────────────────────────────────────────────
+
+def _patch_components(monkeypatch, bridge_factory, *,
+                      fail_sender=False, fail_qzone=False):
+    import src.services.qq_bridge as qb
+    import src.services.qq_sender as qs
+    import src.services.sticker_sync as ss
+    import src.services.qq_profile_sync as ps
+    import src.services.qzone_publisher as zp
+    import src.services.outbox as ob
+
+    monkeypatch.setattr(qb, "build_bridge", bridge_factory)
+    if fail_sender:
+        monkeypatch.setattr(qs, "QqSender", lambda *a, **k: 1 / 0)
+    else:
+        monkeypatch.setattr(qs, "QqSender", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(ss, "StickerSync", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(ps, "QqProfileSync", lambda *a, **k: SimpleNamespace())
+    if fail_qzone:
+        monkeypatch.setattr(zp, "qzone_options", lambda cfg: 1 / 0)
+    else:
+        monkeypatch.setattr(zp, "QzonePublisher",
+                            lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(ob, "Outbox", lambda storage: SimpleNamespace())
+
+
+def test_gc2_bridge_none_means_not_alive(monkeypatch):
+    _patch_components(monkeypatch, lambda cfg, cm: None)
+    stack = build_core_stack(SimpleNamespace(), SimpleNamespace())
+    assert not stack.alive
+    assert stack.sender is None
+
+
+def test_gc2b_full_stack_builds(monkeypatch):
+    fake = SimpleNamespace(settings=SimpleNamespace(persona="流萤"))
+    _patch_components(monkeypatch, lambda cfg, cm: fake)
+    cm = SimpleNamespace(
+        storage=SimpleNamespace(),
+        current_session=SimpleNamespace(persona_id="流萤"),
+        _get_persona_self=lambda p: SimpleNamespace())
+    stack = build_core_stack(SimpleNamespace(get=lambda k, d=None: {}), cm)
+    assert stack.alive
+    assert stack.persona == "流萤"
+    assert stack.sender is not None and stack.qzone_publishers
+
+
+def test_gc2c_component_failure_does_not_take_others(monkeypatch):
+    """发送器构建炸了，桥/同步器/说说必须还在 —— 观测件/挂件不许连坐。"""
+    fake = SimpleNamespace(settings=SimpleNamespace(persona="银狼"))
+    _patch_components(monkeypatch, lambda cfg, cm: fake, fail_sender=True)
+    cm = SimpleNamespace(
+        storage=SimpleNamespace(),
+        current_session=SimpleNamespace(persona_id="银狼"),
+        _get_persona_self=lambda p: SimpleNamespace())
+    stack = build_core_stack(SimpleNamespace(get=lambda k, d=None: {}), cm)
+    assert stack.alive
+    assert stack.sender is None, "发送器构建异常必须被吞，而不是炸装配"
+
+
+# ── G-C3: 角色锁 ───────────────────────────────────────────────────
+
+def test_gc3_gui_and_core_locks_coexist(tmp_path):
+    """两把锁同时活是常态 —— 一把锁会把她顶掉，正是本批要消灭的形态。"""
+    gui = acquire_single_instance(tmp_path, role="gui")
+    core = acquire_single_instance(tmp_path, role="core")
+    try:
+        assert gui.acquired and core.acquired, "gui 与 core 互顶了"
+        assert gui.acquired.name == "instance.lock"
+        assert core.acquired.name == "instance-core.lock"
+    finally:
+        gui.release()
+        core.release()
+
+
+def test_gc3b_second_core_is_rejected(tmp_path):
+    first = acquire_single_instance(tmp_path, role="core")
+    try:
+        second = InstanceLock(default_candidates(tmp_path, "core"))
+        assert not second.acquire(), "第二个 core 被放行了 —— 双写 chats.db"
+    finally:
+        first.release()
+
+
+def test_gc3c_is_role_running(tmp_path):
+    assert not is_role_running(tmp_path, role="core")
+    holder = acquire_single_instance(tmp_path, role="core")
+    try:
+        assert is_role_running(tmp_path, role="core"), "活锁探测不到"
+    finally:
+        holder.release()
+    assert not is_role_running(tmp_path, role="core"), "释放后仍报运行中"
+
+
+# ── G-C4: 拉起命令 ────────────────────────────────────────────────
+
+def test_gc4_spawn_dev_command(monkeypatch, tmp_path):
+    captured = {}
+    import subprocess as sp
+
+    def _fake_popen(cmd, **kw):
+        captured["cmd"] = cmd
+        captured["kw"] = kw
+        return SimpleNamespace(pid=4321)
+
+    monkeypatch.setattr(sp, "Popen", _fake_popen)
+    proc = spawn_core(tmp_path)
+    assert proc is not None
+    assert captured["cmd"] == [sys.executable,
+                               str(tmp_path / "puresis_core.py")]
+    if os.name == "nt":
+        assert captured["kw"]["creationflags"] & 0x00000008, \
+            "没有 DETACHED_PROCESS —— GUI 退出会连坐杀掉 core"
+
+
+def test_gc4b_spawn_frozen_command(monkeypatch, tmp_path):
+    captured = {}
+    import subprocess as sp
+    monkeypatch.setattr(sp, "Popen",
+                        lambda cmd, **kw: (captured.update(cmd=cmd), SimpleNamespace(pid=1))[1])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"D:\fake\Puresis.exe")
+    spawn_core(tmp_path)
+    assert captured["cmd"] == [r"D:\fake\Puresis.exe", "--core"]
+
+
+# ── G-C5: GUI 分支 + 拓扑断言 ─────────────────────────────────────
+
+def _fake_window(core_enabled=True):
+    from src.gui.background_wiring import BackgroundWiringMixin
+
+    class _W(BackgroundWiringMixin):
+        def __init__(self):
+            self.config_manager = SimpleNamespace(
+                get=lambda k, d=None: {"enabled": core_enabled} if k == "core" else {})
+            self.chat_manager = SimpleNamespace()
+            self._qq_bridge = "unset"
+
+        def _current_persona_name(self):
+            return "银狼"
+
+    return _W()
+
+
+def test_gc5_core_mode_takes_over(monkeypatch, tmp_path):
+    """core.enabled=True：GUI 不建桥，只探测/拉起 core。"""
+    import src.services.core_host as ch
+    calls = {"running": 0, "spawn": 0}
+    monkeypatch.setattr(ch, "core_running", lambda root: (calls.__setitem__("running", calls["running"] + 1) or True))
+    monkeypatch.setattr(ch, "spawn_core", lambda root: calls.__setitem__("spawn", calls["spawn"] + 1))
+
+    import src.services.qq_bridge as qb
+    monkeypatch.setattr(qb, "build_bridge", lambda *a: (_ for _ in ()).throw(
+        AssertionError("core 模式下 GUI 不该建桥")))
+
+    w = _fake_window(core_enabled=True)
+    w._auto_start_qq_bridge()
+    assert calls["running"] == 1 and calls["spawn"] == 0, "已在运行时不许重复拉起"
+    assert w._qq_bridge is None
+
+
+def test_gc5b_fallback_mode_uses_legacy_path(monkeypatch):
+    """core.enabled=False：回到今天的一体式行为（回退开关）。"""
+    import src.services.qq_bridge as qb
+    import src.services.qq_sender as qs
+    import src.services.outbox as ob
+    import src.services.sticker_sync as ss
+    import src.services.qq_profile_sync as ps
+    built = {}
+    fake_bridge = SimpleNamespace(settings=SimpleNamespace(persona="银狼"),
+                                  is_running=False)
+
+    async def _noop_start():
+        await asyncio.sleep(0)
+
+    fake_bridge.start = _noop_start
+    monkeypatch.setattr(qb, "build_bridge",
+                        lambda cfg, cm: built.setdefault("bridge", fake_bridge))
+    monkeypatch.setattr(qs, "QqSender", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(ob, "Outbox", lambda s: SimpleNamespace())
+    monkeypatch.setattr(ss, "StickerSync", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(ps, "QqProfileSync", lambda *a, **k: SimpleNamespace())
+
+    import asyncio as aio
+    ensured = []
+    monkeypatch.setattr(aio, "ensure_future", lambda coro: ensured.append(coro))
+
+    w = _fake_window(core_enabled=False)
+    w._qq_profile_timer = SimpleNamespace(start=lambda ms: None)
+    w._auto_start_qq_bridge()
+    assert built.get("bridge") is fake_bridge, "回退开关失效 —— 旧路径没走"
+    assert ensured, "旧路径要把桥 start 起来（ensure_future 被捕获）"
+    # 关掉捕获到的协程，避免 never-awaited 警告
+    for c in ensured:
+        c.close()
+
+
+def test_gc5c_topology_gate():
+    """拓扑：core 宿主存在且接线 QQ；main.py 分流 --core；GUI 分支在位。"""
+    entry = (_ROOT / "puresis_core.py").read_text(encoding="utf-8")
+    assert "build_core_stack" in entry and "role=\"core\"" in entry
+
+    main_src = (_ROOT / "main.py").read_text(encoding="utf-8")
+    assert '"--core" in sys.argv' in main_src, "--core 分流丢了"
+
+    from src.gui import background_wiring as bw
+    src = inspect.getsource(bw)
+    assert "_core_host_enabled" in src and "core_running" in src, \
+        "GUI 的 core 分支被删了 —— QQ 又回到只活在窗口里"

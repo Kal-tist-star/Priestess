@@ -106,6 +106,8 @@ FAST = (
     # 漂移检测器不瞎 + 记忆召回专项 —— 本仓首批"对话质量"门禁
     "test_companion_quality.py",
     "test_memory_recall_e2e.py",
+    # 核心宿主(批次 2a): tick语义/角色锁共存/拉起命令/回退开关/拓扑 —— 她不依赖窗口活着的门禁
+    "test_puresis_core.py",
     "test_prompt_owner_baseline.py",
     "test_realtime_info.py",
     "test_qq_bridge.py",

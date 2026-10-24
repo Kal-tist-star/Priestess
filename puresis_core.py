@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""普瑞赛斯核心宿主 · 无头常驻入口（批次 2a）
+
+    python puresis_core.py            # 前台跑（调试用，Ctrl+C 退）
+    打包态: Puresis.exe --core        # main.py 顶部会转进来
+
+她第一次拥有一个不依赖窗口的家：QQ 桥接 / outbox 补发 / 自我形象与表情
+同步 / 发说说，全部在这个进程里活着。GUI（main.py）只是她的一个客户端
+—— 两边通过 chats.db（WAL）与 data/ 下的共享状态文件互通，零新增 IPC。
+
+接线与拍钟语义见 src/services/core_host.py（与 GUI 侧逐条对齐）。
+生活时钟暂仍归 GUI（批次 2b 移交）；桌面通话/屏幕感知天然属于 GUI。
+
+单实例：core 角色（instance-core.lock），与 GUI 的锁互不顶。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def main() -> int:
+    # 日志先于一切：初始化之前的早夭走 stderr（由拉起方收进 core-stderr.log）
+    logging.basicConfig(level=logging.INFO,
+                        format="[%(asctime)s] %(name)s %(levelname)s: %(message)s",
+                        stream=sys.stderr)
+    log = logging.getLogger("puresis-core")
+
+    from src.utils.single_instance import acquire_single_instance
+    lock = acquire_single_instance(ROOT, role="core")
+    if not lock.acquired:
+        log.warning("core 已有实例在跑（role=core 锁被持）—— 本进程退出")
+        return 0
+
+    # 切到应用的滚动文件日志（与 GUI 同一套；basicConfig 的 stderr 兜底保留）
+    try:
+        from src.utils.logger import get_logger
+        log = get_logger("puresis-core")
+    except Exception:
+        pass
+
+    try:
+        from src.models.config import ConfigManager
+        from src.models.persona import PersonaManager
+        from src.core.api_client import APIClient
+        from src.core.chat_manager import ChatManager
+    except Exception as exc:
+        log.error("core: 依赖导入失败: %s", exc)
+        lock.release()
+        return 2
+
+    config_manager = ConfigManager()
+    persona_manager = PersonaManager()
+    api_client = APIClient(config_manager)
+    chat_manager = ChatManager(api_client=api_client,
+                               persona_manager=persona_manager,
+                               config_manager=config_manager)
+    default_persona = "银狼"
+    try:
+        cfg_persona = (config_manager.get("qq_bridge", {}) or {}).get("persona")
+        default_persona = cfg_persona or default_persona
+    except Exception:
+        pass
+    chat_manager.switch_persona(default_persona)
+    log.info("core: ChatManager 就绪（人设=%s）", default_persona)
+
+    from src.services.core_host import CoreRuntime, build_core_stack
+    stack = build_core_stack(config_manager, chat_manager)
+    if not stack.alive:
+        log.info("core: QQ 未启用，无事可做 —— 退出（GUI 侧桥接不受影响）")
+        lock.release()
+        return 0
+
+    runtime = CoreRuntime(stack)
+    stop = asyncio.Event()
+
+    def _request_stop(*_):
+        log.info("core: 收到退出信号")
+        stop.set()
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+        except (NotImplementedError, RuntimeError):
+            # Windows 的 add_signal_handler 不支持 SIGTERM —— KeyboardInterrupt 兜底
+            pass
+
+    async def _run():
+        main_task = asyncio.ensure_future(runtime.run())
+        stop_task = asyncio.ensure_future(stop.wait())
+        done, _ = await asyncio.wait({main_task, stop_task},
+                                     return_when=asyncio.FIRST_COMPLETED)
+        for t in (main_task, stop_task):
+            if not t.done():
+                t.cancel()
+        if not main_task.done():
+            try:
+                await main_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    try:
+        loop.run_until_complete(_run())
+    except KeyboardInterrupt:
+        log.info("core: KeyboardInterrupt，退出")
+    finally:
+        try:
+            bridge = stack.bridge
+            if bridge is not None:
+                bridge.stop()
+        except Exception:
+            pass
+        lock.release()
+        log.info("core: 已退出，锁已释放")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

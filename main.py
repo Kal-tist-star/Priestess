@@ -298,6 +298,12 @@ async def main_async(dlog=None):
 
 def main():
     """主函数"""
+    # 批次 2a：打包态的 core 宿主从同一 exe 进来（`Puresis.exe --core`）。
+    # 必须在 Qt/窗口初始化之前分流 —— core 是无头的，不该为它拉起 GUI 栈。
+    if "--core" in sys.argv:
+        import puresis_core
+        raise SystemExit(puresis_core.main())
+
     try:
         _app_dir = str(_app_root())
     except Exception:

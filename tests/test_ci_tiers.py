@@ -186,9 +186,14 @@ def test_fast_tier_stays_fast():
     用例全部管管线与像素): 旧记忆必须到 prompt / de_ai 不得改坏人设语气 /
     漂移检测器不瞎 / 召回专项回归网。xfail 钉住已登记的召回缺口
     (keyword_extractor 跨词粘连, 批次 3a 解决)。
+
+    2026-10-24 调到 88: 新增 `test_puresis_core.py`(16 / 1s), 批次 2a
+    核心宿主。纯逻辑 + 假桥假发送器 + tmp_path, 不碰 Qt 不开真套接字。
+    它守"关掉 GUI 她还在": tick 语义与 GUI 逐拍对齐 / gui 与 core 两把
+    角色锁共存 / DETACHED 拉起 / core.enabled 回退开关 / 拓扑断言。
     """
-    assert len(ci.FAST) <= 87, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 87 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 88, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 88 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

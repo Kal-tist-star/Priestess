@@ -26,9 +26,22 @@ class BackgroundWiringMixin:
     def _auto_start_qq_bridge(self):
         """启动 QQ 桥接（NapCat 反向 WS）。B2.0 只收不发。
 
+        批次 2a（2026-10-24）：QQ 半边默认交给**无头 core 宿主**
+        （puresis_core.py）—— 窗口关了她还在。`core.enabled=false`
+        是回退开关：GUI 回到今天的一体式行为（旧路径保留到批次 2
+        真机验收后删除）。core 模式下 GUI 不建桥/发送器：审核面板
+        照常写库，core 每拍（≤30s）补发。
+
         失败一律吞掉：桥接起不来不该影响桌面端正常聊天 —— 她先能用最要紧，
         QQ 是附加通道。真实原因写日志。
         """
+        try:
+            if self._core_host_enabled():
+                self._qq_bridge = None   # core 模式下 GUI 无桥：审核面板/旧 drain 全部自然 no-op
+                self._start_core_host()
+                return
+        except Exception:
+            pass  # 探测失败不挡旧路径 —— 但下面会照常走 GUI 内桥接
         try:
             import asyncio
             from ..services.qq_bridge import build_bridge
@@ -75,6 +88,40 @@ class BackgroundWiringMixin:
                 _logging.getLogger(__name__).warning("QQ 桥接启动失败: %s", exc)
             except Exception:
                 pass
+
+    def _core_host_enabled(self) -> bool:
+        """core 宿主是否接管 QQ（settings 的 core.enabled，默认 true）。"""
+        try:
+            cfg = (self.config_manager.get("core", {}) or {})
+        except Exception:
+            cfg = {}
+        return bool(cfg.get("enabled", True))
+
+    def _start_core_host(self):
+        """core 模式：探测 → 没活就拉起。GUI 自己不建桥。
+
+        拉起用的是 DETACHED 子进程：GUI 退出/崩溃都不连坐（core_host
+        的 spawn_core 里写的三重 creationflags）。探测失败（比如锁目录
+        不可读）宁可多拉一次 —— core 入口有 role 锁，第二个实例会自退。
+        """
+        import logging as _logging
+        root = None
+        try:
+            from ..utils.path_utils import project_root
+            root = project_root()
+        except Exception:
+            from pathlib import Path
+            root = Path.cwd()
+        try:
+            from ..services.core_host import core_running, spawn_core
+            if core_running(root):
+                _logging.getLogger(__name__).info(
+                    "QQ 由 core 宿主接管（已在运行，pid 见 instance-core.lock）")
+                return
+            spawn_core(root)
+        except Exception as exc:
+            _logging.getLogger(__name__).warning(
+                "core 宿主拉起失败: %s —— QQ 本轮不在线（重启 GUI 会再试）", exc)
 
     def _sync_qq_profile(self):
         """每 30 秒推一次本地改动；每 5 分钟拉一次 QQ 侧状态记 drift。
