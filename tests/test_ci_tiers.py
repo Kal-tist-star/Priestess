@@ -179,9 +179,16 @@ def test_fast_tier_stays_fast():
     批次 0-1), 纯逻辑 + tmp_path。它守装配台账的滚动裁剪与"观测件坏了
     不拖聊天", 以及健康面板必须把"哪段没到模型"亮出来——健康检查目前
     全软警, 台账是唯一的常态记录。
+
+    2026-10-24 调到 87: 新增 `test_companion_quality.py`(7+1xfail / 1s)
+    与 `test_memory_recall_e2e.py`(3 / 1s), 批次 1 质量门禁 Layer1+3,
+    纯逻辑 + tmp 库不碰 Qt。这是本仓**首批对话质量门禁**(此前 1181 条
+    用例全部管管线与像素): 旧记忆必须到 prompt / de_ai 不得改坏人设语气 /
+    漂移检测器不瞎 / 召回专项回归网。xfail 钉住已登记的召回缺口
+    (keyword_extractor 跨词粘连, 批次 3a 解决)。
     """
-    assert len(ci.FAST) <= 85, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 85 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 87, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 87 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""同进程质量回放门禁 · Layer 1（批次 1，2026-10-24）
+
+回答的问题：**在她开口之前，管线有没有把该给她的东西给她、
+有没有把她的话改坏。** 全部断言落在 LLM 边界**之前**——不联网、
+不调模型、确定性，所以能进 CI fast 档。
+
+这是本仓第一条"对话质量"门禁（此前 1181 条用例全部管管线与像素）。
+三层分工：
+  Layer 1（本文件）: 回放到 prompt 边界 + 后处理不破坏人设 + 漂移检测器自身不瞎
+  Layer 2（手动档） : scripts/quality_probe.py --baseline <ref> 跨版本配对对比
+  Layer 3           : tests/test_memory_recall_e2e.py 记忆召回专项
+
+夹具：tests/fixtures/quality_replay.json —— **全合成**（不带真实私聊进
+版本库，与打包门禁同口径），语气样本已用真实实现逐条验证。
+
+变异方式（应让对应条变红）：
+  G-Q1: prompt_builder 里检索段的 limit 改 0 / 检索结果不进 sections
+  G-Q2: de_ai 加破坏性规则（如 text.replace("…", "") / 剥颜文字）
+  G-Q3: 漂移检测器对 forbidden_patterns 失明
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from src.core.prompt_builder import PromptBuilder
+from src.services.de_ai_processor import DeAIPostProcessor
+from src.services.persona_drift_detector import PersonaDriftDetector
+from src.services.storage_service import StorageService
+
+_FIXTURE = json.loads(
+    (Path(__file__).parent / "fixtures" / "quality_replay.json")
+    .read_text(encoding="utf-8"))
+
+
+@pytest.fixture()
+def storage(tmp_path, monkeypatch):
+    """带五条旧记忆的临时库；语义路必须关着（确定性，与测试默认一致）。"""
+    monkeypatch.delenv("PURESIS_SEMANTIC", raising=False)
+    svc = StorageService(db_path=str(tmp_path / "quality.db"))
+    for m in _FIXTURE["old_memories"]:
+        svc.save_memory(
+            persona_id=_FIXTURE["persona"], user_msg=m["user_msg"],
+            ai_msg=m["ai_msg"], keywords=m["keywords"], topics=[],
+            category=m.get("category", "日常"), emotion=m.get("emotion", ""),
+            significance=0.8, entities={},
+        )
+    return svc
+
+
+# ── G-Q1: 回放到 prompt 边界，旧记忆必须真的到达 ───────────────────
+
+def test_gq1_old_memories_reach_the_prompt(storage):
+    """对每个召回查询构建真实 prompt，检索段必须在场且含预期记忆。
+
+    这是「2026-10-24 银狼记忆从未到场」事故的直接回归网：上游检索
+    到、prompt 没带到，在这里红。
+    """
+    for case in _FIXTURE["recall_queries"]:
+        out = PromptBuilder.build(
+            base_prompt="你是银狼。", persona_name=_FIXTURE["persona"],
+            storage=storage, user_query=case["query"],
+        )
+        assert "## 相关的过往记忆" in out, \
+            f"[{case['query']}] 检索段整段缺席 —— 记忆没到 prompt"
+        assert case["expect_contains"] in out, \
+            f"[{case['query']}] 检索段在场但没带上预期记忆「{case['expect_contains']}」"
+
+
+@pytest.mark.xfail(
+    reason="已知缺口：extract_keywords 产出跨词粘连 n-gram（'我吉他'），"
+           "FTS/LIKE 双 miss —— 批次 3a 换结构化输出时此条应转绿（strict）",
+    strict=True)
+def test_gq1b_known_recall_gap(storage):
+    """已知召回缺口（xfail 钉住，理由见夹具 recall_known_gaps）。
+
+    strict=True 的意义：现在它按预期失败；哪天有人修好 keyword_extractor
+    （或批次 3a 换成结构化输出），它会以 XPASS 把测试整套打红——提醒
+    把钉子拔掉、把查询挪进 recall_queries 的正册。
+    """
+    case = _FIXTURE["recall_known_gaps"][0]
+    from src.services.memory_retriever import HybridMemoryRetriever
+    got = HybridMemoryRetriever(use_semantic=False).retrieve(
+        case["query"], _FIXTURE["persona"], storage, limit=5)
+    assert any(case["expect_contains"] in (g.get("user_msg") or "")
+               for g in got), (
+        f"召回缺口仍复现：{case['query']!r} 检索不到含"
+        f"「{case['expect_contains']}」的记忆 —— {case['reason']}"
+    )
+
+
+# ── G-Q2: 后处理不得改坏人设语气 ──────────────────────────────────
+
+def test_gq2_de_ai_does_not_damage_persona_tone():
+    """语气样本过一遍 de_ai（force_length 钉死长度随机性），骨架必须存活：
+    核心词、省略号（银狼的慵懒味）、颜文字（P0 时代修过的误伤对象）。
+    """
+    processor = DeAIPostProcessor()
+    for sample in _FIXTURE["tone_samples"]:
+        out = processor.process(
+            sample["text"], persona=_FIXTURE["persona"],
+            mood="calm", force_length=len(sample["text"]))
+        for keep in sample["must_keep"]:
+            assert keep in out, (
+                f"de_ai 改坏了人设语气：{sample['text']!r} → {out!r}，"
+                f"丢了 {keep!r}"
+            )
+
+
+def test_gq2b_de_ai_never_adds_slop():
+    """后处理只许去 AI 味，不许引入 AI 味。"""
+    processor = DeAIPostProcessor()
+    slop = ("首先", "其次", "综上所述", "值得注意", "让我来分析", "您好")
+    for sample in _FIXTURE["tone_samples"]:
+        out = processor.process(
+            sample["text"], persona=_FIXTURE["persona"],
+            mood="calm", force_length=len(sample["text"]))
+        for word in slop:
+            assert word not in out, f"de_ai 往回复里塞了 {word!r}"
+
+
+# ── G-Q3: 漂移检测器自身不瞎（好样本不误报 / 坏样本真报）────────────
+
+def test_gq3_drift_detector_clean_on_good_samples():
+    for sample in _FIXTURE["tone_samples"]:
+        report = PersonaDriftDetector.check(sample["text"], _FIXTURE["persona"])
+        assert not report.should_retry, (
+            f"人设语气样本被误判漂移（score={report.drift_score:.2f}）："
+            f"{sample['text']!r} —— 检测器误报会触发无意义的重新生成"
+        )
+
+
+def test_gq3b_drift_detector_fires_on_slop():
+    for bad in _FIXTURE["drift_bad_samples"]:
+        report = PersonaDriftDetector.check(bad, _FIXTURE["persona"])
+        assert report.should_retry, (
+            f"满篇 AI 客套没被检出漂移（score={report.drift_score:.2f}）—— "
+            "检测器失明等于没有"
+        )

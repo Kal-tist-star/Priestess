@@ -102,6 +102,10 @@ FAST = (
     "test_prompt_budget_gate.py",
     # 装配台账 + 健康面板读数: 滚动裁剪 / 落盘失败不拖聊天 / 裁剪必上面板 (批次 0-1)
     "test_prompt_audit_store.py",
+    # 质量门禁 Layer1+3 (批次 1): 回放到 prompt 边界 + 后处理不破坏人设 +
+    # 漂移检测器不瞎 + 记忆召回专项 —— 本仓首批"对话质量"门禁
+    "test_companion_quality.py",
+    "test_memory_recall_e2e.py",
     "test_prompt_owner_baseline.py",
     "test_realtime_info.py",
     "test_qq_bridge.py",
