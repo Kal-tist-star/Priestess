@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 TICK_SEC = 30          # 与 GUI 的 _qq_profile_timer 同拍
 QZONE_TICK_SEC = 300   # 与 GUI 的 _qzone_timer 同拍
+LIFE_TICK_SEC = 60     # 与 GUI 的 _life_timer 同拍（真正的节奏由 due() 决定）
 
 
 @dataclass
@@ -52,17 +53,29 @@ class CoreStack:
     sticker_sync: Any = None
     profile_sync: Any = None
     qzone_publishers: list = field(default_factory=list)
+    life_clocks: list = field(default_factory=list)
     persona: str = ""
 
     @property
     def alive(self) -> bool:
-        """有没有值得活着的东西。桥是唯一硬依赖 —— 没桥的 core 只是空转。"""
-        return self.bridge is not None
+        """有没有值得活着的东西。批次 2b 起**生活时钟也是活着的理由**：
+        就算 QQ 没启用，她的时间轴也在 core 里独立走（GUI 关掉不冻结）。"""
+        return self.bridge is not None or bool(self.life_clocks)
 
 
 def build_core_stack(config_manager, chat_manager) -> CoreStack:
-    """装配 QQ 半边的全部挂件（build_bridge 返回 None = QQ 没启用）。"""
+    """装配 QQ 半边 + 生活时钟（批次 2b：生活也归 core，GUI 关掉不冻结）。"""
     stack = CoreStack()
+
+    # 生活时钟：**先于桥**装配 —— 它不依赖 QQ，桥没启用也要活着
+    try:
+        from .life_clock import LifeClock
+        names = _all_persona_names(chat_manager)
+        stack.life_clocks = [LifeClock(chat_manager, n) for n in names]
+    except Exception as exc:  # noqa: BLE001 —— 时钟失败不连坐桥
+        stack.life_clocks = []
+        logger.warning("core: 生活时钟构建失败: %s", exc)
+
     try:
         from .qq_bridge import build_bridge
         bridge = build_bridge(config_manager, chat_manager)
@@ -70,7 +83,8 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
         logger.warning("core: QQ 桥构建失败: %s", exc)
         return stack
     if bridge is None:
-        logger.info("core: QQ 桥未启用（settings 关着或 mode=L0 且未配置）")
+        logger.info("core: QQ 桥未启用（settings 关着或 mode=L0 且未配置）—— "
+                    "生活时钟仍在此进程推进")
         return stack
     stack.bridge = bridge
     stack.persona = (getattr(bridge.settings, "persona", "") or
@@ -113,6 +127,16 @@ def _current_persona(chat_manager) -> str:
         return pid or "银狼"
     except Exception:
         return "银狼"
+
+
+def _all_persona_names(chat_manager) -> list:
+    """全部人设名 —— 与 GUI 侧 `_start_life_clock` 同一条取法。"""
+    try:
+        mgr = getattr(chat_manager, "persona_manager", None)
+        names = [p.name for p in mgr.get_all_personas()] if mgr else []
+    except Exception:
+        names = []
+    return names or [_current_persona(chat_manager)]
 
 
 def _build_profile_sync(bridge, chat_manager, persona: str):
@@ -193,16 +217,51 @@ class CoreRuntime:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("core: 发说说失败: %s", exc)
 
+    async def life_tick(self) -> None:
+        """60 秒一拍：到点的时钟各推进一步（没到点的一次 API 都不发）。
+
+        语义与 GUI 侧 `_check_life_clocks` 一致 —— `due()` 不过零调用。
+        """
+        for clock in self.stack.life_clocks:
+            try:
+                if not clock.due():
+                    continue
+                await clock.tick()
+            except Exception as exc:  # noqa: BLE001 —— 一个时钟坏了不连坐别的
+                logger.warning("core: 生活推进失败（%s）: %s",
+                               getattr(clock, "persona", "?"), exc)
+
+    async def prime(self) -> None:
+        """启动即补算离线空白（GUI/_run_wechat_bot 旧路径的同款第一步）。
+
+        catch_up 内部已限 LLM 次数（≤1 次/人设，life_clock G-2 钉着），
+        这里只兜"炸了不许拖主循环"。
+        """
+        for clock in self.stack.life_clocks:
+            try:
+                produced = await clock.catch_up()
+                if produced:
+                    logger.info("core: [%s] 补算离线经历 %d 条",
+                                getattr(clock, "persona", "?"), len(produced))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("core: [%s] 离线补算失败（不影响在线推进）: %s",
+                               getattr(clock, "persona", "?"), exc)
+
     async def run(self) -> None:
-        """主循环：桥 + 两拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
-        bridge_task = asyncio.ensure_future(self.stack.bridge.start())
-        tick_task = asyncio.ensure_future(self._loop(self.tick, TICK_SEC))
-        qzone_task = asyncio.ensure_future(self._loop(self.qzone_tick,
-                                                      QZONE_TICK_SEC))
+        """主循环：桥 + 三拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
+        await self.prime()
+        tasks = [
+            asyncio.ensure_future(self.stack.bridge.start())
+            if self.stack.bridge is not None else None,
+            asyncio.ensure_future(self._loop(self.tick, TICK_SEC)),
+            asyncio.ensure_future(self._loop(self.qzone_tick, QZONE_TICK_SEC)),
+            asyncio.ensure_future(self._loop(self.life_tick, LIFE_TICK_SEC)),
+        ]
+        tasks = [t for t in tasks if t is not None]
         try:
-            await asyncio.gather(bridge_task, tick_task, qzone_task)
+            await asyncio.gather(*tasks)
         finally:
-            for t in (bridge_task, tick_task, qzone_task):
+            for t in tasks:
                 if not t.done():
                     t.cancel()
 

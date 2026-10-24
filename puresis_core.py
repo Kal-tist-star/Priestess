@@ -76,7 +76,7 @@ def main() -> int:
     from src.services.core_host import CoreRuntime, build_core_stack
     stack = build_core_stack(config_manager, chat_manager)
     if not stack.alive:
-        log.info("core: QQ 未启用，无事可做 —— 退出（GUI 侧桥接不受影响）")
+        log.info("core: QQ 未启用且生活时钟也没建成 —— 无事可做，退出")
         lock.release()
         return 0
 

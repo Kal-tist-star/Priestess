@@ -186,10 +186,23 @@ class BackgroundWiringMixin:
     def _start_life_clock(self):
         """起生活时钟：先补算离线空白，再开 60 秒轮询。
 
+        批次 2b（2026-10-25）：core 模式下生活时钟**归 core 宿主** ——
+        GUI 关掉她的人生继续走（这正是 A 线"她有自己的时钟"的完整形态）。
+        `core.enabled=false` 的回退模式下仍走本进程的旧路径（语义不变）。
+
         **两步的顺序不能反**：先 catch_up 再 start 定时器，否则定时器的第一次
         `due()` 会看见"上次是三天前"而立刻 tick 一条 —— 于是三天的空白被压成
         一条"刚才在打排位"，补算的白做了。
         """
+        try:
+            if self._core_host_enabled():
+                self._life_clocks = []
+                import logging as _logging
+                _logging.getLogger(__name__).info(
+                    "生活时钟由 core 宿主推进（GUI 关闭不冻结）")
+                return
+        except Exception:
+            pass  # 探测失败回落旧路径
         try:
             import asyncio
             from ..services.life_clock import LifeClock

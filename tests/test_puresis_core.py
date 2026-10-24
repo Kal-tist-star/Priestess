@@ -157,6 +157,14 @@ def _patch_components(monkeypatch, bridge_factory, *,
 
 
 def test_gc2_bridge_none_means_not_alive(monkeypatch):
+    """批次 2b 后语义：QQ 没启用**且**生活时钟也建不成，core 才无事可做
+    （只有前者时 GL2 钉着：时钟独立支撑 alive）。"""
+    import src.services.life_clock as lc
+
+    def _broken(cm, n):
+        raise RuntimeError("clock broken")
+
+    monkeypatch.setattr(lc, "LifeClock", _broken)
     _patch_components(monkeypatch, lambda cfg, cm: None)
     stack = build_core_stack(SimpleNamespace(), SimpleNamespace())
     assert not stack.alive
@@ -338,3 +346,136 @@ def test_gc5c_topology_gate():
     src = inspect.getsource(bw)
     assert "_core_host_enabled" in src and "core_running" in src, \
         "GUI 的 core 分支被删了 —— QQ 又回到只活在窗口里"
+
+
+# ══════════════════════════════════════════════════════════
+#  批次 2b · 生活时钟属主移交（2026-10-25）
+# ══════════════════════════════════════════════════════════
+
+class _FakeClock:
+    def __init__(self, persona="银狼", due=True, fail=False):
+        self.persona = persona
+        self._due = due
+        self._fail = fail
+        self.ticked = 0
+        self.caught_up = 0
+
+    def due(self):
+        return self._due
+
+    async def tick(self):
+        if self._fail:
+            raise RuntimeError("boom")
+        self.ticked += 1
+
+    async def catch_up(self):
+        self.caught_up += 1
+        return []
+
+
+# ── G-L1: life_tick 的 due() 纪律 ───────────────────────────────────
+
+def test_gl1_life_tick_respects_due():
+    idle, busy = _FakeClock("银狼", due=False), _FakeClock("流萤", due=True)
+    stack = _stack()
+    stack.life_clocks = [idle, busy]
+    rt = CoreRuntime(stack)
+    asyncio.run(rt.life_tick())
+    assert idle.ticked == 0, "due() 不过也推进 —— 违反『一次 API 都不发』"
+    assert busy.ticked == 1
+
+
+def test_gl1b_one_clock_failure_does_not_take_others():
+    broken, ok = _FakeClock("凯尔希", fail=True), _FakeClock("流萤")
+    stack = _stack()
+    stack.life_clocks = [broken, ok]
+    rt = CoreRuntime(stack)
+    asyncio.run(rt.life_tick())          # 不许抛
+    assert ok.ticked == 1, "一个时钟炸了连坐别的时钟"
+
+
+def test_gl1c_prime_catches_up_all():
+    a, b = _FakeClock("银狼"), _FakeClock("流萤")
+    stack = _stack()
+    stack.life_clocks = [a, b]
+    asyncio.run(CoreRuntime(stack).prime())
+    assert a.caught_up == 1 and b.caught_up == 1
+
+
+# ── G-L2: 无桥也活（生活是独立的活着理由）─────────────────────────
+
+def test_gl2_life_clocks_built_even_without_bridge(monkeypatch):
+    import src.services.life_clock as lc
+    import src.services.qq_bridge as qb
+    made = []
+
+    class _Rec:
+        def __init__(self, cm, name):
+            made.append(name)
+
+    monkeypatch.setattr(lc, "LifeClock", _Rec)
+    monkeypatch.setattr(qb, "build_bridge", lambda cfg, cm: None)
+    cm = SimpleNamespace(
+        persona_manager=SimpleNamespace(get_all_personas=lambda: [
+            SimpleNamespace(name="银狼"), SimpleNamespace(name="流萤")]),
+        current_session=None)
+    stack = build_core_stack(SimpleNamespace(get=lambda k, d=None: {}), cm)
+    assert made == ["银狼", "流萤"], "没给全部人设建时钟"
+    assert stack.bridge is None
+    assert stack.alive, "QQ 没启用就退出 —— 生活时钟被连坐（批次 2b 的核心回归点）"
+
+
+# ── G-L4: GUI 分支（core 模式跳过，回退模式旧行为）────────────────
+
+def test_gl4_gui_core_mode_skips_life_clock(monkeypatch):
+    import src.services.life_clock as lc
+    made = []
+    monkeypatch.setattr(lc, "LifeClock",
+                        lambda cm, n: made.append(n) or _FakeClock(n))
+    w = _fake_window(core_enabled=True)
+    started = []
+    w._life_timer = SimpleNamespace(start=lambda ms: started.append(ms))
+    w.persona_manager = SimpleNamespace(
+        get_all_personas=lambda: [SimpleNamespace(name="银狼")])
+    w._start_life_clock()
+    assert made == [] and started == [], \
+        "core 模式下 GUI 还在推进生活 —— 双时钟会把她的生活推两倍速"
+    assert w._life_clocks == []
+
+
+def test_gl4b_gui_fallback_mode_keeps_legacy_path(monkeypatch):
+    import src.services.life_clock as lc
+    made = []
+    monkeypatch.setattr(lc, "LifeClock",
+                        lambda cm, n: made.append(n) or _FakeClock(n))
+    import asyncio as aio
+    ensured = []
+    monkeypatch.setattr(aio, "ensure_future", lambda c: ensured.append(c))
+
+    w = _fake_window(core_enabled=False)
+    started = []
+    w._life_timer = SimpleNamespace(start=lambda ms: started.append(ms))
+    w.persona_manager = SimpleNamespace(
+        get_all_personas=lambda: [SimpleNamespace(name="银狼"),
+                                  SimpleNamespace(name="流萤")])
+    w._qq_bridge = None
+    w._start_life_clock()
+    assert made == ["银狼", "流萤"], "回退模式旧路径失效"
+    assert started == [60000], "回退模式 60 秒拍没起"
+    assert len(ensured) == 2, "回退模式要先 catch_up 两个时钟"
+    for c in ensured:
+        c.close()
+
+
+# ── G-L5: 拓扑断言 ─────────────────────────────────────────────────
+
+def test_gl5_topology_gate():
+    """core 宿主必须真跑生活时钟；GUI 的 core 分支必须在位。"""
+    from src.services import core_host as ch
+    src = inspect.getsource(ch.CoreRuntime.run)
+    assert "self.life_tick" in src, "core 主循环没挂生活拍钟"
+    assert "self.prime()" in src, "core 启动没做离线补算"
+
+    from src.gui import background_wiring as bw
+    gui_src = inspect.getsource(bw.BackgroundWiringMixin._start_life_clock)
+    assert "_core_host_enabled" in gui_src, "GUI 的生活时钟 core 分支被删了"

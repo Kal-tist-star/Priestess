@@ -4,7 +4,7 @@
 
 口径(2026-10-03 固化; 与 2026-09 手工扫描的对账见 模块清单.md 第五节):
 - 对象   = src/ 下顶层 class/def(方法不算; 顶层常量赋值不收)
-- 引用面 = src + scripts + tests + main.py + run_wechat_bot.py 的 AST 代码层
+- 引用面 = src + scripts + tests + main.py + puresis_core.py 的 AST 代码层
            (注释/docstring/字符串常量不算引用)
 - 名字匹配 = ast.Name ∪ ast.Attribute.attr ∪ ImportFrom 别名
 - A 类 = 全仓零出现; B 类 = 仅定义文件内出现(默认只列公开名, --all 连私有)
@@ -35,7 +35,7 @@ def collect_uses():
         glob.glob("src/**/*.py", recursive=True)
         + glob.glob("scripts/**/*.py", recursive=True)
         + glob.glob("tests/**/*.py", recursive=True)
-        + ["main.py", "run_wechat_bot.py"]))
+        + ["main.py", "puresis_core.py"]))
     uses = defaultdict(set)
     for p in ref:
         if not os.path.exists(p):

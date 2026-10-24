@@ -186,7 +186,7 @@ def test_g8_life_clock_does_not_import_pyqt(tmp_path):
     """`life_clock.py` 静态断言不 import PyQt6。
 
     变异方式：在文件顶部加 `from PyQt6.QtCore import QTimer` → 红。
-    `run_wechat_bot.py` 是 `asyncio.run()` 起的 headless 进程，一旦这里
+    `puresis_core.py` 是 `asyncio.run()` 起的 headless 进程，一旦这里
     import 了 Qt，"她在没开桌面端的时候也过日子"就只在你开着电脑时成立。
 
     查 AST 而不是 grep 源码：模块 docstring 里就写着 "不得 import PyQt6"

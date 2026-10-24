@@ -13,8 +13,8 @@
 
 ## 三条硬约束（各自对应一条门禁）
 
-1. **不得 import PyQt6**。`run_wechat_bot.py` 是 headless 的（`asyncio.run`），
-   "她有自己生活"必须在那条路径上也成立。G-8 用静态断言守这条。
+1. **不得 import PyQt6**。批次 2b 起生活时钟归 `puresis_core.py` 无头宿主
+   （`asyncio.run`），"她有自己生活"必须在那条路径上也成立。G-8 用静态断言守这条。
 2. **每次 `catch_up()` 最多 1 次 LLM 调用**。"每次开机烧 20 次 API"是这类
    功能最常见的翻车方式。72 小时的空白也只准调一次（G-2）。
 3. **首跑不许编造历史**。`last_sim` 为 None 时 `gap` 按 0 处理, 只产 1 条
