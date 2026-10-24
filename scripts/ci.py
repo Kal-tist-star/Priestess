@@ -97,6 +97,9 @@ FAST = (
     # 走一遍真机链路不抛 (2026-10-23 群里说话炸 describe_trend 的回归门禁)
     "test_emotion_trend_interface.py",
     "test_pet_emotion.py",
+    # 预算汇合点: 四人设记忆必到场 / 裁剪必 WARNING / 逐段不连坐 /
+    # 预算随底座放大 / contact_hint 不重复 (2026-10-24 银狼记忆从未到场事故)
+    "test_prompt_budget_gate.py",
     "test_prompt_owner_baseline.py",
     "test_realtime_info.py",
     "test_qq_bridge.py",

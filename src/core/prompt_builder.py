@@ -1,13 +1,36 @@
 """系统提示构建器 — 从 ChatManager 提取的独立模块
 
-按优先级分层拼接系统提示，超长时自动裁剪低优先级内容。
+按优先级分层拼接系统提示。
 
-B1 P1（2026-10-21）加了第 25 个参数 `contact_context`，用来支持"同一人设
-同时跟多个人说话"（QQ 场景）。**不传它时走的是今天这条路，一个字节都不变**，
-由 tests/test_prompt_owner_baseline.py 的 G-11 快照门禁钉死。
+2026-10-24 分层重排（「汇合点门禁」批次，修的是实测事故）：
+  旧语义是 P0/P1 无条件拼接、P2 超预算**断尾丢弃**（第一个装不下的
+  P2 段连同其后所有段一起没）且只记 debug 日志。后果：底座大的人设
+  （银狼 P0≈3022 tok，总预算 3200）每一轮都把**全部记忆段**裁掉——
+  检索、情景记忆、长期印象、反思，一次都没到过模型眼前；而库里 27 个
+  会话 21 个是银狼。上游还在调检索召回，等于给一个到不了模型的输出
+  做优化。新语义：
+
+    P0 身份（无条件）: 人设 + 语言技能 + 心情 + 模式指令 + 纪律 + 安全边界
+    P1 自我与记忆（无条件）: 关系/情感/画像/认知块/话题/时间/生活/
+       突然想起/反思/情景记忆/检索记忆/长期印象 —— **全部保送**，
+       记忆与生活同级：都是「她是谁」，不是配饰
+    P2 配饰（可裁，但必须可见）: 游戏/纠错教训/节奏/锚点/实时信息/表情包
+
+  预算不再是一把死尺：有效预算 = max(MAX_TOKENS, P0+P1 实占 + P2_ROOM)，
+  保证配饰段在任何人设底座下都有保底空间；裁剪从「断尾」改为「逐段」，
+  大段被裁不再连坐后面的小段。任何非空 P2 段被裁都打 **WARNING**；
+  P0+P1 超过 HARD_CAP 打 **ERROR**（身份段设计上不裁，超顶只能瘦身人设）。
+  顺带修掉 contact_hint 在非主人路径被 append 两次的重复注入。
+  门禁：tests/test_prompt_budget_gate.py；桌面端零回归快照见
+  tests/test_prompt_owner_baseline.py（实测本批**无需重录**：主人路径
+  无人设超支时新旧输出逐字节相同，层级边界在输出串里不留痕）。
+
+B1 P1（2026-10-21）加了 `contact_context` 参数，用来支持"同一人设
+同时跟多个人说话"（QQ 场景）。
 """
 
 from datetime import datetime
+from typing import Optional
 from ..utils.logger import get_logger
 from ..utils.text_cleaner import PET_EMOTION_WORDS
 from .contact_context import ContactContext
@@ -31,13 +54,15 @@ def estimate_tokens(text: str) -> int:
 class PromptBuilder:
     """系统提示构建器
 
-    优先级：
-      P0（必须）: 人设约束 + 心情 + 模式指令
-      P1（重要）: 关系阶段 + 用户情感 + 时间上下文
-      P2（辅助）: 情景记忆 + 长期记忆 + 游戏上下文 + 表情包
+    优先级（2026-10-24 重排，详见模块 docstring）：
+      P0（必须）: 人设约束 + 心情 + 模式指令 + 纪律 + 安全边界
+      P1（重要）: 关系阶段 + 用户情感 + 时间上下文 + **生活 + 全部记忆段**
+      P2（配饰，可裁但可见）: 游戏上下文 + 纠错教训 + 节奏 + 锚点 + 实时信息 + 表情包
     """
 
-    MAX_TOKENS = 3200  # 系统提示 token 预算（Phase 3: 2800→3200 给内心独白+模式留空间）
+    MAX_TOKENS = 3200  # 基础预算（保底值；有效预算见 build() 尾部的动态计算）
+    P2_ROOM = 800      # P0+P1 之外，留给 P2 配饰段的保底空间（token）
+    HARD_CAP = 12000   # P0+P1 兜底上限：超过打 ERROR（身份段不裁，只能瘦身人设）
 
     @staticmethod
     def build(base_prompt: str, persona_name: str,
@@ -62,7 +87,8 @@ class PromptBuilder:
               drive_behavior: dict = None,
               inner_thought: str = None,
               conversation_mode: str = None,
-              contact_context: "ContactContext" = None) -> str:
+              contact_context: "ContactContext" = None,
+              audit: Optional[dict] = None) -> str:
         """构建完整系统提示
 
         Args:
@@ -84,16 +110,18 @@ class PromptBuilder:
             contact_context: 当前对话者（B1 P1）。**None 时完全走今天的老路径**；
                 给值时 relationship / emotion_trend / user_profile / episodic
                 四段改从它取，并插入一段"正在跟你说话的人"。
+            audit: 可选的**只读出参**。传入 dict 时，build 会把装配事实填进去：
+                sections（每段的名字与层级）/ p0p1_tokens / effective_budget /
+                total_tokens / dropped_p2。不传时行为与旧版完全一致（返回 str）。
 
         Returns:
             完整系统提示字符串
         """
+        # 每段 (层级, 名字, 文本)。名字进日志与 audit —— 裁剪必须能说出
+        # 「裁掉了谁」，否则又是"系统自以为注入了"。
         sections = []
 
         # ── B1 P1: 当前对话者（插入式，不传 contact_context 时整段跳过）──
-        # 为什么用插入式而不是重排函数体：这条路上每天跑着桌面端的每一次回复，
-        # 重排缩进的风险远大于收益。零回归由 G-11 快照门禁钉死
-        # （tests/test_prompt_owner_baseline.py）。
         contact_hint = ""
         if contact_context is not None:
             # 四段"对某个人"的状态从上下文里取。主人给的就是老实例，
@@ -109,22 +137,22 @@ class PromptBuilder:
             contact_hint = contact_context.as_prompt_hint()
 
         # ── P0: 核心指令（不可裁剪）──
-        sections.append(("p0", base_prompt))
+        sections.append(("p0", "persona_base", base_prompt))
 
         # ── P0: 角色语言技能（从原作台词蒸馏）──
         try:
             from config.persona_language_skills import build_language_prompt
             lang_skill = build_language_prompt(persona_name)
             if lang_skill:
-                sections.append(("p0", lang_skill))
+                sections.append(("p0", "language_skills", lang_skill))
         except Exception:
             pass
 
         if mood_engine:
-            sections.append(("p0", mood_engine.describe_for_prompt()))
+            sections.append(("p0", "mood", mood_engine.describe_for_prompt()))
 
         if is_call_mode:
-            sections.append(("p0",
+            sections.append(("p0", "call_mode",
                 "当前是**语音通话模式**。你正在用声音和对方交流。"
                 "请使用语音情绪标签来控制你的语气节奏，如(温柔)(叹息)(停顿)(笑声)(生气)等。"
             ))
@@ -134,7 +162,7 @@ class PromptBuilder:
             # 桌宠静默回落待机, 两边各自读着都对。门禁: test_pet_emotion.py 的 E4。
             # 标记形态用**方括号**的理由见 text_cleaner 里那张表的注释(圆括号会被
             # strip_actions 按情绪关键词表吃掉, (思考)/(爱)/(喜欢) 都保不住)。
-            sections.append(("p0",
+            sections.append(("p0", "text_mode",
                 "当前是**文字聊天模式**。不要使用任何语音情绪标签"
                 "(如(温柔)(叹息)(停顿))——用自然的文字表达情绪即可。"
                 "另外, 在回复的**末尾**可以带一个情绪标记, 格式: [情绪:开心]。"
@@ -146,7 +174,7 @@ class PromptBuilder:
         # ── P0: 表情符号纪律（2026-09-21 用户反馈: 句中/重复 emoji 无逻辑）──
         # B1 P4 补最后一句：原句限制的是 emoji，但措辞会被模型泛化成"少用符号"，
         # 把颜文字一起压掉。原句是用户反馈驱动的，一个字不动，只加边界。
-        sections.append(("p0",
+        sections.append(("p0", "emoji_discipline",
             "表情符号纪律：emoji 只在情绪确实强烈时偶尔使用，一条回复最多一个，"
             "且只放在句尾；不要插在句子中间，不要连续重复同一个。"
             "颜文字（如 (￣▽￣)、orz、=_=）不受此限，可以正常使用——它属于文字，"
@@ -158,7 +186,7 @@ class PromptBuilder:
         # 这一点由 G-11 快照门禁（tests/test_prompt_owner_baseline.py）钉死。
         if contact_context is not None and not contact_context.is_owner:
             from ..services.source_trust import SOURCE_TRUST_RULE
-            sections.append(("p0", SOURCE_TRUST_RULE))
+            sections.append(("p0", "source_trust", SOURCE_TRUST_RULE))
             privacy = ""
             owner_facts = contact_context.owner_facts
             if owner_facts is not None:
@@ -167,30 +195,31 @@ class PromptBuilder:
                 except Exception:  # noqa: BLE001 - 清单坏了不该让她说不出话
                     privacy = ""
             if privacy:
-                sections.append(("p0", privacy))
-            if contact_hint:
-                sections.append(("p1", contact_hint))
+                sections.append(("p0", "privacy_rules", privacy))
+            # contact_hint 只在下面 P1 集群里 append 一次。
+            # （2026-10-24 修：旧代码在这里和 P1 集群里各 append 一次，
+            #   非主人路径每轮重复注入同一段。）
 
         # ── 对话模式（Phase 3: BASE/DEEP）──
         if conversation_mode:
-            sections.append(("p1", conversation_mode))
+            sections.append(("p1", "conversation_mode", conversation_mode))
 
         # ── 内心独白（Phase 3: 回复前的私人思考）──
         if inner_thought:
-            sections.append(("p1", f"[你的内心想法]\n{inner_thought}"))
+            sections.append(("p1", "inner_thought", f"[你的内心想法]\n{inner_thought}"))
 
         # ── P1: 情感与关系（重要，优先保留）──
         if personality_core:
             drive_text = personality_core.describe_for_prompt()
             if drive_text:
-                sections.append(("p1", drive_text))
+                sections.append(("p1", "personality_core", drive_text))
 
         # ── B1 P1: 当前对话者是谁（主人返回空串 = 整段不出现）──
         if contact_hint:
-            sections.append(("p1", contact_hint))
+            sections.append(("p1", "contact_who", contact_hint))
 
         if relationship:
-            sections.append(("p1", relationship.describe_for_prompt()))
+            sections.append(("p1", "relationship", relationship.describe_for_prompt()))
 
         if emotion_trend:
             # 优先使用详细的 prompt 文本。
@@ -202,55 +231,60 @@ class PromptBuilder:
             #   · `EmotionTrend`（桌面路径）：`get_prompt_text()` 恒非空，走不到这里。
             detailed = emotion_trend.get_prompt_text()
             if detailed:
-                sections.append(("p1", detailed))
+                sections.append(("p1", "emotion_trend", detailed))
             else:
                 trend_text = emotion_trend.describe_trend()
                 if trend_text:
-                    sections.append(("p1", f"## 用户的情感状态\n{trend_text}"))
+                    sections.append(("p1", "emotion_trend", f"## 用户的情感状态\n{trend_text}"))
 
         # 用户画像
         if user_profile:
             profile_text = user_profile.get_profile_text()
             if profile_text:
-                sections.append(("p1", profile_text))
+                sections.append(("p1", "user_profile", profile_text))
 
         # 自编辑认知块（批次 5, MemGPT 式）—— 她自己维护的长期认知
         if core_memory_text:
-            sections.append(("p1", core_memory_text))
+            sections.append(("p1", "core_memory", core_memory_text))
 
         # 话题链
         if topic_chain:
             topic_text = topic_chain.get_context_text()
             if topic_text:
-                sections.append(("p1", topic_text))
+                sections.append(("p1", "topic_chain", topic_text))
 
         # 时间上下文
         if last_message_time:
             time_str = last_message_time.strftime("%Y年%m月%d日 %H:%M")
             days = (datetime.now() - last_message_time).days
             ago = "今天" if days == 0 else ("昨天" if days == 1 else f"{days}天前")
-            sections.append(("p1",
+            sections.append(("p1", "time_context",
                 f"现在的时间是{datetime.now().strftime('%Y年%m月%d日 %H:%M')}。"
                 f"你上次和你的聊天伙伴对话是在{time_str}（{ago}）。"
                 f"你可以自然地根据这个时间间隔来开启对话。"
             ))
 
-        # ── P2: 辅助信息（可裁剪）──
-        if recalled_memory:
-            sections.append(("p2", f"## 你突然想起来的事\n{recalled_memory}"))
-
-        # 生活模拟片段（批次 6）—— 她空闲时自己过的生活, 让对话接得上
+        # 生活模拟片段 —— 她空闲时自己过的生活, 让对话接得上
+        # （2026-10-23 从 P2 提到 P1：P2 断尾时它整段被裁，生活等于没注入）
         if life_text:
-            sections.append(("p1", life_text))
+            sections.append(("p1", "life", life_text))
+
+        # ── P1: 记忆段（2026-10-24 从 P2 保送上来）──
+        # 它们是产品主体：她记得谁、想起什么、沉淀了什么。旧 P2 断尾 + 3200
+        # 死预算下，银狼（P0≈3022）一轮都没送到过。检索/召回做得再好，
+        # 到不了模型眼前等于没做。
+        if recalled_memory:
+            sections.append(("p1", "recalled_memory",
+                f"## 你突然想起来的事\n{recalled_memory}"))
 
         # 反思洞察（批次 8A）—— 每隔一段对话她自己沉淀的自省与认知, 注入防「写而不读」
         if insights_text:
-            sections.append(("p2", insights_text))
+            sections.append(("p1", "insights", insights_text))
 
         if episodic:
             ep_context = episodic.get_episodes_for_prompt(limit=3)
             if ep_context:
-                sections.append(("p2", ep_context))
+                sections.append(("p1", "episodic", ep_context))
 
         # 记忆数据库检索 — 使用混合检索器（Phase 2）
         if storage and user_query:
@@ -271,32 +305,36 @@ class PromptBuilder:
                     limit=5,
                 )
                 if related:
-                    sections.append(("p2", format_related_memories(related)))
-            except Exception:
-                pass
+                    sections.append(("p1", "memory_retrieval",
+                        format_related_memories(related)))
+            except Exception as exc:
+                # 记忆检索失败 ≠ 可以静默：她这轮没有记忆可用，必须留痕
+                #（2026-10-24：旧代码 except pass，检索坏了连日志都没有）
+                logger.warning("记忆检索段构建失败，本轮未注入检索记忆: %s", exc)
 
         if mem:
             ctx = mem.build_deep_context(persona_name, query=user_query)
             if ctx:
-                sections.append(("p2",
+                sections.append(("p1", "long_term_memory",
                     f"以下是你通过长期相处，对你的聊天伙伴形成的**自然印象和记忆**。"
                     f"自然地融入你的话语中，不需要逐条背诵。\n{ctx}"
                 ))
 
+        # ── P2: 配饰信息（可裁，但逐段裁 + 裁了必须 WARNING）──
         if game_context:
-            sections.append(("p2", game_context))
+            sections.append(("p2", "game", game_context))
 
         # 纠错学习
         if correction_learner:
             lessons_text = correction_learner.get_prompt_text()
             if lessons_text:
-                sections.append(("p2", lessons_text))
+                sections.append(("p2", "correction_lessons", lessons_text))
 
         # 对话节奏
         if rhythm_analyzer:
             rhythm_text = rhythm_analyzer.get_prompt_text()
             if rhythm_text:
-                sections.append(("p2", rhythm_text))
+                sections.append(("p2", "rhythm", rhythm_text))
 
         # 情感锚点
         if emotion_anchor:
@@ -304,7 +342,7 @@ class PromptBuilder:
                 current_emotion=emotion_trend.current.discrete if emotion_trend else ""
             )
             if anchor_text:
-                sections.append(("p2", anchor_text))
+                sections.append(("p2", "emotion_anchor", anchor_text))
 
         # 实时信息（天气/热梗/节日）
         try:
@@ -312,7 +350,7 @@ class PromptBuilder:
             rt = get_realtime_service()
             rt_text = rt.get_prompt_text()
             if rt_text:
-                sections.append(("p2", rt_text))
+                sections.append(("p2", "realtime_info", rt_text))
         except Exception:
             pass
 
@@ -338,27 +376,63 @@ class PromptBuilder:
                     persona=persona_name,
                     tags=decision["tags"],
                 )
-                sections.append(("p2", sticker_section))
+                sections.append(("p2", "stickers", sticker_section))
         except Exception:
             pass
 
-        # ── 按优先级拼接，超出预算时裁剪 P2 ──
+        # ── 装配：P0/P1 无条件，P2 按有效预算逐段裁 ──
         prompt = ""
         p2_buffer = []
-        for priority, text in sections:
+        for priority, name, text in sections:
             if priority in ("p0", "p1"):
                 prompt += "\n\n" + text
             else:
-                p2_buffer.append(text)
+                p2_buffer.append((name, text))
 
-        # P2 内容按重要性排序（记忆 > 游戏 > 表情包）
-        for p2_text in p2_buffer:
-            test = prompt + "\n\n" + p2_text
-            if estimate_tokens(test) < PromptBuilder.MAX_TOKENS:
-                prompt += "\n\n" + p2_text
+        p0p1_est = estimate_tokens(prompt)
+        # 有效预算随人设底座放大：瘦人设用基础预算，胖人设保证配饰仍有保底空间。
+        # （旧的固定 3200 让银狼的配饰空间恒为 0——见模块 docstring 的事故。）
+        effective_budget = max(PromptBuilder.MAX_TOKENS,
+                               p0p1_est + PromptBuilder.P2_ROOM)
+
+        included_p2 = []
+        dropped_p2 = []
+        for name, text in p2_buffer:
+            test = prompt + "\n\n" + text
+            if estimate_tokens(test) < effective_budget:
+                prompt = test
+                included_p2.append(name)
             else:
-                logger.debug(f"P2 内容超出预算，已裁剪 ({estimate_tokens(p2_text)} tokens)")
-                break
+                dropped_p2.append((name, estimate_tokens(text)))
+
+        if dropped_p2:
+            # 必须是 WARNING：裁剪是"这段内容本轮没有到达模型"的事实，
+            # debug 级等于静默（旧代码就是这么把记忆裁丢了一个月没人发现）。
+            logger.warning(
+                "P2 配饰段超预算被裁 [人设=%s]：%s —— 这些内容本轮没有到达模型"
+                "（P0+P1≈%d tok，有效预算=%d）",
+                persona_name,
+                ", ".join(f"{n}({t}tok)" for n, t in dropped_p2),
+                p0p1_est, effective_budget,
+            )
+
+        total_est = estimate_tokens(prompt)
+        if total_est > PromptBuilder.HARD_CAP:
+            # 身份段（P0+P1）设计上不裁。超顶不是在这里截断能解决的——
+            # 只能瘦身人设或收敛记忆段生成器。ERROR 让它每天都被看见。
+            logger.error(
+                "系统提示 P0+P1 已占 %d tok，超过 HARD_CAP=%d（人设=%s）—— "
+                "身份段不裁，请瘦身人设/语言技能或收敛记忆段生成器",
+                total_est, PromptBuilder.HARD_CAP, persona_name,
+            )
+
+        if audit is not None:
+            audit["sections"] = [(tier, name) for tier, name, _ in sections]
+            audit["p0p1_tokens"] = p0p1_est
+            audit["effective_budget"] = effective_budget
+            audit["total_tokens"] = total_est
+            audit["included_p2"] = included_p2
+            audit["dropped_p2"] = dropped_p2
 
         return prompt
 

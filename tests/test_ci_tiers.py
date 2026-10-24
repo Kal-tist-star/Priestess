@@ -169,9 +169,14 @@ def test_fast_tier_stays_fast():
     真实私聊**(实测老 build.bat 打出的包里 926 条 messages + 非空 deepseek
     key) —— 这种事故只有构建时才知道, 而构建不会天天做, 只能靠门禁盯住
     spec/脱敏/备份这三处实现。1 个文件的量, 换"发出去的包不泄私"很划算。
+
+    2026-10-24 调到 84: 新增 `test_prompt_budget_gate.py`(5 用例 / 0.8s),
+    纯逻辑不碰 Qt。它守的是**记忆段必须真的到模型眼前**——旧 P2 断尾裁剪
+    把银狼(底座≈3022 tok/预算3200)的记忆一轮不落地全裁掉且只有 debug 日志,
+    上游调检索召回全白调。守的就是"汇合点裁剪必须可见"这件事本身。
     """
-    assert len(ci.FAST) <= 83, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 83 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 84, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 84 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

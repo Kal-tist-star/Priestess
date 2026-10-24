@@ -265,26 +265,31 @@ def test_g11c_baseline_actually_contains_the_sections(monkeypatch):
         assert marker in got, f"基线里缺了这一段: {marker!r}"
 
 
-def test_g11d_life_text_survives_p2_budget_cut(monkeypatch):
-    """生活段必须在 P1：P2 预算吃完时它仍留在 prompt 里
+def test_g11d_life_and_memory_survive_p2_budget_cut(monkeypatch):
+    """生活段与记忆段必须在 P1：P2 预算吃完时它们仍留在 prompt 里
 
-    2026-10-23 P1 真机验收发现：`prompt_builder.py:355-361` 的 P2 裁剪是
-    `break` —— P0+P1 吃满 `MAX_TOKENS` 时第一个 P2 段（`life_text`）被整段
-    丢掉，生活等于没注入（日志 `P2 内容超出预算，已裁剪 (47 tokens)`）。
-    修法是把 `life_text` 提到 P1（P1 段直接拼，不参与预算裁剪）。
+    2026-10-23 P1 真机验收发现：P2 裁剪是断尾，P0+P1 吃满 MAX_TOKENS 时
+    第一个 P2 段（`life_text`）被整段丢掉，生活等于没注入。修法是把
+    `life_text` 提到 P1。
+    2026-10-24 扩展：全部记忆段（recalled_memory 等）同样从 P2 保送 P1 ——
+    银狼底座 3022 tok 下旧预算让记忆一轮都没到场过（详见
+    tests/test_prompt_budget_gate.py 的背景说明）。本条顺手锁桌面路径。
 
-    变异方式（应让本条变红）：把 `sections.append(("p1", life_text))`
-    改回 `("p2", life_text)`。
+    变异方式（应让本条变红）：把 `life_text` / `recalled_memory` 的
+    sections.append 改回 ("p2", ...)。
     """
     from src.core.prompt_builder import PromptBuilder
 
     monkeypatch.setattr(PromptBuilder, "MAX_TOKENS", 200)
+    monkeypatch.setattr(PromptBuilder, "P2_ROOM", 0)   # 配饰零空间
     out = PromptBuilder.build(
         base_prompt="你是银狼。",
         persona_name="银狼",
         life_text="## 你最近的生活\n[昨晚] 困得厉害，想消失一阵。",
-        recalled_memory="- " + "很长的回忆" * 80,   # P2 第一段，超预算
+        recalled_memory="- 他提过要转行",
+        game_context="## 游戏上下文\n" + "很长的画面描述" * 100,  # P2，超预算
     )
 
     assert "## 你最近的生活" in out, "生活段被 P2 预算裁掉了 —— 它必须待在 P1"
-    assert "很长的回忆" not in out, "超预算的 P2 段没被裁，用例前提失效"
+    assert "他提过要转行" in out, "recalled_memory 被裁掉了 —— 记忆段必须保送 P1（2026-10-24）"
+    assert "很长的画面描述" not in out, "超预算的 P2 段没被裁，用例前提失效"
