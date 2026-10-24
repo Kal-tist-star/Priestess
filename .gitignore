@@ -47,3 +47,6 @@ venv/
 
 # ---- 头脑风暴工作区 ----
 .superpowers/
+
+# 运行时角色锁（core 守护进程持有）
+instance-core.lock
