@@ -226,6 +226,10 @@ def test_gd9b_refs_live_in_her_own_dir():
     assert cfg["dir"] == "dafeiyu", "参考音频必须读她自己的目录，不是银狼的"
     assert cfg["primary"] == "voice.wav" and cfg["prompt_txt"] == "transcript.txt"
     assert cfg["aux"], "零样本至少要有辅参考（音色更稳）"
+    # 曼波参考是日语干声：prompt_lang 必须显式 ja。丢了键 payload 会拿
+    # 缺省 zh 去对齐日语参考——克隆直接报废且不报错（2026-10-26 实测：
+    # 转写错一个词整句只出 0.3-1.7s 的碎音频）。
+    assert cfg.get("prompt_lang") == "ja"
 
 
 # ══════════════════════════════════════════════════════════

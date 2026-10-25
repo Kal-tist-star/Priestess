@@ -133,9 +133,9 @@ def _weights_for(persona: str):
 
 
 # 参考组合（主参考 + 辅参考 + 参考目录）：dir = data/reference_audio/<dir>。
-# 银狼 = few-shot 微调权重（试听定稿）；大肥鱼 = 零样本克隆（2026-10-25，
-# 参考音频切自训练素材 84s 桌宠视频的口癖配音——社区角色没有官方音色，
-# 视频配音就是「她听起来那样」的唯一来源）。
+# 银狼 = few-shot 微调权重（试听定稿）；大肥鱼 = 曼波音零样本（2026-10-26，
+# 「お祭りマンボ」干声参考）。prompt_lang 按人设取，缺省 zh——跨语种
+# 参考不改这个键，GPT-SoVITS 会拿中文音素对齐日语参考，克隆直接废掉。
 _PERSONA_REFS = {
     "银狼": {
         "dir": "silver_wolf",
@@ -145,6 +145,9 @@ _PERSONA_REFS = {
     },
     "大肥鱼": {
         "dir": "dafeiyu",
+        # 曼波音（2026-10-26 用户拍板）：参考=「お祭りマンボ」干声(UVR5 分离)，
+        # 日语参考 × 中文输出 = GPT-SoVITS v2 跨语种零样本
+        "prompt_lang": "ja",
         "primary": "voice.wav",
         "aux": ["ref_2.wav", "ref_3.wav", "ref_4.wav"],
         "prompt_txt": "transcript.txt",
@@ -248,7 +251,7 @@ class GptSovitsService(QObject):
             "ref_audio_path": str(ref_dir / cfg["primary"]),
             "aux_ref_audio_paths": [str(ref_dir / a) for a in cfg["aux"]],
             "prompt_text": prompt_txt,
-            "prompt_lang": "zh",
+            "prompt_lang": cfg.get("prompt_lang", "zh"),
             "text_split_method": "cut5",
             "media_type": "wav",
             "parallel_infer": True,
@@ -348,7 +351,7 @@ def synthesize_text(text: str, persona_name: str = None) -> Optional[str]:
         "ref_audio_path": str(ref_dir / cfg["primary"]),
         "aux_ref_audio_paths": [str(ref_dir / a) for a in cfg["aux"]],
         "prompt_text": prompt_txt,
-        "prompt_lang": "zh",
+        "prompt_lang": cfg.get("prompt_lang", "zh"),
         "text_split_method": "cut5",
         "media_type": "wav",
         "parallel_infer": True,
