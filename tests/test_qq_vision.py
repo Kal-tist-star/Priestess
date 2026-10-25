@@ -63,14 +63,27 @@ def test_gi2b_describe_exception_never_escapes(monkeypatch):
     assert "看" in out and "没看清" in out
 
 
-def test_gi3_sticker_segment_not_described(monkeypatch):
+def test_gi3_sticker_intent_described(monkeypatch):
+    """表情包段要被描述——NapCat 只给 emoji_id 不给名字，VLM 是唯一意图来源
+    （2026-10-26 用户问「发表情包她能不能识别意图」后翻转原语义）。"""
+    def fake_desc(img):
+        return "一只柴犬嘲讽地笑"
+    monkeypatch.setattr(qq_vision, "describe_qq_image", fake_desc)
+    out = annotate_images("哈哈", [{"file": "x.gif", "url": "",
+                                    "sub_type": "sticker"}])
+    assert "表情包" in out and "柴犬" in out
+    assert "哈哈" in out
+
+
+def test_gi3b_max_three_descriptions_per_message(monkeypatch):
+    """九图党一条消息最多描述 3 张——物理上限，防烧 token。"""
     calls = []
 
     def fake_desc(img):
         calls.append(img)
-        return "描述"
+        return f"图{len(calls)}"
     monkeypatch.setattr(qq_vision, "describe_qq_image", fake_desc)
-    out = annotate_images("哈哈", [{"file": "x.gif", "url": "",
-                                    "sub_type": "sticker"}])
-    assert calls == [], "表情包段不该走描述（bridge 已给 [表情包] 文案）"
-    assert "哈哈" in out
+    imgs = [{"url": f"http://x/{i}.jpg"} for i in range(9)]
+    out = annotate_images("九图预警", imgs)
+    assert len(calls) == 3, f"描述了 {len(calls)} 张——上限失效"
+    assert "图1" in out and "图3" in out and "图4" not in out

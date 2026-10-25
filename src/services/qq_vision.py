@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 # 单图下载上限：QQ 聊天图普遍 <2MB，5MB 封顶（防异常大图拖垮生成）
 _MAX_IMAGE_BYTES = 5 * 1024 * 1024
 _DOWNLOAD_TIMEOUT = (3, 10)   # connect, read
+# 每条消息最多描述的图片数（物理上限：九图党一消息不该烧九次 VLM）
+_MAX_DESC_PER_MESSAGE = 3
 
 _SESSION = None
 
@@ -85,33 +87,43 @@ def describe_qq_image(img: dict) -> Optional[str]:
 def annotate_images(text: str, images: Optional[list]) -> str:
     """把 payload 里的图片段变成「[系统: …]」附言拼到正文后。
 
-    全部失败时保留一个 `[图片]` 占位（她至少知道"发了张图"）；
+    表情包段（mface，2026-10-26 用户问「发表情包她能不能识别意图」后
+    补上）：NapCat 只给 emoji_id 不给表情名，名字这条路不通——表情包
+    本质是图，**同样走 VLM 描述**，标签区分「表情包」让意图可读
+    （嘲讽/求饶/卖萌）。正文里的 `[表情包]` 标记保留：她先知道"这是
+    一个表情"再知道"表情内容是什么"。
+
+    全部失败时保留占位（她至少知道"发了张图/表情"）；
     有描述就替换成真内容。无图段时正文原样返回。
+    每条消息最多描述 3 张（物理上限：防一张消息九张图烧 token）。
     """
     text = (text or "").strip()
     if not images:
         return text or "[图片]"
     descs = []
     saw_image = False
+    budget = _MAX_DESC_PER_MESSAGE
     for img in images:
         if not isinstance(img, dict):
             continue
-        if str(img.get("sub_type") or "") == "sticker":
-            saw_image = True
-            continue    # 表情包段：bridge 已给 [表情包] 文案，不重复描述
         saw_image = True
+        is_sticker = str(img.get("sub_type") or "") == "sticker"
+        if budget <= 0:
+            continue
         try:
             desc = describe_qq_image(img)
         except Exception:   # noqa: BLE001 —— 描述器炸了降级占位，G-I2
             logger.warning("图片描述调用异常（降级占位）", exc_info=True)
             desc = None
         if desc:
-            descs.append(desc)
+            descs.append(("表情包" if is_sticker else "图片",
+                          desc))
+            budget -= 1
     if not saw_image:
         return text
     if not descs:
         # 一张都看不清：至少让她知道图的存在
         return (text + "\n\n[系统: 对方发来了图片，但你没看清内容]" ).strip()
     head = text or ""
-    attach = "；".join(descs)
+    attach = "；".join(f"{label}：{d}" for label, d in descs)
     return (head + f"\n\n[系统: 对方发来了图片，内容是: {attach}]").strip()
