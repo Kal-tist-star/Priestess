@@ -21,9 +21,10 @@
   G-D5: 卡里混入银狼视角语汇（扫过数据包/黑客）
   G-D6: LIFE_SCHEDULES 删「大肥鱼」（回落 default 都市池）
   G-D7: _EDGE_TTS_PERSONA_MAP 删「大肥鱼」（语音退默认晓晓）
+  G-D8: _PERSONA_REFS 删「大肥鱼」（supports 假——合成必失败）/ 加进 _FT_PERSONAS
+        （没微调权重抢跑）
+  G-D9/G-D9b: _weights_for 对她返回银狼微调权重（串音）/ refs 目录指错
 """
-
-import pytest
 
 from config.default_personas import (
     DEFAULT_PERSONAS,
@@ -176,16 +177,46 @@ def test_gd7_voice_params_route_to_her_own_block():
 
 
 # ══════════════════════════════════════════════════════════
-#  附：QQ 语音（B4）对她自动纯文字——_FT_PERSONAS 只认银狼，
-#  supports()=False → 不请求语音 → 不需要模型。这是计划内兜底，非缺陷，
-#  钉一条防将来有人"顺手"把她加进 _FT_PERSONAS 却没有模型。
+#  G-D8 / G-D9 · QQ 语音：零样本克隆接线（2026-10-25 音色落地）
+#
+#  她没有微调权重（没人训过）但有零样本：v2 底模 + 训练素材口癖参考音频。
+#  两个事故形态都要钉死：
+#  a) 没参考音频就进 supports → 每次合成必失败（原 G-D8 的防抢跑语义收窄为
+#     「没微调权重不得进 _FT_PERSONAS」）；
+#  b) 零样本参考音频 × 银狼微调权重 = 串音事故——权重是服务端全局状态，
+#     合成她之前必须切回底模。
 # ══════════════════════════════════════════════════════════
 
-def test_gd8_qq_voice_stays_off_until_a_model_exists():
-    from src.services.gpt_sovits_service import _FT_PERSONAS
+def test_gd8_qq_voice_wiring_zero_shot():
+    from src.services import gpt_sovits_service as gss
 
-    if "大肥鱼" in _FT_PERSONAS:
-        pytest.fail(
-            "大肥鱼进了 _FT_PERSONAS，但没有她的 GPT-SoVITS 模型——"
-            "QQ 语音会全部失败。先有模型再加名单（计划 5e 的兜底口径）。"
-        )
+    # 微调名单仍然只有银狼——大肥鱼没有训练产物，进名单=每次合成都失败
+    assert "大肥鱼" not in gss._FT_PERSONAS
+    # 但零样本已接线：refs 在册、supports 认她
+    assert "大肥鱼" in gss._PERSONA_REFS
+    svc = gss.GptSovitsService.__new__(gss.GptSovitsService)  # 不走 QObject __init__
+    assert svc.supports("大肥鱼") is True
+
+
+def test_gd9_weights_for_her_means_base_not_silverwolf_ft():
+    """零样本参考音频带银狼微调权重出声 = 串音；她的权重必须是 v2 底模。"""
+    from src.services.gpt_sovits_service import (
+        _BASE_GPT_WEIGHTS,
+        _BASE_SOVITS_WEIGHTS,
+        _weights_for,
+    )
+
+    gpt_w, vits_w = _weights_for("大肥鱼")
+    assert (gpt_w, vits_w) == (_BASE_GPT_WEIGHTS, _BASE_SOVITS_WEIGHTS), (
+        "大肥鱼的零样本合成没路由到 v2 底模——带银狼微调权重出声就是串音事故"
+    )
+    assert "silver_wolf" not in gpt_w and "silver_wolf" not in vits_w
+
+
+def test_gd9b_refs_live_in_her_own_dir():
+    from src.services.gpt_sovits_service import _PERSONA_REFS
+
+    cfg = _PERSONA_REFS["大肥鱼"]
+    assert cfg["dir"] == "dafeiyu", "参考音频必须读她自己的目录，不是银狼的"
+    assert cfg["primary"] == "voice.wav" and cfg["prompt_txt"] == "transcript.txt"
+    assert cfg["aux"], "零样本至少要有辅参考（音色更稳）"

@@ -1,11 +1,13 @@
-"""GPT-SoVITS few-shot 语音服务 — 客户端
+"""GPT-SoVITS 语音服务 — 客户端
 
 通过 HTTP 调用 D:\\普瑞塞斯\\GPT-SoVITS-1007-cu124\\api_v2.py（端口 9881，需单独启动）。
-银狼使用 few-shot 微调权重（729 条语音训练）；服务端刚启动时加载的是预训练零样本权重，
-首次合成前通过 /set_* 端点热切换到微调权重（权重以 ASCII 路径 D:/sw_ft 存放，
-因服务端对 URL 中的中文路径解码会乱码）。
+银狼使用 few-shot 微调权重（729 条语音训练）；大肥鱼使用 v2 底模零样本克隆
+（2026-10-25：参考音频切自训练素材桌宠视频的口癖配音——社区角色没有官方
+音色，视频配音是唯一声源）。权重是服务端全局状态，按所合成的人设热切换
+（微调权重以 ASCII 路径 D:/sw_ft 存放，底模用服务端相对路径——服务端对
+URL 中的中文路径解码会乱码）。
 
-参考音频与 CosyVoice 共用 data/reference_audio/<角色> 目录。
+参考音频在 data/reference_audio/<角色> 目录（与 CosyVoice 共用）。
 """
 
 import os
@@ -35,7 +37,7 @@ _REFERENCE_DIR = data_root() / "reference_audio"
 _SESSION = requests.Session()
 _SESSION.trust_env = False
 
-# 只有银狼训练了 few-shot 权重；其他角色走 CosyVoice
+# 只有银狼训练了 few-shot 微调权重；零样本人设（大肥鱼）走 v2 底模 + 参考音频
 _FT_PERSONAS = {"银狼"}
 
 # ── 游戏 ↔ 聊天 场景的 TTS device 自动切换（2026-09-22 用户拍板）──
@@ -110,9 +112,39 @@ def switch_tts_device(use_gpu: bool) -> bool:
 _FT_GPT_WEIGHTS = f"{_FT_DIR}/silver_wolf-e4.ckpt"
 _FT_SOVITS_WEIGHTS = f"{_FT_DIR}/silver_wolf_e8_s1480.pth"
 
-# 银狼的参考组合（v1_multi_aux，试听定稿）：voice.wav 主参考 + 3 条辅参考
+# 零样本底模（v2 预训练）。服务端以自身 cwd 解析**相对路径**（api_v2 文档示例
+# 即相对路径），既避开「URL 中文路径解码乱码」也不用在盘根拷权重。
+# 与银狼微调权重同为 v2 架构，同一服务进程内可按人设互相热切换。
+_BASE_GPT_WEIGHTS = ("GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/"
+                     "s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt")
+_BASE_SOVITS_WEIGHTS = "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s2G2333k.pth"
+
+
+def _weights_for(persona: str):
+    """人设 → (gpt 权重, sovits 权重)。
+
+    微调人设用 D:/sw_ft 的绝对 ASCII 路径；零样本人设用 v2 底模。银狼的
+    微调权重文件缺失时回退底模（与旧行为一致：零样本也照常出声）。
+    """
+    if persona in _FT_PERSONAS and os.path.exists(_FT_GPT_WEIGHTS) \
+            and os.path.exists(_FT_SOVITS_WEIGHTS):
+        return _FT_GPT_WEIGHTS, _FT_SOVITS_WEIGHTS
+    return _BASE_GPT_WEIGHTS, _BASE_SOVITS_WEIGHTS
+
+
+# 参考组合（主参考 + 辅参考 + 参考目录）：dir = data/reference_audio/<dir>。
+# 银狼 = few-shot 微调权重（试听定稿）；大肥鱼 = 零样本克隆（2026-10-25，
+# 参考音频切自训练素材 84s 桌宠视频的口癖配音——社区角色没有官方音色，
+# 视频配音就是「她听起来那样」的唯一来源）。
 _PERSONA_REFS = {
     "银狼": {
+        "dir": "silver_wolf",
+        "primary": "voice.wav",
+        "aux": ["ref_2.wav", "ref_3.wav", "ref_4.wav"],
+        "prompt_txt": "transcript.txt",
+    },
+    "大肥鱼": {
+        "dir": "dafeiyu",
         "primary": "voice.wav",
         "aux": ["ref_2.wav", "ref_3.wav", "ref_4.wav"],
         "prompt_txt": "transcript.txt",
@@ -129,12 +161,16 @@ class GptSovitsService(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._ft_loaded = False
+        self._weights_persona = None   # 当前服务端已加载哪个人设的权重
         self._swap_lock = threading.Lock()
 
     def supports(self, persona_name: str) -> bool:
-        """该人设是否配置了 few-shot 权重"""
-        return persona_name in _FT_PERSONAS
+        """该人设是否配置了参考音频（微调或零样本）。
+
+        权重策略（微调/底模）由 `_weights_for` 决定，这里只回答「有没有
+        她的声音可合成」——微调人设看 _FT_PERSONAS，零样本人设看 _PERSONA_REFS。
+        """
+        return persona_name in _PERSONA_REFS
 
     def is_ready(self) -> bool:
         """探活: 必须 200 才算在线(502 是代理包装的「上游拒绝」, 不是在线)"""
@@ -167,23 +203,22 @@ class GptSovitsService(QObject):
 
         threading.Thread(target=_warm, daemon=True).start()
 
-    def _ensure_finetuned(self) -> bool:
-        """热切换到微调权重（幂等）；失败返回 False（调用方回退 CosyVoice）
+    def _ensure_weights(self, persona: str) -> bool:
+        """热切换到该人设的权重（幂等）；失败返回 False（调用方回退 edge-tts）
 
-        任何合成失败都会清掉 _ft_loaded —— 服务重启后权重会回到预训练默认值,
-        靠这一步在下一次朗读时自动重新切换。
+        权重是服务端**全局**状态：合成银狼前要她的微调权重，合成大肥鱼前
+        要切回零样本底模——否则零样本参考音频会带出银狼的微调味。任何人设
+        合成失败都会清掉 `_weights_persona`，下次重新校验切换（服务重启后
+        权重会回到 yaml 里的默认值，同样靠这步自动纠正）。
         """
         with self._swap_lock:
-            if self._ft_loaded:
+            if self._weights_persona == persona:
                 return True
-            if not (os.path.exists(_FT_GPT_WEIGHTS) and os.path.exists(_FT_SOVITS_WEIGHTS)):
-                logger.warning(f"微调权重不存在({_FT_DIR}), 银狼将使用零样本权重")
-                self._ft_loaded = True  # 权重缺失也直接走零样本, 不再重试切换
-                return True
+            gpt_w, vits_w = _weights_for(persona)
             try:
                 for endpoint, path in (
-                    ("set_gpt_weights", _FT_GPT_WEIGHTS),
-                    ("set_sovits_weights", _FT_SOVITS_WEIGHTS),
+                    ("set_gpt_weights", gpt_w),
+                    ("set_sovits_weights", vits_w),
                 ):
                     r = _SESSION.get(
                         f"{_API_BASE}/{endpoint}", params={"weights_path": path},
@@ -192,10 +227,10 @@ class GptSovitsService(QObject):
                     if "success" not in r.text:
                         logger.warning(f"{endpoint} 失败: {r.text[:120]}")
                         return False
-                self._ft_loaded = True
+                self._weights_persona = persona
                 return True
             except Exception as e:
-                logger.warning(f"加载微调权重失败: {e}")
+                logger.warning(f"加载权重失败({persona}): {e}")
                 return False
 
     def synthesize(self, text: str, persona_name: str = None) -> str:
@@ -203,9 +238,9 @@ class GptSovitsService(QObject):
         cfg = _PERSONA_REFS.get(persona_name)
         if cfg is None:
             return None
-        if not self._ensure_finetuned():
+        if not self._ensure_weights(persona_name):
             return None
-        ref_dir = _REFERENCE_DIR / "silver_wolf"
+        ref_dir = _REFERENCE_DIR / cfg["dir"]
         prompt_txt = (ref_dir / cfg["prompt_txt"]).read_text(encoding="utf-8-sig").strip()
         payload = {
             "text": text,
@@ -239,7 +274,7 @@ class GptSovitsService(QObject):
         except Exception as e:
             self.error_occurred.emit(f"GPT-SoVITS 合成失败: {e}")
         # 失败 → 权重状态存疑(可能服务刚重启回默认权重), 下次重新校验切换
-        self._ft_loaded = False
+        self._weights_persona = None
         return None
 
 
@@ -249,24 +284,21 @@ class GptSovitsService(QObject):
 # 把 HTTP 逻辑抽成模块级函数，和实例方法共用同一套权重切换与请求参数：
 # 两边读的是同一份 `_FT_DIR` / `_API_BASE` / `_PERSONA_REFS`，不会漂。
 
-_ft_global = False
+_weights_persona_global = None
 _ft_global_lock = threading.Lock()
 
 
-def _ensure_ft_global() -> bool:
-    """模块级版的 `_ensure_finetuned`（幂等，失败返回 False）。"""
-    global _ft_global
+def _ensure_ft_global(persona: str = "银狼") -> bool:
+    """模块级版的 `_ensure_weights`（幂等，失败返回 False）。"""
+    global _weights_persona_global
     with _ft_global_lock:
-        if _ft_global:
+        if _weights_persona_global == persona:
             return True
-        if not (os.path.exists(_FT_GPT_WEIGHTS) and os.path.exists(_FT_SOVITS_WEIGHTS)):
-            logger.warning("微调权重不存在(%s)，银狼将使用零样本权重", _FT_DIR)
-            _ft_global = True
-            return True
+        gpt_w, vits_w = _weights_for(persona)
         try:
             for endpoint, path in (
-                ("set_gpt_weights", _FT_GPT_WEIGHTS),
-                ("set_sovits_weights", _FT_SOVITS_WEIGHTS),
+                ("set_gpt_weights", gpt_w),
+                ("set_sovits_weights", vits_w),
             ):
                 r = _SESSION.get(
                     f"{_API_BASE}/{endpoint}", params={"weights_path": path},
@@ -275,10 +307,10 @@ def _ensure_ft_global() -> bool:
                 if "success" not in r.text:
                     logger.warning("%s 失败: %s", endpoint, r.text[:120])
                     return False
-            _ft_global = True
+            _weights_persona_global = persona
             return True
         except Exception as e:  # noqa: BLE001
-            logger.warning("加载微调权重失败: %s", e)
+            logger.warning("加载权重失败(%s): %s", persona, e)
             return False
 
 
@@ -303,9 +335,9 @@ def synthesize_text(text: str, persona_name: str = None) -> Optional[str]:
     cfg = _PERSONA_REFS.get(persona_name)
     if cfg is None:
         return None
-    if not _ensure_ft_global():
+    if not _ensure_ft_global(persona_name):
         return None
-    ref_dir = _REFERENCE_DIR / "silver_wolf"
+    ref_dir = _REFERENCE_DIR / cfg["dir"]
     try:
         prompt_txt = (ref_dir / cfg["prompt_txt"]).read_text(encoding="utf-8-sig").strip()
     except OSError:
@@ -341,6 +373,6 @@ def synthesize_text(text: str, persona_name: str = None) -> Optional[str]:
     except Exception as e:  # noqa: BLE001
         logger.warning("GPT-SoVITS 合成失败: %s", e)
     # 失败 → 权重状态存疑（服务可能刚重启回默认权重），下次重新校验切换
-    global _ft_global
-    _ft_global = False
+    global _weights_persona_global
+    _weights_persona_global = None
     return None
