@@ -112,6 +112,9 @@ FAST = (
     # 批次 5e: 大肥鱼入库 —— 加载白名单/定稿三点进 prompt/语言技能不回落
     # 银狼(串腔事故)/采样参数/生活日程/edge-tts 路由 (2026-10-25)
     "test_persona_dafeiyu.py",
+    # 她先开口 (2026-10-26): 观察员只记账不拍板/群渠道物理存在性/
+    # 群求助频控/渠道自选解析 —— 所有判断归她, 护栏管节奏
+    "test_proactive_qq.py",
     "test_memory_recall_e2e.py",
     # 核心宿主(批次 2a): tick语义/角色锁共存/拉起命令/回退开关/拓扑 —— 她不依赖窗口活着的门禁
     "test_puresis_core.py",

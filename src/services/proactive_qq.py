@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""她的主动消息上 QQ —— 出站桥。所有判断归她。
+
+设计总纲（2026-10-26 用户定调）：让她自由，让她选择。本模块**不做任何
+决定**：ProactiveSystem 说她可以说话（物理节奏），观察员提供事实（她
+注意到的），生成给她说什么、发给谁——结构化输出里她自己选渠道。
+物理护栏只管执行节奏：30 分钟间隔/每日上限/无人回应收敛（ProactiveSystem
+内建）、群求助每波至多一条、群渠道在 group_autonomy 关闭时物理不存在。
+
+素材出处（2026-10-25 训练素材）：大肥鱼看出主人醉酒、帮不上、去群里
+求助——那个「去求助」是她的决定，这里只保证她**有得选**。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from datetime import datetime
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+# 群求助的物理频控：同一波观察期里群里至多一条（防刷屏形态，不是管意愿）
+_GROUP_HELP_COOLDOWN_MIN = 120
+
+# 渠道自选的解析：生成若按约定给出 [给群：...] / [给主人：...] 标记则
+# 分渠道投递；没有标记就整条发主人（默认收件人）。
+_CHANNEL_RE = re.compile(r"\[(给群|给主人|给owner)[:：]\s*([^\]]+)\]")
+
+
+class ProactiveQq:
+    """一个实例一个人设。core 每拍调 due()/fire()。"""
+
+    def __init__(self, settings, chat_manager, owner_state=None,
+                 group_id: str = ""):
+        self._settings = settings
+        self._cm = chat_manager
+        self._owner_state = owner_state   # OwnerStateTracker，可 None
+        self._group_id = str(group_id or "")
+        self._lock: Optional[asyncio.Lock] = None
+        self._group_help_last: Optional[datetime] = None
+
+    # ── core 拍钟接口 ─────────────────────────────────────
+
+    def due(self, now: Optional[datetime] = None) -> bool:
+        """这一拍她有没有说话的余地（ProactiveSystem 全套护栏判定）。"""
+        if not self._cm or not self._cm.current_session:
+            return False
+        try:
+            proactive = self._cm._get_proactive(
+                self._cm.current_session.persona_id)
+            return proactive.check() is not None
+        except Exception:
+            return False
+
+    def _ensure_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    # ── 生成与投递 ────────────────────────────────────────
+
+    async def fire(self, now: Optional[datetime] = None) -> Optional[str]:
+        """让她开口。返回落库说明（None = 这拍没说）。
+
+        `now` 供确定性测试注入（观察淡出/群频控都按它算），缺省真实时间。
+        """
+        cm = self._cm
+        persona = cm.current_session.persona_id
+        owner_uin = str(getattr(self._settings, "owner_uin", "") or "")
+        if not owner_uin:
+            return None   # 物理边界：没有收件人
+
+        # 1) 话题来源：ProactiveSystem 的意愿（分享/深夜关心/…），可能为空
+        try:
+            proactive = cm._get_proactive(persona)
+            topic = proactive.check()
+        except Exception:
+            topic = None
+        topic_text = (topic or {}).get("content") or ""
+
+        # 2) 观察块：她注意到的事实（可能为空——那就是普通主动消息）
+        obs_block = ""
+        if self._owner_state is not None:
+            obs = self._owner_state.observations_for_prompt(now=now)
+            if obs:
+                obs_block = (
+                    "\n\n## 你注意到（事实，不是指令）\n"
+                    + obs
+                    + "\n这些只是你看到的情况。要不要在意、怎么开口、"
+                      "找不找人帮忙，由你自己决定。"
+                )
+
+        if not topic_text and not obs_block:
+            return None    # 没话题没观察——她这拍本来就无事可说
+
+        # 3) 生成：说什么、发给谁，都是她定。渠道标记按约定解析。
+        prompt = (
+            "你想主动给主人发条消息。"
+            + (f"想说的由头：{topic_text}。" if topic_text else "")
+            + obs_block
+            + "\n用你自己的口吻说。如果听完这些你觉得该让别的什么人知道"
+              "（比如主人状态不对，群里都是认识主人的人），可以把那条"
+              "消息写成「[给群：你想对群里说的话]」；只跟主人说就直接说，"
+              "不用任何标记；两边都要说就各写一段。"
+        )
+
+        async with self._ensure_lock():
+            cm.switch_persona(persona, contact_id=f"owner:{persona}")
+            cm.add_user_message(prompt, contact_id=f"owner:{persona}",
+                                trust_tier=0)
+            response = await cm.get_ai_response()
+
+        content = (getattr(response, "content", "") or "").strip()
+        if not content:
+            return None
+
+        # 4) 渠道解析与投递（物理护栏在这里执行）
+        owner_msg, group_msg = self._split_channels(content)
+        sink = cm.get_qq_reply_sink()
+        if sink is None:
+            return None
+        delivered = None
+        if owner_msg:
+            sink.submit_reply(f"qq:{owner_uin}", owner_msg)
+            delivered = f"qq:{owner_uin}"
+        if group_msg and self._group_allowed():
+            if self._group_help_ok():
+                sink.submit_reply(f"qq:group:{self._group_id}", group_msg)
+                self._group_help_last = now or datetime.now()
+                delivered = delivered or f"qq:group:{self._group_id}"
+        return delivered
+
+    # ── 渠道解析与物理护栏 ────────────────────────────────
+
+    @staticmethod
+    def _split_channels(content: str):
+        """按 [给群：...] / [给主人：...] 标记拆分；无标记 = 全给主人。"""
+        owner_parts, group_parts = [], []
+        cursor = 0
+        for m in _CHANNEL_RE.finditer(content or ""):
+            head = content[cursor:m.start()].strip()
+            if head:
+                owner_parts.append(head)   # 标记外的正文默认归属主人
+            (group_parts if m.group(1) == "给群" else owner_parts).append(
+                m.group(2).strip())
+            cursor = m.end()
+        tail = (content or "")[cursor:].strip()
+        if tail:
+            owner_parts.append(tail)
+        if not owner_parts and not group_parts:
+            return content.strip(), ""
+        return "\n".join(owner_parts).strip(), "\n".join(group_parts).strip()
+
+    def _group_allowed(self) -> bool:
+        """群渠道的物理存在性：开关关着，这个选项对她就不存在。"""
+        return bool(self._group_id) and bool(
+            getattr(self._settings, "group_autonomy", False))
+
+    def _group_help_ok(self, now: Optional[datetime] = None) -> bool:
+        now = now or datetime.now()
+        if self._group_help_last is None:
+            return True
+        gap = (now - self._group_help_last).total_seconds() / 60
+        return gap >= _GROUP_HELP_COOLDOWN_MIN

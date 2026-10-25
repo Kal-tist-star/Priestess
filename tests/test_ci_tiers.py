@@ -202,9 +202,13 @@ def test_fast_tier_stays_fast():
     批次 5e), 纯逻辑 + tmp_path。它守大肥鱼入库：加载白名单/定稿三点
     真的进 prompt/语言技能不静默回落银狼（串腔）/采样参数/生活日程/
     edge-tts 路由。5a 多人设起步前，她的每一根线都要已接好。
+    2026-10-26 调到 92: 新增 `test_proactive_qq.py`(11 用例 / 0.7s,
+    她先开口), 纯逻辑。它守「所有判断归她」——观察员只记账不拍板
+    (AST 拓扑断言)/群渠道物理存在性/群求助频控/owner_uin 空短路/
+    渠道自选解析。护栏管节奏, 剧本无人有。
     """
-    assert len(ci.FAST) <= 91, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 91 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 92, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 92 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

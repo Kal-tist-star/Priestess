@@ -739,6 +739,17 @@ def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
             logger.warning("联系人建档失败（%s）: %s", contact_id, exc)
 
         text = payload.get("text") or ""
+        # 观察员先吃（合并前——合并会让醉汉显得清醒）。只记账，无行为；
+        # tracker 由 core_host 装配（build_core_stack 挂在 bridge 上），
+        # 没装配就是 None——那她只是"没在看"，不是故障。
+        tracker = getattr(bridge, "owner_state", None) if bridge else None
+        if (tracker is not None and text.strip()
+                and not payload.get("is_group")
+                and contact_id.startswith("owner:")):
+            try:
+                tracker.note(text)
+            except Exception:  # noqa: BLE001 —— 观察件坏了不拖消息
+                logger.warning("主人观察记账失败", exc_info=True)
         if not text.strip():
             return
         responder.submit(payload, contact_id)

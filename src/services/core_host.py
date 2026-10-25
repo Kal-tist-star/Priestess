@@ -44,6 +44,7 @@ TICK_SEC = 30          # 与 GUI 的 _qq_profile_timer 同拍
 QZONE_TICK_SEC = 300   # 与 GUI 的 _qzone_timer 同拍
 LIFE_TICK_SEC = 60     # 与 GUI 的 _life_timer 同拍（真正的节奏由 due() 决定）
 INTAKE_TICK_SEC = 3600  # 批次 6：每小时摄入一轮推荐素材
+PROACTIVE_TICK_SEC = 300  # 她先开口：5 分钟一问（真节奏由 ProactiveSystem 判定，≥30min 一条）
 
 
 @dataclass
@@ -58,6 +59,9 @@ class CoreStack:
     intake_provider: Any = None   # 批次 6：None = 摄入关闭（默认）
     persona_names: list = field(default_factory=list)
     persona: str = ""
+    # 2026-10-26「她先开口」：主动消息上 QQ + 主人状态观察（醉酒求助）
+    proactive_qq: Any = None      # None = 拍钟直接跳过
+    owner_state: Any = None       # bridge _on_incoming 喂它（合并前）
 
     @property
     def alive(self) -> bool:
@@ -133,6 +137,24 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
                                               bridge)
     except Exception as exc:  # noqa: BLE001
         logger.warning("core: 发说说器构建失败: %s", exc)
+
+    # 她先开口（2026-10-26）：主人状态观察 + 主动消息上 QQ。
+    # 求助群取 settings 的 proactive.help_group（空 = 只私聊不进群）。
+    try:
+        cfg_pro = (config_manager.get("proactive", {}) or {}) \
+            if config_manager else {}
+        if cfg_pro.get("enabled", True):
+            from .owner_state import OwnerStateTracker
+            from .proactive_qq import ProactiveQq
+            stack.owner_state = OwnerStateTracker()
+            stack.proactive_qq = ProactiveQq(
+                bridge.settings, chat_manager,
+                owner_state=stack.owner_state,
+                group_id=str(cfg_pro.get("help_group", "") or ""),
+            )
+            bridge.owner_state = stack.owner_state  # 入站侧喂它
+    except Exception as exc:  # noqa: BLE001 —— 观察件坏了不拖 QQ
+        logger.warning("core: 主动消息构建失败: %s", exc)
 
     return stack
 
@@ -247,6 +269,21 @@ class CoreRuntime:
                 logger.warning("core: 生活推进失败（%s）: %s",
                                getattr(clock, "persona", "?"), exc)
 
+    async def proactive_tick(self) -> None:
+        """她先开口：5 分钟一问「有没有说话的余地」。
+
+        真正的节奏（30 分钟最小间隔/每日上限/收敛）在 ProactiveSystem 里；
+        这里只是钟。fire() 内部生成什么、发不发、发谁，全归她。
+        """
+        if self.stack.proactive_qq is None:
+            return
+        try:
+            if not self.stack.proactive_qq.due():
+                return
+            await self.stack.proactive_qq.fire()
+        except Exception as exc:  # noqa: BLE001 —— 观察件失败不拖主循环
+            logger.warning("core: 主动消息失败: %s", exc)
+
     async def prime(self) -> None:
         """启动即补算离线空白（GUI/_run_wechat_bot 旧路径的同款第一步）。
 
@@ -276,7 +313,7 @@ class CoreRuntime:
         await asyncio.to_thread(run_intake, names, self.stack.intake_provider)
 
     async def run(self) -> None:
-        """主循环：桥 + 四拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
+        """主循环：桥 + 五拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
         await self.prime()
         tasks = [
             asyncio.ensure_future(self.stack.bridge.start())
@@ -285,6 +322,8 @@ class CoreRuntime:
             asyncio.ensure_future(self._loop(self.qzone_tick, QZONE_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.life_tick, LIFE_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.intake_tick, INTAKE_TICK_SEC)),
+            asyncio.ensure_future(self._loop(
+                self.proactive_tick, PROACTIVE_TICK_SEC)),
         ]
         tasks = [t for t in tasks if t is not None]
         try:
