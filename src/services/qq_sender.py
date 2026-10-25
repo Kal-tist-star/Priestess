@@ -63,6 +63,20 @@ def delay_for(text: str, settings) -> float:
     return max(MIN_TYPING_DELAY_S, min(raw, max_ms / 1000.0))
 
 
+def _text_without_stickers(text: str) -> str:
+    """剥掉 ``[表情包:x]`` / ``[sticker:x]`` 标记后的纯文本。
+
+    语音改签用：TTS 只该念"她说的字"，标记是给图片链路的路由指令，
+    混进去就会被当成台词念出来（心声=表情包之后这是高频形态）。
+    """
+    try:
+        from .sticker_service import iter_sticker_segments
+        parts = [seg for kind, seg in iter_sticker_segments(text) if kind == "text"]
+    except Exception:  # noqa: BLE001 - 素材模块坏了照退原文，语音别因此断供
+        return text
+    return "\n".join(parts)
+
+
 def _target(contact_id: str) -> Tuple[str, str, bool]:
     """contact_id → (api, target_id, is_group)。
 
@@ -330,7 +344,16 @@ class QqReplySink:
         # 由调用方在合成成功/失败后取走 —— 失败时它会把同一段文字退回来。
         if self._voice_request and self._voice_request == contact_id:
             self._voice_request = None
-            self._voice_text = text
+            # 心声=表情包（2026-10-26）后标记会高频出现，而 TTS 不能把
+            # 「[表情包:bqb_ganfan]」当字念出来：语音文本剥掉标记，表情段
+            # 照常落行 —— 她发语音的那条，心声图也照样飞出去。
+            self._voice_text = _text_without_stickers(text)
+            for kind, content in self._outbound_segments(text):
+                if kind == KIND_TEXT:
+                    continue
+                outbox_id = self._outbox.submit(contact_id, kind, dict(content))
+                self._maybe_auto_approve(
+                    contact_id, outbox_id, self._registry.get(contact_id) or {})
             return 0
         contact = self._registry.get(contact_id) or {}
         owner_facts = None

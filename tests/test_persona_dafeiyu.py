@@ -71,7 +71,11 @@ def test_gd1_persona_manager_loads_dafeiyu(tmp_path):
 # ══════════════════════════════════════════════════════════
 
 def test_gd2_system_prompt_carries_the_approved_traits():
-    """2026-10-25 用户三点定稿逐项钉死；丢任何一项她就不是定稿的那条鱼。"""
+    """2026-10-25 用户三点定稿逐项钉死；丢任何一项她就不是定稿的那条鱼。
+
+    心声形态 2026-10-26 由用户改版：文字括号（……）→ 表情包标记
+    [表情包:bqb_xxx]——频率口径（三四条一次）不变。
+    """
     sp = _sys_prompt()
     # ① 毒度：真毒舌 + 只毒主人 + 「哦。」常规武器 + 恼羞成怒
     assert "只毒主人" in sp
@@ -82,8 +86,9 @@ def test_gd2_system_prompt_carries_the_approved_traits():
     assert "0.3秒" in sp
     assert "本鱼" in sp
     assert "才不是大肥鱼" in sp
-    # ③ 思维链心声：格式（……）+ 三四条漏一次
-    assert "（……" in sp
+    # ③ 思维链心声 = 表情包标记（bqb_toukan 是心声图代表）+ 三四条漏一次
+    assert "[表情包:bqb_" in sp
+    assert "bqb_toukan" in sp and "bqb_ganfan" in sp
     assert "三四条" in sp
     # 其余不变项：25 字短句 + 喂食梗
     assert "25 字" in sp
@@ -102,6 +107,7 @@ def test_gd2b_constraints_echo_the_traits():
     assert "叫名字" in c
     assert "三四条里漏一次" in c
     assert "条条都漏就不值钱了" in c
+    assert "[表情包:bqb_toukan]" in c, "constraints 的心声条目也要是表情包形态"
     assert "25字" in c
 
 
@@ -220,3 +226,39 @@ def test_gd9b_refs_live_in_her_own_dir():
     assert cfg["dir"] == "dafeiyu", "参考音频必须读她自己的目录，不是银狼的"
     assert cfg["primary"] == "voice.wav" and cfg["prompt_txt"] == "transcript.txt"
     assert cfg["aux"], "零样本至少要有辅参考（音色更稳）"
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D10 · 心声=表情包 × 语音改签：TTS 不许念标记
+#
+#  心声改成表情包标记后，标记会高频出现在她的回复里。语音改签分支若把
+#  原文直接存给 TTS，「[表情包:bqb_ganfan]」会被当台词念出来——
+#  正确形态：语音文本剥标记，心声图作为 sticker 行照常发出（语音+图并存）。
+# ══════════════════════════════════════════════════════════
+
+def test_gd10_voice_text_never_carries_sticker_markers(tmp_path):
+    from src.services.contact_registry import ContactRegistry
+    from src.services.outbox import KIND_STICKER, Outbox
+    from src.services.qq_sender import QqReplySink
+    from src.services.storage_service import StorageService
+
+    storage = StorageService(str(tmp_path / "chats.db"))
+    outbox = Outbox(storage)
+    sink = QqReplySink(outbox, ContactRegistry(storage), "大肥鱼")
+
+    sink.request_voice("qq:123456")
+    first_id = sink.submit_reply(
+        "qq:123456", "才不稀罕你的小鱼干。[表情包:bqb_ganfan]")
+    assert first_id == 0, "语音改签轮不应落文本行"
+
+    # ① 交给 TTS 的文本必须已剥标记，但正文一个字不少
+    text = sink.take_voice_text()
+    assert text is not None
+    assert "[表情包:" not in text and "bqb_" not in text
+    assert "才不稀罕你的小鱼干" in text
+
+    # ② 心声图不许跟着消失：sticker 行照常落库（语音 + 图并存）
+    rows = outbox.list()
+    sticker_rows = [r for r in rows if r.get("kind") == KIND_STICKER]
+    assert sticker_rows, "语音轮的心声表情包被吞了——心声图应作为独立行发出"
+    assert sticker_rows[0]["payload"]["tag"] == "bqb_ganfan"
