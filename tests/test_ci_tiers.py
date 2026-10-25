@@ -198,9 +198,13 @@ def test_fast_tier_stays_fast():
     批次 4), 纯逻辑。阻断级清单（库/备份/密钥）是"无人值守自动发"的
     前提，动它要有事故依据；状态文档滞后 >25 笔提交即红——收尾的
     第三件事从自觉变门禁。
+    2026-10-25 调到 91: 新增 `test_persona_dafeiyu.py`(9 用例 / 1.3s,
+    批次 5e), 纯逻辑 + tmp_path。它守大肥鱼入库：加载白名单/定稿三点
+    真的进 prompt/语言技能不静默回落银狼（串腔）/采样参数/生活日程/
+    edge-tts 路由。5a 多人设起步前，她的每一根线都要已接好。
     """
-    assert len(ci.FAST) <= 90, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 90 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 91, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 91 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

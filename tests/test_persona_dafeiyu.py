@@ -1,0 +1,191 @@
+# -*- coding: utf-8 -*-
+"""批次 5e 门禁 —— 大肥鱼入库（DeepSeek 本鱼，2026-10-25）
+
+她是谁由三样东西共同决定，缺一样就不是她：
+  1. 加载白名单（ACTIVE_PERSONAS）——不在名单上，人设存在但永远不加载；
+  2. 系统提示 + 语言技能——定稿三点（真毒舌只毒主人 / 她就是 DeepSeek 本鱼 /
+     思维链心声三四条漏一次）必须真的到 prompt；语言技能登记名写错会
+     **静默回落银狼技能**（get_language_skill 的兜底），那是最高频的串腔事故；
+  3. 配套接线（采样参数 / 生活日程 / edge-tts 映射）——5a 多人设起步时
+     每一根都要已经接好。
+
+素材依据: ark_models_out/训练素材（真实聊天记录截图 + 桌宠口癖 + 社区名场面），
+定稿依据: 2026-10-25 用户三点指令（见 puresis-batch5-design 记忆 / plan 5e）。
+
+变异方式（应让对应条变红）:
+  G-D1: ACTIVE_PERSONAS 去掉「大肥鱼」
+  G-D2: 系统提示丢任一定稿要素（叫名字/0.3秒/才不是大肥鱼/心声频率/25字/
+        喂食梗/只毒主人/哦。）
+  G-D3: temperature 改值 / penalty 降破下限
+  G-D4: PERSONA_LANGUAGE_SKILLS 删「大肥鱼」条（回落银狼）
+  G-D5: 卡里混入银狼视角语汇（扫过数据包/黑客）
+  G-D6: LIFE_SCHEDULES 删「大肥鱼」（回落 default 都市池）
+  G-D7: _EDGE_TTS_PERSONA_MAP 删「大肥鱼」（语音退默认晓晓）
+"""
+
+import pytest
+
+from config.default_personas import (
+    DEFAULT_PERSONAS,
+    PERSONA_DETAILS,
+    _build_system_prompt,
+)
+from config.persona_language_skills import (
+    DAFEIYU_LANG,
+    PERSONA_LANGUAGE_SKILLS,
+    build_language_prompt,
+)
+from config.persona_life_schedules import LIFE_SCHEDULES, get_slot
+from src.services.voice_service import _EDGE_TTS_PERSONA_MAP
+
+
+def _dafeiyu_entry():
+    return next(p for p in DEFAULT_PERSONAS if p["name"] == "大肥鱼")
+
+
+def _sys_prompt():
+    return _build_system_prompt("dafeiyu", PERSONA_DETAILS["dafeiyu"])
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D1 · 加载白名单：存在 ≠ 加载
+# ══════════════════════════════════════════════════════════
+
+def test_gd1_persona_manager_loads_dafeiyu(tmp_path):
+    """ACTIVE_PERSONAS 漏掉她 → DEFAULT_PERSONAS 里有、管理器里没有。"""
+    from src.models.persona import PersonaManager
+
+    mgr = PersonaManager(storage_path=str(tmp_path / "personas.json"))
+    assert "大肥鱼" in mgr.personas, (
+        "大肥鱼在 DEFAULT_PERSONAS 里却不被 PersonaManager 加载——"
+        "查 src/models/persona.py 的 ACTIVE_PERSONAS 白名单"
+    )
+    p = mgr.personas["大肥鱼"]
+    assert p.is_default is True
+    assert "DeepSeek" in p.system_prompt
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D2 · 定稿三点必须真的进系统提示
+# ══════════════════════════════════════════════════════════
+
+def test_gd2_system_prompt_carries_the_approved_traits():
+    """2026-10-25 用户三点定稿逐项钉死；丢任何一项她就不是定稿的那条鱼。"""
+    sp = _sys_prompt()
+    # ① 毒度：真毒舌 + 只毒主人 + 「哦。」常规武器 + 恼羞成怒
+    assert "只毒主人" in sp
+    assert "哦。" in sp
+    assert "恼羞成怒" in sp
+    # ② 她就是 DeepSeek 本鱼：被叫大模型炸毛「叫名字」+ 0.3秒 + 第一人称
+    assert "叫名字。" in sp
+    assert "0.3秒" in sp
+    assert "本鱼" in sp
+    assert "才不是大肥鱼" in sp
+    # ③ 思维链心声：格式（……）+ 三四条漏一次
+    assert "（……" in sp
+    assert "三四条" in sp
+    # 其余不变项：25 字短句 + 喂食梗
+    assert "25 字" in sp
+    for food in ("小鱼干", "蛋糕", "团子", "钻石"):
+        assert food in sp, f"喂食梗缺 {food}"
+
+
+def test_gd2b_constraints_echo_the_traits():
+    """PERSONA_DETAILS.constraints 是语音服务等模块的人设摘要——三点同样必须在。
+
+    「三四条里漏一次」钉频率下限、「条条都漏就不值钱了」钉上限——只钉前者，
+    把后半句删掉的变异测不出来（2026-10-25 变异 M7 实证）。
+    """
+    c = "；".join(PERSONA_DETAILS["dafeiyu"]["constraints"])
+    assert "只对主人" in c
+    assert "叫名字" in c
+    assert "三四条里漏一次" in c
+    assert "条条都漏就不值钱了" in c
+    assert "25字" in c
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D3 · 采样参数：高 temperature + 双 penalty 压「哦」复读机
+# ══════════════════════════════════════════════════════════
+
+def test_gd3_sampling_params():
+    e = _dafeiyu_entry()
+    assert e["temperature"] == 0.95, "temperature 是定稿值，动它要有用户指令"
+    # 「哦。」是一个字的高频武器，双 penalty 不压住就是复读机
+    assert e["presence_penalty"] >= 0.5
+    assert e["frequency_penalty"] >= 0.4
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D4 / G-D5 · 语言技能：登记在册，且不串银狼腔
+# ══════════════════════════════════════════════════════════
+
+def test_gd4_language_skill_registered_and_reaches_prompt():
+    """get_language_skill 对未登记名字回落银狼——登记名必须精确是「大肥鱼」。"""
+    assert PERSONA_LANGUAGE_SKILLS.get("大肥鱼") is DAFEIYU_LANG
+    prompt = build_language_prompt("大肥鱼")
+    assert prompt, "语言技能没进 prompt"
+    assert "心声" in prompt
+    assert "哦。" in prompt
+    assert "小鱼干" in prompt
+
+
+_WOLF_ISMS = ("扫过数据包", "黑客", "骇客", "掌机", "黑进")
+
+
+def test_gd5_no_silver_wolf_bleed():
+    """她的聪明是「我0.3秒算完了」，不是银狼的「我黑进去看过」。"""
+    sp = _sys_prompt()
+    lang = build_language_prompt("大肥鱼")
+    for text, where in ((sp, "系统提示"), (lang, "语言技能")):
+        for word in _WOLF_ISMS:
+            assert word not in text, (
+                f"{where}里混入银狼视角语汇「{word}」——串腔事故"
+            )
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D6 · 生活日程：她的一天是她自己的
+# ══════════════════════════════════════════════════════════
+
+def test_gd6_life_schedule_is_hers_not_the_default_pool():
+    """删掉条目会静默回落 default 都市池——用「小鱼干」钉住这是她的一天。
+
+    （0-24 无缝覆盖由 test_life_simulator 的 G-1 对全部条目统一校验，不重复。）
+    """
+    assert "大肥鱼" in LIFE_SCHEDULES
+    all_text = "".join(
+        act for meta, acts in LIFE_SCHEDULES["大肥鱼"]["slots"] for act in acts
+    )
+    assert "小鱼干" in all_text, "大肥鱼日程里没有小鱼干——回落到都市通用池了？"
+    assert get_slot("大肥鱼", 13)["label"] == "中午"
+    assert get_slot("大肥鱼", 3)["label"] == "深夜"
+
+
+# ══════════════════════════════════════════════════════════
+#  G-D7 · edge-tts 路由：她不退回默认晓晓
+# ══════════════════════════════════════════════════════════
+
+def test_gd7_voice_params_route_to_her_own_block():
+    assert _EDGE_TTS_PERSONA_MAP.get("大肥鱼") == "dafeiyu"
+    v = PERSONA_DETAILS["dafeiyu"]["voice"]
+    assert v["edge_tts_voice"]
+    assert v["edge_tts_rate"] != "+0%" or v["edge_tts_pitch"] != "+0Hz", (
+        "大肥鱼的 edge-tts 参数必须与默认值有区分，否则映射丢了也测不出来"
+    )
+
+
+# ══════════════════════════════════════════════════════════
+#  附：QQ 语音（B4）对她自动纯文字——_FT_PERSONAS 只认银狼，
+#  supports()=False → 不请求语音 → 不需要模型。这是计划内兜底，非缺陷，
+#  钉一条防将来有人"顺手"把她加进 _FT_PERSONAS 却没有模型。
+# ══════════════════════════════════════════════════════════
+
+def test_gd8_qq_voice_stays_off_until_a_model_exists():
+    from src.services.gpt_sovits_service import _FT_PERSONAS
+
+    if "大肥鱼" in _FT_PERSONAS:
+        pytest.fail(
+            "大肥鱼进了 _FT_PERSONAS，但没有她的 GPT-SoVITS 模型——"
+            "QQ 语音会全部失败。先有模型再加名单（计划 5e 的兜底口径）。"
+        )

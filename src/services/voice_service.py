@@ -78,6 +78,16 @@ _WHISPER_LARGE_DIR = None
 # SenseVoice 模型路径（阿里达摩院，专为中文优化，~200MB 从 ModelScope 下载）
 _SENSEVOICE_MODEL_SRC = _data_dir("data/SenseVoiceSmall")
 
+# 人设名 → PERSONA_DETAILS 键（edge-tts 参数路由）。
+# 提到模块级：新角色注册是否完整要能被门禁直接断言（默认人设五人全量）。
+_EDGE_TTS_PERSONA_MAP = {
+    "普瑞赛斯": "puresis",
+    "凯尔希": "kelsier",
+    "银狼": "silver_wolf",
+    "流萤": "flare",
+    "大肥鱼": "dafeiyu",
+}
+
 
 def _find_large_model():
     """查找 large-v3 模型目录，检查 model.bin 大小确保完整"""
@@ -976,13 +986,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
         try:
             from config.default_personas import PERSONA_DETAILS
 
-            persona_map = {
-                "普瑞赛斯": "puresis",
-                "凯尔希": "kelsier",
-                "银狼": "silver_wolf",
-                "流萤": "flare",
-            }
-            key = persona_map.get(persona_name)
+            key = _EDGE_TTS_PERSONA_MAP.get(persona_name)
             if key and key in PERSONA_DETAILS:
                 v = PERSONA_DETAILS[key].get("voice", {})
                 return (

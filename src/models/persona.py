@@ -138,11 +138,13 @@ class PersonaManager:
             DEFAULT_PERSONAS = default_personas.DEFAULT_PERSONAS
 
         # 加载全部默认人设
-        ACTIVE_PERSONAS = {"普瑞赛斯", "银狼", "凯尔希", "流萤"}
+        # （旧注释「凯尔希、流萤保留数据但不加载」与现实不符——四人早已全量加载；
+        #   2026-10-25 批次 5e 起大肥鱼入库，五人设全部加载）
+        ACTIVE_PERSONAS = {"普瑞赛斯", "银狼", "凯尔希", "流萤", "大肥鱼"}
         for persona_data in DEFAULT_PERSONAS:
             persona = Persona.from_dict(persona_data)
             if persona.name not in ACTIVE_PERSONAS:
-                continue  # 凯尔希、流萤保留数据但不加载
+                continue
             persona.is_default = True
             self.personas[persona.name] = persona
 
