@@ -123,13 +123,13 @@ PERSONA_DETAILS = {
             "emotion_range": "自然波动，不自我设限"
         },
         "voice": {
-            "pitch": 180,
-            "speed": 105,
+            "pitch": 200,
+            "speed": 100,
             "voice_type": "女声",
-            "tone": "贱萌、气鼓鼓",
+            "tone": "甜美萝莉、气鼓鼓",
             "edge_tts_voice": "zh-CN-XiaoyiNeural",
-            "edge_tts_rate": "+5%",
-            "edge_tts_pitch": "+15Hz"
+            "edge_tts_rate": "-5%",
+            "edge_tts_pitch": "+60Hz"
         }
     },
     "flare": {
