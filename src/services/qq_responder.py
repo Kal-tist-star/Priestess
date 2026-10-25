@@ -212,6 +212,16 @@ class QqResponder:
         一条消息审两遍，所以绝不再调 sink。
         """
         text = (payload.get("text") or "").strip()
+        # 收图 → 她看得见（批次 C，2026-10-26）：图片段描述进上下文，
+        # 全链路失败退回占位（看不清不该炸聊天）。在空文本判断**之前**：
+        # 只发一张图也算"他说了一句台词"。
+        try:
+            from .qq_vision import annotate_images
+            text = annotate_images(text, payload.get("images"))
+        except Exception:
+            logger.warning("收图描述失败（退占位）", exc_info=True)
+            if not text:
+                text = "[图片]"
         self.stats["incoming"] += 1
         if not text:
             self.stats["skipped"] += 1

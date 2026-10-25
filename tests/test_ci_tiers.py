@@ -206,8 +206,11 @@ def test_fast_tier_stays_fast():
     她先开口), 纯逻辑。它守「所有判断归她」——观察员只记账不拍板
     (AST 拓扑断言)/群渠道物理存在性/群求助频控/owner_uin 空短路/
     渠道自选解析。护栏管节奏, 剧本无人有。
+    2026-10-26 调到 93: 新增 `test_qq_vision.py`(6 用例 / 0.7s, 批次 C
+    看图), 纯逻辑 monkeypatch。它守她看得见图——描述进上下文/失败
+    降级占位不炸聊天/表情包段不重复描述。
     """
-    assert len(ci.FAST) <= 92, (
+    assert len(ci.FAST) <= 93, (
         f"快档文件数 {len(ci.FAST)} 超过上限 92 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
