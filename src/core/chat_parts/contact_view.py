@@ -238,6 +238,15 @@ class ContactViewMixin:
                                   turn_index=turn or None)
         except Exception:
             pass
+        # 回访闭环对账（2026-10-27）也挂这里：本方法是三条回复路径
+        # （主路 + 流式 + 流式兜底）落库时**唯一**共同经过的锚点 —— 对账
+        # 必须在"回复已定稿(clean)落库"的时刻，LOC 棘轮也不许 chat_manager
+        # 再长行。失败只少强化一次，不碰回复。
+        try:
+            self._confirm_memory_usage(
+                getattr(message, "content", "") or "", persona)
+        except Exception:
+            pass
 
     def _current_contact_context(self, persona: str):
         """按"此刻在跟谁说话"装配 —— 找不到就返回 None（= 走老路径）

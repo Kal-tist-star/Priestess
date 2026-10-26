@@ -435,7 +435,9 @@ class MemoryConsolidator:
 
         - significance < 0.2
 
-        - recall_count < 2（基本没被回忆过）
+        - used_count < 2（从没被真用上过 —— 2026-10-27 回访闭环：
+        
+        被检索到不算价值，回复里用上才算；recall_count 已降为纯遥测）
 
         """
 
@@ -457,7 +459,7 @@ class MemoryConsolidator:
 
                     AND significance < 0.2
 
-                    AND COALESCE(recall_count, 0) < 2
+                    AND COALESCE(used_count, 0) < 2
 
                 """, (persona, cutoff))
 

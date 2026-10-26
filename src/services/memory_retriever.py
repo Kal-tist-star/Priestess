@@ -19,7 +19,10 @@ from typing import List
 
 
 TIME_DECAY_LAMBDA = 0.05  # 半衰期约14天
-RECALL_BONUS_WEIGHT = 0.1  # 每次回忆+10%重要性
+USED_BONUS_WEIGHT = 0.1  # 每次真用上(回复里用了) +10%重要性 —— 2026-10-27 起
+# 强化信号是 used_count(回访闭环, memory_usage.py), 不再是 recall_count(纯遥测)。
+# 沿用旧名 RECALL_BONUS_WEIGHT 已删: 挂在"被检索到"上是滚雪球回路, 与她
+# 有没有真用上无关。
 EVIDENCE_BONUS_WEIGHT = 0.05  # 每个证据+5%重要性
 RRF_K = 60  # Vespa/Elastic 推荐值
 SEM_WEIGHT = 4.0  # 语义余弦权重
@@ -163,10 +166,10 @@ class HybridMemoryRetriever:
 
             # 2. 重要性加权
             significance = mem.get("significance", 0.5) or 0.5
-            recall_count = mem.get("recall_count", 0) or 0
+            used_count = mem.get("used_count", 0) or 0
             evidence_count = mem.get("evidence_count", 1) or 1
             importance = significance * (
-                1.0 + RECALL_BONUS_WEIGHT * min(recall_count, 10)
+                1.0 + USED_BONUS_WEIGHT * min(used_count, 10)
             ) * (
                 1.0 + EVIDENCE_BONUS_WEIGHT * min(evidence_count, 10)
             )

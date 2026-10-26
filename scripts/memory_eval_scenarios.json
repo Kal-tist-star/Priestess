@@ -714,6 +714,132 @@
     "require_all": false,
     "top_k": 3
    }
+  },
+  {
+   "id": "fuzzy_travel",
+   "type": "fuzzy",
+   "stores": [
+    {
+     "user": "旅行计划：端午节去青海湖，想看一次高原的日出",
+     "ai": "青海湖的日出值得等，记得带外套",
+     "sig": 0.8,
+     "days_ago": 12,
+     "emotion": "期待"
+    }
+   ],
+   "query": "端午节那次旅行，咱们什么时候去来着",
+   "expect": {
+    "markers": [
+     "青海湖"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "fuzzy_game",
+   "type": "fuzzy",
+   "stores": [
+    {
+     "user": "新买的那款银河城游戏我通关了，结局直接看哭",
+     "ai": "能把你打哭的结局不多见",
+     "sig": 0.8,
+     "days_ago": 9,
+     "emotion": "开心"
+    }
+   ],
+   "query": "上次说的那个游戏，我最近想开二周目",
+   "expect": {
+    "markers": [
+     "银河城"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "fuzzy_food",
+   "type": "fuzzy",
+   "stores": [
+    {
+     "user": "晚上不知道吃什么的时候，我最馋巷口那家牛肉面",
+     "ai": "牛肉面确实顶饱",
+     "sig": 0.7,
+     "days_ago": 15,
+     "emotion": "开心"
+    }
+   ],
+   "query": "之前跟你念叨过的那个吃的，我今晚又想吃了",
+   "expect": {
+    "markers": [
+     "牛肉面"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "fuzzy_work",
+   "type": "fuzzy",
+   "stores": [
+    {
+     "user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张",
+     "ai": "你的项目你熟，稳住",
+     "sig": 0.8,
+     "days_ago": 7,
+     "emotion": "紧张"
+    }
+   ],
+   "query": "我之前跟你抱怨过的那个工作的事，后来有进展了",
+   "expect": {
+    "markers": [
+     "汇报"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "fuzzy_bare_pet",
+   "type": "fuzzy_bare",
+   "stores": [
+    {
+     "user": "我家仓鼠球球会把粮食藏在木屑底下",
+     "ai": "藏粮是天性，球球过得挺滋润",
+     "sig": 0.7,
+     "days_ago": 10,
+     "emotion": "开心"
+    }
+   ],
+   "query": "上次那个小家伙的事你还记得吗",
+   "expect": {
+    "markers": [
+     "仓鼠"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
+  },
+  {
+   "id": "fuzzy_bare_lend",
+   "type": "fuzzy_bare",
+   "stores": [
+    {
+     "user": "我把露营的帐篷借给同事老陈了，周末拿回来",
+     "ai": "老陈靠谱，丢不了",
+     "sig": 0.7,
+     "days_ago": 10,
+     "emotion": "中性"
+    }
+   ],
+   "query": "我借出去的那个东西，还能要回来吗",
+   "expect": {
+    "markers": [
+     "帐篷"
+    ],
+    "require_all": false,
+    "top_k": 3
+   }
   }
  ]
 }

@@ -18,6 +18,51 @@ class PromptContextMixin:
 
     # ---------------------------------------------------------
 
+    # 回访闭环·对账半边（2026-10-27）
+
+    # ---------------------------------------------------------
+
+
+
+    def _confirm_memory_usage(self, reply_text: str, persona: str) -> None:
+
+        """回复落库后对账：这轮注入的记忆里，回复真用上的 used_count +1。
+
+        与 note_injection（prompt_builder 装配侧记账）配对。调用点挂在
+        `_note_sticker_usage`（三条回复路径唯一共同经过的锚点）。刻意吞掉
+        一切异常 —— 对账失败只是少强化一次记忆，绝不能碰回复本身。
+        """
+
+        try:
+
+            cid = self._current_contact_scope(persona)
+
+            episodic = self._get_episodic(persona, cid)
+
+            if episodic is not None and hasattr(episodic, "confirm_usage_reply"):
+
+                episodic.confirm_usage_reply(reply_text)
+
+        except Exception:
+
+            logger.debug("episodic 回访对账失败", exc_info=True)
+
+        try:
+
+            storage = getattr(self, "storage", None)
+
+            if storage is not None and hasattr(storage, "confirm_reply_usage"):
+
+                storage.confirm_reply_usage(reply_text)
+
+        except Exception:
+
+            logger.debug("storage 回访对账失败", exc_info=True)
+
+
+
+    # ---------------------------------------------------------
+
     # 系统提示构建（记忆 + 游戏上下文）
 
     # ---------------------------------------------------------

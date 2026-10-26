@@ -228,9 +228,18 @@ def test_fast_tier_stays_fast():
     回复后真的挂判定、core 拍钟真的跑 run_due、GUI 真的有提醒定时器、
     真调 maybe_record 台账真的落了 —— 双出口的要求写在用户那句
     「应用内和qq都要」里, 两边都得有真人接线才算做完。
+    2026-10-27 调到 98: 新增 `test_tools_spec.py`(15 用例 / 1.0s, 工具规格
+    与危险闸) 和 `test_tool_loop.py`(12 用例 / 1.0s, 工具循环)。前者守
+    "danger 标签必须落到行为上"——destructive 级默认拒, 要主人显式打开
+    `PURESIS_TOOL_ALLOW` 才跑; 后者守"先看一眼再决定"的多拍边界: 步数上限、
+    同名同参不重跑、参数坏了回给她改、跑完没正文要补一句、不就地改调用方
+    messages。两者都是纯逻辑 + 假 api_client, 不联网。
+    2026-10-27 再调到 101: 新增 `test_builtin_web.py`(22 用例 / 3.9s, 假网络)、
+    `test_memory_usage_loop.py`(12 用例 / 1.0s, 回访闭环)、
+    `test_memory_fuzzy_gate.py`(3 用例 / 1.0s, 模糊题)。合计 +6s。
     """
-    assert len(ci.FAST) <= 96, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 96 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 101, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 101 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

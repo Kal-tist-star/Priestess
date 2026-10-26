@@ -315,6 +315,13 @@ class PromptBuilder:
                     limit=5,
                 )
                 if related:
+                    # 回访闭环·记账半边（2026-10-27）：这轮她眼前摆了哪些记忆，
+                    # 记在 storage 上；回复落库后由 confirm_reply_usage 对账，
+                    # 真用上的 used_count +1（检索到不算，用上才算）。
+                    try:
+                        storage.note_injection(related)
+                    except Exception as exc:
+                        logger.debug("注入记账失败（不影响检索）: %s", exc)
                     sections.append(("p1", "memory_retrieval",
                         format_related_memories(related)))
             except Exception as exc:

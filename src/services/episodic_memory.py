@@ -31,7 +31,8 @@ class Episode:
     emotion_intensity: float = 0.0   # 情感强度
     significance: float = 0.0        # 重要性 0.0~1.0
     tags: List[str] = field(default_factory=list)  # 自动标签
-    recalled_count: int = 0          # 被回忆次数
+    recalled_count: int = 0          # 被回忆次数（2026-10-27 起纯遥测，不再自增）
+    used_count: int = 0              # 回复里真用上的次数（回访闭环：强化信号）
     follow_up_resolved: bool = False # 待跟进事件是否已解决
 
     def to_dict(self) -> dict:
@@ -98,6 +99,7 @@ class EpisodicMemory:
         self._contact_id = contact_id
         self._episodes: List[Episode] = []
         self._max_episodes = 100
+        self._last_recalled: Optional[Episode] = None   # 本轮想起的（回访闭环对账用）
         self._persistence_path = (
             data_root() / "memories" / persona_scoped_path(
                 "{persona}_episodes{suffix}.json", persona, contact_id)
@@ -195,8 +197,10 @@ class EpisodicMemory:
         strong_matches = self.recall(text, emotion, threshold=0.6, limit=1)
         if strong_matches and random.random() < 0.7:
             ep = strong_matches[0]
-            ep.recalled_count += 1
-            self._save()
+            # 回访闭环（2026-10-27）：想起不算用上，不在此处计数 ——
+            # 这条记忆挂到本轮（_last_recalled），回复落了由
+            # confirm_usage_reply 对账，真用上才 used_count +1。
+            self._last_recalled = ep
             return self._format_recall(ep)
 
         # 情感触发
@@ -208,8 +212,7 @@ class EpisodicMemory:
             ]
             if emotion_matches and random.random() < 0.2:
                 ep = random.choice(emotion_matches)
-                ep.recalled_count += 1
-                self._save()
+                self._last_recalled = ep
                 return self._format_recall(ep)
 
         # 随机回忆
@@ -217,11 +220,35 @@ class EpisodicMemory:
             recent = [ep for ep in self._episodes if ep.significance > 0.5]
             if recent:
                 ep = random.choice(recent)
-                ep.recalled_count += 1
-                self._save()
+                self._last_recalled = ep
                 return self._format_recall(ep)
 
         return None
+
+    def confirm_usage_reply(self, reply_text: str) -> Optional["Episode"]:
+        """回访闭环对账：回复里真用上的那条情景记忆 used_count +1。
+
+        判定是机械的（memory_usage.is_used）：独特词来自写记忆时抽好的
+        tags + user_msg 关键词，不新造关键词表、不再跑一次 LLM。
+        账挂在 _last_recalled（本轮 maybe_recall 想起的那条），对完即清 ——
+        异常/没想起/没对上都不产生假 +1。
+        """
+        ep = getattr(self, "_last_recalled", None)
+        self._last_recalled = None
+        if ep is None or not (reply_text or "").strip():
+            return None
+        try:
+            from .memory_usage import is_used
+            from .keyword_extractor import extract_keywords
+            tokens = list(ep.tags or [])
+            tokens.extend(extract_keywords(ep.user_msg).get("keywords", []))
+            if not is_used(reply_text, tokens):
+                return None
+            ep.used_count += 1
+            self._save()
+            return ep
+        except Exception:
+            return None  # 对账失败只是少强化一次
 
     def get_follow_ups(self) -> List[Episode]:
         """获取待跟进的事件（用户提到的计划/期待/担心）"""
@@ -247,8 +274,9 @@ class EpisodicMemory:
             try:
                 ep_time = datetime.fromisoformat(ep.timestamp)
                 days = (now - ep_time).days
-                # 遗忘曲线：30天半衰期，被回忆过的记忆衰减更慢
-                half_life = 30 + ep.recalled_count * 10
+                # 遗忘曲线：30天半衰期，**真用上过**的记忆衰减更慢
+                #（2026-10-27 回访闭环：信号从"被想起"换成"回复里用上"）
+                half_life = 30 + ep.used_count * 10
                 decay = math.exp(-0.693 * days / half_life)
                 return ep.significance * decay
             except Exception:

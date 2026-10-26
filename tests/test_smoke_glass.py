@@ -1011,8 +1011,14 @@ _ENTRY_MODULES = {
     # 2026-10-22 B2.3: 最后一条 `avatar_gate.py` 已还清 —— `qq_profile_sync.py`
     # 顶层 `from .avatar_gate import AvatarGate` 真吃下了它(尺寸闸门)。表已清空,
     # 这条门禁从"允许欠账"回到"一条都不许有"。以后再出现零导入文件 = 当场红。
+    #
+    # 2026-10-27: `tools/builtin_self.py` —— 工具层批次留下的**故意空壳**:
+    # 「换头像/改签名/收表情包」三件套已由 `builtin_qq.py` 实现, 两份并存会让
+    # 注册表出现两组同义工具(模型随机挑一个)。文件里的 docstring 就是警告
+    # 「做形象工具去改 builtin_qq」。留壳不删是原作者决定, 欠账记在这。
+    "src/tools/builtin_self.py": "故意空壳占位: 防重造 builtin_qq 已有的形象工具",
 }
-_ENTRY_MODULE_COUNT = 0
+_ENTRY_MODULE_COUNT = 1
 
 
 def _script_source_files():

@@ -491,7 +491,8 @@ class StorageMemoryMixin:
                                        topics, category, significance, timestamp,
 
 
-                                       proactive_use, sensitivity, evidence_count, entity_tags
+                                       proactive_use, sensitivity, evidence_count, entity_tags,
+                                       COALESCE(used_count, 0) AS used_count
 
 
                                 FROM memories
@@ -588,6 +589,9 @@ class StorageMemoryMixin:
                                         "entity_tags": row[12] if len(row) > 12 else "{}",
 
 
+                                        "used_count": row[13] if len(row) > 13 else 0,
+
+
                                         "_score": final_score,
 
 
@@ -627,7 +631,8 @@ class StorageMemoryMixin:
                                    topics, category, significance, timestamp,
 
 
-                                   proactive_use, sensitivity, evidence_count, entity_tags
+                                   proactive_use, sensitivity, evidence_count, entity_tags,
+                                   COALESCE(used_count, 0) AS used_count
 
 
                             FROM memories
@@ -724,6 +729,9 @@ class StorageMemoryMixin:
                                     "entity_tags": row[12] if len(row) > 12 else "{}",
 
 
+                                    "used_count": row[13] if len(row) > 13 else 0,
+
+
                                     "_score": score,
 
 
@@ -742,7 +750,14 @@ class StorageMemoryMixin:
                 # 查 ["打游戏","代码"] 只返回前者，后者丢失。
                 # 现在改成：只有当轮 FTS **确实跑了**并且**已经覆盖了本次查询的全部
                 # 关键词**时才跳过兜底；否则一律补一轮 LIKE。
-                like_words = [w for w in query_keywords[:5] if w and w.strip()]
+                # 2026-10-27：窗口从 [:5] 放开到全部 —— 原来和 FTS 循环的 [:8]
+                # 是两个不一样的窗口，排在第 6~8 位的短词进了 short_terms（会
+                # 触发兜底）却进不了 like_words（兜底又不查它），两头落空。
+                # 实测（模糊题门禁）：查 ["上次说","想开二","我最近","上次",
+                # "周目","游戏"]，"游戏" 排第 6 —— FTS 没它、LIKE 也没它，
+                # 命中与否取决于关键词顺序（抽序随机时隐时现，确定性修复后
+                # 恒丢）。关键词最多 15 个，OR 参数开销可忽略。
+                like_words = [w for w in query_keywords if w and w.strip()]
 
                 needs_like_fallback = bool(like_words) and (
                     not scored or bool(short_terms)
@@ -766,7 +781,8 @@ class StorageMemoryMixin:
                                topics, category, significance, timestamp,
 
 
-                               proactive_use, sensitivity, evidence_count, entity_tags
+                               proactive_use, sensitivity, evidence_count, entity_tags,
+                               COALESCE(used_count, 0) AS used_count
 
 
                         FROM memories
@@ -860,6 +876,9 @@ class StorageMemoryMixin:
                                 "entity_tags": row[12] if len(row) > 12 else "{}",
 
 
+                                "used_count": row[13] if len(row) > 13 else 0,
+
+
                                 "_score": score,
 
 
@@ -882,6 +901,11 @@ class StorageMemoryMixin:
 
 
                 # 更新被回忆的记忆的 last_recalled 和 recall_count
+                #
+                # 2026-10-27 起这是**纯遥测**：recall_count 不再参与检索加分、
+                # 抗遗忘与合并候选（那些信号全部换成 used_count —— 回复里
+                # 真用上才 +1，见 memory_usage.py）。保留写入是为了
+                # "她想起过几次"这个观测面（知识图谱面板的数据源之一）。
 
 
                 recalled_ids = [item.get("_id") for item in result if item.get("_id")]
@@ -946,6 +970,91 @@ class StorageMemoryMixin:
 
 
 
+
+
+    # ── 回访闭环（2026-10-27）：检索记一笔，回复落了再对账 ──────
+    #
+    # note_injection 在 prompt 装配时记下"这轮她眼前摆了哪些记忆"；
+    # confirm_reply_usage 在回复落库后跑：机械判定哪几条真被用上了，
+    # 用的 used_count +1（检索器加分、抗遗忘、合并候选都认这个数）。
+    # 两步之间隔着一整轮生成 —— 账挂在 storage 实例上（同一 turn 内
+    # 装配与回复是同一个调用栈），异常路径没对上账就自然过期，下次
+    # 注入覆盖，绝不产生假 +1。
+
+    def note_injection(self, rows: list) -> None:
+
+        """记录本轮注入给模型的记忆行（prompt 装配侧调用）。"""
+
+        try:
+
+            self._last_injected = list(rows or [])
+
+        except Exception:
+
+            pass  # 记账失败不影响检索本身
+
+    def confirm_reply_usage(self, reply_text: str) -> list:
+
+        """对账：回复里真用上的记忆 used_count +1。返回命中的 id。
+
+        判定是机械的（memory_usage.is_used）：命中的是写库时抽好的
+        keywords/topics/entities，不新造关键词表、不再跑一次 LLM。
+        任何异常都吞掉 —— 对账失败只是少强化一次，不能拖垮回复。
+        """
+
+        try:
+
+            rows = getattr(self, "_last_injected", None)
+
+            self._last_injected = None
+
+            if not rows or not (reply_text or "").strip():
+
+                return []
+
+            from .memory_usage import is_used, row_tokens
+
+            hit_ids = []
+
+            with self._get_connection() as conn:
+
+                cursor = conn.cursor()
+
+                for row in rows:
+
+                    rid = row.get("id")
+
+                    if rid is None:
+
+                        continue
+
+                    if not is_used(reply_text, row_tokens(row)):
+
+                        continue
+
+                    cursor.execute("""
+
+                        UPDATE memories
+
+                        SET used_count = COALESCE(used_count, 0) + 1
+
+                        WHERE id = ?
+
+                    """, (rid,))
+
+                    hit_ids.append(rid)
+
+                if hit_ids:
+
+                    conn.commit()
+
+            return hit_ids
+
+        except Exception as e:
+
+            logger.debug(f"回访对账失败（不影响回复）: {e}")
+
+            return []
 
     def update_memory_policy(self, memory_id: int, proactive_use: str = None,
 
@@ -1112,6 +1221,10 @@ class StorageMemoryMixin:
         - 高重要性（>0.7）衰减速度减半
 
 
+        2026-10-27 回访闭环：抗遗忘的信号从 recall_count（被检索到）
+        换成 used_count（回复里真用上）—— 检索到不算记住，用上才算。
+
+
         """
 
 
@@ -1136,7 +1249,8 @@ class StorageMemoryMixin:
                 cursor.execute("""
 
 
-                    SELECT id, significance, last_recalled, recall_count, timestamp
+                    SELECT id, significance, last_recalled,
+                           COALESCE(used_count, 0), timestamp
 
 
                     FROM memories WHERE persona_id = ?
@@ -1154,10 +1268,10 @@ class StorageMemoryMixin:
                 for row in cursor.fetchall():
 
 
-                    mem_id, sig, last_recalled, recall_count, ts = row
+                    mem_id, sig, last_recalled, used_count, ts = row
 
 
-                    recall_count = recall_count or 0
+                    used_count = used_count or 0
 
 
 
@@ -1238,10 +1352,10 @@ class StorageMemoryMixin:
 
 
 
-                    # 被回忆过的记忆衰减更慢
+                    # 真用上的记忆衰减更慢（used_count 每次 +5% 保留率，封顶 30%）
 
 
-                    recall_bonus = min(0.3, recall_count * 0.05)
+                    recall_bonus = min(0.3, used_count * 0.05)
 
 
                     decay_rate = min(1.0, decay_rate + recall_bonus)

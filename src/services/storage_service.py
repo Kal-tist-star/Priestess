@@ -128,6 +128,12 @@ class StorageService(StorageMemoryMixin):
                 cursor.execute("ALTER TABLE memories ADD COLUMN recall_count INTEGER DEFAULT 0")
             except sqlite3.OperationalError:
                 pass
+            # 回访闭环（2026-10-27）：recall_count 只记"被检索到"（遥测），
+            # 真正参与加分/抗遗忘的是 used_count —— 回复里真用上才 +1
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN used_count INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
             # 记忆策略字段（Phase 2: 混合检索升级）
             try:
                 cursor.execute("ALTER TABLE memories ADD COLUMN proactive_use TEXT DEFAULT 'yes'")

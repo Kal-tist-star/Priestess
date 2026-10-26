@@ -233,10 +233,13 @@ def extract_keywords(text: str) -> Dict[str, object]:
     for match in re.finditer(r'[A-Z][a-zA-Z]{1,10}', text):
         keywords.add(match.group().lower())
 
-    # 限制数量
-    keyword_list = list(keywords)[:15]
-    topic_list = list(topics)[:5]
-    entity_dict = {k: list(v)[:5] for k, v in entities.items() if v}
+    # 限制数量 —— 排序后再截：①确定性（set 迭代序随进程哈希种子漂，
+    # 不排序的话同一段文本每次抽出的关键词列表顺序都不同，检索的 [:8]
+    # 截断拿到的子集跟着变 —— 同一句话这次搜得到下次搜不到，2026-10-27
+    # 模糊题门禁实测抓到）；②长词优先（更专一，截断丢的是短泛词）。
+    keyword_list = sorted(keywords, key=lambda k: (-len(k), k))[:15]
+    topic_list = sorted(topics)[:5]
+    entity_dict = {k: sorted(v)[:5] for k, v in entities.items() if v}
 
     return {"keywords": keyword_list, "topics": topic_list, "entities": entity_dict}
 
