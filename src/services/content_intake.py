@@ -97,7 +97,9 @@ def _normalize(raw: Any) -> Optional[Dict[str, Any]]:
     summary = (raw.get("summary") or raw.get("desc")
                or raw.get("description") or raw.get("reason") or "").strip()
     return {
-        "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        # 已经是规范形状的条目（OpenBiliClawProvider 先归过一次）保留原时间戳，
+        # 归一化必须幂等 —— 否则二次过一遍会把"她什么时候刷到的"刷成现在
+        "ts": str(raw.get("ts") or datetime.now().strftime("%Y-%m-%d %H:%M")),
         "source": str(raw.get("platform") or raw.get("source") or "bilibili"),
         "title": str(title)[:80],
         "summary": str(summary)[:120],
@@ -218,7 +220,15 @@ def run_intake(persona_names: List[str], provider,
         if not provider.available():
             logger.info("content_intake: OpenBiliClaw 不可用，本轮跳过（未安装/未启动）")
             return result
-        batch = provider.fetch(limit)
+        # 归一化放在这里而不是信 provider —— provider 契约只要求"给我一批
+        # 素材"，不同 provider 给的形状不一样（`bili_direct` 给 raw: platform/
+        # desc，`OpenBiliClawProvider` 自己先归过一次）。落库前统一过一遍，
+        # `_normalize` 幂等（已规范条目原样通过），二次归一无害。
+        # 归一化放在这里而不是信 provider —— provider 契约只要求"给我一批
+        # 素材"，不同 provider 给的形状不一样（`bili_direct` 给 raw: platform/
+        # desc，`OpenBiliClawProvider` 自己先归过一次）。落库前统一过一遍，
+        # `_normalize` 幂等（已规范条目原样通过），二次归一无害。
+        batch = [x for x in (_normalize(r) for r in provider.fetch(limit)) if x]
         if not batch:
             logger.info("content_intake: 本轮没有可用素材（解析认不出也算没有）")
             return result

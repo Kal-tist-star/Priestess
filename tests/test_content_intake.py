@@ -66,6 +66,37 @@ def test_i1c_provider_boom_never_escapes(store_dir):
     assert got == {}
 
 
+def test_i1d_raw_provider_items_are_normalized_before_storage(store_dir):
+    """provider 给 raw（`bili_direct` 的 platform/desc 形状）也必须落成规范条目。
+
+    2026-10-26 内嵌直连后 `BiliDirectProvider.fetch` 返回 `_to_raw` 原始形状，
+    归一化此前只在 `OpenBiliClawProvider` 内部做 → 库里条目缺 ts/source/summary。
+    """
+    class _Raw:
+        def available(self):
+            return True
+
+        def fetch(self, limit=3):
+            return [{"platform": "bilibili", "title": "灰石剧场400杀",
+                     "desc": "干员均专三60级", "url": "https://b23.tv/x",
+                     "author": "某UP"}]
+
+    got = run_intake(["银狼"], _Raw())
+    assert got == {"银狼": 1}
+    item = top_items("银狼")[-1]
+    assert item["source"] == "bilibili", "raw 的 platform 必须映射成 source"
+    assert item["summary"] == "干员均专三60级", "desc 必须映射成 summary"
+    assert item["ts"], "必须盖摄入时间戳"
+
+
+def test_i1e_normalize_is_idempotent_keeps_original_ts():
+    """二次归一不许把「她什么时候刷到的」刷成现在（时间戳得留原值）。"""
+    once = ci._normalize({"platform": "bilibili", "title": "猫猫宕机实录"})
+    twice = ci._normalize(dict(once, ts="2026-10-01 08:00"))
+    assert twice["ts"] == "2026-10-01 08:00"
+    assert twice["title"] == once["title"] and twice["source"] == "bilibili"
+
+
 # ── I-2: 滚动裁剪 ─────────────────────────────────────────────────
 
 def test_i2_store_rolls(store_dir, monkeypatch):
