@@ -443,3 +443,15 @@ class PostReplyFanoutMixin:
                     self.api_client, self.persona_manager, persona.name,
                     last_user_msg.content, clean_text,
                 ))
+
+        # 到点提醒（2026-10-26）: 主人这轮有没有托付「到点提醒我…」。
+        # 与上面几条同一条边界：判定是生成侧的结构化输出，模块里没有
+        # 关键词规则表；失败静默（记不住比拖慢回复轻）。
+        if (os.environ.get("PURESIS_REMINDER", "1") == "1"
+                and not self._is_local):
+            from ...services import reminders
+            self._spawn(
+                reminders.maybe_record(
+                    self.api_client, self.persona_manager, persona.name,
+                    last_user_msg.content, clean_text,
+                ))

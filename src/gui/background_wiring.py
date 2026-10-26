@@ -193,7 +193,12 @@ class BackgroundWiringMixin:
         **两步的顺序不能反**：先 catch_up 再 start 定时器，否则定时器的第一次
         `due()` 会看见"上次是三天前"而立刻 tick 一条 —— 于是三天的空白被压成
         一条"刚才在打排位"，补算的白做了。
+
+        2026-10-26 起顺手在这里把「到点提醒」那一拍也起起来：它**不归 core**
+        （应用内出口只有桌面端有），core 模式下同样要跑，所以放在这个分支
+        之前，与生活时钟归谁无关。
         """
+        self._start_reminders()
         try:
             if self._core_host_enabled():
                 self._life_clocks = []
@@ -321,4 +326,153 @@ class BackgroundWiringMixin:
         try:
             await pub.publish()
         except Exception:  # noqa: BLE001
+            pass
+
+    # ── 到点提醒（2026-10-26）────────────────────────────────
+
+    def _start_reminders(self):
+        """建表并启动到点提醒的 30 秒一拍。
+
+        **为什么应用内这一拍必须放在 GUI**：应用内出口是"在这个窗口里出现"，
+        只有 GUI 有窗口。core 那边只负责 QQ —— 它没有界面，也不该去猜桌面端
+        的死活。
+
+        **为什么两个出口不是二选一**：主人定调「应用内和 QQ 都要」。QQ 那句由
+        抢到执行权的那方发（`reminders.run_due` 里的 claim），发完把这句话写进
+        台账；GUI 每拍扫一遍还没显示过的，补到聊天里。于是窗口关着的时候
+        QQ 照响，下次开窗还能看见同一句 —— 而不是只看得到"吃饭"两个字。
+        """
+        from PyQt6.QtCore import QTimer
+        if getattr(self, "_reminder_timer", None) is not None:
+            return
+        try:
+            self._reminder_timer = QTimer(self)
+            self._reminder_timer.timeout.connect(self._check_reminders)
+            self._reminder_timer.start(30000)
+            # 启动 20 秒后再扫第一次：别跟启动期那堆补算抢，也别让窗口刚
+            # 出来就被一串过期提醒刷屏（补算在前，提醒在后，顺序看得见）。
+            QTimer.singleShot(20000, self._check_reminders)
+        except Exception as exc:  # noqa: BLE001
+            self._reminder_timer = None
+            import logging as _logging
+            _logging.getLogger(__name__).warning("到点提醒启动失败: %s", exc)
+
+    def _check_reminders(self):
+        """30 秒一拍：先补显示，再决定这一拍由谁去投。"""
+        try:
+            self._flush_reminder_in_app()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._fire_reminders_if_owning()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _flush_reminder_in_app(self):
+        """把"已经响过、桌面端还没看见"的提醒补到聊天里。
+
+        QQ 出口由 core（或回退模式下的本进程）发走，`in_app_at` 留空；
+        补过一次就标上，重开窗口不会反复冒同一条。
+        """
+        import asyncio
+        from ..services import reminders
+        for persona, entry in reminders.pending_in_app():
+            text = str(entry.get("text") or "").strip() \
+                or reminders._fallback_line(str(entry.get("what") or ""))
+            try:
+                if persona == self._current_persona_name():
+                    self.chat_view.display_ai_response(text)
+                else:
+                    # 别的人设的那句不往当前会话里塞（会串台），只弹一条
+                    # 通知让她知道谁在说什么。
+                    self._reminder_notify(persona, text)
+            except Exception:  # noqa: BLE001 —— 一条显示失败不拖其余
+                continue
+            reminders.mark_in_app(persona, str(entry.get("id") or ""))
+
+    def _fire_reminders_if_owning(self):
+        """到点的那些：有能力投的人去投，投不到的一方不白抢。
+
+        三种情形：
+        · core 模式且 core 活着 → **不抢**。QQ 归 core，本进程只负责上面那次
+          补显示（抢了会让 core 拿不到，QQ 就断了）；
+        · core 模式但 core 探测不到 → 自己投。窗口开着就是她的出口，总比
+          一条都不响强；
+        · 回退模式（core.enabled=false）→ 自己投（旧路径的语义）。
+        """
+        import asyncio
+        import os
+        if os.environ.get("PURESIS_REMINDER", "1") != "1":
+            return
+        if self._core_host_enabled():
+            try:
+                from ..services.core_host import core_running
+                from ..utils.path_utils import project_root
+                if core_running(project_root()):
+                    return   # QQ 归 core，别抢
+            except Exception:
+                pass   # 探测失败 → 自己投（宁可多想一次，不能一条不响）
+        from ..services import reminders
+
+        bridge = getattr(self, "_qq_bridge", None)
+        sink = None
+        owner_uin = ""
+        if bridge is not None:
+            try:
+                owner_uin = str(getattr(bridge.settings, "owner_uin", "") or "")
+                sink = self.chat_manager.get_qq_reply_sink()
+            except Exception:
+                sink = None
+
+        names = []
+        try:
+            names = [p.name for p in self.persona_manager.get_all_personas()]
+        except Exception:
+            names = []
+        if not names:
+            pid = getattr(self.chat_manager.current_session, "persona_id", None)
+            names = [pid] if pid else []
+
+        async def _run():
+            for persona in names:
+                def _handle(entry, text, _p=persona):
+                    # 应用内：先让它在聊天里出现（主人此刻正看着这个窗口）
+                    self._reminder_show(str(text))
+                    if sink is not None and owner_uin:
+                        sink.submit_reply(f"qq:{owner_uin}", str(text))
+                    # 已经在这一拍显示过了，别再让下一拍的补显示扫到它
+                    try:
+                        reminders.mark_in_app(_p, str(entry.get("id") or ""))
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    await reminders.run_due(
+                        self.chat_manager.api_client, self.chat_manager.persona_manager,
+                        persona, _handle)
+                except Exception:  # noqa: BLE001
+                    continue
+
+        asyncio.ensure_future(_run())
+
+    def _reminder_show(self, text):
+        """应用内显示一句提醒。"""
+        try:
+            self.chat_view.display_ai_response(text)
+        except Exception:
+            pass
+        try:
+            self._reminder_notify("", text)
+        except Exception:
+            pass
+
+    def _reminder_notify(self, persona, text):
+        """系统托盘通知 —— 窗口被最小化/压在别的窗口下面时这是唯一看得见的。"""
+        try:
+            svc = getattr(self, "notification_service", None)
+            if svc is None:
+                return
+            title = f"{persona}" if persona else "提醒"
+            svc.send_notification(title, str(text)[:200],
+                                  data={"kind": "reminder"})
+        except Exception:
             pass

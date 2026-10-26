@@ -45,6 +45,7 @@ QZONE_TICK_SEC = 300   # 与 GUI 的 _qzone_timer 同拍
 LIFE_TICK_SEC = 60     # 与 GUI 的 _life_timer 同拍（真正的节奏由 due() 决定）
 INTAKE_TICK_SEC = 3600  # 批次 6：每小时摄入一轮推荐素材
 PROACTIVE_TICK_SEC = 300  # 她先开口：5 分钟一问（真节奏由 ProactiveSystem 判定，≥30min 一条）
+REMINDER_TICK_SEC = 30   # 到点提醒：半分钟一拍（到点误差不该超过一分钟）
 
 
 @dataclass
@@ -64,6 +65,7 @@ class CoreStack:
     owner_state: Any = None       # bridge _on_incoming 喂它（合并前）
     # 2026-10-26「她想要东西」（设计稿 §D）：摄入后过她的眼光看中什么
     chat_manager: Any = None      # 愿望判断要借她的 api_client/persona_manager
+    settings: Any = None          # 提醒要主人的收件人（owner_uin），可 None
 
     @property
     def alive(self) -> bool:
@@ -117,6 +119,7 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
                     "生活时钟仍在此进程推进")
         return stack
     stack.bridge = bridge
+    stack.settings = getattr(bridge, "settings", None)   # 提醒的收件人从这里来
     stack.persona = (getattr(bridge.settings, "persona", "") or
                      _current_persona(chat_manager))
 
@@ -294,6 +297,56 @@ class CoreRuntime:
         except Exception as exc:  # noqa: BLE001 —— 观察件失败不拖主循环
             logger.warning("core: 主动消息失败: %s", exc)
 
+    async def reminder_tick(self) -> None:
+        """到点提醒（2026-10-26）：主人托付过的事，到点了就先说一句。
+
+        和「她先开口」是两回事，这点必须钉住：
+        · `proactive_tick` 问的是「有没有说话的余地」，余地不够就不说；
+        · 提醒是**主人当时的托付**，到点这件事本身没有商量余地 ——
+          所以它不过 ProactiveSystem 的间隔/上限/收敛，只过物理边界
+          （主人在不在这个出口上）。他让我六点喊他，六点就该有声音。
+
+        投递走 QQ 主人私聊，不经 her 的渠道标记解析（那是她想说什么时
+        才需要的东西，提醒的收件人是确定的）。
+
+        抢执行权（claim）在 reminders 内部：core 和 GUI 各有一拍，谁先抢到
+        谁投，另一个跳过。GUI 那一拍只负责应用内气泡（开机时 core 可能已经
+        把 QQ 投了，气泡靠 pending_in_app 补显示）。
+        """
+        if self.stack.chat_manager is None:
+            return
+        try:
+            if os.environ.get("PURESIS_REMINDER", "1") != "1":
+                return
+            from . import reminders
+            sink = None
+            owner_uin = ""
+            try:
+                owner_uin = str(getattr(self.stack.settings, "owner_uin", "") or "")
+            except Exception:
+                owner_uin = ""
+            if not owner_uin and self.stack.proactive_qq is not None:
+                owner_uin = str(getattr(self.stack.proactive_qq._settings,
+                                       "owner_uin", "") or "")
+            try:
+                sink = self.stack.chat_manager.get_qq_reply_sink()
+            except Exception:
+                sink = None
+            if not owner_uin or sink is None:
+                return   # 物理边界：没有收件人时不投（台账留着，下次还有机会）
+
+            cm = self.stack.chat_manager
+            names = self.stack.persona_names or [self.stack.persona or "普瑞赛斯"]
+
+            def _handle(_entry, text):
+                sink.submit_reply(f"qq:{owner_uin}", str(text))
+
+            for persona in names:
+                await reminders.run_due(
+                    cm.api_client, cm.persona_manager, persona, _handle)
+        except Exception as exc:  # noqa: BLE001 —— 提醒失败不拖主循环
+            logger.warning("core: 到点提醒失败: %s", exc)
+
     async def prime(self) -> None:
         """启动即补算离线空白（GUI/_run_wechat_bot 旧路径的同款第一步）。
 
@@ -347,7 +400,7 @@ class CoreRuntime:
                 logger.warning("core: [%s] 愿望判断失败（跳过）: %s", persona, exc)
 
     async def run(self) -> None:
-        """主循环：桥 + 五拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
+        """主循环：桥 + 六拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
         await self.prime()
         tasks = [
             asyncio.ensure_future(self.stack.bridge.start())
@@ -358,6 +411,8 @@ class CoreRuntime:
             asyncio.ensure_future(self._loop(self.intake_tick, INTAKE_TICK_SEC)),
             asyncio.ensure_future(self._loop(
                 self.proactive_tick, PROACTIVE_TICK_SEC)),
+            asyncio.ensure_future(self._loop(
+                self.reminder_tick, REMINDER_TICK_SEC)),
         ]
         tasks = [t for t in tasks if t is not None]
         try:
