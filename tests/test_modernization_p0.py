@@ -40,6 +40,82 @@ def test_main_dialog_keeps_thinking_on():
     assert api_client.resolve_thinking_mode("deep", "auto") is True
 
 
+def test_extract_scene_keeps_thinking_on():
+    """客观抽取必须开思考 —— 关掉会静默失效
+
+    2026-10-26 真机实测（提醒功能 0 命中）：同一 prompt、同一 system，
+    scene="compact"（思考关）连续两轮 0/3，开思考 3/3。
+    probe20 的 2×2 里，人格 system + 关思考在 10 个提醒说法上只有 4/20，
+    事实抽取 8/12（"我最近在学 Rust" 完全漏）；开思考后 19/20、12/12。
+    症状是模型直接吐空（tokens=1）—— 不报错、不重试，主人永远等不到。
+    """
+    assert THINKING_POLICY["extract"] == "enabled"
+    assert api_client.resolve_thinking_mode("extract", "auto") is True
+
+
+def test_extract_scene_is_not_treated_as_short_reply():
+    """extract 不该被误并进"短回复一律关"那一组 —— 它是后台慢调用。"""
+    for scene in ("compact", "call", "game", "test"):
+        assert THINKING_POLICY[scene] == "disabled"
+    assert THINKING_POLICY["extract"] == "enabled"
+
+
+def test_extraction_call_sites_do_not_use_compact():
+    """门禁：客观抽取的调用点不许再用 scene="compact"
+
+    这是"改漏一个"的防线。compact 意味着思考关，而 2026-10-26 真机实测
+    证明关思考会让抽取静默失效（返回 []、tokens=1）。这些文件里**所有**
+    `api_client.chat(...)` 都是客观结构化抽取，没有一条是"她开口"类生成，
+    所以整文件断言：出现 scene="compact" 就是回退。
+    """
+    import ast
+    import inspect
+
+    from src.services import (  # noqa: F401
+        core_memory, fact_extractor, memory_consolidator, reminders, wishlist,
+    )
+    checked = {
+        "reminders.py": reminders,
+        "wishlist.py": wishlist,
+        "fact_extractor.py": fact_extractor,
+        "core_memory.py": core_memory,
+        "memory_consolidator.py": memory_consolidator,
+    }
+    # 唯一豁免：`reminders.compose` 是"让她自己说这句话"，属于她开口类生成，
+    # 要人格与口吻、且失败有 `_fallback_line` 兜底 —— 不是抽取，保持 compact。
+    ALLOWED = {("reminders.py", "compose")}
+    offenders = []
+
+    class _Visitor(ast.NodeVisitor):
+        def __init__(self, name):
+            self.name = name
+            self.func = "<module>"
+
+        def visit_FunctionDef(self, node):      # noqa: N802
+            prev, self.func = self.func, node.name
+            self.generic_visit(node)
+            self.func = prev
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Call(self, node):             # noqa: N802
+            if (isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "chat"):
+                for kw in node.keywords:
+                    if (kw.arg == "scene"
+                            and isinstance(kw.value, ast.Constant)
+                            and kw.value.value == "compact"
+                            and (self.name, self.func) not in ALLOWED):
+                        offenders.append(f"{self.name}:{node.lineno}({self.func})")
+            self.generic_visit(node)
+
+    for name, mod in checked.items():
+        _Visitor(name).visit(ast.parse(inspect.getsource(mod)))
+    assert not offenders, (
+        "这些抽取调用点还在用 scene=\"compact\"（思考被关，会静默返回 []）: "
+        + "、".join(offenders))
+
+
 def test_config_override_beats_policy():
     """显式配置优先于场景表，两个方向都要能覆盖"""
     assert api_client.resolve_thinking_mode("compact", "enabled") is True

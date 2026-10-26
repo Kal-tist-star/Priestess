@@ -49,6 +49,14 @@ STATUS_BOUGHT = "买到了"
 
 _DIR: Optional[Path] = None     # 测试注入点
 
+# 客观抽取用的 system：**不扮演她**。
+# 「看中」是主观判断，配她的人格 system；而「答复里有没有提到这件事」是
+# 客观抽取 —— 用「你是{人设名}」会让模型进角色、把话当已答完，返回 []。
+# 2026-10-26 真机实测（probe7 段 C）：同一 prompt 用角色 system 3 次只 1 次命中，
+# 换抽取器 system 3/3。
+EXTRACT_SYSTEM = ("你是信息抽取器。严格按要求输出 JSON 数组，"
+                  "不要扮演任何角色，不要输出任何其他内容。")
+
 
 def _dir() -> Path:
     global _DIR
@@ -246,7 +254,7 @@ async def judge_intake(api_client, persona_manager, persona_name: str,
                              f"你是{persona_name}。按用户消息里的要求判断，"
                              "只输出 JSON 数组，不输出任何其他内容。",
                              0.7),
-            scene="compact",
+            scene="extract",
         )
         judged = parse_judgments(response or "", fresh)
         if not judged:
@@ -339,10 +347,8 @@ async def maybe_flip_on_reply(api_client, persona_manager, persona_name: str,
                        "content": build_flip_prompt(persona_name, user_msg,
                                                     ai_msg, pending)}],
             persona=_analyst(persona_manager, persona_name,
-                             f"你是{persona_name}。按用户消息里的要求判断，"
-                             "只输出 JSON 数组，不输出任何其他内容。",
-                             0.1),
-            scene="compact",
+                             EXTRACT_SYSTEM, 0.1),
+            scene="extract",
         )
         flips = parse_flip(response or "", pending)
         if not flips:

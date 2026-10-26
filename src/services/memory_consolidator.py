@@ -397,7 +397,7 @@ class MemoryConsolidator:
                 response = await api_client.chat(
                     messages=[{"role": "user", "content": prompt}],
                     persona=analyst,
-                    scene="compact",
+                    scene="extract",
                 )
                 dup = self._parse_dup_verdict(response or "")
                 if not dup:

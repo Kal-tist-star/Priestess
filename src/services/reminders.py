@@ -65,6 +65,14 @@ _MIN_MSG_LEN = 4                 # 更短的用户消息不值得跑一次判定
 _STAMP = "%Y-%m-%d %H:%M"
 _WEEKDAY = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
+# 抽取用的 system：**不扮演她**。
+# 2026-10-26 真机实测（probe5/probe16/probe20）：写成「你是{人设名}。按……
+# 判断」会让模型进入角色，把"主人已经托付过"当成对话里已经答完的事，
+# 于是返回 []。抽取器文案 + 思考开（scene="extract"）在 10 种说法上 18/20，
+# 而人格文案 + 关思考只有 4/20。
+EXTRACT_SYSTEM = ("你是信息抽取器。严格按要求输出 JSON 数组，"
+                  "不要扮演任何角色，不要输出任何其他内容。")
+
 # 状态是**事实标记**，判断在生成侧（G-R2）
 STATUS_WAITING = "等待"
 STATUS_SENDING = "发送中"
@@ -309,10 +317,8 @@ async def maybe_record(api_client, persona_manager, persona_name: str,
                        "content": build_intent_prompt(persona_name, now, text_in,
                                                       ai_msg, pending)}],
             persona=_analyst(persona_manager, persona_name,
-                             f"你是{persona_name}。按用户消息里的要求判断，"
-                             "只输出 JSON 数组，不输出任何其他内容。",
-                             0.1),
-            scene="compact",
+                             EXTRACT_SYSTEM, 0.1),
+            scene="extract",
         )
         acts = parse_intent(response or "", now, pending)
         if not acts:
@@ -508,7 +514,11 @@ def _fallback_line(what: str) -> str:
 async def compose(api_client, persona_manager, persona_name: str,
                   entry: Dict[str, Any],
                   now: Optional[datetime] = None) -> Optional[str]:
-    """让她自己说这句话。失败 → None（由调用方走兜底）。"""
+    """让她自己说这句话。失败 → None（由调用方走兜底）。
+
+    这里**保持 compact**（思考关、200 token）：它是"她开口"，要她的人格与
+    口吻，不是抽取；且失败有 `_fallback_line` 兜底，不会静默失联。
+    """
     try:
         now = now or datetime.now()
         response = await api_client.chat(

@@ -310,7 +310,7 @@ async def maybe_apply_edits(api_client, persona_manager, persona_name: str,
                 "content": build_prompt(cm.blocks, user_msg, ai_msg),
             }],
             persona=analyst,
-            scene="compact",
+            scene="extract",
         )
         ops = parse_ops(response or "")
         if not ops:

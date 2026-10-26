@@ -168,7 +168,7 @@ async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
                 "content": build_prompt(user_msg, ai_msg),
             }],
             persona=analyst,
-            scene="compact",
+            scene="extract",
         )
         facts = parse_facts(response or "")
         kept, new_fps = dedup_facts(facts, seen)
