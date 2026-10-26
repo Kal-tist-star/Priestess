@@ -4,10 +4,18 @@ config/*.local.json
 instance.lock
 
 # ---- 数据(含版权语音/立绘/训练数据/模型, 只做本地) ----
-data/
+# 前导斜杠不可省：不带斜杠的 "data/" "models/" 会按任意层级匹配，
+# 把 src/models（Python 包）和 src/data 也一起 ignore 掉 —— 已跟踪的文件
+# 还能提交，但这两个包里**新增**的任何文件都会被静默丢弃（2026-10-26 踩到：
+# git add src/models/config.py 报 "paths are ignored" 而文件明明在版本控制里）。
+/data/
+/models/
 third_party/
-models/
 tesseract/
+
+# src/data 是随包分发的用户可编辑知识（game_knowledge/*_base.json），
+# 但它同时是联网缓存的落点（7 天过期、可重抓），整体留在本地不进仓库。
+src/data/
 
 # ---- 素材：只跟小件走版本控制 ----
 # 贴纸(1.2MB)/头像(0.3MB)/Q版/图标 进仓库，因为她们的样子和表情包标注
