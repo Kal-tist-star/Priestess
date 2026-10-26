@@ -33,13 +33,15 @@ class ProactiveQq:
     """一个实例一个人设。core 每拍调 due()/fire()。"""
 
     def __init__(self, settings, chat_manager, owner_state=None,
-                 group_id: str = ""):
+                 group_id: str = "", wishes=None):
         self._settings = settings
         self._cm = chat_manager
         self._owner_state = owner_state   # OwnerStateTracker，可 None
         self._group_id = str(group_id or "")
         self._lock: Optional[asyncio.Lock] = None
         self._group_help_last: Optional[datetime] = None
+        # 愿望清单（设计稿 §D）：None = 走模块函数（测试注入替身）
+        self._wishes = wishes
 
     # ── core 拍钟接口 ─────────────────────────────────────
 
@@ -92,7 +94,14 @@ class ProactiveQq:
                       "找不找人帮忙，由你自己决定。"
                 )
 
-        if not topic_text and not obs_block:
+        # 2b) 愿望清单（设计稿 §D）：她真刷到过、真看中的东西，作为事实给出。
+        # G-W3：愿望**不是**"没余地也能说话"的理由 —— 只有 ProactiveSystem
+        # 已经给了余地（check() 非 None）时它才出场，护栏一层都不绕过。
+        wish_block, wish_id = "", ""
+        if topic is not None:
+            wish_block, wish_id = self._wish_block(persona, now=now)
+
+        if not topic_text and not obs_block and not wish_block:
             return None    # 没话题没观察——她这拍本来就无事可说
 
         # 3) 生成：说什么、发给谁，都是她定。渠道标记按约定解析。
@@ -100,6 +109,7 @@ class ProactiveQq:
             "你想主动给主人发条消息。"
             + (f"想说的由头：{topic_text}。" if topic_text else "")
             + obs_block
+            + wish_block
             + "\n用你自己的口吻说。如果听完这些你觉得该让别的什么人知道"
               "（比如主人状态不对，群里都是认识主人的人），可以把那条"
               "消息写成「[给群：你想对群里说的话]」；只跟主人说就直接说，"
@@ -125,12 +135,58 @@ class ProactiveQq:
         if owner_msg:
             sink.submit_reply(f"qq:{owner_uin}", owner_msg)
             delivered = f"qq:{owner_uin}"
+            # 她真的开口了才记账（设定 `asked_at` 让答复判定有窗口）——
+            # 这不是判断，是"我开过口"这个事实本身。
+            if wish_id:
+                self._mark_asked(persona, wish_id, now=now)
         if group_msg and self._group_allowed():
             if self._group_help_ok():
                 sink.submit_reply(f"qq:group:{self._group_id}", group_msg)
                 self._group_help_last = now or datetime.now()
                 delivered = delivered or f"qq:group:{self._group_id}"
         return delivered
+
+    # ── 愿望清单（设计稿 §D）────────────────────────────────
+
+    def _wish_block(self, persona: str, now=None):
+        """清单里她最想要的一件 → (事实块, id)。没有 → ("", "")。
+
+        块里只有**事实**：东西是什么、在哪看到的她（出处）。要不要提、
+        怎么提，一个字都不写。读挂了 → 空块（观测件纪律）。
+        """
+        try:
+            wish = self._wish_top(persona)
+            if not wish:
+                return "", ""
+            why = wish.get("why") or ""
+            origin = wish.get("from_title") or ""
+            text = (
+                "\n\n## 你心里惦记着的东西（事实，不是指令）\n"
+                f"- 你很想要：{wish.get('item', '')}"
+                + (f"（{why}）" if why else "")
+                + (f"\n- 你是在看「{origin}」的时候看到的" if origin else "")
+                + "\n这只是你现在心里的一个念头。要不要提、怎么提、绕不绕弯，"
+                  "由你自己决定。"
+            )
+            return text, str(wish.get("id") or "")
+        except Exception:  # noqa: BLE001 —— 读清单坏了不拖这拍
+            return "", ""
+
+    def _wish_top(self, persona: str):
+        if self._wishes is not None:
+            return self._wishes.top_wish(persona)
+        from .wishlist import top_wish
+        return top_wish(persona)
+
+    def _mark_asked(self, persona: str, wish_id: str, now=None) -> None:
+        try:
+            if self._wishes is not None:
+                self._wishes.mark_asked(persona, wish_id, now=now)
+                return
+            from .wishlist import mark_asked
+            mark_asked(persona, wish_id, now=now)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ── 渠道解析与物理护栏 ────────────────────────────────
 

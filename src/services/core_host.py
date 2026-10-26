@@ -62,6 +62,8 @@ class CoreStack:
     # 2026-10-26「她先开口」：主动消息上 QQ + 主人状态观察（醉酒求助）
     proactive_qq: Any = None      # None = 拍钟直接跳过
     owner_state: Any = None       # bridge _on_incoming 喂它（合并前）
+    # 2026-10-26「她想要东西」（设计稿 §D）：摄入后过她的眼光看中什么
+    chat_manager: Any = None      # 愿望判断要借她的 api_client/persona_manager
 
     @property
     def alive(self) -> bool:
@@ -73,6 +75,7 @@ class CoreStack:
 def build_core_stack(config_manager, chat_manager) -> CoreStack:
     """装配 QQ 半边 + 生活时钟（批次 2b：生活也归 core，GUI 关掉不冻结）。"""
     stack = CoreStack()
+    stack.chat_manager = chat_manager   # 愿望判断的生成侧入口（§D）
 
     # 生活时钟：**先于桥**装配 —— 它不依赖 QQ，桥没启用也要活着
     try:
@@ -311,13 +314,37 @@ class CoreRuntime:
         """每小时一拍：拉一轮推荐素材进每人设的素材库（批次 6a）。
 
         provider 为 None（未启用）时零开销跳过；run_intake 自吞异常。
+
+        摄入成功后接着过一道「她看不看得上」（设计稿 §D）：以她的眼光
+        生成一次判断，看中的进愿望清单。判断失败吞掉——摄入已经落库了，
+        不能因为"她今天没看上什么"就把素材回滚。
         """
         if self.stack.intake_provider is None:
             return
-        from .content_intake import run_intake
+        from .content_intake import run_intake, top_items
         names = self.stack.persona_names or \
             [getattr(c, "persona", "银狼") for c in self.stack.life_clocks]
-        await asyncio.to_thread(run_intake, names, self.stack.intake_provider)
+        result = await asyncio.to_thread(
+            run_intake, names, self.stack.intake_provider)
+        if not result:
+            return
+        if os.environ.get("PURESIS_WISHLIST", "1") != "1":
+            return
+        cm = self.stack.chat_manager
+        if cm is None:
+            return
+        from . import wishlist
+        for persona, n in result.items():
+            try:
+                fresh = top_items(persona, limit=int(n or 0))
+                if not fresh:
+                    continue
+                added = await wishlist.judge_intake(
+                    cm.api_client, cm.persona_manager, persona, fresh)
+                if added:
+                    logger.info("core: [%s] 看中 %d 件东西", persona, added)
+            except Exception as exc:  # noqa: BLE001 —— 看不上不影响摄入
+                logger.warning("core: [%s] 愿望判断失败（跳过）: %s", persona, exc)
 
     async def run(self) -> None:
         """主循环：桥 + 五拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""

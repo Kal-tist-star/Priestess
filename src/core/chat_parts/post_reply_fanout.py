@@ -428,3 +428,18 @@ class PostReplyFanoutMixin:
                     recent_dialog=last_user_msg.content,
 
                 ))
+
+
+
+        # 愿望兑现（设计稿 §D）: 她开口求过的东西，主人这轮是不是答复了。
+        # 只在"她问过、还在等她回答"的窗口里跑（wishlist._awaiting 的时间条件），
+        # 没求过就一次 LLM 都不发。判定本身也是生成侧结构化输出，模块里没有
+        # 关键词规则表（G-W2）。仅 API 提供商，与上面几条同一条边界。
+        if (os.environ.get("PURESIS_WISHLIST", "1") == "1"
+                and not self._is_local):
+            from ...services import wishlist
+            self._spawn(
+                wishlist.maybe_flip_on_reply(
+                    self.api_client, self.persona_manager, persona.name,
+                    last_user_msg.content, clean_text,
+                ))
