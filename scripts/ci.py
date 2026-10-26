@@ -117,6 +117,8 @@ FAST = (
     "test_proactive_qq.py",
     # 批次 C 看图 (2026-10-26): 描述进上下文/失败降级占位/sticker 不重复
     "test_qq_vision.py",
+    # 内嵌直连摄入 (2026-10-26): wbi签名/解析/链路兜底 —— OpenBiliClaw 功能内嵌
+    "test_bili_direct.py",
     "test_memory_recall_e2e.py",
     # 核心宿主(批次 2a): tick语义/角色锁共存/拉起命令/回退开关/拓扑 —— 她不依赖窗口活着的门禁
     "test_puresis_core.py",

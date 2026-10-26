@@ -209,8 +209,11 @@ def test_fast_tier_stays_fast():
     2026-10-26 调到 93: 新增 `test_qq_vision.py`(6 用例 / 0.7s, 批次 C
     看图), 纯逻辑 monkeypatch。它守她看得见图——描述进上下文/失败
     降级占位不炸聊天/表情包段不重复描述。
+    2026-10-26 调到 94: 新增 `test_bili_direct.py`(6 用例 / 0.7s,
+    内嵌直连摄入), 纯函数纯逻辑。它守 wbi 签名(mixin 全量钉死)/
+    B站条目解析不编内容/网络死空表不抛/链路一环炸换下一环。
     """
-    assert len(ci.FAST) <= 93, (
+    assert len(ci.FAST) <= 94, (
         f"快档文件数 {len(ci.FAST)} 超过上限 92 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )

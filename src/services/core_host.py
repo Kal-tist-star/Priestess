@@ -85,14 +85,21 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
         logger.warning("core: 生活时钟构建失败: %s", exc)
 
     # 摄入（批次 6a）：默认关，settings 的 content_intake.enabled=true 开
+    # 2026-10-26 起主路是**内置直连**（B 站公开 API，OpenBiliClaw 功能内嵌，
+    # 用户拍板不装外部应用）；OpenBiliClawProvider 降为显式配置的后备。
     try:
         cfg_intake = (config_manager.get("content_intake", {}) or {})
         if cfg_intake.get("enabled"):
-            from .content_intake import OpenBiliClawProvider
-            stack.intake_provider = OpenBiliClawProvider(
-                api_base=cfg_intake.get("api_base", "http://127.0.0.1:8420"),
-                bridge_cmd=cfg_intake.get(
-                    "bridge_cmd", "openclaw recommend --limit {n}"))
+            from .bili_direct import BiliDirectProvider
+            from .content_intake import ChainProvider, OpenBiliClawProvider
+            chain = [BiliDirectProvider(
+                ps=cfg_intake.get("ps", 12), pn=cfg_intake.get("pn", 1))]
+            if cfg_intake.get("openbiliclaw"):
+                chain.append(OpenBiliClawProvider(
+                    api_base=cfg_intake.get("api_base", "http://127.0.0.1:8420"),
+                    bridge_cmd=cfg_intake.get(
+                        "bridge_cmd", "openclaw recommend --limit {n}")))
+            stack.intake_provider = ChainProvider(chain)
     except Exception as exc:  # noqa: BLE001
         logger.warning("core: 信息摄入装配失败: %s", exc)
 

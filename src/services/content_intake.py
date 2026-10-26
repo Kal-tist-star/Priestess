@@ -183,6 +183,33 @@ class OpenBiliClawProvider:
             return []
 
 
+class ChainProvider:
+    """按序尝试多个 provider，第一个 fetch 出非空条目的胜出。
+
+    2026-10-26 内嵌直连后：`BiliDirectProvider`（无外部依赖）为主，
+    `OpenBiliClawProvider` 在 settings 的 content_intake.openbiliclaw=true
+    时作为后备挂进链尾。available() = 任一环可用。
+    """
+
+    def __init__(self, providers: list):
+        self._providers = list(providers or [])
+
+    def available(self) -> bool:
+        return any(p.available() for p in self._providers)
+
+    def fetch(self, limit: int = 3) -> List[Dict[str, Any]]:
+        for p in self._providers:
+            try:
+                if not p.available():
+                    continue
+                items = p.fetch(limit)
+            except Exception:   # noqa: BLE001 —— 一环炸了换下一环
+                continue
+            if items:
+                return items
+        return []
+
+
 def run_intake(persona_names: List[str], provider,
                limit: int = 3) -> Dict[str, int]:
     """一次摄入：每人设拉 limit 条入库。绝不抛（core 的循环体放心调）。"""
