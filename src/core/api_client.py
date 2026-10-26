@@ -69,6 +69,41 @@ def resolve_thinking_mode(scene: str, configured: str = "auto") -> bool:
 
 
 
+class ToolCallReq:
+    """模型请求调用的一次工具。`error` 非空表示参数没能解析。"""
+
+    __slots__ = ("id", "name", "arguments", "error", "raw_arguments")
+
+    def __init__(self, id: str = "", name: str = "", arguments: dict = None,
+                 error: str = "", raw_arguments: str = ""):
+        self.id = id
+        self.name = name
+        self.arguments = arguments or {}
+        self.error = error
+        self.raw_arguments = raw_arguments
+
+    def __repr__(self) -> str:      # 只给日志看，别把整个参数表刷进日志
+        return f"ToolCallReq({self.name}, err={bool(self.error)})"
+
+
+class ToolReply:
+    """一次带工具的回复：正文 + 她想调的工具。"""
+
+    __slots__ = ("text", "tool_calls", "unsupported")
+
+    def __init__(self, text: str = "", tool_calls: List["ToolCallReq"] = None,
+                 unsupported: str = ""):
+        self.text = text
+        self.tool_calls = tool_calls or []
+        #: 非空 = 这家 provider 不支持工具，调用方应当退回纯文本路径
+        self.unsupported = unsupported
+
+    def __repr__(self) -> str:
+        return (f"ToolReply(text={len(self.text)}ch, "
+                f"calls={[c.name for c in self.tool_calls]}, "
+                f"unsupported={self.unsupported!r})")
+
+
 class APIClient:
     """API 客户端"""
 
@@ -540,6 +575,122 @@ class APIClient:
                 await asyncio.sleep(delay)
 
         raise Exception(f"API调用失败: {str(last_error)}") from last_error
+
+    # ================================================================
+    # 工具调用（2026-10-27）
+    # ================================================================
+
+    async def chat_tools(self, messages, persona, tools,
+                         *, provider=None, scene: str = "extract",
+                         max_tokens: int = None, tool_choice: str = "auto") -> "ToolReply":
+        """一次带工具表的对话调用，返回正文 + 她请求调用的工具。
+
+        **为什么不复用 `chat()`**：`chat()` 的契约是"返回一段字符串"，全仓几十
+        处调用都建立在这个假设上。工具模式要拿 `message.tool_calls`、要保留
+        assistant 回合的原始形状好回灌，返回类型根本不同 —— 塞进 `chat()` 会让
+        所有老调用点都要判类型。所以新开一个方法，老路径一个字不动。
+
+        工具表用 OpenAI 的 function calling 形状（`src.tools.ToolSpec.to_openai`
+        产出的就是），DeepSeek / OpenAI / Ollama 都吃这一套。
+        """
+        if provider is None:
+            provider = self._resolve_provider()
+
+        if provider not in (APIProvider.DEEPSEEK, APIProvider.OPENAI):
+            # Claude 的 tool_use 是另一套 content block 形状；LOCAL 走的是 llama.cpp /
+            # 本地推理，没有稳定的 function calling 通道。这一版先明确说"这家不支持"
+            # —— 半做成的功能只在某些 provider 上灵，是最难查的一类 bug。
+            return ToolReply(text="", tool_calls=[],
+                             unsupported=f"{provider.value} 暂不支持工具调用")
+
+        client = {APIProvider.DEEPSEEK: self.deepseek_client,
+                  APIProvider.OPENAI: self.openai_client}.get(provider)
+        if client is None:
+            return ToolReply(text="", tool_calls=[],
+                             unsupported=f"{provider.value} 客户端没初始化")
+
+        model = self._model_for(provider)
+        thinking = resolve_thinking_mode(scene, self._thinking_config())
+        max_retries = self.config_manager.config.max_retries
+        timeout = self.config_manager.config.request_timeout or 60
+
+        kwargs: dict = {
+            "model": model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": tool_choice,
+            "max_tokens": max_tokens or persona.get_max_tokens_for_mode(False),
+        }
+        if not thinking:
+            kwargs["temperature"] = getattr(persona, "temperature", 0.7)
+            kwargs["presence_penalty"] = getattr(persona, "presence_penalty", 0.4)
+            kwargs["frequency_penalty"] = getattr(persona, "frequency_penalty", 0.3)
+        kwargs.update(self._thinking_kwargs(model, bool(thinking),
+                                            provider == APIProvider.DEEPSEEK, scene))
+
+        last_error = None
+        for attempt in range(max_retries):
+            try:
+                if _is_async_openai(client):
+                    resp = await asyncio.wait_for(
+                        client.chat.completions.create(**kwargs), timeout=timeout)
+                else:
+                    loop = asyncio.get_running_loop()
+                    resp = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            None, lambda: client.chat.completions.create(**kwargs)),
+                        timeout=timeout)
+                return self._parse_tool_reply(resp)
+            except asyncio.TimeoutError:
+                last_error = Exception(f"API 请求超时（{timeout}秒）")
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(2 ** attempt + 0.5)
+            except Exception as exc:      # noqa: BLE001 - 重试判定在下面
+                last_error = exc
+                if not self._is_retryable(exc) or attempt >= max_retries - 1:
+                    raise Exception(f"工具调用失败: {exc}") from exc
+                await asyncio.sleep((2 ** attempt) + random.uniform(0, 1))
+
+        raise Exception(f"工具调用失败: {last_error}")
+
+    def _model_for(self, provider: "APIProvider") -> str:
+        cfg = self.config_manager.config
+        return {APIProvider.DEEPSEEK: cfg.deepseek_model,
+                APIProvider.OPENAI: cfg.openai_model,
+                APIProvider.CLAUDE: cfg.claude_model}.get(provider, "")
+
+    @staticmethod
+    def _parse_tool_reply(resp) -> "ToolReply":
+        """把 SDK 返回的 message 摊平成正文 + 工具请求。
+
+        `arguments` 是模型给的 JSON 字符串，**可能不是合法 JSON**（少引号、多逗号、
+        直接截断）。这里不抛异常 —— 抛了会让整个回复失败，而她其实只是想把一个
+        参数写歪了。解析失败就留空 dict + 把原文塞进 `error`，让工具层拒一次、
+        模型下一轮自己改。
+        """
+        import json
+        msg = resp.choices[0].message
+        text = getattr(msg, "content", "") or ""
+        calls: List[ToolCallReq] = []
+        for raw in (getattr(msg, "tool_calls", None) or []):
+            fn = getattr(raw, "function", None)
+            name = getattr(fn, "name", "") or ""
+            args_text = getattr(fn, "arguments", "") or "{}"
+            args, error = {}, ""
+            if isinstance(args_text, dict):
+                args = args_text
+            else:
+                try:
+                    parsed = json.loads(args_text)
+                    args = parsed if isinstance(parsed, dict) else {}
+                    if not isinstance(parsed, dict):
+                        error = f"arguments 不是对象：{args_text[:80]}"
+                except Exception as exc:
+                    error = f"arguments 解析失败（{exc}）：{str(args_text)[:80]}"
+            calls.append(ToolCallReq(id=str(getattr(raw, "id", "") or ""),
+                                     name=name, arguments=args,
+                                     error=error, raw_arguments=str(args_text)))
+        return ToolReply(text=text, tool_calls=calls)
 
     async def _chat_with_claude(self, messages, persona, max_tokens, thinking=None,
                                 scene="base") -> str:

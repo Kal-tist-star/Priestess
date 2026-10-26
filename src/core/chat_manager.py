@@ -787,15 +787,11 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
         try:
 
-            response_text = await self.api_client.chat(
+            # 生成口在 tool_reply 里：有工具走工具循环，任何异常退回纯文本。
+            # 局部 import 是刻意的 —— 工具层是可选的，装不上也要能聊天。
+            from .tool_reply import reply_with_tools
 
-                messages=api_messages,
-
-                persona=persona_copy,
-
-                is_game_mode=self.is_game_mode
-
-            )
+            response_text = await reply_with_tools(self, persona_copy, api_messages)
 
 
 

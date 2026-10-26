@@ -47,7 +47,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..utils.atomic_json import save_json_atomic
 
@@ -274,8 +274,18 @@ def _trim(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _new_entry(act: Dict[str, Any], now: datetime,
-               user_msg: str) -> Dict[str, Any]:
-    return {
+               user_msg: str, *, by: str = "",
+               repeat: str = "", weekdays: Sequence[int] = ()) -> Dict[str, Any]:
+    """建一条台账。
+
+    `by` 是**创建者**（群聊里区分"谁让她记的"）。此前只有"提醒发给谁"
+    （`owner_uin`）一个维度，进群之后谁都能让她给别人设提醒、也谁都能撤
+    别人的 —— 这一列就是为了让撤销能问一句"这条是你建的吗"。
+
+    `repeat` / `weekdays` 是周期提醒（2026-10-27 加）。空串 = 一次性，
+    与旧数据完全兼容：老条目的 `repeat` 读出来是 None，走一次性分支。
+    """
+    entry: Dict[str, Any] = {
         "id": f"r-{now:%Y%m%d%H%M}-{uuid.uuid4().hex[:4]}",
         "at": act["at"].strftime(_STAMP),
         "what": act["what"],
@@ -287,6 +297,45 @@ def _new_entry(act: Dict[str, Any], now: datetime,
         "tries": 0,
         "note": "",
     }
+    if by:
+        entry["by"] = str(by)
+    if repeat:
+        entry["repeat"] = str(repeat)
+        entry["weekdays"] = [int(d) for d in weekdays if 1 <= int(d) <= 7]
+    return entry
+
+
+def next_occurrence(at: datetime, repeat: str,
+                    weekdays: Sequence[int] = ()) -> Optional[datetime]:
+    """周期提醒的下一次时间。不认识的 repeat 返回 None（调用方按一次性收尾）。
+
+    `weekly` 没给 weekdays 时退回"和这一次同一个星期几"—— 用户说"每周提醒我
+    倒垃圾"，模型大概率不会补 weekdays，退回当天最贴近直觉。
+    """
+    kind = (repeat or "").strip().lower()
+    if kind == "daily":
+        return at + timedelta(days=1)
+    if kind == "weekly":
+        days = [int(d) for d in weekdays if 1 <= int(d) <= 7] or [at.isoweekday()]
+        probe = at + timedelta(days=1)
+        for _ in range(8):
+            if probe.isoweekday() in days:
+                return probe
+            probe = probe + timedelta(days=1)
+        return None
+    if kind == "monthly":
+        # 31 号在 2 月会溢出：夹到当月最后一天，而不是抛 ValueError
+        year, month = (at.year + 1, 1) if at.month == 12 else (at.year, at.month + 1)
+        day = min(at.day, _days_in_month(year, month))
+        return at.replace(year=year, month=month, day=day)
+    return None
+
+
+def _days_in_month(year: int, month: int) -> int:
+    if month == 2:
+        leap = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+        return 29 if leap else 28
+    return 30 if month in (4, 6, 9, 11) else 31
 
 
 def _analyst(persona_manager, persona_name: str, system_prompt: str,
@@ -448,10 +497,24 @@ def finish(persona: str, rid: str, ok: bool = True,
         if r.get("id") != rid:
             continue
         if ok:
-            r["status"] = STATUS_DONE
-            r["fired_at"] = (now or datetime.now()).strftime(_STAMP)
-            if text:
-                r["text"] = str(text)[:200]
+            nxt = None
+            if r.get("repeat"):
+                nxt = next_occurrence(_parse_stamp(r.get("at")) or datetime.now(),
+                                      str(r.get("repeat") or ""),
+                                      r.get("weekdays") or ())
+            if nxt is not None:
+                # 周期条目**不落 DONE**：它还要再响。但这次的 fired_at 要留，
+                # 应用内出口靠它知道"这条说过一回了、还没让主人看见"。
+                r["at"] = nxt.strftime(_STAMP)
+                r["fired_at"] = (now or datetime.now()).strftime(_STAMP)
+                r["in_app_at"] = ""
+                if text:
+                    r["text"] = str(text)[:200]
+            else:
+                r["status"] = STATUS_DONE
+                r["fired_at"] = (now or datetime.now()).strftime(_STAMP)
+                if text:
+                    r["text"] = str(text)[:200]
         else:
             tries = int(r.get("tries") or 0) + 1
             r["tries"] = tries
@@ -487,7 +550,10 @@ def pending_in_app() -> List[Tuple[str, Dict[str, Any]]]:
     out: List[Tuple[str, Dict[str, Any]]] = []
     for persona, items in list_all().items():
         for r in items:
-            if r.get("status") == STATUS_DONE and not r.get("in_app_at"):
+            # 一次性提醒落 DONE；周期提醒响完仍留在 WAITING（它还要再响），
+            # 靠 fired_at 有值 + in_app_at 为空来认"说过但没让主人看见"。
+            fired = bool(r.get("fired_at"))
+            if fired and not r.get("in_app_at"):
                 out.append((persona, r))
     out.sort(key=lambda item: str((item[1] or {}).get("fired_at") or ""))
     return out
