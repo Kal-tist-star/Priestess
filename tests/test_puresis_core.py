@@ -519,3 +519,88 @@ def test_gl5_topology_gate():
     from src.gui import background_wiring as bw
     gui_src = inspect.getsource(bw.BackgroundWiringMixin._start_life_clock)
     assert "_core_host_enabled" in gui_src, "GUI 的生活时钟 core 分支被删了"
+
+
+# ── 2026-10-27：发说说请求队列 / 空间人设 ─────────────────────────
+
+def test_gc1j_qzone_request_tick_publishes_queued_text(tmp_path, monkeypatch):
+    """GUI core 模式排进来的请求：core 用真 bridge 发，并标 sent。"""
+    from src.services.storage_service import StorageService
+    from src.services.qzone_requests import QzoneRequests
+    from src.services import core_host as ch
+
+    monkeypatch.setattr("src.services.qzone_publisher.data_root", lambda: tmp_path)
+    storage = StorageService(db_path=str(tmp_path / "chats.db"))
+    reqs = QzoneRequests(storage)
+    rid = reqs.submit("银狼", "这是 GUI 排进来的")
+
+    class _CM:
+        pass
+
+    cm = _CM()
+    cm.storage = storage
+
+    class _Bridge:
+        connections = 1
+        calls = []
+
+        async def call_action(self, action, params=None, timeout=15.0):
+            self.calls.append((action, dict(params or {})))
+            return {"tid": "tid-core"}
+
+    class _Cfg:
+        def get(self, key, default=None):
+            return {"enabled": True, "max_per_day": 3,
+                    "min_interval_min": 60}.get(key, default) if key == "qzone" else default
+
+    bridge = _Bridge()
+    rt = CoreRuntime(CoreStack(bridge=bridge, chat_manager=cm,
+                               config_manager=_Cfg()))
+    asyncio.run(rt.qzone_request_tick())
+    assert bridge.calls and bridge.calls[0][0] == "send_qzone_msg"
+    assert bridge.calls[0][1]["content"] == "这是 GUI 排进来的"
+    assert reqs.count_pending() == 0
+    row = storage._get_connection().__enter__().execute(
+        "SELECT status, tid FROM qzone_requests WHERE id=?", (rid,)).fetchone()
+    assert row[0] == "sent" and row[1] == "tid-core"
+
+
+def test_gc1k_build_qzone_uses_bridge_persona_not_desktop():
+    """桌面当前人设是普瑞塞斯，QQ 号是银狼：说说必须用银狼的嘴。"""
+    from src.services.core_host import _build_qzone
+
+    class _PM:
+        def get_all_personas(self):
+            return []
+
+    class _CM:
+        persona_manager = _PM()
+        current_session = SimpleNamespace(persona_id="普瑞塞斯")
+
+    class _Bridge:
+        connections = 1
+        settings = SimpleNamespace(persona="银狼")
+
+    class _Cfg:
+        def get(self, key, default=None):
+            return {} if key == "qzone" else default
+
+    pubs = _build_qzone(_Cfg(), _CM(), _Bridge())
+    assert [p.persona for p in pubs] == ["银狼"]
+
+
+def test_gc1l_peer_proactive_tick_respects_due():
+    """due() 不过零 API —— 与 proactive_tick/qzone_tick 同一条纪律。"""
+    peer = SimpleNamespace(due=lambda: False, fired=0)
+
+    async def _fire():
+        peer.fired += 1
+
+    peer.fire = _fire
+    stack = CoreStack(bridge=_FakeBridge(1), peer_proactive=peer)
+    rt = CoreRuntime(stack)
+    asyncio.run(rt.peer_proactive_tick())
+    assert peer.fired == 0
+    peer.due = lambda: True
+    asyncio.run(rt.peer_proactive_tick())
+    assert peer.fired == 1

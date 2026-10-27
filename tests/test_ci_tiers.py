@@ -237,9 +237,15 @@ def test_fast_tier_stays_fast():
     2026-10-27 再调到 101: 新增 `test_builtin_web.py`(22 用例 / 3.9s, 假网络)、
     `test_memory_usage_loop.py`(12 用例 / 1.0s, 回访闭环)、
     `test_memory_fuzzy_gate.py`(3 用例 / 1.0s, 模糊题)。合计 +6s。
+    2026-10-27 调到 108: 去脚本化第二批新增 7 个纯逻辑门禁
+    (`test_audit_clean` / `test_tool_audit` / `test_permissions` /
+    `test_qzone_requests` / `test_builtin_qzone` / `test_identity_unification` /
+    `test_proactive_peers`)，36 用例合计 2.6s，单文件均 <1s；按同一把尺子收快档。
+    2026-10-27 再调到 110: 补登记同批的 `test_future_tasks`(6 用例, sqlite
+    台账纯逻辑) 和 `test_skills`(5 用例, tmp_path 技能包)，11 用例 2.2s。
     """
-    assert len(ci.FAST) <= 101, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 101 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 110, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 110 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

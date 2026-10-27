@@ -50,6 +50,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..utils.atomic_json import save_json_atomic
+from ..utils.schedule_time import (
+    STAMP as _STAMP,
+    next_occurrence,
+    parse_stamp as _parse_stamp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +67,6 @@ _CLAIM_TTL_SEC = 120             # 抢锁超过这么久还没释放 = 上一任
 _MAX_TRIES = 3                   # 生成/投递连续失败几次后放弃这条
 _MIN_MSG_LEN = 4                 # 更短的用户消息不值得跑一次判定（非语义判断）
 
-_STAMP = "%Y-%m-%d %H:%M"
 _WEEKDAY = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 # 抽取用的 system：**不扮演她**。
@@ -146,18 +150,6 @@ def list_all() -> Dict[str, List[Dict[str, Any]]]:
 
 
 # ── 时间戳 ────────────────────────────────────────────────
-
-def _parse_stamp(raw: Any) -> Optional[datetime]:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    for fmt in (_STAMP, "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M"):
-        try:
-            return datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-    return None
-
 
 def _stamp_at(raw: Any, now: datetime) -> Optional[datetime]:
     """模型给的 at → datetime。不可解析 / 已过去 / 太远 → None（G-R1）。"""
@@ -322,39 +314,6 @@ def find_duplicate(items: List[Dict[str, Any]], at, what: str):
                 and str(r.get("at") or "") == stamp:
             return r
     return None
-
-
-def next_occurrence(at: datetime, repeat: str,
-                    weekdays: Sequence[int] = ()) -> Optional[datetime]:
-    """周期提醒的下一次时间。不认识的 repeat 返回 None（调用方按一次性收尾）。
-
-    `weekly` 没给 weekdays 时退回"和这一次同一个星期几"—— 用户说"每周提醒我
-    倒垃圾"，模型大概率不会补 weekdays，退回当天最贴近直觉。
-    """
-    kind = (repeat or "").strip().lower()
-    if kind == "daily":
-        return at + timedelta(days=1)
-    if kind == "weekly":
-        days = [int(d) for d in weekdays if 1 <= int(d) <= 7] or [at.isoweekday()]
-        probe = at + timedelta(days=1)
-        for _ in range(8):
-            if probe.isoweekday() in days:
-                return probe
-            probe = probe + timedelta(days=1)
-        return None
-    if kind == "monthly":
-        # 31 号在 2 月会溢出：夹到当月最后一天，而不是抛 ValueError
-        year, month = (at.year + 1, 1) if at.month == 12 else (at.year, at.month + 1)
-        day = min(at.day, _days_in_month(year, month))
-        return at.replace(year=year, month=month, day=day)
-    return None
-
-
-def _days_in_month(year: int, month: int) -> int:
-    if month == 2:
-        leap = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
-        return 29 if leap else 28
-    return 30 if month in (4, 6, 9, 11) else 31
 
 
 def _analyst(persona_manager, persona_name: str, system_prompt: str,

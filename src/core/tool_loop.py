@@ -42,6 +42,13 @@ logger = logging.getLogger(__name__)
 MAX_STEPS = 4
 
 
+class ToolUnsupportedError(RuntimeError):
+    """provider 不支持工具调用，而调用方要求必须走工具。
+
+    后台任务不能像聊天那样静默退回纯文本 —— 那会把"没做事"伪装成"做完了"。
+    """
+
+
 def _assistant_message(text: str, calls) -> Dict[str, Any]:
     """把她的这一拍还原成 OpenAI 的 assistant 消息（含 tool_calls 原样）。"""
     return {
@@ -77,6 +84,9 @@ async def chat_with_tools(
     entry: str = "chat",
     max_steps: int = MAX_STEPS,
     groups=None,
+    allowed_dangers=None,
+    allow_plain_fallback: bool = True,
+    exclude_tools=None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """带工具的一次对话。返回 ``(最终文本, 工具轨迹)``。
 
@@ -86,7 +96,9 @@ async def chat_with_tools(
     work = [dict(m) for m in messages]
     trace: List[Dict[str, Any]] = []
 
-    specs = registry.subset(groups=groups, entry=entry)
+    specs = registry.subset(groups=groups, entry=entry,
+                            owner_only_ok=ctx.owner_ok(),
+                            allowed_dangers=allowed_dangers)
     if not specs:
         text = await api_client.chat(messages=messages, persona=persona, scene=scene)
         return text, trace
@@ -98,7 +110,10 @@ async def chat_with_tools(
         reply = await api_client.chat_tools(work, persona, schemas, scene=scene)
 
         if reply.unsupported:
-            # 这家 provider 不支持工具调用：退回纯文本，别让聊天因此失败。
+            # 聊天路径可以退回纯文本；后台任务不允许（否则"没做事"会被
+            # 当成"做完了"）。调用方用 allow_plain_fallback=False 强制报错。
+            if not allow_plain_fallback:
+                raise ToolUnsupportedError(str(reply.unsupported))
             logger.info("工具调用被降级（%s），走纯文本路径", reply.unsupported)
             text = await api_client.chat(messages=messages, persona=persona, scene=scene)
             return text, trace
@@ -119,7 +134,7 @@ async def chat_with_tools(
                     "role": "tool",
                     "tool_call_id": call.id or "",
                     "content": f"没有叫 {call.name!r} 的工具。可用的有："
-                               + "、".join(registry.names()),
+                               + "、".join(s.name for s in specs),
                 })
                 trace.append({"tool": call.name, "ok": False, "reason": "unknown_tool"})
                 continue

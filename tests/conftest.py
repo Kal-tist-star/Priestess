@@ -98,6 +98,40 @@ def _puresis_logs_land_in_tmp():
 
 
 # ══════════════════════════════════════════════════════════
+#  工具审计 / 权限的测试沙箱（2026-10-27）
+# ══════════════════════════════════════════════════════════
+# 事故: `tests/` 里所有真调 `tools_spec.execute()` 的用例都会往用户真实的
+# `data/tools/audit.jsonl` 追加一行（实测一次全量 17 行；台账里 321/324 是
+# 测试垃圾，只有 3 行是银狼真实调用）。审计是"事后回答谁做了什么"的底账，
+# 被测试噪声淹掉等于没有底账。
+#
+# 这一发同时压住三件事:
+#   1. 审计目录钉到 tmp_path —— 用例再怎么调 execute() 也写不到用户文件；
+#   2. `PURESIS_TOOLS=""` / `PURESIS_TOOL_ALLOW="none"` 显式占位 —— 权限
+#      解析里"显式 env 优先"，于是开发机 settings.json 刚被授权开 computer
+#      也不会串进测试（默认组 + 默认拒绝 destructive 与今天逐字节一致）；
+#   3. 清 `_REGISTRY` 与 effective 权限 —— 防止某个用例 build 出全开注册表后
+#      后面的用例捡到。
+@pytest.fixture(autouse=True)
+def _isolate_tool_runtime(tmp_path, monkeypatch):
+    from src.tools import spec as tools_spec
+    from src.services import skills as skills_service
+
+    monkeypatch.delenv("PURESIS_AUDIT_DIR", raising=False)
+    monkeypatch.delenv("PURESIS_SKILLS_ROOT", raising=False)
+    skills_service.set_skills_root(tmp_path / "skills")
+    tools_spec.set_audit_dir(tmp_path / "tools")
+    monkeypatch.setenv("PURESIS_TOOLS", "")
+    monkeypatch.setenv("PURESIS_TOOL_ALLOW", "none")
+    monkeypatch.setattr(tools_spec, "_EFFECTIVE_GROUPS", None, raising=False)
+    monkeypatch.setattr(tools_spec, "_EFFECTIVE_ALLOW", None, raising=False)
+    monkeypatch.setattr(tools_spec, "_REGISTRY", None, raising=False)
+    yield
+    tools_spec.set_audit_dir(None)
+    skills_service.set_skills_root(None)
+
+
+# ══════════════════════════════════════════════════════════
 #  出口名悬挂检查(P3C-2d, 审查 I3)
 # ══════════════════════════════════════════════════════════
 # 为什么整条检查挂在 conftest 的 session 级 autouse 上, 而不是写进某个 test_*.py:

@@ -196,13 +196,14 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
     """
 
 
-    def __init__(self, api_client: APIClient, persona_manager, config_manager=None):
+    def __init__(self, api_client: APIClient, persona_manager, config_manager=None,
+                 storage=None):
 
         self.api_client = api_client
 
         self.persona_manager = persona_manager
 
-        self.storage = StorageService()
+        self.storage = storage or StorageService()
 
         self.current_session: Optional[ChatSession] = None
 
@@ -235,6 +236,10 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         self._episodic_memories = {}   # 每人设独立情景记忆（同上, 两级键）
 
         self._proactive_systems = {}   # 每人设独立主动系统
+
+        # 群聊里「这条是谁说的」——QqResponder 每条消息进来时写，switch_persona
+        # 清空。contact_id 仍是群/私聊会话，它只影响人物关系/画像/提示，不碰路由。
+        self._current_speaker_meta = None
 
         self._de_ai_processor = None
 
@@ -301,7 +306,10 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
     def add_user_message(self, content: str, contact_id: str = None,
 
-                         trust_tier: int = None) -> Optional[ChatMessage]:
+                         trust_tier: int = None, *, sender_id: str = None,
+                         sender_name: str = None, group_id: str = None,
+                         is_group: bool = False,
+                         at_self: bool = False) -> Optional[ChatMessage]:
 
         """记录一条用户消息。B1 P1: contact_id/trust_tier 写进 metadata —— 那是
         "这条话是谁说的"唯一落点；都不给时与今天逐字节相同（只有 is_game_mode）。"""
@@ -314,6 +322,16 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
             metadata["contact_id"] = contact_id
         if trust_tier is not None:
             metadata["trust_tier"] = trust_tier
+        if sender_id:
+            metadata["sender_id"] = str(sender_id)
+        if sender_name:
+            metadata["sender_name"] = str(sender_name)
+        if group_id:
+            metadata["group_id"] = str(group_id)
+        if is_group:
+            metadata["is_group"] = True
+        if at_self:
+            metadata["at_self"] = True
 
         message = ChatMessage(role="user", content=content, metadata=metadata)
         self.current_session.add_message(message)
@@ -420,8 +438,11 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         mood_engine = self._get_mood_engine(persona.name)
 
         # B1 P1: 当前对话者(None=主人) —— 关系/情景/画像按人分开取
+        # 2026-10-27：群聊里 _scope 是群（路由/存储），人物状态用
+        # _current_person_scope（发言人）；关系/画像跨群与私聊同一个人共享。
         _scope = self._current_contact_scope(persona.name)
-        relationship = self._get_relationship(persona.name, _scope)
+        _state_scope = self._current_person_scope(persona.name)
+        relationship = self._get_relationship(persona.name, _state_scope)
 
         episodic = self._get_episodic(persona.name, _scope)
 
@@ -437,7 +458,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
         # 更新用户画像
 
-        user_profile = self._get_user_profile(persona.name, _scope)
+        user_profile = self._get_user_profile(persona.name, _state_scope)
 
         try:
 
@@ -1180,7 +1201,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         mood_engine = self._get_mood_engine(persona.name)
 
         _scope = self._current_contact_scope(persona.name)
-        relationship = self._get_relationship(persona.name, _scope)
+        _state_scope = self._current_person_scope(persona.name)
+        relationship = self._get_relationship(persona.name, _state_scope)
 
         episodic = self._get_episodic(persona.name, _scope)
 

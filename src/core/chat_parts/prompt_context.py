@@ -102,6 +102,15 @@ class PromptContextMixin:
         # B1 P1: 当前对话者（None = 主人/桌面端 → build 里那条分支完全不执行）
         contact_ctx = self._current_contact_context(persona_name)
 
+        # 技能目录只给主人（桌面/主人私聊）；群和别人的私聊里技能不存在。
+        skills_text = ""
+        if contact_ctx is None or (contact_ctx.is_owner and not contact_ctx.is_group):
+            try:
+                from ...services import skills as _skills
+                skills_text = _skills.inventory_text()
+            except Exception:  # noqa: BLE001 —— 技能目录坏了不拖聊天
+                skills_text = ""
+
         # 批次 0-1: 装配事实出参 —— INFO 摘要与 WARNING 由 builder 自己打,
         # 这里只负责把事实记进滚动台账（健康面板/事后排查读它）。
         audit = {}
@@ -161,6 +170,8 @@ class PromptContextMixin:
             inner_thought=inner_thought,
 
             conversation_mode=conversation_mode,
+
+            skills_inventory=skills_text,
 
             contact_context=contact_ctx,
 

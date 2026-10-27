@@ -59,6 +59,15 @@ def main() -> int:
         return 2
 
     config_manager = ConfigManager()
+    # 工具权限：settings.tools（显式 env 仍然优先）。core 每 5 分钟会再看一次
+    # settings 的 mtime，主人在设置页授权/撤销不需要重启。
+    try:
+        from src.services import permissions as tool_permissions
+        perm = tool_permissions.apply_from_config(config_manager)
+        log.info("core: 工具权限 groups=%s allow_destructive=%s",
+                 ",".join(perm.groups) or "(none)", perm.allow_destructive)
+    except Exception as exc:  # noqa: BLE001 - 权限坏了不拦启动，走安全默认
+        log.warning("core: 工具权限加载失败（按默认安全值）: %s", exc)
     persona_manager = PersonaManager()
     api_client = APIClient(config_manager)
     chat_manager = ChatManager(api_client=api_client,

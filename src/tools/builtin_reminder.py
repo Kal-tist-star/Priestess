@@ -24,9 +24,8 @@
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from .spec import (
     DANGER_CONFIRM,
@@ -43,58 +42,7 @@ _MAX_WHAT = 40
 _MAX_AHEAD_DAYS = 400        # 周期提醒要能记一年以上；一次性仍按 reminders 的 30 天
 _ONCE_MAX_AHEAD_DAYS = 30
 
-_SLOT = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})")
-_DATE = re.compile(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})")
-
-
-def parse_when(raw: Any, now: datetime) -> Optional[datetime]:
-    """把模型给的"什么时候"解析成 datetime；解析不出来返回 None。
-
-    接受的写法（按优先级）：
-        "2026-10-27 18:00" / "2026-10-27T18:00"
-        "18:00"           今天这个点；已经过了就顺延到明天
-        "明天 8:00" / "后天 8:00" / "今天 18:00"
-    """
-    text = str(raw or "").strip()
-    if not text:
-        return None
-
-    day: Optional[datetime] = None
-    date_m = _DATE.search(text)
-    if date_m:
-        try:
-            day = datetime(int(date_m.group(1)), int(date_m.group(2)),
-                           int(date_m.group(3)))
-        except ValueError:
-            return None
-    else:
-        if "后天" in text:
-            day = now + timedelta(days=2)
-        elif "明天" in text or "明早" in text:
-            day = now + timedelta(days=1)
-        elif "今天" in text or "今晚" in text:
-            day = now
-
-    slot_m = _SLOT.search(text)
-    hour = minute = None
-    if slot_m:
-        hour, minute = int(slot_m.group(1)), int(slot_m.group(2))
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            return None
-        # "晚上八点" 这类中文数字没法可靠转；只在 0-11 且文本里有"晚/下午"时补 12
-        if hour < 12 and any(w in text for w in ("晚", "下午", "傍")):
-            hour += 12
-
-    if day is None and hour is None:
-        return None
-    if day is None:
-        day = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if day < now:
-            day = day + timedelta(days=1)
-        return day
-    if hour is None:
-        return day.replace(hour=9, minute=0, second=0, microsecond=0)
-    return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+from ..utils.schedule_time import parse_when  # noqa: E402  (保持原导出名)
 
 
 def _owner_ok(entry: Dict[str, Any], ctx: ToolContext) -> bool:

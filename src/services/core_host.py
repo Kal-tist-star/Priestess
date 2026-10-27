@@ -45,10 +45,13 @@ logger = logging.getLogger(__name__)
 
 TICK_SEC = 30          # 与 GUI 的 _qq_profile_timer 同拍
 QZONE_TICK_SEC = 300   # 与 GUI 的 _qzone_timer 同拍
+QZONE_REQUEST_TICK_SEC = 30  # GUI core 模式排进来的说说请求，30 秒内处理
 LIFE_TICK_SEC = 60     # 与 GUI 的 _life_timer 同拍（真正的节奏由 due() 决定）
 INTAKE_TICK_SEC = 3600  # 批次 6：每小时摄入一轮推荐素材
 PROACTIVE_TICK_SEC = 300  # 她先开口：5 分钟一问（真节奏由 ProactiveSystem 判定，≥30min 一条）
+PEER_PROACTIVE_TICK_SEC = 600  # 主动找别人：10 分钟一问（6 小时节流 + 频控在模块里）
 REMINDER_TICK_SEC = 30   # 到点提醒：半分钟一拍（到点误差不该超过一分钟）
+FUTURE_TASK_TICK_SEC = 30  # 定时任务：半分钟一拍，与提醒同口径（误差 ≤1 分钟）
 OUTBOX_TICK_SEC = 2      # 出站 drain 快拍：回复进 outbox 后最迟 2 秒发出
 
 
@@ -66,10 +69,12 @@ class CoreStack:
     persona: str = ""
     # 2026-10-26「她先开口」：主动消息上 QQ + 主人状态观察（醉酒求助）
     proactive_qq: Any = None      # None = 拍钟直接跳过
+    peer_proactive: Any = None    # 好感度够了主动私聊别人（2026-10-27）
     owner_state: Any = None       # bridge _on_incoming 喂它（合并前）
     # 2026-10-26「她想要东西」（设计稿 §D）：摄入后过她的眼光看中什么
     chat_manager: Any = None      # 愿望判断要借她的 api_client/persona_manager
     settings: Any = None          # 提醒要主人的收件人（owner_uin），可 None
+    config_manager: Any = None    # 权限/发说说配置热刷新用
 
     @property
     def alive(self) -> bool:
@@ -82,6 +87,7 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
     """装配 QQ 半边 + 生活时钟（批次 2b：生活也归 core，GUI 关掉不冻结）。"""
     stack = CoreStack()
     stack.chat_manager = chat_manager   # 愿望判断的生成侧入口（§D）
+    stack.config_manager = config_manager
 
     # 生活时钟：**先于桥**装配 —— 它不依赖 QQ，桥没启用也要活着
     try:
@@ -184,6 +190,19 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
     except Exception as exc:  # noqa: BLE001 —— 观察件坏了不拖 QQ
         logger.warning("core: 主动消息构建失败: %s", exc)
 
+    # 好感度够了主动私聊别人（2026-10-27）。默认开，但门槛 60 + 好友名单
+    # 让它在没人达到之前一次 API 都不调。
+    try:
+        cfg_peer = (config_manager.get("proactive", {}) or {}).get("peer_dm", {}) \
+            if config_manager else {}
+        if (cfg_peer or {}).get("enabled", True):
+            from .proactive_peers import PeerProactive
+            stack.peer_proactive = PeerProactive(
+                getattr(bridge, "settings", None), chat_manager, bridge,
+                config=cfg_peer or {})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("core: 主动私聊构建失败: %s", exc)
+
     return stack
 
 
@@ -217,10 +236,44 @@ def _build_qzone(config_manager, chat_manager, bridge) -> list:
         cfg = config_manager.get("qzone", {}) or {}
     except Exception:
         cfg = {}
-    # 与 GUI 侧同一条纪律：说说是发到同一个 QQ 号的空间，只让当前人设发。
-    names = [_current_persona(chat_manager)]
+    # 说说是发到 **QQ 号**的空间：人设必须取 bridge.settings.persona，不能取
+    # 桌面当前会话人设（桌面可能在跟普瑞塞斯聊天，而 QQ 号是银狼）。
+    names = [getattr(getattr(bridge, "settings", None), "persona", "")
+             or _current_persona(chat_manager)]
     opts = qzone_options(cfg)
     return [QzonePublisher(chat_manager, n, bridge, **opts) for n in names]
+
+
+async def execute_future_task(chat_manager, task: dict) -> tuple:
+    """定时任务的工具循环装配（core 拍钟与 GUI 回退模式共用，2026-10-28）。
+
+    工具面刻意只开 memory+web 两组：定时任务是"替主人办事"，不是聊天，
+    QQ/表情/说说这些会话侧工具不该出现；destructive 由 danger 闸物理挡死，
+    confirm 级只在任务创建时明确允许（桌面确认过）才进这一轮。
+
+    `allow_plain_fallback=False` 是后台任务的命门：provider 不支持工具时
+    聊天可以退纯文本，任务退了纯文本就是"没做事却报成功"，必须当失败记。
+    """
+    from ..core.tool_loop import chat_with_tools
+    from ..tools import spec as tools_spec
+    from . import future_tasks
+
+    cm = chat_manager
+    persona_name = str(task.get("persona") or "")
+    persona = cm.persona_manager.get_persona(persona_name)
+    messages = [{"role": "user",
+                 "content": future_tasks.build_task_prompt(task)}]
+    ctx = tools_spec.ToolContext(
+        persona_name=persona_name,
+        chat_manager=cm,
+        is_owner=True,
+        is_group=False,
+        extras={"storage": getattr(cm, "storage", None)})
+    allowed = ("safe", "confirm") if task.get("allow_confirm_tools") \
+        else ("safe",)
+    return await chat_with_tools(
+        cm.api_client, messages, persona, tools_spec.build_registry(), ctx,
+        scene="base", allowed_dangers=allowed, allow_plain_fallback=False)
 
 
 class CoreRuntime:
@@ -243,6 +296,14 @@ class CoreRuntime:
     async def tick(self) -> None:
         """一拍。测试直接调它钉语义。"""
         self._ticks += 1
+        # 每 10 拍（约 5 分钟）看一次 settings.tools：主人在设置页授权/撤销
+        # 之后，已经跑着的 core 不用重启就能生效。
+        if self._ticks % 10 == 1 and self.stack.config_manager is not None:
+            try:
+                from . import permissions
+                permissions.refresh_from_disk(self.stack.config_manager)
+            except Exception as exc:  # noqa: BLE001 —— 权限刷新失败不拖主循环
+                logger.debug("core: 权限热刷新失败（保持旧值）: %s", exc)
         bridge = self.stack.bridge
         try:
             conns = int(getattr(bridge, "connections", 0) or 0)
@@ -295,7 +356,7 @@ class CoreRuntime:
                     "core: outbox drain 失败（快拍下一拍再试）: %s", exc)
 
     async def qzone_tick(self) -> None:
-        """5 分钟一拍：到期的人设各发一条。"""
+        """5 分钟一拍：到期的人设各做一次「发不发」的决定。"""
         for pub in self.stack.qzone_publishers:
             try:
                 if not pub.due():
@@ -303,6 +364,55 @@ class CoreRuntime:
                 await pub.publish()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("core: 发说说失败: %s", exc)
+
+    async def qzone_request_tick(self) -> None:
+        """30 秒一拍：处理 GUI(core 模式) 排进来的 `post_qzone` 请求。
+
+        请求已经带着她写好的正文，这里**不再跑一次决策 LLM**，只过物理闸
+        和发送。没有连接时不 claim —— 让请求留在 pending，连上再发。
+        """
+        cm = self.stack.chat_manager
+        bridge = self.stack.bridge
+        if cm is None or bridge is None:
+            return
+        try:
+            conns = int(getattr(bridge, "connections", 0) or 0)
+        except Exception:
+            conns = 0
+        if conns <= 0:
+            return
+
+        from .qzone_publisher import QzonePublisher, qzone_options
+        from .qzone_requests import QzoneRequests
+
+        reqs = QzoneRequests(getattr(cm, "storage", None))
+        if getattr(cm, "storage", None) is None:
+            return
+        try:
+            cfg = self.stack.config_manager.get("qzone", {}) \
+                if self.stack.config_manager is not None else {}
+        except Exception:
+            cfg = {}
+        opts = qzone_options(cfg)
+
+        for _ in range(10):
+            req = reqs.claim_next()
+            if req is None:
+                return
+            try:
+                pub = QzonePublisher(cm, req["persona"], bridge, **opts)
+                result = await pub.publish_text(
+                    req["text"], source=req.get("source") or "tool",
+                    trigger="request")
+                if result.get("ok"):
+                    reqs.mark_sent(req["id"], result.get("tid"))
+                else:
+                    reqs.mark_failed(
+                        req["id"],
+                        result.get("reason") or result.get("error") or "")
+            except Exception as exc:  # noqa: BLE001 —— 一条失败不拖下一拍
+                reqs.mark_failed(req["id"], str(exc))
+                logger.warning("core: 发说说请求失败: %s", exc)
 
     async def life_tick(self) -> None:
         """60 秒一拍：到点的时钟各推进一步（没到点的一次 API 都不发）。
@@ -332,6 +442,17 @@ class CoreRuntime:
             await self.stack.proactive_qq.fire()
         except Exception as exc:  # noqa: BLE001 —— 观察件失败不拖主循环
             logger.warning("core: 主动消息失败: %s", exc)
+
+    async def peer_proactive_tick(self) -> None:
+        """好感度够了主动找别人：10 分钟一问，due() 不过零 API。"""
+        if self.stack.peer_proactive is None:
+            return
+        try:
+            if not self.stack.peer_proactive.due():
+                return
+            await self.stack.peer_proactive.fire()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("core: 主动私聊失败: %s", exc)
 
     async def reminder_tick(self) -> None:
         """到点提醒（2026-10-26）：主人托付过的事，到点了就先说一句。
@@ -382,6 +503,50 @@ class CoreRuntime:
                     cm.api_client, cm.persona_manager, persona, _handle)
         except Exception as exc:  # noqa: BLE001 —— 提醒失败不拖主循环
             logger.warning("core: 到点提醒失败: %s", exc)
+
+    async def future_task_tick(self) -> None:
+        """到点的定时任务真的去做（2026-10-28 接线）。
+
+        执行权由 `future_task_runs` 的 claim 决定（core 与 GUI 回退模式同时
+        拍钟也只执行一次）；结果投递跟提醒同一分工——**QQ 归 core，桌面
+        归 GUI**。QQ 侧每次 drain 本轮刚执行完的 + 之前欠着的（GUI 没开、
+        QQ 掉线那阵的结果不会丢，台账留着直到发出去）。
+        """
+        if self.stack.chat_manager is None:
+            return
+        try:
+            if os.environ.get("PURESIS_FUTURE_TASK", "1") != "1":
+                return
+            from . import future_tasks
+            cm = self.stack.chat_manager
+            if getattr(cm, "storage", None) is None:
+                return
+
+            async def _exec(task):
+                return await execute_future_task(cm, task)
+
+            await future_tasks.run_due(cm.storage, _exec)
+
+            owner_uin = str(getattr(self.stack.settings, "owner_uin", "") or "")
+            if not owner_uin and self.stack.proactive_qq is not None:
+                owner_uin = str(getattr(self.stack.proactive_qq._settings,
+                                        "owner_uin", "") or "")
+            try:
+                sink = cm.get_qq_reply_sink()
+            except Exception:
+                sink = None
+            if not owner_uin or sink is None:
+                return   # 物理边界：没有收件人时不投（台账留着，下次还有机会）
+            ft = future_tasks.FutureTasks(cm.storage)
+            for run in ft.pending_qq():
+                try:
+                    sink.submit_reply(f"qq:{owner_uin}",
+                                      future_tasks.format_run(run))
+                except Exception:  # noqa: BLE001 —— 一条没发出去下一拍再发
+                    continue
+                ft.mark_qq_delivered(int(run["run_id"]))
+        except Exception as exc:  # noqa: BLE001 —— 任务失败不拖主循环
+            logger.warning("core: 定时任务拍钟失败: %s", exc)
 
     async def prime(self) -> None:
         """启动即补算离线空白（GUI/_run_wechat_bot 旧路径的同款第一步）。
@@ -445,12 +610,18 @@ class CoreRuntime:
             asyncio.ensure_future(
                 self._loop(self.outbox_tick, OUTBOX_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.qzone_tick, QZONE_TICK_SEC)),
+            asyncio.ensure_future(
+                self._loop(self.qzone_request_tick, QZONE_REQUEST_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.life_tick, LIFE_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.intake_tick, INTAKE_TICK_SEC)),
             asyncio.ensure_future(self._loop(
                 self.proactive_tick, PROACTIVE_TICK_SEC)),
             asyncio.ensure_future(self._loop(
+                self.peer_proactive_tick, PEER_PROACTIVE_TICK_SEC)),
+            asyncio.ensure_future(self._loop(
                 self.reminder_tick, REMINDER_TICK_SEC)),
+            asyncio.ensure_future(self._loop(
+                self.future_task_tick, FUTURE_TASK_TICK_SEC)),
         ]
         tasks = [t for t in tasks if t is not None]
         try:

@@ -221,6 +221,7 @@ def test_g22_group_contact_is_group_sender_is_person(bridge, storage):
     payload = json.loads(row[2])
     assert payload["sender_id"] == "qq:111"  # 说话的人
     assert payload["is_group"] is True
+    assert payload["at_self"] is False       # 这条没 @ 她
     assert payload["trust_tier"] == 2        # 取 sender 的，不取群的
     # 落地时归到群，而不是归到个人
     assert chat.calls[0]["contact_id"] == "qq:group:789"
@@ -619,3 +620,22 @@ def test_state_file_records_connection(tmp_path, settings, storage):
     assert data["connected"] is False      # stop() 之后
     assert data["listening"] is False
     assert data["mode"] == "L0"
+
+
+def test_g22c_at_self_survives_into_inbox_payload(bridge, storage):
+    """`normalize_event` 算出 at_self 后，inbox payload 不能再把它丢掉。
+
+    变异方式：从 payload 字典里删掉 `"at_self"` ⇒ 本用例红；下游
+    `QqResponder._group_allowed` 的「被 @ 不看冷却」会永远失效。
+    """
+    b, chat, gate = bridge
+    ev = _group("789", "111", "在吗", message_id=22)
+    ev["message"] = [
+        {"type": "at", "data": {"qq": "10000"}},
+        {"type": "text", "data": {"text": " 在吗"}},
+    ]
+    b.handle_event(ev)
+    gate.drain()
+
+    payload = json.loads(_inbox_rows(storage)[0][2])
+    assert payload["at_self"] is True

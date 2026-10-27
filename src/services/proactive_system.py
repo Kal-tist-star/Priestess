@@ -87,6 +87,11 @@ class ProactiveSystem:
         if sig != self._file_sig:
             self._load()
 
+    def last_proactive_at(self) -> Optional[datetime]:
+        """她上一次主动开口（回复或主动）的时刻 —— 只读，给 peer 让路用。"""
+        self._refresh()
+        return self._last_proactive
+
     def check(self) -> Optional[dict]:
         """检查是否应该主动发消息
 

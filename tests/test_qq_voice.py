@@ -66,7 +66,7 @@ class _FakeCM:
     def switch_persona(self, persona_name, contact_id=None):
         self._scope = contact_id
 
-    def add_user_message(self, content, contact_id=None, trust_tier=None):
+    def add_user_message(self, content, contact_id=None, trust_tier=None, **extra):
         return None
 
     async def get_ai_response(self):

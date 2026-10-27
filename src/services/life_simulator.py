@@ -523,6 +523,40 @@ class LifeSimulator:
         self._taps = None
         return self.mark_interrupted(act["event_id"], now)
 
+    def recent_events(self, within_hours: float = 12.0, limit: int = 5,
+                      now: datetime = None) -> list:
+        """最近有 `text` 的生活事件，**不要求 `say`** —— 说说用。
+
+        `unshared_event()` 是「告诉她主人」的挑法，要求预生成 `say`；说说
+        是她自己写，只需要事实（时间/活动/正文/情绪值）。这里只读不写。
+        """
+        self._refresh()
+        now = now or datetime.now()
+        cutoff = now - timedelta(hours=within_hours)
+        out = []
+        for ev in self._events():
+            if not str(ev.get("text") or "").strip():
+                continue
+            ts = _parse_ts(ev.get("ts"))
+            if ts is None or ts < cutoff or ts > now:
+                continue
+            out.append(dict(ev))
+        return out[-max(1, int(limit)):]
+
+    def has_event_since(self, since, now: datetime = None) -> bool:
+        """`since` 之后有没有新事件（since 可以是 datetime / ISO 串 / None）。"""
+        self._refresh()
+        now = now or datetime.now()
+        if isinstance(since, str):
+            since = _parse_ts(since)
+        for ev in self._events():
+            ts = _parse_ts(ev.get("ts"))
+            if ts is None or ts > now:
+                continue
+            if since is None or ts > since:
+                return True
+        return False
+
     def unshared_event(self, within_hours: float = 6.0,
                        now: datetime = None) -> Optional[dict]:
         """挑一条可分享的事件 —— 未分享、有 say、在窗口内、最新的优先。

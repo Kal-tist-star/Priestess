@@ -35,6 +35,24 @@ class BackgroundWiringMixin:
         失败一律吞掉：桥接起不来不该影响桌面端正常聊天 —— 她先能用最要紧，
         QQ 是附加通道。真实原因写日志。
         """
+        # 工具权限先于桥：settings.tools → tools.spec 的进程内 effective 状态。
+        # 放在这里而不是 main_window.__init__：main_window 有 LOC 棘轮。
+        try:
+            from ..services import permissions as _tool_permissions
+            _perm = _tool_permissions.apply_from_config(self.config_manager)
+            import logging as _logging
+            _logging.getLogger(__name__).info(
+                "GUI 工具权限 groups=%s allow_destructive=%s",
+                ",".join(_perm.groups) or "(none)", _perm.allow_destructive)
+        except Exception:
+            pass
+        # 定时任务允许 confirm 级工具时必须由桌面主人点头；QQ/core 没有
+        # 这个回调 ⇒ 它们只能建 safe-only 任务。
+        try:
+            self.chat_manager.future_task_policy_confirm = \
+                self._confirm_future_task_policy
+        except Exception:
+            pass
         try:
             if self._core_host_enabled():
                 self._qq_bridge = None   # core 模式下 GUI 无桥：审核面板/旧 drain 全部自然 no-op
@@ -214,9 +232,11 @@ class BackgroundWiringMixin:
 
         2026-10-26 起顺手在这里把「到点提醒」那一拍也起起来：它**不归 core**
         （应用内出口只有桌面端有），core 模式下同样要跑，所以放在这个分支
-        之前，与生活时钟归谁无关。
+        之前，与生活时钟归谁无关。定时任务同一道理（2026-10-28）：桌面投递
+        只有 GUI 有，core 模式下也要扫。
         """
         self._start_reminders()
+        self._start_future_tasks()
         try:
             if self._core_host_enabled():
                 self._life_clocks = []
@@ -303,17 +323,21 @@ class BackgroundWiringMixin:
                 cfg = self.config_manager.get("qzone", {}) or {}
             except Exception:
                 cfg = {}
-            # 说说是发到**同一个 QQ 号**的空间：四个角色各发一条会互相抢，
-            # 所以只让当前人设发（她的生活、她的语气，一条就够）。
+            # 说说是发到**同一个 QQ 号**的空间：人设取 bridge.settings.persona，
+            # 不是桌面当前会话人设（桌面可能在跟普瑞塞斯聊天，QQ 号是银狼）。
             names = []
             try:
-                cur = getattr(self.chat_manager.current_session, "persona_id", None)
+                cur = getattr(getattr(bridge, "settings", None), "persona", "")
                 if cur:
                     names = [cur]
             except Exception:
                 names = []
             if not names:
-                names = ["银狼"]
+                try:
+                    cur = getattr(self.chat_manager.current_session, "persona_id", None)
+                    names = [cur] if cur else ["银狼"]
+                except Exception:
+                    names = ["银狼"]
             opts = qzone_options(cfg)
             self._qzone_publishers = [
                 QzonePublisher(self.chat_manager, n, bridge, **opts)
@@ -472,6 +496,26 @@ class BackgroundWiringMixin:
 
         asyncio.ensure_future(_run())
 
+    def _confirm_future_task_policy(self) -> bool:
+        """桌面确认：这个定时任务允许使用 confirm 级工具。
+
+        destructive 仍然永远不允许；这里确认的只是"可以建提醒/改签名/发消息
+        这类可逆副作用"。
+        """
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+            ok = QMessageBox.question(
+                self, "定时任务权限",
+                "这个定时任务允许她在后台使用需要确认的工具"
+                "（建提醒、改签名、发消息等可逆操作）。\n\n"
+                "破坏性工具（跑命令/删文件/执行代码）仍然永远不会开放。\n"
+                "允许吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            return ok == QMessageBox.StandardButton.Yes
+        except Exception:
+            return False
+
     def _reminder_show(self, text):
         """应用内显示一句提醒。"""
         try:
@@ -494,3 +538,108 @@ class BackgroundWiringMixin:
                                   data={"kind": "reminder"})
         except Exception:
             pass
+
+    # ── 定时任务（2026-10-28）────────────────────────────────
+
+    def _start_future_tasks(self):
+        """定时任务的 30 秒一拍：桌面投递 drain + 回退模式下的执行。
+
+        分工与提醒完全同构：**QQ 归 core**（core 模式下 GUI 不执行不投 QQ，
+        抢了会让 core 拿不到）；**桌面归 GUI**（core 没有界面，执行完的结果
+        落在台账里，靠这一拍补到窗口/托盘）。窗口关着的时候结果在台账里
+        等着，下次开窗补显示 —— 不是永远消失。
+        """
+        from PyQt6.QtCore import QTimer
+        if getattr(self, "_future_task_timer", None) is not None:
+            return
+        try:
+            self._future_task_timer = QTimer(self)
+            self._future_task_timer.timeout.connect(self._check_future_tasks)
+            self._future_task_timer.start(30000)
+            # 启动 45 秒后扫第一次：让位给启动期的提醒补算与生活补算。
+            QTimer.singleShot(45000, self._check_future_tasks)
+        except Exception as exc:  # noqa: BLE001
+            self._future_task_timer = None
+            import logging as _logging
+            _logging.getLogger(__name__).warning("定时任务启动失败: %s", exc)
+
+    def _check_future_tasks(self):
+        """一拍两件事：先补桌面显示，再看这一拍该不该由自己去执行。"""
+        try:
+            self._flush_future_task_results()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._run_future_tasks_if_owning()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _flush_future_task_results(self):
+        """把"执行完了、桌面端还没看见"的结果补到窗口/托盘。"""
+        from ..services import future_tasks
+        cm = self.chat_manager
+        if cm is None or getattr(cm, "storage", None) is None:
+            return
+        ft = future_tasks.FutureTasks(cm.storage)
+        for run in ft.pending_desktop():
+            persona = str(run.get("persona") or "")
+            text = future_tasks.format_run(run)
+            try:
+                if persona == self._current_persona_name():
+                    self.chat_view.display_ai_response(text)
+                else:
+                    # 别的人设的结果不往当前会话里塞（会串台），只弹通知。
+                    self._reminder_notify(persona, text)
+            except Exception:  # noqa: BLE001 —— 一条显示失败不拖其余
+                continue
+            ft.mark_desktop_delivered(int(run["run_id"]))
+
+    def _run_future_tasks_if_owning(self):
+        """core 活着 → 不抢（QQ 归 core）；core 探测不到/回退模式 → 自己执行。
+
+        回退模式下 QQ 出口也归本进程（桥挂在这里），执行完顺手把 QQ 欠着
+        的结果一并 drain 掉 —— 与提醒回退路径同一语义。
+        """
+        import asyncio
+        import os
+        if os.environ.get("PURESIS_FUTURE_TASK", "1") != "1":
+            return
+        if self._core_host_enabled():
+            try:
+                from ..services.core_host import core_running
+                from ..utils.path_utils import project_root
+                if core_running(project_root()):
+                    return   # 执行与 QQ 投递都归 core，别抢
+            except Exception:
+                pass   # 探测失败 → 自己执行（宁可多想一次，不能任务卡死）
+        from ..services import future_tasks
+        from ..services.core_host import execute_future_task
+
+        cm = self.chat_manager
+        if cm is None or getattr(cm, "storage", None) is None:
+            return
+        bridge = getattr(self, "_qq_bridge", None)
+        sink = None
+        owner_uin = ""
+        if bridge is not None:
+            try:
+                owner_uin = str(getattr(bridge.settings, "owner_uin", "") or "")
+                sink = cm.get_qq_reply_sink()
+            except Exception:
+                sink = None
+
+        async def _run():
+            def _exec(task):
+                return execute_future_task(cm, task)
+            await future_tasks.run_due(cm.storage, _exec)
+            if sink is not None and owner_uin:
+                ft = future_tasks.FutureTasks(cm.storage)
+                for run in ft.pending_qq():
+                    try:
+                        sink.submit_reply(f"qq:{owner_uin}",
+                                          future_tasks.format_run(run))
+                    except Exception:  # noqa: BLE001
+                        continue
+                    ft.mark_qq_delivered(int(run["run_id"]))
+
+        asyncio.ensure_future(_run())

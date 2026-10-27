@@ -92,6 +92,9 @@ class PromptBuilder:
               inner_thought: str = None,
               conversation_mode: str = None,
               contact_context: "ContactContext" = None,
+              skills_inventory: str = None,
+              future_task: str = None,
+              future_task_history: str = None,
               audit: Optional[dict] = None) -> str:
         """构建完整系统提示
 
@@ -127,6 +130,8 @@ class PromptBuilder:
 
         # ── B1 P1: 当前对话者（插入式，不传 contact_context 时整段跳过）──
         contact_hint = ""
+        restricted = False
+        group_view = False
         if contact_context is not None:
             # 四段"对某个人"的状态从上下文里取。主人给的就是老实例，
             # 所以"传一个 is_owner 的 ContactContext"与"完全不传"输出必须相同。
@@ -140,6 +145,35 @@ class PromptBuilder:
                 episodic = contact_context.episodic
             contact_hint = contact_context.as_prompt_hint()
 
+            # 2026-10-27 身份/隐私闸：
+            # · 非主人或群聊 → 人格级长期记忆（mem/core_memory/insights/
+            #   topic_chain/recalled）一律不注入。这些段落没有联系人过滤，
+            #   会把主人或别的联系人的话带进这一轮。
+            # · 群聊再压掉情景记忆/情绪趋势（episodic 里是她和这个人的
+            #   一问一答，raw memory 里可能有私聊原文）；只保留 person 画像
+            #   这块"对方自己告诉过她的事"。
+            # 老替身只实现了 is_owner/as_prompt_hint 等字段；用 getattr 兜底，
+            # 不给就不算 restricted（等价于旧行为）。
+            restricted = bool(getattr(
+                contact_context, "is_restricted",
+                not bool(getattr(contact_context, "is_owner", False))))
+            group_view = bool(getattr(contact_context, "is_group", False))
+            if restricted:
+                mem = None
+                core_memory_text = None
+                insights_text = None
+                topic_chain = None
+            if group_view:
+                # 群聊里连"用户情感趋势/情景记忆/回顾"也压掉：它们虽然按人
+                # 取，但情绪趋势是 persona 级（主人的聊天也在喂它），不能
+                # 端到一群人面前。别人的**私聊**保留，那是他与她自己的对话。
+                emotion_trend = None
+                episodic = None
+                recalled_memory = None
+
+        relationship_name = (getattr(contact_context, "display_name", None)
+                             if contact_context is not None else None)
+
         # ── P0: 核心指令（不可裁剪）──
         sections.append(("p0", "persona_base", base_prompt))
 
@@ -151,6 +185,9 @@ class PromptBuilder:
                 sections.append(("p0", "language_skills", lang_skill))
         except Exception:
             pass
+
+        if future_task:
+            sections.append(("p0", "future_task", str(future_task)))
 
         if mood_engine:
             sections.append(("p0", "mood", mood_engine.describe_for_prompt()))
@@ -222,8 +259,20 @@ class PromptBuilder:
         if contact_hint:
             sections.append(("p1", "contact_who", contact_hint))
 
+        # 技能目录 / 定时任务历史（只有 owner 路径传值；无值时不出现）
+        if skills_inventory:
+            sections.append(("p1", "skills_inventory", str(skills_inventory)))
+        if future_task_history:
+            sections.append(("p1", "future_task_history", str(future_task_history)))
+
         if relationship:
-            sections.append(("p1", "relationship", relationship.describe_for_prompt()))
+            # 只有真的知道对方名字时才传参：桌面主人/主人私聊保持
+            # `describe_for_prompt()` 的旧输出（老替身也只实现无参签名）。
+            if contact_context is not None and relationship_name:
+                rel_text = relationship.describe_for_prompt(relationship_name)
+            else:
+                rel_text = relationship.describe_for_prompt()
+            sections.append(("p1", "relationship", rel_text))
 
         if emotion_trend:
             # 优先使用详细的 prompt 文本。
@@ -244,6 +293,18 @@ class PromptBuilder:
         # 用户画像
         if user_profile:
             profile_text = user_profile.get_profile_text()
+            if profile_text and group_view and contact_context is not None:
+                # 群里只保留"对方自己分享过的事"；主人硬边界里的字面量
+                # 即使被对方转述过，也不带进群。
+                try:
+                    for fact in (contact_context.owner_facts.scrub_facts()
+                                 if contact_context.owner_facts is not None else []):
+                        fact = str(fact or "").strip()
+                        if len(fact) >= 2:
+                            profile_text = profile_text.replace(
+                                fact, "这个不太方便说")
+                except Exception:  # noqa: BLE001
+                    pass
             if profile_text:
                 sections.append(("p1", "user_profile", profile_text))
 
@@ -313,6 +374,11 @@ class PromptBuilder:
                     relationship_stage=relationship_stage,
                     topic_context=topic_text,
                     limit=5,
+                    # 群聊只检索群内记忆；非主人私聊只检索这个人的记忆；
+                    # 主人路径不传（保持与 P1 之前逐字节相同）。
+                    owner_id=(contact_context.owner_id
+                              if contact_context is not None
+                              and not contact_context.is_owner else None),
                 )
                 if related:
                     # 回访闭环·记账半边（2026-10-27）：这轮她眼前摆了哪些记忆，
@@ -386,7 +452,10 @@ class PromptBuilder:
                 relationship=relationship,
                 mood_engine=mood_engine,
                 emotion_trend=emotion_trend,
-                contact_id=(contact_context.contact_id
+                # 旧代码读的是不存在的 `contact_context.contact_id`，异常被
+                # 外层 except 吞掉 ⇒ QQ 路径的贴纸推荐一直静默缺席。按人取。
+                contact_id=((getattr(contact_context, "person_contact_id", "")
+                             or getattr(contact_context, "owner_id", ""))
                             if contact_context is not None else None),
             )
             if decision["offer"]:

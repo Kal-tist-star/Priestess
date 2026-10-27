@@ -58,7 +58,7 @@ class SettingsPanel(QWidget):
         self._nav = QListWidget()
         self._nav.setFixedWidth(80)
         self._nav.setObjectName("GlassNav")
-        for label in ["模型", "角色", "语音", "外观", "云端"]:
+        for label in ["模型", "角色", "语音", "外观", "云端", "权限"]:
             self._nav.addItem(QListWidgetItem(label))
         self._nav.setCurrentRow(0)
         self._nav.currentRowChanged.connect(self._switch_page)
@@ -111,6 +111,9 @@ class SettingsPanel(QWidget):
         self._stack.addWidget(self._make_voice_page())
         self._stack.addWidget(self._make_appearance_page())
         self._stack.addWidget(self._make_cloud_page())
+        # 追加在**末尾**（index 5）：main_window.py 有一处硬编码
+        # `switch_to_page(3)` 指外观页，插在它前面会把那处指歪。
+        self._stack.addWidget(self._make_permissions_page())
         right_lay.addWidget(self._stack, 1)
 
         root.addWidget(right, 1)
@@ -155,6 +158,19 @@ class SettingsPanel(QWidget):
         self._gptsovits_check.toggled.connect(
             lambda v: self._save_setting("voice.gpt_sovits_enabled", v))
         self._font_spin.valueChanged.connect(self._on_font_size_changed)
+        self._perm_computer.toggled.connect(self._on_computer_permission_toggled)
+
+    def _on_computer_permission_toggled(self, enabled: bool):
+        """设置页总开关：写 settings.tools 并立即应用（不用重启）。"""
+        if self._config_manager is None:
+            return
+        from ..services import permissions
+        if enabled:
+            perm = permissions.grant_computer_access(
+                self._config_manager, reason="设置页授权：允许她操作这台电脑")
+        else:
+            perm = permissions.revoke_computer_access(self._config_manager)
+        self.config_changed.emit("tools", perm.groups)
 
     def _save_setting(self, key_path: str, value):
         """保存单个设置项到配置"""
@@ -247,6 +263,31 @@ class SettingsPanel(QWidget):
         self._theme_combo.blockSignals(True)
         self._theme_combo.setCurrentIndex(theme_idx)
         self._theme_combo.blockSignals(False)
+
+        # 权限页：只读状态，blockSignals 防加载时把 grant/revoke 又跑一遍
+        try:
+            from ..services import permissions
+            perm = permissions.load_permissions(config_manager)
+            self._perm_computer.blockSignals(True)
+            self._perm_computer.setChecked(perm.has("computer"))
+            self._perm_computer.blockSignals(False)
+            if perm.has("computer") and perm.allow_destructive:
+                when = f"（{perm.granted_at} 由 {perm.granted_by or '主人'} 授权）" if perm.granted_at else ""
+                self._perm_status.setText(
+                    f"已允许：文件 / 命令 / Python{when}。"
+                    "群聊和别人的私聊里这些工具仍然不可见。")
+            elif perm.has("computer"):
+                self._perm_status.setText(
+                    "已加入电脑工具组，但破坏性操作还没放行 —— 工具会出现但执行会被拒。"
+                    "关掉再打开一次这个开关可同时放行。")
+            else:
+                self._perm_status.setText(
+                    "未允许。打开后她才能在主人私聊/桌面里操作这台电脑。")
+        except Exception as exc:  # noqa: BLE001 - 设置页坏了不该开不了
+            self._perm_computer.blockSignals(True)
+            self._perm_computer.setChecked(False)
+            self._perm_computer.blockSignals(False)
+            self._perm_status.setText(f"权限状态读取失败：{exc}")
 
     # ══════════════════════════════════════════════════════
     #  辅助：分组卡 / 表单行（标签在上，控件在下，提示在最下）
@@ -473,6 +514,38 @@ class SettingsPanel(QWidget):
         self._font_spin.setObjectName("GlassInput")
         self._add_form_row(card_lay, "字体大小:", self._font_spin,
                            "10-24px | 默认13px")
+
+        lay.addStretch(1)
+        return page
+
+    # ══════════════════════════════════════════════════════
+    #  权限页（2026-10-27）
+    # ══════════════════════════════════════════════════════
+    def _make_permissions_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(14)
+
+        t = QLabel("工具权限")
+        apply_px_font(t, 14, "mono")
+        t.setObjectName("GlassSectionTitle")
+        t.setWordWrap(True)
+        lay.addWidget(t)
+
+        card_lay = self._add_group_card(lay)
+
+        self._perm_computer = QCheckBox("允许她操作这台电脑")
+        self._perm_computer.setObjectName("GlassInput")
+        self._add_form_row(
+            card_lay, "电脑操作:", self._perm_computer,
+            "打开后她可以在主人私聊/桌面里读写文件、执行命令和 Python。"
+            "群聊和非主人的私聊里这些工具不会出现；关掉即撤销。")
+
+        self._perm_status = QLabel("")
+        self._perm_status.setObjectName("GlassSettingHint")
+        self._perm_status.setWordWrap(True)
+        card_lay.addWidget(self._perm_status)
 
         lay.addStretch(1)
         return page

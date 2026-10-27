@@ -37,13 +37,19 @@ class ContactViewMixin:
         """主人本人的 contact_id —— 与 `contacts` 表的主键规则同源"""
         return f"owner:{persona}"
 
-    def set_current_contact(self, contact_id: str = None) -> None:
+    def set_current_contact(self, contact_id: str = None, *,
+                            speaker: dict = None) -> None:
         """记录"我此刻在跟谁说话"
 
         `None` = 主人（桌面端那条路）。QQ 侧的处理器在每条消息进来时调一次，
         之后 `_build_full_system_prompt` 就会自动带上这个人的关系/画像/情景记忆。
+
+        `speaker` 是群聊里的**发言人**（payload：sender_id/sender_name/group_id/
+        is_group/at_self/trust_tier）。`contact_id` 在群里是群，不是人；少了
+        这个参数，同一个人在群和私聊里会是两套关系。
         """
         self._current_contact_id = contact_id or None
+        self._current_speaker_meta = dict(speaker) if isinstance(speaker, dict) else None
 
     def _resolve_contact_row(self, persona: str, contact_id: str = None) -> dict:
         """查 `contacts` 表拿这个人的档案。查不到返回空 dict（不抛）
@@ -58,41 +64,107 @@ class ContactViewMixin:
         except Exception:
             return {}
 
-    def build_contact_context(self, persona: str, contact_id: str = None) -> ContactContext:
+    def build_contact_context(self, persona: str, contact_id: str = None,
+                              speaker: dict = None) -> ContactContext:
         """装配一个 `ContactContext` 给 `PromptBuilder.build()`
 
         主人（`contact_id=None`）也会走这里，返回的四个状态就是今天那几个老实例，
         `as_prompt_hint()` 返回空串 —— 于是系统提示与 P1 之前逐字节相同
         （G-11 快照门禁钉死这条）。
+
+        2026-10-27：群聊里 `contact_id` 是群，`speaker` 才是人。关系/画像按
+        **person_contact_id**（同一个人在群/私聊是同一个 uin）取；情景记忆在
+        群里仍按群取（不把私聊原文带进群），私聊按人取。
         """
         cid = contact_id or self._owner_contact_id(persona)
-        row = self._resolve_contact_row(persona, cid)
-        is_owner = cid == self._owner_contact_id(persona)
-        # tier 以表里的为准；表里没有（未建档）就按主人/陌生人二分，不从内容推断
-        tier = row.get("trust_tier")
+        sp = speaker if isinstance(speaker, dict) else \
+            (getattr(self, "_current_speaker_meta", None) or {})
+        is_group = bool(sp.get("is_group")) or str(cid).startswith("qq:group:")
+        sender_id = str(sp.get("sender_id") or "")
+        raw_group = str(sp.get("group_id") or "")
+        if raw_group.startswith("qq:group:"):
+            raw_group = raw_group.split(":", 2)[2]
+        try:
+            speaker_tier = int(sp.get("trust_tier")) \
+                if sp.get("trust_tier") is not None else None
+        except (TypeError, ValueError):
+            speaker_tier = None
+
+        owner_cid = self._owner_contact_id(persona)
+        if is_group:
+            if speaker_tier == 0:
+                person_cid = owner_cid
+            elif sender_id:
+                person_cid = sender_id
+            else:
+                person_cid = cid
+        else:
+            person_cid = cid
+
+        row = self._resolve_contact_row(persona, person_cid)
+        if not row and person_cid != cid:
+            row = self._resolve_contact_row(persona, cid)
+        is_owner = person_cid == owner_cid or speaker_tier == 0
+        # tier：speaker 的 0 最优先（主人在群里也要认出来）；否则表里的
+        # 人工提升（1）不能被消息里的默认 2 覆盖；都没有才按主人/陌生人二分。
+        tier = 0 if speaker_tier == 0 else row.get("trust_tier")
+        if tier is None:
+            tier = speaker_tier
         if tier is None:
             tier = TIER_OWNER if is_owner else TIER_UNKNOWN
+
         return ContactContext(
             contact=row or None,
-            relationship=self._get_relationship(persona, contact_id=cid),
+            relationship=self._get_relationship(persona, contact_id=person_cid),
             emotion_trend=self._get_emotion_tracker(persona),
-            user_profile=self._get_user_profile(persona, contact_id=cid),
+            # 对方**自己分享过的事**：群/私聊都按人取。PromptBuilder 在群里
+            # 会压掉 episodic/raw memory，只留这块画像事实。
+            user_profile=self._get_user_profile(persona, contact_id=person_cid),
             episodic=self._get_episodic(persona, contact_id=cid),
             owner_id=cid,
             trust_tier=tier,
+            sender_id=sender_id,
+            sender_name=str(sp.get("sender_name") or ""),
+            is_group=is_group,
+            group_id=raw_group,
+            at_self=bool(sp.get("at_self")),
+            conversation_contact_id=cid,
+            person_contact_id=person_cid,
             owner_facts=self._get_owner_facts(persona),
             # 主人路径一次 SQL 都不多查：主人不需要从系统提示里知道"我认识谁"，
             # 而且主人路径的提示必须逐字节不变（G-11）。
-            acquaintances=[] if is_owner else self._list_acquaintances(persona, cid),
+            acquaintances=([] if is_owner else
+                           self._list_acquaintances(
+                               persona, person_cid,
+                               group_id=raw_group if is_group else "")),
         )
 
-    def _list_acquaintances(self, persona: str, current_cid: str):
+    def _current_person_scope(self, persona: str):
+        """人物级状态（关系/画像）的键 —— 群聊里是发言人，不是群 id。"""
+        cid = self._current_contact_scope(persona)
+        sp = getattr(self, "_current_speaker_meta", None) or {}
+        if not sp or not cid or not str(cid).startswith("qq:group:"):
+            return cid
+        try:
+            tier = int(sp.get("trust_tier")) \
+                if sp.get("trust_tier") is not None else None
+        except (TypeError, ValueError):
+            tier = None
+        if tier == 0:
+            return self._owner_contact_id(persona)
+        return str(sp.get("sender_id") or "") or cid
+
+    def _list_acquaintances(self, persona: str, current_cid: str,
+                            group_id: str = ""):
         """她在这条人设线上认识的人 —— 给系统提示的「你认识的人」段用
 
         三道过滤都是**必要性**不是洁癖：
         - 当前对话者本人：不能让 A 在自己的提示里读到"A 的档案"
         - 主人行：主人就是对面那个人，列进"我认识的人"是自指
         - 无名行：`qq:12345` 念出来比不说更怪，宁可跳过
+
+        群里再加一道：只列**也在同一个群认识的人**，不把别的群/私聊的
+        人名带给这一群人。
         """
         try:
             from ...services.contact_registry import ContactRegistry, owner_id
@@ -108,6 +180,8 @@ class ContactViewMixin:
             if row.get("trust_tier") == TIER_OWNER:
                 continue
             if not str(row.get("display_name") or "").strip():
+                continue
+            if group_id and str(row.get("met_via") or "") != f"group:{group_id}":
                 continue
             out.append(row)
             if len(out) >= MAX_ACQUAINTANCES:
@@ -257,4 +331,5 @@ class ContactViewMixin:
         cid = self._current_contact_scope(persona)
         if not cid:
             return None
-        return self.build_contact_context(persona, cid)
+        return self.build_contact_context(
+            persona, cid, speaker=getattr(self, "_current_speaker_meta", None))

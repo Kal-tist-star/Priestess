@@ -580,6 +580,15 @@ class APIClient:
     # 工具调用（2026-10-27）
     # ================================================================
 
+    def tool_calling_supported(self, provider=None) -> bool:
+        """当前 provider 是否支持 `chat_tools`。后台任务用它做预检。"""
+        if provider is None:
+            try:
+                provider = self._resolve_provider()
+            except Exception:
+                return False
+        return provider in (APIProvider.DEEPSEEK, APIProvider.OPENAI)
+
     async def chat_tools(self, messages, persona, tools,
                          *, provider=None, scene: str = "extract",
                          max_tokens: int = None, tool_choice: str = "auto") -> "ToolReply":

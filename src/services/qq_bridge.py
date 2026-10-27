@@ -425,6 +425,9 @@ class QqBridge:
             "trust_tier": event["trust_tier"],
             "is_group": event["is_group"],
             "group_id": event["group_id"],
+            # 群聊里这条是不是 @ 了她。以前 normalize_event 算出来又被这里
+            # 丢掉，QqResponder._group_allowed 的「被 @ 不看冷却」于是恒不生效。
+            "at_self": bool(event.get("at_self")),
             "message_id": event.get("raw_message_id"),
             "time": event.get("time"),
             "received_at": datetime.now().isoformat(timespec="seconds"),

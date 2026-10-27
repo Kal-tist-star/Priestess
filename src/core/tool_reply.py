@@ -50,6 +50,37 @@ def is_qq_view(cm) -> bool:
     return bool(str(meta.get("contact_id") or "").strip())
 
 
+def _session_meta(cm) -> dict:
+    meta = getattr(getattr(cm, "current_session", None), "metadata", None) or {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def context_flags(cm) -> tuple:
+    """(is_owner, is_group) —— owner_only 工具的可见性判据。
+
+    * 桌面端没有 contact_id → 主人。
+    * `owner:<persona>` → 主人私聊。
+    * `qq:group:<gid>` → 群；只有 speaker tier=0（主人本人在群里）才算主人，
+      但 is_group=True 仍会让 owner_only 工具消失。
+    * `qq:<uin>` → 其他人的私聊，不是主人。
+    """
+    meta = _session_meta(cm)
+    cid = str(meta.get("contact_id") or "")
+    speaker = getattr(cm, "_current_speaker_meta", None) or {}
+    is_group = bool(meta.get("group_id")) or cid.startswith("qq:group:")
+    if not cid:
+        return True, False
+    if cid.startswith("owner:"):
+        return True, False
+    if is_group:
+        try:
+            tier = int(speaker.get("trust_tier"))
+        except (TypeError, ValueError):
+            tier = 2
+        return tier == 0, True
+    return False, False
+
+
 async def plain_reply(cm, persona_copy, api_messages) -> str:
     """老路径，一字不改。工具层关掉时、以及任何异常兜底时都用它。"""
     return await cm.api_client.chat(
@@ -75,6 +106,7 @@ async def reply_with_tools(cm, persona_copy, api_messages) -> str:
         from ..services.persona_self import PersonaSelf
 
         registry = tools_spec.build_registry()
+        is_owner, is_group = context_flags(cm)
         # 形象同步器跟桥一起挂在 ChatManager 上（core_host / background_wiring
         # 里挂的）。工具改完本地 PersonaSelf 后要能立刻推 QQ；没挂上时
         # builtin_qq 会如实说"同步器没接上"，本地改动仍由 30 秒 tick 兜底。
@@ -85,9 +117,15 @@ async def reply_with_tools(cm, persona_copy, api_messages) -> str:
             chat_manager=cm,
             bridge=getattr(cm, "qq_bridge", None),
             persona_self=PersonaSelf(persona_copy.name),
+            is_owner=is_owner,
+            is_group=is_group,
             extras={
                 "storage": getattr(cm, "storage", None),
                 "profile_sync": getattr(cm, "qq_profile_sync", None),
+                # 只有桌面主窗会挂这个回调；QQ/core 没有，confirm 级任务
+                # 在那边创建会 fail closed。
+                "future_task_policy_confirm": getattr(
+                    cm, "future_task_policy_confirm", None),
             },
         )
         scene = "game" if cm.is_game_mode else "base"

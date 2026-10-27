@@ -279,6 +279,7 @@ def register_into(reg) -> None:
         handler=_fs,
         danger=DANGER_DESTRUCTIVE,
         group=GROUP_COMPUTER,
+        owner_only=True,
     ))
     reg.register(ToolSpec(
         name="computer_shell",
@@ -298,6 +299,7 @@ def register_into(reg) -> None:
         handler=_shell,
         danger=DANGER_DESTRUCTIVE,
         group=GROUP_COMPUTER,
+        owner_only=True,
     ))
     reg.register(ToolSpec(
         name="computer_python",
@@ -317,4 +319,5 @@ def register_into(reg) -> None:
         handler=_python,
         danger=DANGER_DESTRUCTIVE,
         group=GROUP_COMPUTER,
+        owner_only=True,
     ))

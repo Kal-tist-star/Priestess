@@ -174,6 +174,33 @@ def _scrub_identity(data):
     return data
 
 
+def _scrub_tools(data):
+    """干净包不携带**本机的电脑操作授权**。
+
+    授权是"这台机器上的主人点过同意"，不是产品默认。原样打包出去，
+    对方一开箱她就有了读写文件/跑命令的权限 —— 那是把主人的一次性授权
+    变成了产品的默认授权。`computer` 组与 `allow_destructive` 一并清掉。
+    """
+    if not isinstance(data, dict):
+        return data
+    tools = data.get("tools")
+    if not isinstance(tools, dict):
+        tools = {}
+    groups = tools.get("groups")
+    if not isinstance(groups, list):
+        groups = ["qq", "memory", "web"]
+    tools.update({
+        "schema": 1,
+        "groups": [g for g in groups if str(g).strip().lower() != "computer"],
+        "allow_destructive": False,
+        "granted_at": "",
+        "granted_by": "",
+        "reason": "",
+    })
+    data["tools"] = tools
+    return data
+
+
 def make_staging(roots: dict) -> dict:
     """生成干净的用户数据副本。返回 {"db": Path, "settings": Path, "personas": Path}。"""
     STAGING.mkdir(parents=True, exist_ok=True)
@@ -212,6 +239,7 @@ def make_staging(roots: dict) -> dict:
             data["state"].pop("last_session_id", None)
         data = _scrub_secrets(data)
         data = _scrub_identity(data)
+        data = _scrub_tools(data)
         cfg_dst.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                            encoding="utf-8")
         roots["settings_scrubbed"] = True

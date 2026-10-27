@@ -801,8 +801,8 @@ def test_settings_form_rows_are_not_cards(panel):
     # ── 结构: 每页一张分组卡(角色页是滚动列表, 没有表单行) ──
     counts = [len(stack.widget(i).findChildren(QWidget, "GlassCard"))
               for i in range(stack.count())]
-    assert counts == [1, 0, 1, 1, 1], (
-        f"每页的 GlassCard 数 = {counts}(模型/角色/语音/外观/云端), 期望 [1,0,1,1,1]。"
+    assert counts == [1, 0, 1, 1, 1, 1], (
+        f"每页的 GlassCard 数 = {counts}(模型/角色/语音/外观/云端/权限), 期望 [1,0,1,1,1,1]。"
         f"某页卡数 == 该页表单行数, 就是 B5 的'每行一个卡片边框'回来了")
 
     # ── 结构: 契约件零内联表(与 G1 的静态判据同口径, 这里落到真控件上) ──
@@ -869,7 +869,7 @@ _UNPRODUCED_CONTRACTS = {
 # 一起算是 17/29。数字变了先看方向 —— 变多=契约面变窄(有人删了消费者)**或新增契约自带
 # 唯一生产点**, 变少=变宽 —— 再更新这里与用例 docstring。(2026-09-12 首测 13/25;
 # 2026-09-17 #8 前半立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 两个数各 +1)
-_SINGLE_PRODUCER_READING = 14
+_SINGLE_PRODUCER_READING = 13
 
 
 def _app_source_files():
@@ -946,11 +946,13 @@ def test_every_contract_has_a_reachable_producer():
         唯一生产点在零导入的死文件里。它们对后来者是**误导**(看着像有消费者),
         所以必须逐条登记、计数钉住: 新增缺口会红, 缺口被填上(生产者加回来)也会红,
         逼着人来删登记(口径同 test_chat_glass 的 _PANEL_GHOSTS)。
-      · **单生产者 → 只报读数**: 14/26(见 _SINGLE_PRODUCER_READING)。它是 M1
+      · **单生产者 → 只报读数**: 13/26(见 _SINGLE_PRODUCER_READING)。它是 M1
         「`apply_glass(self)` 的 10KB 契约在当前这一支只有一条可达」的量化读数;
         数值变了要有人确认方向后更新, 但**不**把"有人加了消费者"判成红。
         (2026-09-17 #8 前半: 立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 13/25 → 14/26;
         方向已确认 = 契约面**变宽**, 不是消费者被删)
+        (2026-10-27 权限页: `GlassInput` 多了一个 QCheckBox 消费者 ⇒ 14 → 13;
+        方向同样是契约面变宽, 不是删消费者)
       · **死文件与预览沙箱不算生产者**, 且"死"由本用例自己核(见下) —— 登记表里
         写"零导入"却其实有人导入, 比不登记更糟。
     """

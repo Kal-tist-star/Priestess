@@ -88,6 +88,9 @@ class _FakeChatManager:
         # 主人 QQ 回执（`get_qq_reply_sink`）的替身
         self._echo_sink = _RecordingSink()
 
+    def set_current_contact(self, contact_id=None, speaker=None):
+        self.current_contact = (contact_id, dict(speaker or {}))
+
     def switch_persona(self, persona_name, contact_id=None):
         self.switched_to.append((persona_name, contact_id))
         key = contact_id or "__owner__"
@@ -98,13 +101,17 @@ class _FakeChatManager:
         self.current_session = self._sessions[key]
         return self.current_session
 
-    def add_user_message(self, content, contact_id=None, trust_tier=None):
+    def add_user_message(self, content, contact_id=None, trust_tier=None, **extra):
         self.received.append(content)
         meta = {"is_game_mode": False}
         if contact_id:
             meta["contact_id"] = contact_id
         if trust_tier is not None:
             meta["trust_tier"] = trust_tier
+        # 2026-10-27：群发言人身份（sender_id/name/group/is_group/at_self）
+        for key, value in extra.items():
+            if value:
+                meta[key] = value
         self.current_session.messages.append(_Msg("user", content, meta))
 
     async def get_ai_response(self):
@@ -664,3 +671,34 @@ def test_owner_echo_skipped_without_owner_uin(storage):
 
     assert cm._echo_sink.calls == []
 
+
+
+# ── 2026-10-27：群发言人身份送到 metadata / ChatManager ───────────
+
+def test_group_sender_identity_reaches_message_metadata(storage):
+    """群里的 sender_id/name/group/is_group/at_self 不能再被丢掉。
+
+    变异方式：删掉 `add_user_message(..., sender_id=...)` 的五個 kwargs
+    ⇒ 本用例红；同一个人在群/私聊就会是两套关系。
+    """
+    settings = QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_min_interval_s=0,
+    )
+    cm = _FakeChatManager(storage)
+    resp = QqResponder(settings, cm)
+
+    payload = _payload("群里说话", is_group=True, at_self=True)
+    payload["sender_id"] = "qq:20001"
+    payload["sender_name"] = "阿明"
+    _run(resp.handle(payload, "qq:group:7"))
+
+    msg = cm.current_session.messages[0]
+    meta = msg.metadata
+    assert meta["sender_id"] == "qq:20001"
+    assert meta["sender_name"] == "阿明"
+    assert meta["group_id"] == "qq:group:7"
+    assert meta["is_group"] is True
+    assert meta["at_self"] is True
+    assert cm.current_contact[0] == "qq:group:7"
+    assert cm.current_contact[1]["sender_id"] == "qq:20001"

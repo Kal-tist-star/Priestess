@@ -275,3 +275,14 @@ class RelationshipStage:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
+
+
+def intimacy_of(persona: str, contact_id: str = None) -> float:
+    """只读一个人的当前亲密度（0-100）。读坏/没文件 → 0.0。
+
+    给主动私聊候选筛选用：`RelationshipStage` 构造会读盘，这里不写。
+    """
+    try:
+        return float(RelationshipStage(persona, contact_id=contact_id).intimacy)
+    except Exception:
+        return 0.0

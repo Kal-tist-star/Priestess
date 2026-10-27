@@ -330,8 +330,13 @@ class QqReplySink:
         self._maybe_auto_approve(contact_id, outbox_id, contact)
         return outbox_id
 
-    def submit_reply(self, contact_id: str, text: str) -> int:
+    def submit_reply(self, contact_id: str, text: str,
+                     approved_by: str = "") -> int:
         """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
+
+        `approved_by` 非空 = 调用方已经替主人做过这道决定（目前只有
+        `PeerProactive` 的 `auto:relation`），落库后直接 approve；仍然先过
+        `scrub_outgoing`，内容不干净的行根本不会落库。
 
         一条回复可能拆成多行：文本段一行、每个表情标签各一行。返回值保持
         "一个 int"是为了不破坏既有调用方（面板、L1 门禁都只看有没有落库）。
@@ -352,8 +357,9 @@ class QqReplySink:
                 if kind == KIND_TEXT:
                     continue
                 outbox_id = self._outbox.submit(contact_id, kind, dict(content))
-                self._maybe_auto_approve(
-                    contact_id, outbox_id, self._registry.get(contact_id) or {})
+                self._approve(contact_id, outbox_id,
+                              self._registry.get(contact_id) or {},
+                              approved_by=approved_by)
             return 0
         contact = self._registry.get(contact_id) or {}
         owner_facts = None
@@ -382,7 +388,8 @@ class QqReplySink:
             # 无条件问一次，让哨兵自己判断：私聊看白名单/信任层，群聊看
             # `group_autonomy`。调用方不再各自判断"要不要问"，两处开关
             # 就不会有一处忘了改。
-            self._maybe_auto_approve(contact_id, outbox_id, contact)
+            self._approve(contact_id, outbox_id, contact,
+                          approved_by=approved_by)
         return first_id
 
     def _outbound_segments(self, text: str):
@@ -413,6 +420,17 @@ class QqReplySink:
             # 整条回复只有一个表情标签且没图 —— 退回原文，至少不静默丢话。
             return [(KIND_TEXT, text)]
         return out
+
+    def _approve(self, contact_id: str, outbox_id: int, contact: dict,
+                 approved_by: str = "") -> None:
+        """显式 approved_by 优先（主动私聊的 auto:relation）；否则走旧闸。"""
+        if approved_by:
+            try:
+                self._outbox.approve(outbox_id, approved_by)
+            except Exception as exc:  # noqa: BLE001 - 审批失败留在 pending
+                logger.warning("显式审批失败（%s）: %s", approved_by, exc)
+            return
+        self._maybe_auto_approve(contact_id, outbox_id, contact)
 
     def _maybe_auto_approve(self, contact_id: str, outbox_id: int,
                             contact: Dict[str, Any]) -> bool:

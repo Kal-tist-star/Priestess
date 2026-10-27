@@ -130,6 +130,17 @@ FAST = (
     "test_qq_voice.py",
     # B4 发说说: 一天一条 / 窗口外不发 / 发送失败素材留着 (2026-10-23)
     "test_qzone_publisher.py",
+    "test_qzone_requests.py",
+    "test_builtin_qzone.py",
+    # 身份打通 / 主动私聊 / 权限 / 审计（2026-10-27）
+    "test_identity_unification.py",
+    "test_proactive_peers.py",
+    "test_permissions.py",
+    "test_tool_audit.py",
+    "test_audit_clean.py",
+    # 定时任务 / 技能包（2026-10-27，纯逻辑 sqlite/tmp_path，11 用例 2.2s）
+    "test_future_tasks.py",
+    "test_skills.py",
     "test_relative_time_inject.py",
     "test_self_image.py",
     "test_semantic_memory.py",

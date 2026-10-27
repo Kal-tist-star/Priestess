@@ -21,13 +21,17 @@ logger = get_logger(__name__)
 #   2 = B1 P0：contacts 表 + memories.owner_id / visibility + 存量归属回填
 #   3 = B1 P2：inbox 表（写入闸门）
 #   4 = B2：inbox.dedup_key（重连重投去重）+ outbox 表（出站审核）
-SCHEMA_VERSION = 4
+#   5 = 2026-10-27：qzone_requests 表（GUI core 模式 → core 的发说说交接）
+#   6 = 2026-10-27：future_tasks / future_task_runs（定时任务）
+SCHEMA_VERSION = 6
 
 # 每一步迁移自己的目标版本号。**不能都写 SCHEMA_VERSION**：老库（version=0）
 # 跑完 P0 会把版本直接顶到最新，后面的步骤就永远进不去了。
 _B1_P0_VERSION = 2
 _B1_P2_VERSION = 3
 _B2_VERSION = 4
+_B5_VERSION = 5
+_B6_VERSION = 6
 
 
 class StorageService(StorageMemoryMixin):
@@ -207,6 +211,10 @@ class StorageService(StorageMemoryMixin):
             self._migrate_b1_p2(conn, cursor)
             # ── B2 迁移：inbox 去重键 + outbox（出站审核）───────────────
             self._migrate_b2(conn, cursor)
+            # ── 2026-10-27：qzone_requests（GUI core 模式 → core 交接）──
+            self._migrate_b5_qzone_requests(conn, cursor)
+            # ── 2026-10-27：future_tasks / future_task_runs ─────────────
+            self._migrate_b6_future_tasks(conn, cursor)
 
     def _repair_fts_if_needed(self):
         """FTS 索引与内容表失同步时整体重建。
@@ -484,6 +492,130 @@ class StorageService(StorageMemoryMixin):
             except Exception:
                 pass
             logger.error(f"B2 迁移失败，已回滚: {e}")
+            raise
+
+    def _migrate_b5_qzone_requests(self, conn, cursor):
+        """2026-10-27 —— GUI(core 模式) → core 的「发说说」请求队列。
+
+        为什么需要一张表：core 模式下 GUI 故意不持有 bridge（`background_wiring`
+        会把 `qq_bridge` 清空），而 `post_qzone` 工具是 GUI 侧生成的。没有这条
+        队列，工具只能回一句"我发不了"；有了它，GUI 只负责落一条 pending，
+        core 的 30 秒拍钟取走、用真正的 bridge 发。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+        if current >= _B5_VERSION:
+            return
+        logger.info(f"数据库迁移: user_version {current} → {_B5_VERSION}")
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS qzone_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TIMESTAMP NOT NULL,
+                    persona TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'tool',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    tid TEXT,
+                    error TEXT,
+                    processed_at TIMESTAMP
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_qzone_requests_status
+                ON qzone_requests (status, ts)
+            """)
+            cursor.execute(f"PRAGMA user_version = {_B5_VERSION}")
+            conn.commit()
+            logger.info("B5 迁移完成: qzone_requests 就绪")
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"B5 迁移失败，已回滚: {e}")
+            raise
+
+    def _migrate_b6_future_tasks(self, conn, cursor):
+        """2026-10-27 —— 定时任务台账（Skills/Future Task 第二批）。
+
+        为什么放 SQLite 而不是 JSON：任务要跨 GUI/core 两进程 claim、要有
+        run 历史、失败状态和投递标记；JSON 抢锁做不到这些状态迁移。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+        if current >= _B6_VERSION:
+            return
+        logger.info(f"数据库迁移: user_version {current} → {_B6_VERSION}")
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS future_tasks (
+                    id TEXT PRIMARY KEY,
+                    persona TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    instruction TEXT NOT NULL,
+                    schedule_kind TEXT NOT NULL DEFAULT 'once',
+                    run_at TEXT NOT NULL,
+                    weekdays TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    allow_confirm_tools INTEGER NOT NULL DEFAULT 0,
+                    catch_up TEXT NOT NULL DEFAULT 'run_once',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_run_at TEXT,
+                    last_error TEXT,
+                    run_count INTEGER NOT NULL DEFAULT 0,
+                    metadata TEXT NOT NULL DEFAULT '{}'
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS future_task_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    scheduled_for TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    trigger TEXT NOT NULL DEFAULT 'schedule',
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    worker TEXT,
+                    lease_until TEXT,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    output TEXT,
+                    error TEXT,
+                    trace TEXT,
+                    desktop_delivered_at TEXT,
+                    qq_delivered_at TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(task_id, scheduled_for)
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_future_tasks_due
+                ON future_tasks (status, run_at)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_future_runs_status
+                ON future_task_runs (status, scheduled_for)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_future_runs_task
+                ON future_task_runs (task_id, id)
+            """)
+            cursor.execute(f"PRAGMA user_version = {_B6_VERSION}")
+            conn.commit()
+            logger.info("B6 迁移完成: future_tasks / future_task_runs 就绪")
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"B6 迁移失败，已回滚: {e}")
             raise
 
     @contextmanager

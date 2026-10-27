@@ -263,8 +263,21 @@ class AppConfig:
 
     # QQ 空间发说说（B4）。同样必须进 dataclass：save_config() 整份重写，
     # 不登记的顶层键会被下一次"改设置并保存"静默抹掉。
-    # 字段：enabled / daily_max / window_start / window_end
+    # 字段：enabled / max_per_day / min_interval_min / consider_gap_min / lookback_hours
     qzone: Dict[str, Any] = field(default_factory=dict)
+
+    # 工具权限（2026-10-27）。`groups` 决定她能看见哪些工具组，
+    # `allow_destructive` 决定 destructive 闸是否放行。**必须登记**：不登记
+    # 的话 ConfigManager.set() 的整份 to_dict/from_dict 往返会把它抹掉，
+    # 症状是设置页点了"允许操作电脑"，重启后又变回关闭。
+    tools: Dict[str, Any] = field(default_factory=dict)
+
+    # 主动行为（2026-10-27）。peer_dm = 好感度够了她主动私聊别人。
+    proactive: Dict[str, Any] = field(default_factory=dict)
+
+    # 技能包 / 定时任务（2026-10-27）。不登记的话 save_config() 会把它们抹掉。
+    skills: Dict[str, Any] = field(default_factory=dict)
+    future_tasks: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -328,7 +341,11 @@ class AppConfig:
                 "last_session_id": self.last_session_id
             },
             "qq_bridge": dict(self.qq_bridge),
-            "qzone": dict(self.qzone)
+            "qzone": dict(self.qzone),
+            "tools": dict(self.tools),
+            "proactive": dict(self.proactive),
+            "skills": dict(self.skills),
+            "future_tasks": dict(self.future_tasks)
         }
 
     @classmethod
@@ -405,7 +422,13 @@ class AppConfig:
             # QQ 桥接（原样透传，校验在 services/qq_bridge.QqBridgeSettings）
             qq_bridge=dict(data.get("qq_bridge") or {}),
             # QQ 空间说说（原样透传，消费方 services/qzone_publisher）
-            qzone=dict(data.get("qzone") or {})
+            qzone=dict(data.get("qzone") or {}),
+            # 工具权限 / 主动行为（原样透传，消费方 services/permissions、
+            # services/proactive_peers）
+            tools=dict(data.get("tools") or {}),
+            proactive=dict(data.get("proactive") or {}),
+            skills=dict(data.get("skills") or {}),
+            future_tasks=dict(data.get("future_tasks") or {})
         )
 
 

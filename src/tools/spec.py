@@ -64,6 +64,11 @@ GROUP_WEB = "web"
 
 _DEFAULT_GROUPS = (GROUP_QQ, GROUP_MEMORY, GROUP_WEB)
 
+#: 进程内有效权限（由 `services.permissions` 从 settings.tools 写入）。
+#: `None` = 没有配置来源，走环境变量/默认。环境变量仍然**优先于**这里。
+_EFFECTIVE_GROUPS = None
+_EFFECTIVE_ALLOW = None
+
 _MIN_DESC_LEN = 12       # 描述太短的工具有等于没有：模型只能靠它选
 
 
@@ -79,14 +84,17 @@ class ToolResult:
     ok: bool
     text: str
     data: Dict[str, Any] = field(default_factory=dict)
+    #: 审计专用摘要。空 = 沿用 text。KB/群历史/技能正文/任务结果不能原样
+    #: 写进 JSONL 台账，工具可以给一句"检索到 N 段"之类的摘要。
+    audit_text: str = ""
 
     @classmethod
-    def done(cls, text: str, **data: Any) -> "ToolResult":
-        return cls(True, str(text), dict(data))
+    def done(cls, text: str, audit_text: str = "", **data: Any) -> "ToolResult":
+        return cls(True, str(text), dict(data), audit_text=str(audit_text or ""))
 
     @classmethod
-    def fail(cls, text: str, **data: Any) -> "ToolResult":
-        return cls(False, str(text), dict(data))
+    def fail(cls, text: str, audit_text: str = "", **data: Any) -> "ToolResult":
+        return cls(False, str(text), dict(data), audit_text=str(audit_text or ""))
 
     def to_message_content(self) -> str:
         """序列化成 tool 角色消息的 content（OpenAI 要求是字符串）。"""
@@ -110,9 +118,24 @@ class ToolContext:
     bridge: Any = None
     persona_self: Any = None
     extras: Dict[str, Any] = field(default_factory=dict)
+    #: 这一轮是不是"主人本人"在说话。None = 从 contact_id 推断（保持老测试
+    #: 与老调用点零改动）；QQ 群里的主人仍然 is_owner=True，但 is_group=True
+    #: 会让 owner_only 工具不可见 —— 群里的输出会直接飞到别人屏幕上。
+    is_owner: Optional[bool] = None
+    is_group: bool = False
+    #: 本轮允许的 danger 档位。None = 不额外限制（正常聊天）；后台任务用
+    #: ("safe",) 或 ("safe","confirm")，destructive 永远不出现。
+    allowed_dangers: Optional[tuple] = None
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.extras.get(key, default)
+
+    def owner_ok(self) -> bool:
+        """owner_only 工具能不能出现在这一轮。桌面/主人私聊 = True；群 = False。"""
+        owner = (bool(self.is_owner) if self.is_owner is not None
+                 else str(self.contact_id or "").startswith("owner:"))
+        group = bool(self.is_group) or str(self.contact_id or "").startswith("qq:group:")
+        return owner and not group
 
 
 Handler = Callable[[Dict[str, Any], ToolContext], Awaitable[ToolResult]]
@@ -131,6 +154,8 @@ class ToolSpec:
     # 哪些入口可以用它。`chat` = 桌面主对话；`qq` = QQ 回复链路。
     # 分开是因为两边能拿到的东西不同：QQ 侧没有 chat_view、也没有主人确认弹窗。
     entries: tuple = ("chat", "qq")
+    #: 只在主人本人、且不在群里时出现/执行。computer 组和 post_qzone 用。
+    owner_only: bool = False
 
     def validate(self) -> None:
         """注册时自检。写错的规格在这里就炸，绝不带进生产。
@@ -265,46 +290,73 @@ class ToolRegistry:
         return [self._specs[n] for n in self.names()]
 
     def subset(self, *, groups: Iterable[str] = None,
-               entry: Optional[str] = None) -> List[ToolSpec]:
-        """按分组 / 入口裁一批工具出来。
+               entry: Optional[str] = None,
+               owner_only_ok: bool = True,
+               allowed_dangers: Optional[Iterable[str]] = None,
+               exclude: Optional[Iterable[str]] = None) -> List[ToolSpec]:
+        """按分组 / 入口 / 主人限定裁一批工具出来。
 
         入口裁剪不是小事：给她一个"发 QQ 消息"的工具却在桌面聊天里用，
         等于绕过 outbox 的审核闸（`send_message` 最终也必须走 outbox）。
+        `owner_only_ok=False` 时 owner_only 工具**从 schema 里消失**，不是
+        被拒——模型看不见就不会去试，也省一轮失败往返。
         """
         allowed_groups = set(groups) if groups is not None else None
+        allowed_dangers = set(allowed_dangers) if allowed_dangers is not None else None
+        excluded = set(exclude or ())
         out: List[ToolSpec] = []
         for spec in self.specs():
+            if spec.name in excluded:
+                continue
             if allowed_groups is not None and spec.group not in allowed_groups:
                 continue
             if entry is not None and entry not in spec.entries:
+                continue
+            if spec.owner_only and not owner_only_ok:
+                continue
+            if allowed_dangers is not None and spec.danger not in allowed_dangers:
                 continue
             out.append(spec)
         return out
 
     def openai_schemas(self, *, groups: Iterable[str] = None,
-                       entry: Optional[str] = None) -> List[Dict[str, Any]]:
-        return [s.to_openai_schema() for s in self.subset(groups=groups, entry=entry)]
+                       entry: Optional[str] = None,
+                       owner_only_ok: bool = True,
+                       allowed_dangers: Optional[Iterable[str]] = None,
+                       exclude: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+        return [s.to_openai_schema()
+                for s in self.subset(groups=groups, entry=entry,
+                                     owner_only_ok=owner_only_ok,
+                                     allowed_dangers=allowed_dangers,
+                                     exclude=exclude)]
 
 
 # ── 分组开关 ──────────────────────────────────────────────────
 
 
 def enabled_groups() -> tuple:
-    """`PURESIS_TOOLS` 决定开哪几组：空 = 默认（qq+memory），`all` = 全开，
-    `none` = 全关，否则按逗号分隔的组名取交集。
+    """她能看见哪些工具组。
+
+    优先级：**显式 `PURESIS_TOOLS` > settings.tools（effective） > 默认**。
+    `PURESIS_TOOLS` 语义：空 = 默认（qq+memory+web），`all` = 全开，
+    `none` = 全关，否则按逗号分隔的组名。
 
     默认不含 computer 不是保守，是责任划分：computer 组能读写整台机器，
     它该是主人**亲手打开**的开关，而不是升级后自动多出来的权限。
     """
-    raw = (os.environ.get("PURESIS_TOOLS") or "").strip().lower()
-    if raw in ("", "1", "on", "true"):
-        return _DEFAULT_GROUPS
-    if raw in ("none", "0", "off", "false"):
-        return ()
-    if raw == "all":
-        return (GROUP_QQ, GROUP_MEMORY, GROUP_COMPUTER, GROUP_WEB)
-    picked = tuple(p.strip() for p in raw.split(",") if p.strip())
-    return picked
+    env = os.environ.get("PURESIS_TOOLS")
+    if env is not None:
+        raw = env.strip().lower()
+        if raw in ("", "1", "on", "true"):
+            return _DEFAULT_GROUPS
+        if raw in ("none", "0", "off", "false"):
+            return ()
+        if raw == "all":
+            return (GROUP_QQ, GROUP_MEMORY, GROUP_COMPUTER, GROUP_WEB)
+        return tuple(p.strip() for p in raw.split(",") if p.strip())
+    if _EFFECTIVE_GROUPS is not None:
+        return tuple(_EFFECTIVE_GROUPS)
+    return _DEFAULT_GROUPS
 
 
 def tools_enabled() -> bool:
@@ -332,6 +384,12 @@ def _danger_gate(spec: "ToolSpec", ctx: "ToolContext") -> str:
     `ctx.extras["tool_confirm"]` 可以挂一个回调（GUI 弹窗用）：给了就以它为准。
     回调只接收 ToolSpec，返回 bool。抛异常按"没同意"处理 —— 闸门坏了要关门。
     """
+    if ctx.allowed_dangers is not None \
+            and spec.danger not in set(ctx.allowed_dangers):
+        return (f"{spec.name} 在当前上下文不可用（本轮只允许 "
+                f"{'、'.join(sorted(set(ctx.allowed_dangers)))} 级工具）。"
+                f"别换工具硬凑，直接说明这件事需要主人来。")
+
     if spec.danger == DANGER_SAFE:
         return ""
 
@@ -352,13 +410,17 @@ def _danger_gate(spec: "ToolSpec", ctx: "ToolContext") -> str:
             logger.warning("tool_confirm 回调失败: %s", exc)
             return f"{spec.name} 的确认失败（{exc}），这次没执行。"
 
-    raw = (os.environ.get("PURESIS_TOOL_ALLOW") or "").strip().lower()
-    if raw in ("all", "1", "on", "true", "yes"):
-        return ""
-    if raw not in ("", "none", "0", "off", "false"):
-        allowed = {p.strip() for p in raw.split(",") if p.strip()}
-        if spec.danger in allowed or spec.group in allowed:
+    env = os.environ.get("PURESIS_TOOL_ALLOW")
+    if env is not None:
+        raw = env.strip().lower()
+        if raw in ("all", "1", "on", "true", "yes"):
             return ""
+        if raw not in ("", "none", "0", "off", "false"):
+            allowed = {p.strip() for p in raw.split(",") if p.strip()}
+            if spec.danger in allowed or spec.group in allowed:
+                return ""
+    elif _EFFECTIVE_ALLOW:
+        return ""
 
     if spec.danger == DANGER_DESTRUCTIVE:
         return (f"{spec.name} 会真的动主人的电脑，而主人还没打开允许开关。"
@@ -371,10 +433,30 @@ def _danger_gate(spec: "ToolSpec", ctx: "ToolContext") -> str:
 
 _AUDIT_MAX_TEXT = 400
 
+#: 审计落点覆盖。`None` = 生产默认（`data_root()/tools`）；测试 fixture 用
+#: `set_audit_dir(tmp_path)` 钉到临时目录，防止用例把假工具写进用户真实台账。
+_AUDIT_DIR: Optional[Path] = None
+
+
+def set_audit_dir(path) -> None:
+    """覆盖审计目录（传 None 恢复生产默认）。测试与脚本用。"""
+    global _AUDIT_DIR
+    _AUDIT_DIR = Path(path) if path is not None else None
+
+
+def audit_dir() -> Path:
+    """审计目录。显式环境变量 > `set_audit_dir()` > 生产默认。"""
+    raw = (os.environ.get("PURESIS_AUDIT_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    if _AUDIT_DIR is not None:
+        return Path(_AUDIT_DIR)
+    from ..utils.path_utils import data_root
+    return data_root() / "tools"
+
 
 def _audit_path() -> Path:
-    from ..utils.path_utils import data_root
-    return data_root() / "tools" / "audit.jsonl"
+    return audit_dir() / "audit.jsonl"
 
 
 def _clip(value: Any, limit: int = _AUDIT_MAX_TEXT) -> Any:
@@ -411,7 +493,11 @@ async def execute(spec: ToolSpec, args: Dict[str, Any],
     一次工具失败最多让这一轮回答少一个事实，不该让整条回复消失。
     """
     started = time.time()
-    blocked = _danger_gate(spec, ctx)
+    if spec.owner_only and not ctx.owner_ok():
+        blocked = (f"{spec.name} 只在主人本人的私聊/桌面里可用；"
+                   f"群聊和其他人的私聊里不存在这个工具。")
+    else:
+        blocked = _danger_gate(spec, ctx)
     problem = validate_args(spec, dict(args or {}))
     if blocked:
         # 闸门先于参数校验：参数对不对都不该驱动一次危险动作。
@@ -436,7 +522,11 @@ async def execute(spec: ToolSpec, args: Dict[str, Any],
         "args": _clip(dict(args or {})),
         "ok": result.ok,
         "ms": int((time.time() - started) * 1000),
-        "text": _clip(result.text, 200),
+        # 敏感结果（KB 段落/群历史/技能正文/任务结果）由工具给摘要；
+        # 没给才退回正文前 200 字。
+        "text": _clip(result.audit_text or result.text, 200),
+        "future_task_id": str(ctx.get("future_task_id") or ""),
+        "future_task_run_id": str(ctx.get("future_task_run_id") or ""),
     })
     return result
 
@@ -446,10 +536,14 @@ async def execute(spec: ToolSpec, args: Dict[str, Any],
 
 def build_registry() -> ToolRegistry:
     """装配全部内建工具。分组与入口在 spec 里写死，不在这里二次过滤。"""
-    from . import builtin_memory, builtin_qq, builtin_reminder, builtin_web  # 延迟 import 防循环
+    from . import (  # 延迟 import 防循环
+        builtin_future_task, builtin_memory, builtin_qq, builtin_qzone,
+        builtin_reminder, builtin_skills, builtin_web)
 
     reg = ToolRegistry()
-    modules = [builtin_qq, builtin_memory, builtin_reminder, builtin_web]
+    modules = [builtin_qq, builtin_qzone, builtin_memory,
+               builtin_reminder, builtin_skills, builtin_future_task,
+               builtin_web]
     groups = enabled_groups()
     if GROUP_COMPUTER in groups:
         from . import computer

@@ -282,11 +282,21 @@ class QqResponder:
                 # 1) 切到"人设 × 这个人"的会话。这一步同时保证了
                 #    add_user_message 不会写进桌面端正在看的会话。
                 cm.switch_persona(persona, contact_id=contact_id)
+                # 1b) 这条是谁说的：群聊里 contact_id 是群，sender_id 才是人。
+                # 没有这一步，群里的 X 和私聊里的 X 是两套关系/画像。
+                setter = getattr(cm, "set_current_contact", None)
+                if callable(setter):
+                    setter(contact_id, speaker=payload)
                 # 2) 落库（新会话的第一条消息就落在这里）
                 cm.add_user_message(
                     text,
                     contact_id=contact_id,
                     trust_tier=payload.get("trust_tier"),
+                    sender_id=payload.get("sender_id"),
+                    sender_name=payload.get("sender_name"),
+                    group_id=payload.get("group_id"),
+                    is_group=bool(payload.get("is_group")),
+                    at_self=bool(payload.get("at_self")),
                 )
                 # 3) 生成。内部的 _route_reply_outbound 会把结果投进 outbox。
                 response = await cm.get_ai_response()

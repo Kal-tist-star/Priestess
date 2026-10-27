@@ -33,6 +33,10 @@ class SessionOpsMixin:
 
         B1 P1: contact_id 给值时按「人设 × 联系人」找；None 走今天的老路径。"""
 
+        # 发言人身份只属于上一条消息。切会话后不清理，下一条桌面/别的群消息
+        # 会捡到上一个人的 sender_id 去认关系。
+        self._current_speaker_meta = None
+
         if self.current_session:
 
             self.storage.save_session(self.current_session)

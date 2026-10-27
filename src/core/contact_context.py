@@ -51,6 +51,13 @@ MAX_ACQUAINTANCES = 8
 MAX_IMPRESSION_CHARS = 40
 
 
+def _safe_name(raw: Any) -> str:
+    """群名片/昵称进 prompt 前清洗：去掉能打断结构/换行的字符，截 32 字。"""
+    text = str(raw or "")
+    text = "".join(ch for ch in text if ch not in '<>"\'\r\n')
+    return text.strip()[:32]
+
+
 @dataclass
 class ContactContext:
     """一个联系人在**这一轮对话**里的全部上下文
@@ -74,8 +81,16 @@ class ContactContext:
     episodic: Any = None
     owner_id: str = ""
     trust_tier: int = TIER_UNKNOWN
-    # 预留给 P2 的来源分层：群聊里这一条是谁说的（私聊时与 owner_id 相同）
+    # 群聊里这一条是谁说的（私聊时与 owner_id 相同）
     sender_id: str = ""
+    sender_name: str = ""
+    is_group: bool = False
+    group_id: str = ""
+    at_self: bool = False
+    #: 会话归属（群/私聊）与人物归属（同一个人在群和私聊里是同一个 id）。
+    #: 前者用于路由/存储，后者用于关系/画像/情景记忆。
+    conversation_contact_id: str = ""
+    person_contact_id: str = ""
     #: B1 P3：这个人的「绝不能对外说」清单（OwnerFacts）。只在非主人路径注入，
     #: 主人为 None —— 主人不需要对自己打码。
     owner_facts: Any = None
@@ -90,10 +105,22 @@ class ContactContext:
         return self.trust_tier == TIER_OWNER
 
     @property
+    def is_restricted(self) -> bool:
+        """这一轮要不要压掉"会串别人隐私"的段落。
+
+        非主人（别人的私聊）和群聊都算：群里不能带出任何私聊原文/她的回复；
+        别人的私聊也不该看到主人/其他人的人格级记忆。主人桌面/主人私聊不受限。
+        """
+        return bool(self.is_group or not self.is_owner)
+
+    @property
     def display_name(self) -> str:
-        """该怎么称呼这个人 —— 主人在桌面上没有名字，返回空串让 prompt 保持原样"""
+        """该怎么称呼这个人 —— 群聊优先用这条消息的 sender_name。"""
         if self.is_owner:
             return ""
+        name = _safe_name(self.sender_name)
+        if name:
+            return name
         if self.contact:
             return (self.contact.get("display_name")
                     or self.contact.get("id", ""))
@@ -104,17 +131,24 @@ class ContactContext:
         return _TIER_LABELS.get(self.trust_tier, "陌生人")
 
     def as_prompt_hint(self) -> str:
-        """给模型的「这个人是谁」提示段。主人返回空串（=`build()` 不插这段）
+        """给模型的「这个人是谁」提示段。主人桌面返回空串（=`build()` 不插这段）
 
         刻意**不**包含任何"你要对他更热情/更防备"的指令：态度由关系阶段
         （`RelationshipStage.describe_for_prompt()`）决定，这里只说事实。
 
-        空 `acquaintances` 时输出与 B1 P1 逐字节相同（老调用方零感知）。
+        空 `acquaintances` 时，非主人私聊路径的输出与 B1 P1 逐字节相同。
         """
-        if self.is_owner:
+        if self.is_owner and not self.is_group:
             return ""
+        if self.is_owner and self.is_group:
+            tail = "；这条他 @ 了你" if self.at_self else ""
+            return f"## 正在跟你说话的人\n主人本人（在群里{tail}）"
+
         name = self.display_name or "这个人"
         parts = [f"## 正在跟你说话的人\n{name}（{self.trust_label}）"]
+        if self.is_group:
+            tail = "，他 @ 了你" if self.at_self else ""
+            parts.append(f"（这是群聊；这条消息是 {name} 说的{tail}）")
         acq_lines = self._acquaintance_lines()
         if acq_lines:
             parts.append("## 你认识的人\n" + "\n".join(acq_lines))
@@ -132,6 +166,11 @@ class ContactContext:
             name = str(a.get("display_name") or "").strip()
             if not name:
                 continue  # 没名字的行宁可不说，也不要把 qq:42 念出来
+            # 群里的社交图谱不外泄：只列"也是在同一个群认识的人"，
+            # 不把别的群/私聊里认识的人名念给这一群听。
+            if self.is_group and self.group_id:
+                if str(a.get("met_via") or "") != f"group:{self.group_id}":
+                    continue
             relation = _RELATION_LABELS.get(a.get("relation"), "陌生人")
             tier = _TIER_LABELS.get(a.get("trust_tier"), "陌生人")
             line = f"- {name}（{relation}，{tier}）"
