@@ -348,3 +348,55 @@ def test_wiring_run_due_saves_her_words(store_dir):
     pending = rm.pending_in_app()
     assert len(pending) == 1
     assert pending[0][1]["text"] == "六点啦，吃饭"
+
+
+# ── G-R5 迟到事实 + 自由口吻（2026-10-27 去脚本化）──────────────
+
+def test_gr5_prompt_carries_late_facts_not_false_on_time():
+    """17 小时迟到时必须给事实，不能再说「时间到了」，也不许框死她的话。"""
+    entry = _seed(what="吃饭", at="2026-10-26 18:00")
+    prompt = rm.build_speak_prompt(entry, _NOW + timedelta(hours=25))
+    assert "2026-10-26 18:00" in prompt
+    assert "迟到" in prompt and "17.0" in prompt
+    assert "主人当时的原话" in prompt
+    assert "由你决定" in prompt and "不要编造" in prompt
+    assert "时间到了" not in prompt
+    assert "短，就一句话" not in prompt
+
+
+def test_gr5b_fallback_does_not_claim_on_time():
+    assert rm._fallback_line("吃饭") == "吃饭。"
+    assert "到点" not in rm._fallback_line("吃饭")
+
+
+# ── G-R6 创建侧去重（2026-10-27 真机两条吃饭）──────────────────
+
+def test_gr6_extractor_dedups_same_at_and_what(store_dir):
+    dup = json.dumps([
+        _add(what="吃饭", at="2026-10-26 18:00"),
+        _add(what="吃饭", at="2026-10-26 18:00"),
+    ])
+    got = _run(rm.maybe_record(_FakeAPI(dup), _FakePM(), "大肥鱼",
+                               "晚上六点提醒我吃饭", "好", now=_NOW))
+    assert len(got) == 1, f"重复提醒建了 {len(got)} 条"
+    assert len(rm.load("大肥鱼")) == 1
+    assert rm.load("大肥鱼")[0]["what"] == "吃饭"
+
+    # 同一条再来一轮（跨调用）也不该再建
+    got2 = _run(rm.maybe_record(_FakeAPI(dup), _FakePM(), "大肥鱼",
+                                "晚上六点提醒我吃饭", "好", now=_NOW))
+    assert got2 == [] and len(rm.load("大肥鱼")) == 1
+
+
+def test_gr6b_fired_reminder_is_not_recreated(store_dir):
+    """已提醒的同一 at+what 也算重复：核心重启回放旧消息时不许再建。"""
+    entry = _seed(what="吃饭", at="2026-10-26 18:00")
+    entry["status"] = rm.STATUS_DONE
+    entry["fired_at"] = "2026-10-26 18:01"
+    rm._save("大肥鱼", [entry])
+
+    dup = json.dumps([_add(what="吃饭", at="2026-10-26 18:00")])
+    got = _run(rm.maybe_record(_FakeAPI(dup), _FakePM(), "大肥鱼",
+                               "晚上六点提醒我吃饭", "好", now=_NOW))
+    assert got == [] and len(rm.load("大肥鱼")) == 1
+    assert rm.load("大肥鱼")[0]["id"] == entry["id"]

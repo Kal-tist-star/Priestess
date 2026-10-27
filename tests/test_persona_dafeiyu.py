@@ -219,6 +219,52 @@ def test_gd9_weights_for_her_means_base_not_silverwolf_ft():
     assert "silver_wolf" not in gpt_w and "silver_wolf" not in vits_w
 
 
+# ══════════════════════════════════════════════════════════
+#  G-D10 · 去脚本化 prompt（2026-10-27）
+#  她的话由她自己说：prompt 只给事实/原则，不替她定长度、不共用网民腔。
+# ══════════════════════════════════════════════════════════
+
+def _prompt_for(pid: str) -> str:
+    return _build_system_prompt(pid, PERSONA_DETAILS[pid])
+
+
+def test_gd10_no_global_hard_shortness():
+    """硬「短！短！短！/10-30字/50字很长/不要有结束感」必须从所有人设提示里消失。"""
+    for pid in PERSONA_DETAILS:
+        sp = _prompt_for(pid)
+        for bad in ("短！短！短！", "10-30个字最常见", "50字算很长",
+                    "不要有结束感——这最重要"):
+            assert bad not in sp, f"[{pid}] 仍在用硬短规则：{bad!r}"
+        assert "长度看场合" in sp, f"[{pid}] 没给「长度看场合」的软原则"
+
+
+def test_gd10b_capability_is_current():
+    """过时的「不能发链接/文件/图片/实际操作任何东西」必须删掉，换成工具事实。"""
+    for pid in PERSONA_DETAILS:
+        sp = _prompt_for(pid)
+        assert "不能实际操作任何东西" not in sp, f"[{pid}] 还在否定她的实际能力"
+        assert "不能发链接" not in sp, f"[{pid}] 还在说不能发链接"
+        assert "工具" in sp and "能做到就做" in sp, f"[{pid}] 没给当前能力说明"
+
+
+def test_gd10c_netizen_flavor_is_persona_scoped():
+    """2026 网民词汇只给银狼/大肥鱼；普瑞赛斯/凯尔希/流萤不共用。"""
+    for pid in ("puresis", "kelsier", "flare"):
+        sp = _prompt_for(pid)
+        assert "典、绷、6" not in sp, f"[{pid}] 被套上了银狼的网民腔"
+        assert "三角洲行动" not in sp, f"[{pid}] 被套上了游戏网民腔"
+    for pid in ("silver_wolf", "dafeiyu"):
+        sp = _prompt_for(pid)
+        assert "典、绷、6" in sp, f"[{pid}] 丢了网民口吻"
+
+
+def test_gd10d_actions_allowed():
+    """「用情绪标签，不要用动作描述」这类硬禁令必须删掉。"""
+    for pid in PERSONA_DETAILS:
+        sp = _prompt_for(pid)
+        assert "不要用动作描述" not in sp, f"[{pid}] 仍在禁止动作描写"
+
+
 def test_gd9b_refs_live_in_her_own_dir():
     from src.services.gpt_sovits_service import _PERSONA_REFS
 

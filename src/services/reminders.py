@@ -305,6 +305,25 @@ def _new_entry(act: Dict[str, Any], now: datetime,
     return entry
 
 
+def find_duplicate(items: List[Dict[str, Any]], at, what: str):
+    """同一人设下，同一时刻 + 同一事项的条目（创建侧去重）。
+
+    2026-10-27 真机：同一条「六点提醒吃饭」被建了两条（随机 id 不同），
+    第二天两条各响一次。台账是 per-persona 的，所以键不需要再带 persona。
+
+    **已提醒的也算**：核心重启时后台会把旧消息重新抽取一遍，如果只查
+    WAITING，一条已经响过的提醒会被当成新请求再建一次（12:24 又响的那条
+    就是这么来的）。同一 at+what 说明是同一件托付，不能再建。
+    """
+    stamp = at.strftime(_STAMP) if isinstance(at, datetime) else str(at or "")
+    target = str(what or "").strip()
+    for r in items:
+        if str(r.get("what") or "").strip() == target \
+                and str(r.get("at") or "") == stamp:
+            return r
+    return None
+
+
 def next_occurrence(at: datetime, repeat: str,
                     weekdays: Sequence[int] = ()) -> Optional[datetime]:
     """周期提醒的下一次时间。不认识的 repeat 返回 None（调用方按一次性收尾）。
@@ -375,6 +394,11 @@ async def maybe_record(api_client, persona_manager, persona_name: str,
         changed: List[str] = []
         for act in acts:
             if act["action"] == "add":
+                old = find_duplicate(items, act["at"], act["what"])
+                if old is not None:
+                    logger.info("reminders: 跳过重复提醒「%s」@%s",
+                                act["what"], old.get("at"))
+                    continue
                 items.append(_new_entry(act, now, text_in))
                 changed.append(items[-1]["id"])
             else:
@@ -562,19 +586,41 @@ def pending_in_app() -> List[Tuple[str, Dict[str, Any]]]:
 # ── 到点说一句（她自己的口吻）──────────────────────────────
 
 def build_speak_prompt(entry: Dict[str, Any], now: datetime) -> str:
+    """给她事实，不给她台词（2026-10-27 去脚本化）。
+
+    原版直接写「时间到了」，却不给原定时间 —— 17 小时迟到的提醒也会被说成
+    「到点了」。现在只给：原定几点、现在几点、迟到多久、主人原话；
+    怎么说、要不要道歉/问改期，由她自己决定。
+    """
     what = str(entry.get("what") or "")
-    return (
-        f"（现在是 {now.strftime(_STAMP)}。你之前答应主人：到点提醒他「{what}」。"
-        "时间到了。）\n"
-        "用你自己的口吻说一句话，把这件事提醒出来。短，就一句话。"
-        "不要解释你在做什么，不要说「作为提醒」，也不要复述这段括号里的内容 ——"
-        "就像平时跟他说话那样。"
+    at = _parse_stamp(entry.get("at")) or now
+    late_s = max(0.0, (now - at).total_seconds())
+    lines = [
+        f"（现在是 {now.strftime(_STAMP)}。你之前答应主人："
+        f"{at.strftime(_STAMP)} 提醒他「{what}」。）",
+    ]
+    if late_s >= 60:
+        minutes = int(late_s // 60)
+        if minutes >= 60:
+            lines.append(f"这条已经迟到约 {minutes / 60:.1f} 小时。")
+        else:
+            lines.append(f"这条已经迟到约 {minutes} 分钟。")
+    else:
+        lines.append("现在正好到点。")
+    said = str(entry.get("said") or "").strip()
+    if said:
+        lines.append(f"主人当时的原话：「{said[:120]}」")
+    lines.append(
+        "你想怎么跟他说，由你决定：可以解释、可以道歉、可以问他还要不要/"
+        "要不要改期，也可以只说重点。不要编造系统没有告诉你原因 —— "
+        "不知道原因就说你忘了/刚看到。不要假装时间没迟到，也不要写成系统播报。"
     )
+    return "\n".join(lines)
 
 
 def _fallback_line(what: str) -> str:
-    """生成失败时的兜底：宁可话糙，也不能到点没动静。"""
-    return f"{what}——到点了。" if what else "到点了。"
+    """生成失败时的兜底：只陈述事项，不谎称「到点了」。"""
+    return f"{what}。" if what else "……。"
 
 
 async def compose(api_client, persona_manager, persona_name: str,

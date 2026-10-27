@@ -120,7 +120,9 @@ class PersonaSelf:
         self.persona = persona
         self._path = Path(path) if path else (
             data_root() / "memories" / f"{persona}_self.json")
+        self._stamp: Optional[tuple] = None
         self._data: Dict[str, Any] = self._load()
+        self._stamp = self._file_stamp()
 
     # ── 持久化 ────────────────────────────────────────────────
 
@@ -157,9 +159,34 @@ class PersonaSelf:
         merged["identity"] = get_identity(self.persona)
         return merged
 
+    def _file_stamp(self) -> tuple:
+        """(mtime_ns, size)，文件不在返回 (None, None)。
+
+        只认 mtime 不够：同长度的两次写若落在同一时间戳刻度内，mtime 可能
+        相同；带上 size 才能把"又写了一次"和"没动过"分开。
+        """
+        try:
+            st = self._path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (None, None)
+
+    def _ensure_fresh(self) -> None:
+        """别的实例/进程写了文件 → 重载，别拿旧 ``_data`` 覆盖它。
+
+        core 的 ``QqProfileSync`` 与工具各持一个 ``PersonaSelf``；工具写盘
+        后，core 的缓存实例必须在这里看见变化，否则"她换了头像，QQ 不变"。
+        """
+        stamp = self._file_stamp()
+        if stamp == self._stamp:
+            return
+        self._data = self._load()
+        self._stamp = self._file_stamp()
+
     def _save(self) -> None:
         self._data["schema"] = SCHEMA_VERSION
         save_json_atomic(self._path, self._data)
+        self._stamp = self._file_stamp()
 
     # ── 读 ────────────────────────────────────────────────────
 
@@ -170,10 +197,12 @@ class PersonaSelf:
 
     @property
     def identity(self) -> Dict[str, Any]:
+        self._ensure_fresh()
         return dict(self._data.get("identity") or {})
 
     @property
     def aesthetic(self) -> Dict[str, List[str]]:
+        self._ensure_fresh()
         return {
             "tags": list((self._data.get("aesthetic") or {}).get("tags") or []),
             "avoid": list((self._data.get("aesthetic") or {}).get("avoid") or []),
@@ -181,23 +210,28 @@ class PersonaSelf:
 
     @property
     def avatar(self) -> Dict[str, Any]:
+        self._ensure_fresh()
         return dict(self._data.get("avatar") or {})
 
     @property
     def current_avatar(self) -> str:
         """她自己选的头像路径（没换过就是空串）"""
+        self._ensure_fresh()
         return str((self._data.get("avatar") or {}).get("current") or "")
 
     @property
     def longnick(self) -> str:
+        self._ensure_fresh()
         return str(self._data.get("longnick") or "")
 
     @property
     def status(self) -> Dict[str, Any]:
+        self._ensure_fresh()
         return dict(self._data.get("status") or {})
 
     @property
     def candidates(self) -> List[Dict[str, Any]]:
+        self._ensure_fresh()
         return list(self._data.get("avatar_candidates") or [])
 
     def current_avatar_path(self, fallback_dir: Optional[Path] = None) -> Optional[Path]:
@@ -206,6 +240,7 @@ class PersonaSelf:
         回退时按 ``{persona}.png`` 在 ``fallback_dir`` 里找；找不到返回 None，
         由调用方（GUI 的 ``AvatarLabel``）自己决定怎么画。
         """
+        self._ensure_fresh()
         own = self.current_avatar
         if own:
             candidate = Path(own)
@@ -227,6 +262,7 @@ class PersonaSelf:
         ``min_days`` 只为测试留的入口 —— 生产永远用模块常量，避免"某个调用点
         悄悄把间隔调成 0"变成后门。
         """
+        self._ensure_fresh()
         since = _parse_iso(self.avatar.get("since"))
         if not since:
             return {"ok": True, "days_left": 0.0}
@@ -329,6 +365,7 @@ class PersonaSelf:
 
     def set_status(self, kind: str, now: Optional[datetime] = None) -> Dict[str, Any]:
         """在线状态。``kind`` 用 NapCat 的语义（online/away/busy/dnd/invisible）。"""
+        self._ensure_fresh()
         kind = (kind or "").strip()
         self._data["status"] = {"kind": kind, "since": _now_iso(now)}
         self._save()

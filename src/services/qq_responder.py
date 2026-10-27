@@ -64,6 +64,10 @@ class QqResponder:
     def __init__(self, settings, chat_manager=None):
         self._settings = settings
         self._cm = chat_manager
+        # 形象工具接线（2026-10-27）：QQ 侧是独立 ChatManager，core/GUI
+        # 通过 attach_profile_sync 把桥与同步器递进来，再挂到它身上。
+        self._qq_bridge = None
+        self._profile_sync = None
         self._lock: Optional[asyncio.Lock] = None
         self._bg: set = set()  # 强引用后台任务，CPython 只持弱引用会把任务 GC 掉
         # 每个群上一次开口的时刻（`group_min_interval_s` 用）。只在内存里，
@@ -117,11 +121,29 @@ class QqResponder:
                 persona_manager=PersonaManager(),
                 config_manager=cfg,
             )
+            self._apply_profile_sync(self._cm)
             logger.info("QQ 侧 ChatManager 已就绪（独立会话视图，同库）")
         except Exception as exc:  # noqa: BLE001
             logger.warning("QQ 侧 ChatManager 构造失败: %s", exc)
             self._cm = None
         return self._cm
+
+    def attach_profile_sync(self, bridge, profile_sync) -> None:
+        """把桥与形象同步器带给 QQ 侧独立 ChatManager（2026-10-27）。
+
+        QQ 侧生成用的是自己 new 的 ChatManager（独立 current_session），
+        `tool_reply` 从 ChatManager 上取 `qq_bridge` / `qq_profile_sync`
+        塞进 ToolContext。不在这里挂，`change_my_avatar` 只能等 core 的
+        30 秒 profile tick，工具里那句"已推到 QQ"会变成"同步器没接上"。
+        """
+        self._qq_bridge = bridge
+        self._profile_sync = profile_sync
+        if self._cm is not None:
+            self._apply_profile_sync(self._cm)
+
+    def _apply_profile_sync(self, cm) -> None:
+        cm.qq_bridge = self._qq_bridge
+        cm.qq_profile_sync = self._profile_sync
 
     def _ensure_lock(self) -> asyncio.Lock:
         # asyncio.Lock 必须在有运行中事件循环时创建（3.10+ 才脱钩 loop）

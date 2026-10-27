@@ -256,3 +256,135 @@ def test_wiring_tool_loop_is_reachable_without_tools_installed():
     body = src.split("async def reply_with_tools")[1]
     assert body.count("plain_reply") >= 3, (
         "兜底分支不够 —— 至少缺模块 / 工具没开 / 执行炸了三种都要退")
+
+
+# ── C. 形象同步接线（2026-10-27）──────────────────────────────
+# 工具改完本地 PersonaSelf 后要能立刻推 QQ；这条链断在 ToolContext 就没用。
+
+def test_c1_reply_with_tools_passes_bridge_and_profile_sync(monkeypatch):
+    from src.core import tool_reply
+    from src.core import tool_loop as loop_mod
+
+    class _FakeSync:
+        pass
+
+    class _FakeBridge:
+        pass
+
+    fake_bridge = _FakeBridge()
+    fake_sync = _FakeSync()
+    cm = SimpleNamespace(
+        current_session=SimpleNamespace(metadata={"contact_id": "qq:172379699"}),
+        is_game_mode=False,
+        storage=object(),
+        qq_bridge=fake_bridge,
+        qq_profile_sync=fake_sync,
+        api_client=object(),
+    )
+    persona = SimpleNamespace(name="银狼")
+    captured = {}
+
+    async def _fake_chat_with_tools(api, messages, persona_copy, registry, ctx, **kw):
+        captured["ctx"] = ctx
+        return "好的", []
+
+    monkeypatch.delenv("PURESIS_TOOLS", raising=False)
+    monkeypatch.setattr(loop_mod, "chat_with_tools", _fake_chat_with_tools)
+    text = _run(tool_reply.reply_with_tools(
+        cm, persona, [{"role": "user", "content": "换个签名"}]))
+    assert text == "好的"
+    ctx = captured["ctx"]
+    assert ctx.bridge is fake_bridge, "工具上下文没拿到 bridge"
+    assert ctx.get("profile_sync") is fake_sync, "工具上下文没拿到 profile_sync"
+    assert ctx.persona_self.persona == "银狼"
+
+
+def test_c2_core_host_attaches_sync_to_chat_manager():
+    import inspect
+    from src.services import core_host as ch
+    src = inspect.getsource(ch.build_core_stack)
+    assert "chat_manager.qq_bridge = bridge" in src, \
+        "core 没把真 bridge 挂到 ChatManager"
+    assert "chat_manager.qq_profile_sync = stack.profile_sync" in src, \
+        "core 没把真 profile_sync 挂到 ChatManager"
+    assert "attach_profile_sync" in src, \
+        "core 没把同步器带给 QQ 侧独立 ChatManager"
+
+
+def test_c3_gui_attaches_sync_to_chat_manager():
+    import inspect
+    from src.gui import background_wiring as bw
+    src = inspect.getsource(bw.BackgroundWiringMixin._auto_start_qq_bridge)
+    assert "self.chat_manager.qq_bridge = bridge" in src, \
+        "GUI 没把真 bridge 挂到 ChatManager"
+    assert "self.chat_manager.qq_profile_sync = self._qq_profile_sync" in src, \
+        "GUI 没把真 profile_sync 挂到 ChatManager"
+    assert "attach_profile_sync" in src, \
+        "GUI 没把同步器带给 QQ 侧独立 ChatManager"
+
+
+def test_c4_change_signature_pushes_immediately():
+    from src.tools import builtin_qq
+
+    class _Store:
+        def set_longnick(self, text, reason=""):
+            return {"text": text}
+
+    class _Sync:
+        def __init__(self):
+            self.calls = 0
+
+        async def sync_once(self):
+            self.calls += 1
+            return {"ok": True, "pushed": ["longnick"]}
+
+    sync = _Sync()
+    ctx = ToolContext(persona_name="银狼", persona_self=_Store(),
+                      extras={"profile_sync": sync})
+    res = _run(builtin_qq._change_signature(
+        {"text": "今天也在打排位", "reason": "想写"}, ctx))
+    assert res.ok is True
+    assert sync.calls == 1, "工具改完签名没有立刻推 profile_sync"
+    assert "已推到 QQ" in res.text
+
+
+def test_c5_qq_responder_attaches_sync_to_existing_cm():
+    """QQ 侧是独立 ChatManager，core 的挂载到不了它 —— 必须单独递过去。"""
+    from src.services.qq_responder import QqResponder
+
+    class _CM:
+        pass
+
+    cm = _CM()
+    r = QqResponder(SimpleNamespace(), chat_manager=cm)
+    bridge, sync = object(), object()
+    r.attach_profile_sync(bridge, sync)
+    assert cm.qq_bridge is bridge
+    assert cm.qq_profile_sync is sync
+
+
+def test_c6_qq_responder_lazy_cm_gets_sync(monkeypatch):
+    """ChatManager 惰性创建：创建那一刻也要把已递过来的同步器挂上。"""
+    import src.core.chat_manager as cm_mod
+    from src.services.qq_responder import QqResponder
+
+    class _CM:
+        pass
+
+    created = {}
+
+    def _fake_cm(**kw):
+        created["cm"] = _CM()
+        return created["cm"]
+
+    monkeypatch.setattr(cm_mod, "ChatManager", _fake_cm)
+    monkeypatch.setattr("src.core.api_client.APIClient", lambda cfg: object())
+    monkeypatch.setattr("src.models.config.ConfigManager", lambda: object())
+    monkeypatch.setattr("src.models.persona.PersonaManager", lambda: object())
+
+    r = QqResponder(SimpleNamespace())
+    bridge, sync = object(), object()
+    r.attach_profile_sync(bridge, sync)
+    cm = r._ensure_cm()
+    assert cm.qq_bridge is bridge
+    assert cm.qq_profile_sync is sync

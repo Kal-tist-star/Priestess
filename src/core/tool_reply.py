@@ -75,13 +75,20 @@ async def reply_with_tools(cm, persona_copy, api_messages) -> str:
         from ..services.persona_self import PersonaSelf
 
         registry = tools_spec.build_registry()
+        # 形象同步器跟桥一起挂在 ChatManager 上（core_host / background_wiring
+        # 里挂的）。工具改完本地 PersonaSelf 后要能立刻推 QQ；没挂上时
+        # builtin_qq 会如实说"同步器没接上"，本地改动仍由 30 秒 tick 兜底。
         ctx = tools_spec.ToolContext(
             persona_name=persona_copy.name,
             contact_id=tool_contact_id(cm, persona_copy),
             session=getattr(cm, "current_session", None),
             chat_manager=cm,
+            bridge=getattr(cm, "qq_bridge", None),
             persona_self=PersonaSelf(persona_copy.name),
-            extras={"storage": getattr(cm, "storage", None)},
+            extras={
+                "storage": getattr(cm, "storage", None),
+                "profile_sync": getattr(cm, "qq_profile_sync", None),
+            },
         )
         scene = "game" if cm.is_game_mode else "base"
         # 入口：桌面主对话与 QQ 侧回复是两个不同的落点（QQ 侧没有 chat_view、

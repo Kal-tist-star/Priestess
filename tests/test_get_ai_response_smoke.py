@@ -19,6 +19,7 @@ from src.core.chat_manager import ChatManager
 from src.models.config import ConfigManager
 from src.models.persona import PersonaManager
 from src.models.chat_message import ChatMessage
+from src.services.storage_service import StorageService
 
 USER_MSG = ("银狼，今天 code review 学到一手很妙的重构技巧：把状态机的转移表"
             "从 if-else 链改成查表函数，代码少了一百多行。你觉得这种手法用在"
@@ -34,6 +35,19 @@ class MockAPI:
     async def chat(self, messages, persona, **kwargs):
         self.calls.append(messages)
         return "哦？查表函数，确实比 if-else 链干净。说说你打算用在哪个模块。"
+
+
+def _make_chat_manager(tmp_path, monkeypatch):
+    """冒烟测试必须用临时库 —— 2026-10-27 发现它曾往生产 data/chats.db 写。
+
+    只换 StorageService 的 db_path；PersonaManager/ConfigManager 仍读真实配置，
+    但对话记录不会再落进用户的会话历史。
+    """
+    monkeypatch.setattr(
+        "src.core.chat_manager.StorageService",
+        lambda: StorageService(db_path=str(tmp_path / "chats.db")),
+    )
+    return ChatManager(MockAPI(), PersonaManager(), ConfigManager())
 
 
 @pytest.mark.asyncio if False else pytest.mark.skipif(False, reason="")
@@ -68,7 +82,9 @@ def test_g1_full_pipeline_reaches_all_trigger_blocks(tmp_path, monkeypatch):
         "src.services.memory_consolidator.MemoryConsolidator.upgrade_semantic_evidence",
         fake_semantic)
 
-    cm = ChatManager(MockAPI(), PersonaManager(), ConfigManager())
+    cm = _make_chat_manager(tmp_path, monkeypatch)
+    assert str(cm.storage.db_path).startswith(str(tmp_path)), \
+        "冒烟测试又写到生产库了"
     cm.new_session_for_current_persona()
     cm.current_session.add_message(ChatMessage(role="user", content=USER_MSG))
     cm._exchange_count = 49  # get_ai_response 内 +1 → 50, 命中 8B 的 % 50 触发
@@ -90,6 +106,74 @@ def test_g1_full_pipeline_reaches_all_trigger_blocks(tmp_path, monkeypatch):
     assert calls["core"] == 1, "core_memory 接线未触发"
     assert calls["life"] == 1, "life_simulator 接线未触发"
     assert calls["semantic"] == 1, "语义证据累积接线未触发"
+
+
+def test_g3_smoke_uses_temp_db(tmp_path, monkeypatch):
+    """门禁：冒烟 ChatManager 的库必须在 tmp_path 下，不许碰 data/chats.db。"""
+    cm = _make_chat_manager(tmp_path, monkeypatch)
+    assert str(cm.storage.db_path).startswith(str(tmp_path))
+
+
+# ── G4 · 风格检查只记录，不重写（2026-10-27 去脚本化）──────────────
+
+def test_g4_style_checks_do_not_rewrite(tmp_path, monkeypatch):
+    """漂移/重复检测可以记录，但不许再生成一版覆盖她的话。"""
+    import src.services.persona_checker as pc
+    import src.services.persona_drift_detector as pdd
+
+    async def _noop(*a, **k):
+        return []
+
+    async def _noop_life(*a, **k):
+        return ""
+
+    async def _noop_sem(*a, **k):
+        return 0
+
+    monkeypatch.setattr("src.services.fact_extractor.maybe_extract_and_save", _noop)
+    monkeypatch.setattr("src.services.core_memory.maybe_apply_edits", _noop)
+    monkeypatch.setattr("src.services.life_simulator.maybe_simulate", _noop_life)
+    monkeypatch.setattr(
+        "src.services.memory_consolidator.MemoryConsolidator.upgrade_semantic_evidence",
+        _noop_sem)
+    # 提醒抽取也是后台一跳，会用同一个 api_client.chat —— 不 pat 掉，
+    # 主生成的调用数会被它污染，门禁测不出"风格重试"。
+    monkeypatch.setattr("src.services.reminders.maybe_record", _noop)
+
+    class _Drift:
+        should_retry = True
+        drift_score = 0.9
+        drift_details = ["句长偏离"]
+        correction_hint = "换一种说法"
+
+    monkeypatch.setattr(
+        pc.PersonaChecker, "check",
+        lambda self, text, name: {"pass": True, "score": 1.0,
+                                  "issues": ["测试"], "should_retry": False})
+    monkeypatch.setattr(
+        pdd.PersonaDriftDetector, "check",
+        classmethod(lambda cls, text, name: _Drift()))
+
+    cm = _make_chat_manager(tmp_path, monkeypatch)
+    cm.new_session_for_current_persona()
+    cm.current_session.add_message(ChatMessage(role="user", content=USER_MSG))
+    result = asyncio.run(cm.get_ai_response())
+    assert result is not None and "查表函数" in result.content
+    assert len(cm.api_client.calls) == 1, (
+        f"风格检查触发了二次生成: api.calls={len(cm.api_client.calls)}")
+
+
+def test_g5_style_checks_are_log_only():
+    """源码门禁：漂移/PCL/反重复的自动重写块不许回来。"""
+    import inspect
+    from src.core import chat_manager as cm
+
+    src = inspect.getsource(cm.ChatManager.get_ai_response)
+    for bad in ("人设出戏", "pcl_result", "换一种完全不同的表达方式重新回答",
+                "重新用{persona.name}的风格回答",
+                "retry_response = await self.api_client.chat"):
+        assert bad not in src, f"风格检查还在自动重写: {bad!r}"
+    assert "只记录，不重写" in src
 
 
 def test_g2_no_undefined_names_in_chat_manager(pyflakes_clean_chat_manager):

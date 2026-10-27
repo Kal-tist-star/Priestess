@@ -38,6 +38,10 @@ class BackgroundWiringMixin:
         try:
             if self._core_host_enabled():
                 self._qq_bridge = None   # core 模式下 GUI 无桥：审核面板/旧 drain 全部自然 no-op
+                # GUI 侧工具循环没有本地桥；本地改动由 core 的 30 秒形象 tick
+                # 兜底（跨进程刷新见 PersonaSelf._ensure_fresh）。
+                self.chat_manager.qq_bridge = None
+                self.chat_manager.qq_profile_sync = None
                 self._start_core_host()
                 return
         except Exception:
@@ -49,6 +53,9 @@ class BackgroundWiringMixin:
             if bridge is None:
                 return
             self._qq_bridge = bridge
+            # 工具改完本地 PersonaSelf 后要能立刻推 QQ（2026-10-27）：
+            # `tool_reply` 从 ChatManager 上取桥与同步器塞进 ToolContext。
+            self.chat_manager.qq_bridge = bridge
             self._qq_last_connections = 0
             # B2.2: 收藏表情同步器。它把本地表情包推进 QQ 收藏（手机 QQ 里
             # 也能选），并给收藏里那些她发得出去的图写上描述。**发送链路
@@ -81,8 +88,19 @@ class BackgroundWiringMixin:
                 self._qq_profile_timer.start(int(SYNC_INTERVAL_S * 1000))
             except Exception:
                 self._qq_profile_sync = None
+            self.chat_manager.qq_profile_sync = self._qq_profile_sync
+            # QQ 侧回复用的是 QqResponder 自己 new 的独立 ChatManager，
+            # 上面那次挂载到不了它 —— 必须单独递过去。
+            responder = getattr(bridge, "responder", None)
+            if responder is not None and hasattr(responder, "attach_profile_sync"):
+                responder.attach_profile_sync(bridge, self._qq_profile_sync)
         except Exception as exc:
             self._qq_bridge = None
+            try:
+                self.chat_manager.qq_bridge = None
+                self.chat_manager.qq_profile_sync = None
+            except Exception:
+                pass
             try:
                 import logging as _logging
                 _logging.getLogger(__name__).warning("QQ 桥接启动失败: %s", exc)

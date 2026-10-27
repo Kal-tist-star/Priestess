@@ -140,24 +140,16 @@ def strip_actions(text: str) -> str:
 
 
 def clean_for_storage(text: str) -> Tuple[str, Optional[str]]:
-    """**入库正文的唯一出口** —— `strip_actions` → `extract_pet_emotion` → 兜底
+    """**入库正文的唯一出口** —— 只剥 `[情绪:x]`，保留动作描写和正文。
 
-    返回 (要写进 `messages.content` 的正文, 情绪键或 None)。
+    2026-10-27 去脚本化：动作描写（（伸懒腰）/ *瞥屏幕*）是网络聊天的
+    肢体语言，不再从正文里删。要隐藏动作是显示层的选择，不是入库层。
 
-    ⚠️ 兜底那一步也**必须**过 `extract_pet_emotion`: 原先它写的是 `text.strip()`,
-    那是**未清洗的原文** —— 于是"整条回复只剩动作描写 + 一个情绪标记"这种输入
-    会让 `[情绪:开心]` 直接落进 DB, 而 `metadata["pet_emotion"]` 同一时刻已经是
-    `happy` ⇒ "元数据正确、正文带标记"的不一致态。标记是**绝不该被用户看见**的
-    东西(它会出现在气泡 / 微信同步 / 导出里), 实测输入:
-    `（拿起手机）（打开门）[情绪:开心]`。
-
-    兜底**保留动作描写**是有意的(总比给用户一个空气泡强), 但标记不是"内容"。
-
-    顺序也是口径的一部分: 先 `strip_actions` 再剥标记 —— 反过来的话, "标记里夹了
-    动作"这种畸形串就失去被清理的机会了。
+    返回 (要写进 `messages.content` 的正文, 情绪键或 None)。标记仍然
+    **无条件剥离**：它会出现在气泡 / 微信同步 / 导出里，不能当正文。
     """
-    body, emotion = extract_pet_emotion(strip_actions(text))
+    body, emotion = extract_pet_emotion(text)
     if body.strip():
         return body, emotion
     logger.warning("[TextCleaner] 清理后回复为空, 原始回复: %r", text[:100])
-    return extract_pet_emotion(text)[0].strip() or "[AI回复为空]", emotion
+    return body.strip() or "[AI回复为空]", emotion

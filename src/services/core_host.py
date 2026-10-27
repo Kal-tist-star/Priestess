@@ -148,6 +148,17 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
     except Exception as exc:  # noqa: BLE001
         logger.warning("core: 自我形象同步器构建失败: %s", exc)
 
+    # 形象工具要立刻推 QQ（2026-10-27）：把桥与同步器挂到 ChatManager，
+    # `tool_reply` 才能把它们塞进 ToolContext。同步器构建失败时挂 None，
+    # 工具会如实回"等连上再同步"，本地改动仍由 30 秒 tick 兜底。
+    chat_manager.qq_bridge = bridge
+    chat_manager.qq_profile_sync = stack.profile_sync
+    # QQ 侧回复用的是 QqResponder 自己 new 的独立 ChatManager（独立
+    # current_session），core 的挂载到不了它 —— 必须单独递过去。
+    responder = getattr(bridge, "responder", None)
+    if responder is not None and hasattr(responder, "attach_profile_sync"):
+        responder.attach_profile_sync(bridge, stack.profile_sync)
+
     # qzone（提前从 2c 挪进来：它的唯一出口是 bridge）
     try:
         stack.qzone_publishers = _build_qzone(config_manager, chat_manager,

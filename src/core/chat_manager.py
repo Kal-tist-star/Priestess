@@ -801,177 +801,30 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
 
 
-            # 人设一致性检测：关键词检查 + 维度漂移检测
-
+            # 人设风格检查：只记录，不重写（2026-10-27 去脚本化）。
+            # 长度/句长/关键词/重复都不再触发第二次生成；她的原话就是最终稿。
             try:
-
                 from ..services.persona_checker import PersonaChecker
-
                 from ..services.persona_drift_detector import PersonaDriftDetector
 
-                from ..services.persona_self_check import PersonaSelfCheck
-
-
-
-                checker = PersonaChecker()
-
-                # 先跑快速关键词检查
-
-                check_result = checker.check(response_text, persona.name)
-
-
-
-                # 再跑维度漂移检测（比关键词检测更细粒度）
-
+                check_result = PersonaChecker().check(response_text, persona.name)
                 drift = PersonaDriftDetector.check(response_text, persona.name)
-
-
-
-                should_retry = check_result["should_retry"] or drift.should_retry
-
-
-
-                if should_retry:
-
-                    reason = drift.correction_hint if drift.drift_score > check_result.get("score", 1) else str(check_result.get("issues", ""))
-
-                    logger.info(f"人设出戏(drift={drift.drift_score:.2f})，自动重试: {drift.drift_details}")
-
-
-
-                    # 将修正提示注入到重试的prompt中
-
-                    retry_messages = list(api_messages)
-
-                    retry_messages.append({"role": "assistant", "content": response_text})
-
-                    retry_messages.append({"role": "user",
-
-                        "content": f"[系统提示: {reason}]"})
-
-                    retry_persona = copy.copy(persona_copy)
-
-                    retry_persona.system_prompt = full_prompt + f"\n\n[注意: {reason}]"
-
-
-
-                    retry_response = await self.api_client.chat(
-
-                        messages=retry_messages,
-
-                        persona=retry_persona,
-
-                        is_game_mode=self.is_game_mode
-
-                    )
-
-                    retry_response = de_ai.process(retry_response, persona=persona.name, mood=mood_engine.mood)
-
-                    retry_drift = PersonaDriftDetector.check(retry_response, persona.name)
-
-                    if retry_drift.drift_score < drift.drift_score:
-
-                        response_text = retry_response
-
-
-
-                # PCL自检（每5轮一次，仅在关系>=friend时）
-
-                exchange_count = getattr(self, '_exchange_count', 0)
-
-                if PersonaSelfCheck.should_check(exchange_count,
-
-                                                  relationship.get_stage() if relationship else "stranger"):
-
-                    pcl_result = await PersonaSelfCheck.check(
-
-                        response_text, persona.name,
-
-                        persona.system_prompt[:500] if persona.system_prompt else persona.name,
-
-                        self.api_client
-
-                    )
-
-                    if pcl_result and pcl_result.get("score", 5) < 4:
-
-                        logger.info(f"PCL自检分数低({pcl_result['score']}/5)，重试")
-
-                        retry_msgs = list(api_messages)
-
-                        retry_msgs.append({"role": "assistant", "content": response_text})
-
-                        retry_msgs.append({"role": "user",
-
-                            "content": f"[系统提示: 你的回复不太像{persona.name}。{pcl_result.get('issues', '')}。重新用{persona.name}的风格回答。]"})
-
-                        try:
-
-                            pcl_retry = await self.api_client.chat(
-
-                                messages=retry_msgs,
-
-                                persona=persona_copy,
-
-                                is_game_mode=self.is_game_mode
-
-                            )
-
-                            response_text = de_ai.process(pcl_retry, persona=persona.name, mood=mood_engine.mood)
-
-                        except Exception:
-
-                            pass
-
+                if check_result.get("issues") or drift.drift_details:
+                    logger.info(
+                        "人设风格提示（只记录，不重写）: issues=%s drift=%.2f %s",
+                        check_result.get("issues"), drift.drift_score,
+                        drift.drift_details)
             except Exception:
-
-                pass  # 检测失败不影响正常流程
-
-
-
-            # 反重复检测：如果回复太像之前的，换一种说法重试
-
-            try:
-
-                rep_detector = self._get_rep_detector(persona.name)
-
-                rep_result = rep_detector.check(response_text)
-
-                if rep_result["is_repetitive"] and rep_result["suggestion"]:
-
-                    logger.info(f"检测到重复回复: {rep_result['pattern']}，重试")
-
-                    # 在消息末尾加提示
-
-                    retry_msgs = list(api_messages)
-
-                    retry_msgs.append({"role": "assistant", "content": response_text})
-
-                    retry_msgs.append({"role": "user", "content":
-
-                        f"[系统提示: 你刚才的回复和之前太像了。{rep_result['suggestion']}。换一种完全不同的表达方式重新回答。]"})
-
-                    retry_response = await self.api_client.chat(
-
-                        messages=retry_msgs,
-
-                        persona=persona_copy,
-
-                        is_game_mode=self.is_game_mode
-
-                    )
-
-                    retry_response = de_ai.process(retry_response, persona=persona.name, mood=mood_engine.mood)
-
-                    # 用重试的版本
-
-                    response_text = retry_response
-
-            except Exception:
-
                 pass
 
-
+            # 反重复：只记录，不重写（人也会重复，重复不犯法）。
+            try:
+                rep_result = self._get_rep_detector(persona.name).check(response_text)
+                if rep_result.get("is_repetitive"):
+                    logger.info("检测到重复回复（只记录，不重写）: %s",
+                                rep_result.get("pattern"))
+            except Exception:
+                pass
 
             # 检测搜索请求
 

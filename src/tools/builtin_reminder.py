@@ -144,14 +144,13 @@ async def _remind(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult.fail(f"{at:%Y-%m-%d %H:%M} 太远了（最多 {limit_days} 天内）")
 
     items = rm.load(persona)
-    # 同一件事同一时刻重复建 = 两次响。先查重，别让她在对话里把提醒建两遍。
-    for old in items:
-        if (old.get("status") == rm.STATUS_WAITING
-                and str(old.get("what") or "") == what
-                and str(old.get("at") or "") == at.strftime("%Y-%m-%d %H:%M")):
-            return ToolResult.done(
-                f"这条已经在记着了（{old.get('at')}｜{what}），不用再建一次",
-                id=old.get("id"), duplicate=True)
+    # 同一件事同一时刻重复建 = 两次响。查重口径与后台抽取共用
+    # `reminders.find_duplicate`，别让两条建路各写一套。
+    old = rm.find_duplicate(items, at, what)
+    if old is not None:
+        return ToolResult.done(
+            f"这条已经在记着了（{old.get('at')}｜{what}），不用再建一次",
+            id=old.get("id"), duplicate=True)
 
     entry = rm._new_entry({"at": at, "what": what}, now, "",
                           by=ctx.contact_id, repeat=("" if repeat == "none" else repeat),

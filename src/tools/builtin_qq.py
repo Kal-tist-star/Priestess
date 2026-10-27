@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict
 
@@ -94,7 +95,10 @@ async def _change_avatar(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
     if image:
         from ..services.avatar_gate import AvatarGate
 
-        verdict = AvatarGate(store).approve(image, reason, source="tool")
+        # approve() 会跑视觉确认（网络 + 模型），必须离开事件循环 ——
+        # 否则一次换头像能把 QQ 桥/心跳一起卡住十几秒。
+        verdict = await asyncio.to_thread(
+            AvatarGate(store).approve, image, reason, "tool")
         if not verdict.get("ok"):
             stage = verdict.get("stage") or "?"
             why = verdict.get("reason") or "未通过"
@@ -106,7 +110,10 @@ async def _change_avatar(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
     from ..services.avatar_gate import refresh_avatar_from_web
 
     name = ctx.persona_name or getattr(store, "persona", "")
-    result = await refresh_avatar_from_web(store, name, reason)
+    # refresh_avatar_from_web 是同步函数（搜图/下载/视觉确认全在里面），
+    # 不能 await；丢进线程池，既修正 TypeError，也不阻塞事件循环。
+    result = await asyncio.to_thread(
+        refresh_avatar_from_web, store, name, reason)
     if not result.get("ok"):
         stage = result.get("stage") or "?"
         why = result.get("reason") or "没找到合适的图"

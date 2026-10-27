@@ -351,7 +351,7 @@ def test_the_empty_reply_fallback_still_strips_the_marker():
     assert "[情绪:" not in body, f"兜底把标记写回了正文: {body!r}"
     assert emotion == "happy", f"情绪键丢了(metadata 会与正文对不上): {emotion!r}"
     assert "拿起手机" in body, (
-        f"兜底**有意**保留动作描写(总比给用户一个空气泡强) —— 这条被改掉了: {body!r}")
+        f"动作描写必须保留(2026-10-27 去脚本化) —— 这条被改掉了: {body!r}")
 
     # 同一个洞的窄形态: 兜底那一步单独看也不许漏
     assert "[情绪:" not in clean_for_storage("（拿起手机）[情绪:开心]")[0]
@@ -360,8 +360,19 @@ def test_the_empty_reply_fallback_still_strips_the_marker():
     assert clean_for_storage("")[0] == "[AI回复为空]"
     assert clean_for_storage("   ")[0] == "[AI回复为空]"
 
-    # 正常路径不受影响
-    assert clean_for_storage("你好呀（挥手）[情绪:害羞]") == ("你好呀", "shy")
+    # 正常路径也保留动作描写（长度/语气归她，清洗层不删身体语言）
+    assert clean_for_storage("你好呀（挥手）[情绪:害羞]") == ("你好呀（挥手）", "shy")
+
+
+def test_actions_survive_storage():
+    """2026-10-27 去脚本化：clean_for_storage 不再调 strip_actions。
+
+    变异：把 clean_for_storage 改回 strip_actions → 本用例红。
+    """
+    body, emotion = clean_for_storage("（拿起手机）[情绪:开心]")
+    assert body == "（拿起手机）" and emotion == "happy"
+    body, _ = clean_for_storage("你好呀（挥手）")
+    assert "（挥手）" in body, f"动作被洗掉了: {body!r}"
 
 
 # ══════════════════════════════════════════════════════════

@@ -278,3 +278,128 @@ def test_refresh_avatar_from_web_respects_frequency(store, tmp_path):
     assert result["ok"] is False
     assert result["stage"] == "frequency"
     assert called["n"] == 0
+
+
+# ── G-15 跨实例刷新（2026-10-27）────────────────────────────────
+# core 与工具各自 new 一个 PersonaSelf；写盘方不是读盘方时，缓存实例
+# 必须按文件戳重载，否则"她换了头像，同步器看不见"。
+
+def test_g15_external_avatar_write_is_visible_to_cached_instance(tmp_path):
+    """变异：删掉 PersonaSelf._ensure_fresh 的文件戳比较 → 本用例红。"""
+    from src.services.persona_self import PersonaSelf
+
+    path = tmp_path / "银狼_self.json"
+    cached = PersonaSelf("银狼", path=path)
+    tool = PersonaSelf("银狼", path=path)
+    assert cached.avatar.get("current") == ""
+    tool.set_avatar(str(tmp_path / "new.png"), "换张新头像")
+    assert cached.avatar.get("current") == str(tmp_path / "new.png")
+
+
+def test_g15b_external_longnick_and_status_are_visible(tmp_path):
+    from src.services.persona_self import PersonaSelf
+
+    path = tmp_path / "银狼_self.json"
+    cached = PersonaSelf("银狼", path=path)
+    tool = PersonaSelf("银狼", path=path)
+    tool.set_longnick("今天也在打排位")
+    tool.set_status("busy")
+    assert cached.longnick == "今天也在打排位"
+    assert cached.status.get("kind") == "busy"
+
+
+def test_g15c_setter_does_not_clobber_external_field(tmp_path):
+    """A 还拿着空快照，B 先改了签名；A 再换头像时不能把签名写回空。"""
+    from src.services.persona_self import PersonaSelf
+
+    path = tmp_path / "银狼_self.json"
+    a = PersonaSelf("银狼", path=path)
+    b = PersonaSelf("银狼", path=path)
+    b.set_longnick("别写回空")
+    a.set_avatar(str(tmp_path / "a.png"), "换个新头像")
+    fresh = PersonaSelf("银狼", path=path)
+    assert fresh.longnick == "别写回空"
+    assert fresh.avatar.get("current") == str(tmp_path / "a.png")
+
+
+def test_g15d_deleted_file_falls_back_to_defaults(tmp_path):
+    from src.services.persona_self import PersonaSelf
+
+    path = tmp_path / "银狼_self.json"
+    s = PersonaSelf("银狼", path=path)
+    s.set_longnick("先写一句")
+    assert s.longnick == "先写一句"
+    path.unlink()
+    assert s.longnick == ""
+
+
+def test_g15e_status_setter_does_not_clobber_external_field(tmp_path):
+    """set_status 不读任何属性，必须自己先刷新；否则会把外部签名写回空。"""
+    from src.services.persona_self import PersonaSelf
+
+    path = tmp_path / "银狼_self.json"
+    a = PersonaSelf("银狼", path=path)
+    b = PersonaSelf("银狼", path=path)
+    b.set_longnick("别写回空")
+    a.set_status("busy")
+    fresh = PersonaSelf("银狼", path=path)
+    assert fresh.longnick == "别写回空"
+    assert fresh.status.get("kind") == "busy"
+
+
+def test_g15f_status_is_visible_without_reading_other_fields(tmp_path):
+    """status 必须是第一个被读的字段 —— 不能靠 longnick 顺手刷新带出来。"""
+    from src.services.persona_self import PersonaSelf
+
+    path = tmp_path / "银狼_self.json"
+    cached = PersonaSelf("银狼", path=path)
+    tool = PersonaSelf("银狼", path=path)
+    tool.set_status("busy")
+    assert cached.status.get("kind") == "busy"
+
+
+# ── G-16 换头像工具：同步函数不能 await（2026-10-27 真机崩）─────────
+
+def test_g16_avatar_tool_without_image_path_does_not_await_dict(monkeypatch, tmp_path):
+    """不给 image_path 时走 refresh_avatar_from_web（同步）—— 不能 await。
+
+    真机证据：10:59:52 / 11:00:10 两次 `TypeError: object dict can't be
+    used in 'await' expression`，每次还把事件循环阻塞 15 秒。
+    """
+    import asyncio
+    from src.tools import builtin_qq
+    from src.tools.spec import ToolContext
+    import src.services.avatar_gate as ag
+
+    seen = {}
+
+    def _fake_refresh(store, character, reason):
+        seen["character"] = character
+        return {"ok": True, "avatar": {"current": str(tmp_path / "x.png")}}
+
+    monkeypatch.setattr(ag, "refresh_avatar_from_web", _fake_refresh)
+
+    class _Store:
+        persona = "银狼"
+
+    class _Sync:
+        async def sync_once(self):
+            return {"ok": True, "pushed": ["avatar"]}
+
+    ctx = ToolContext(persona_name="银狼", persona_self=_Store(),
+                      extras={"profile_sync": _Sync()})
+    res = asyncio.run(builtin_qq._change_avatar(
+        {"reason": "换个新头像"}, ctx))
+    assert res.ok, res.text
+    assert seen["character"] == "银狼"
+    assert "自己找了张图" in res.text
+
+
+def test_g16b_avatar_tool_offloads_both_sync_paths():
+    """给图和上网找图两条同步链都必须进线程池，不许卡事件循环。"""
+    import inspect
+    from src.tools import builtin_qq
+
+    src = inspect.getsource(builtin_qq._change_avatar)
+    assert src.count("asyncio.to_thread") >= 2, \
+        "换头像的同步调用没有全部挪到线程池，会阻塞事件循环"
