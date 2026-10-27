@@ -243,9 +243,11 @@ def test_fast_tier_stays_fast():
     `test_proactive_peers`)，36 用例合计 2.6s，单文件均 <1s；按同一把尺子收快档。
     2026-10-27 再调到 110: 补登记同批的 `test_future_tasks`(6 用例, sqlite
     台账纯逻辑) 和 `test_skills`(5 用例, tmp_path 技能包)，11 用例 2.2s。
+    2026-10-28 调到 111: `test_lookup_tools`(9 用例 / 2.0s, 主动查两件
+    search_memory / read_group_history，真 sqlite 无网络)。
     """
-    assert len(ci.FAST) <= 110, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 110 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 111, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 111 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

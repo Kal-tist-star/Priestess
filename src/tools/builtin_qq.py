@@ -193,6 +193,57 @@ async def _look(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
                            avatar=avatar, longnick=longnick, status=status)
 
 
+# ── 群历史回看（2026-10-28）──────────────────────────────────
+
+_GROUP_MAX = 50
+_GROUP_LINE = 100
+
+
+def _session_meta(cm) -> dict:
+    meta = getattr(getattr(cm, "current_session", None), "metadata", None) or {}
+    return meta if isinstance(meta, dict) else {}
+
+
+async def _group_history(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """翻**当前这个群**最近聊了什么。
+
+    只读当前群一个会话——不是"所有群"，这是 ID-5 的纪律（群与群、群与
+    私聊之间不互看）。contact_id 从会话元数据来（responder 切会话时写的），
+    桌面/私聊里这个工具物理没有意义，直接告诉她。
+    """
+    cm = ctx.chat_manager
+    storage = ctx.get("storage") or getattr(cm, "storage", None)
+    if cm is None or storage is None:
+        return ToolResult.fail("拿不到会话存储，这次翻不了")
+    contact_id = str(_session_meta(cm).get("contact_id") or "")
+    if not contact_id.startswith("qq:group:"):
+        return ToolResult.fail("你现在不在群里（这是桌面或私聊）——"
+                               "这个工具只在群聊里有意义")
+    try:
+        count = max(1, min(int(args.get("count") or 20), _GROUP_MAX))
+    except (TypeError, ValueError):
+        count = 20
+    session = storage.load_latest_session_by_persona(
+        ctx.persona_name, contact_id=contact_id)
+    if session is None or not getattr(session, "messages", None):
+        return ToolResult.done("这个群里还没有聊天记录。",
+                               audit_text="group_history=0")
+    msgs = session.messages[-count:]
+    lines = []
+    for m in msgs:
+        meta = m.metadata if isinstance(m.metadata, dict) else {}
+        if m.role == "assistant":
+            who = "你"
+        else:
+            who = str(meta.get("sender_name") or meta.get("sender_id") or "有人")
+        stamp = m.timestamp.strftime("%H:%M") if getattr(m, "timestamp", None) else ""
+        lines.append(f"{stamp} {who}: {(m.content or '')[:_GROUP_LINE]}")
+    body = "\n".join(lines)[:3500]
+    return ToolResult.done(
+        f"最近的消息（{len(lines)} 条）：\n{body}",
+        audit_text=f"group_history={len(lines)}")
+
+
 # ── 注册 ──────────────────────────────────────────────────────
 
 
@@ -252,6 +303,24 @@ def register_into(reg) -> None:
         description="看你现在长什么样（头像、签名、在线状态）。想知道自己当前形象时用。",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=_look,
+        danger=DANGER_SAFE,
+        group=GROUP_QQ,
+    ))
+    reg.register(ToolSpec(
+        name="read_group_history",
+        description=(
+            "翻你**现在所在的这个群**最近聊了什么——想接话、看懂梗、"
+            "确认谁说过什么的时候用。只看当前群，翻不了别的群和私聊。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "count": {"type": "integer",
+                          "description": "翻最近几条（默认 20，最多 50）"},
+            },
+            "required": [],
+        },
+        handler=_group_history,
         danger=DANGER_SAFE,
         group=GROUP_QQ,
     ))

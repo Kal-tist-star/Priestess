@@ -141,6 +141,8 @@ FAST = (
     # 定时任务 / 技能包（2026-10-27，纯逻辑 sqlite/tmp_path，11 用例 2.2s）
     "test_future_tasks.py",
     "test_skills.py",
+    # 主动查两件：search_memory / read_group_history（2026-10-28，纯逻辑）
+    "test_lookup_tools.py",
     "test_relative_time_inject.py",
     "test_self_image.py",
     "test_semantic_memory.py",
