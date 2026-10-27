@@ -130,6 +130,46 @@ def test_gc1e_qzone_tick_respects_due():
     assert pub.published == 1
 
 
+# ── G-C1f: 出站 2 秒快拍（2026-10-27）──────────────────────────────
+
+def test_gc1f_outbox_tick_drains_every_fast_tick():
+    """连上时每一快拍都 drain —— 回复不能等 30 秒的 profile 钟。"""
+    sender = _FakeSender()
+    rt = CoreRuntime(_stack(connections=1, sender=sender))
+    asyncio.run(rt.outbox_tick())
+    asyncio.run(rt.outbox_tick())
+    assert sender.sent == 2
+
+
+def test_gc1g_outbox_tick_refuses_when_down():
+    """断着不硬发 —— 与 30 秒 tick 同一条纪律。"""
+    sender = _FakeSender()
+    rt = CoreRuntime(_stack(connections=0, sender=sender))
+    asyncio.run(rt.outbox_tick())
+    assert sender.sent == 0
+
+
+def test_gc1h_outbox_tick_failure_is_contained():
+    """发送器炸了不许拖死快拍循环；下一拍要能恢复。"""
+    sender = _FakeSender()
+    sender.fail = True
+    rt = CoreRuntime(_stack(connections=1, sender=sender))
+    asyncio.run(rt.outbox_tick())      # 不许抛
+    sender.fail = False
+    asyncio.run(rt.outbox_tick())
+    assert sender.sent == 1
+
+
+def test_gc1i_fast_outbox_loop_is_wired_and_fast():
+    """主循环必须挂上快拍，且间隔足够短（≤5 秒）。"""
+    from src.services import core_host as ch
+    assert hasattr(ch, "OUTBOX_TICK_SEC"), "没定义出站快拍间隔"
+    assert 0 < ch.OUTBOX_TICK_SEC <= 5, \
+        f"出站快拍间隔 {ch.OUTBOX_TICK_SEC}s 太长，回复会像没回"
+    src = inspect.getsource(ch.CoreRuntime.run)
+    assert "self.outbox_tick" in src, "core 主循环没挂出站快拍"
+
+
 # ── G-C2: 装配不连坐 ───────────────────────────────────────────────
 
 def _patch_components(monkeypatch, bridge_factory, *,

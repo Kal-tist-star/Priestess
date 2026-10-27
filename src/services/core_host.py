@@ -24,6 +24,9 @@ GUI 能力不在此列**：屏幕感知、桌宠、通话模式天然属于桌�
 · 30 秒一拍的语义与 GUI 侧 `qq_panel._sync_qq_profile` **逐条对齐**：
   每拍 drain（连接数>0 就发 approved）、profile sync_once、每 10 拍
   pull + 表情台账对账 —— 两边的行为可互相替换。
+· 出站 drain 另有一条 **2 秒快拍**（`outbox_tick`）：30 秒 tick 里的 drain
+  保留作兜底，常规回复走快拍，避免"已读不回"（2026-10-27 真机：回复入队
+  后等满 30 秒才发出，用户以为没回）。
 
 测试：tests/test_puresis_core.py（假桥/假发送器钉 tick 语义）。
 """
@@ -46,6 +49,7 @@ LIFE_TICK_SEC = 60     # 与 GUI 的 _life_timer 同拍（真正的节奏由 due
 INTAKE_TICK_SEC = 3600  # 批次 6：每小时摄入一轮推荐素材
 PROACTIVE_TICK_SEC = 300  # 她先开口：5 分钟一问（真节奏由 ProactiveSystem 判定，≥30min 一条）
 REMINDER_TICK_SEC = 30   # 到点提醒：半分钟一拍（到点误差不该超过一分钟）
+OUTBOX_TICK_SEC = 2      # 出站 drain 快拍：回复进 outbox 后最迟 2 秒发出
 
 
 @dataclass
@@ -212,8 +216,9 @@ class CoreRuntime:
     """30 秒一拍的主循环体。语义与 GUI 侧逐条对齐，可互相替换。
 
     每拍（TICK_SEC）：
-      1. drain —— 连接数 > 0 就把 approved 送出去（GUI 侧同款；不引入
-         "只认 0→1" 的节流，与 `_sync_qq_profile` 每拍 drain 保持一致）；
+      1. drain —— **兜底路径**（主路径是 2 秒的 `outbox_tick`）：连接数 > 0
+         就把 approved 送出去（GUI 侧同款；不引入"只认 0→1"的节流，
+         与 `_sync_qq_profile` 每拍 drain 保持一致）；
       2. profile sync_once；每 10 拍 pull；
       3. 每 10 拍表情台账对账。
     qzone 单独 5 分钟一拍（due() 不过的一次 API 都不调）。
@@ -257,6 +262,26 @@ class CoreRuntime:
                 await self.stack.sticker_sync.sync_once()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("core: 表情台账对账失败: %s", exc)
+
+    async def outbox_tick(self) -> None:
+        """2 秒一拍：只做出站 drain。
+
+        为什么单独一拍：回复进 outbox 后，如果等 30 秒的 profile 钟才发送，
+        对方会看到 30 秒以上的"已读不回"（2026-10-27 真机：10:05:54 入队，
+        10:06:24 才发出去）。这一拍**不碰** profile/sticker 同步；断线时
+        直接返回 —— 与 `tick` 同一条纪律：不发就不会白烧重试额度。
+        """
+        bridge = self.stack.bridge
+        try:
+            conns = int(getattr(bridge, "connections", 0) or 0)
+        except Exception:
+            conns = 0
+        if conns > 0 and self.stack.sender is not None:
+            try:
+                await self.stack.sender.send_approved()
+            except Exception as exc:  # noqa: BLE001 —— 一拍失败不拖快拍循环
+                logger.warning(
+                    "core: outbox drain 失败（快拍下一拍再试）: %s", exc)
 
     async def qzone_tick(self) -> None:
         """5 分钟一拍：到期的人设各发一条。"""
@@ -406,6 +431,8 @@ class CoreRuntime:
             asyncio.ensure_future(self.stack.bridge.start())
             if self.stack.bridge is not None else None,
             asyncio.ensure_future(self._loop(self.tick, TICK_SEC)),
+            asyncio.ensure_future(
+                self._loop(self.outbox_tick, OUTBOX_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.qzone_tick, QZONE_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.life_tick, LIFE_TICK_SEC)),
             asyncio.ensure_future(self._loop(self.intake_tick, INTAKE_TICK_SEC)),
