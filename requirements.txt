@@ -39,7 +39,6 @@ transformers>=4.36.0
 # CUDA 构建请从 https://download.pytorch.org/whl/cu124 取同一 cuXXX 的三件套
 torch>=2.0.0
 sqlalchemy>=2.0.0
-cryptography>=42.0.0
 
 # ── 语音识别 ──
 vosk>=0.3.45
