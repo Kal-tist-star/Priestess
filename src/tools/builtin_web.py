@@ -251,10 +251,15 @@ def _format_hits(hits: List[Dict[str, str]]) -> str:
 # ── 工具 handler ────────────────────────────────────────────
 
 
-async def _search(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
-    query = str(args.get("query") or "").strip()[:_MAX_QUERY_CHARS]
+async def search_web(query: str) -> Tuple[List[Dict[str, str]], str]:
+    """搜索引擎检索（必应优先、百度兜底），返回 (hits, engine_note)。
+
+    工具 handler 与黑话学习器共用的唯一入口；网络一律走 `_http_get`
+    （测试 monkeypatch 这个函数就能钉全链）。
+    """
+    query = str(query or "").strip()[:_MAX_QUERY_CHARS]
     if not query:
-        return ToolResult.fail("query 是空的：告诉我搜什么关键词。")
+        return [], "空查询"
 
     def _run() -> Tuple[List[Dict[str, str]], str]:
         # 必应优先：中文结果质量稳；百度兜底：必应在个别网络下被重置。
@@ -277,7 +282,14 @@ async def _search(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
                 errors.append(f"{name}连不上")
         return [], "、".join(errors) or "没有可用引擎"
 
-    hits, note = await asyncio.to_thread(_run)
+    return await asyncio.to_thread(_run)
+
+
+async def _search(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
+    query = str(args.get("query") or "").strip()[:_MAX_QUERY_CHARS]
+    if not query:
+        return ToolResult.fail("query 是空的：告诉我搜什么关键词。")
+    hits, note = await search_web(query)
     if not hits:
         return ToolResult.fail(f"现在搜不了「{query}」（{note}）。"
                                "可以稍后再试，或换 open_url 直接开某个网页。")

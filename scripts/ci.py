@@ -143,6 +143,8 @@ FAST = (
     "test_skills.py",
     # 主动查两件：search_memory / read_group_history（2026-10-28，纯逻辑）
     "test_lookup_tools.py",
+    # QQ 线五件升级：收包健康/引用/分条/黑话/转发（2026-10-28，纯逻辑）
+    "test_qq_line_upgrades.py",
     "test_relative_time_inject.py",
     "test_self_image.py",
     "test_semantic_memory.py",

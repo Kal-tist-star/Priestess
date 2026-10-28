@@ -48,6 +48,46 @@ MIN_TYPING_DELAY_S = 1.2
 # 连续短消息合并阈值（字符数）与最多合并条数
 MERGE_MAX_CHARS = 40
 MERGE_MAX_ITEMS = 2
+# 分条发送（2026-10-28，逆向 qq-bridge 借来的一课）：单条气泡的安全上限。
+# 超过就按句界硬拆 —— 500 字的墙一样扑过来不像人说话。
+MAX_BUBBLE_CHARS = 500
+# 模型的分条标记：全角空格「　」表示"这里拆成下一条"。半角空格是正常
+# 排版，不参与。约定教在 prompt 的 QQ 分条约定段里（prompt_builder）。
+BURST_SEP = "\u3000"
+# 句界字符：硬拆时优先从这些字符后面切。
+_SENTENCE_END = "。！？!?…~；;）)」』"
+
+
+def _split_long_line(text: str, max_chars: int = MAX_BUBBLE_CHARS) -> List[str]:
+    """单条超长的安全硬拆：在 max_chars 以内找最后一个句界切，找不到就硬切。"""
+    text = (text or "").strip()
+    if len(text) <= max_chars:
+        return [text] if text else []
+    out: List[str] = []
+    while len(text) > max_chars:
+        window = text[:max_chars]
+        cut = max(window.rfind(c) for c in _SENTENCE_END)
+        if cut < max_chars // 2:
+            cut = max_chars - 1     # 半屏内没有句界：硬切，保证推进
+        out.append(text[:cut + 1].strip())
+        text = text[cut + 1:].strip()
+    if text:
+        out.append(text)
+    return [t for t in out if t]
+
+
+def split_bubbles(text: str) -> List[str]:
+    """她的话 → 气泡列表。**分条权在她，发送层只兜底。**
+
+    约定：换行 = 分条；全角空格「　」= 行内分条；单条超 500 字按句界硬拆。
+    她想分条就分条（几句话各有各的语气，一个气泡糊成一团反而假），
+    不想分就连写 —— 没有标记就永远是一条，行为与旧版一致。
+    """
+    bubbles: List[str] = []
+    for line in str(text or "").split("\n"):
+        for piece in line.split(BURST_SEP):
+            bubbles.extend(_split_long_line(piece))
+    return bubbles
 
 
 def delay_for(text: str, settings) -> float:
@@ -403,11 +443,13 @@ class QqReplySink:
             from .sticker_service import get_sticker_path, iter_sticker_segments
             segments = iter_sticker_segments(text)
         except Exception:  # noqa: BLE001 - 素材模块坏了照发文本
-            return [(KIND_TEXT, text)]
+            segments = [(KIND_TEXT, text)]
         out = []
         for kind, content in segments:
             if kind == "text":
-                out.append((KIND_TEXT, content))
+                # 分条（2026-10-28）：她的换行/全角空格=一条气泡，超长兜底硬拆。
+                for bubble in split_bubbles(content):
+                    out.append((KIND_TEXT, bubble))
                 continue
             try:
                 path = get_sticker_path(content, self._persona)

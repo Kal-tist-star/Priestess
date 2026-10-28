@@ -37,6 +37,25 @@ from .contact_context import ContactContext
 
 logger = get_logger(__name__)
 
+# ── QQ 路径的发送约定 / 群聊指向性（2026-10-28，逆向 qq-bridge 借来）────
+# 措辞是产品面文本，改动要过用户定稿。
+
+#: 分条约定：她用换行/全角空格表达"分条"意图，发送层照拆（qq_sender.split_bubbles）。
+#: 两边必须改一起 —— 发送层不认的标记会原样飞出去。
+QQ_BURST_RULE = (
+    "[QQ 发送约定]\n"
+    "你在 QQ 上的一句话可以拆成几条气泡发，更像真人聊天：想拆开的地方用换行，"
+    "或者用全角空格「　」隔开（每个被隔开的部分是一条气泡）。不想拆就连写，"
+    "没有这些记号就永远是一条。别为了拆而拆，自然说话。"
+)
+
+#: 群聊指向性：引用段（桥接解析成 [引用 名字：原文]）的语义说明。
+GROUP_DIRECTION_RULE = (
+    "[群聊指向性]\n"
+    "消息里的「[引用 某人：原文]」表示这句话是在回应被引用的那个人："
+    "引用的是你的消息才是在找你；引用别人的，别默认是在跟你说话。"
+)
+
 
 def estimate_tokens(text: str) -> int:
     """粗略估算 token 数
@@ -258,6 +277,19 @@ class PromptBuilder:
         # ── B1 P1: 当前对话者是谁（主人返回空串 = 整段不出现）──
         if contact_hint:
             sections.append(("p1", "contact_who", contact_hint))
+
+        # ── QQ 发送约定 / 群聊指向性（2026-10-28，逆向 qq-bridge 借来）──
+        # 只在 QQ 联系人（qq:/qq:group:）路径出现；桌面主人路径不注入，
+        # 那边没有气泡概念。指向性提示只在群聊：引用段的语义是"在回应被
+        # 引用的人"，不教这句她会把群友之间的对话当成在跟自己说。
+        if contact_context is not None:
+            conv_id = str(getattr(contact_context, "conversation_contact_id", "")
+                          or "")
+            if conv_id.startswith("qq:"):
+                sections.append(("p2", "qq_burst_convention", QQ_BURST_RULE))
+                if getattr(contact_context, "is_group", False):
+                    sections.append(
+                        ("p2", "group_direction", GROUP_DIRECTION_RULE))
 
         # 技能目录 / 定时任务历史（只有 owner 路径传值；无值时不出现）
         if skills_inventory:

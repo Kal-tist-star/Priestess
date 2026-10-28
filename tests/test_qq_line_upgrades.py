@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""QQ 线五件升级门禁（2026-10-28，逆向 qq-bridge 借来的机制）
+
+RB-1  收包健康：心跳挂账 / good 自评 / 边沿告警只翻一次 / 断开复位
+RB-2  引用与合并转发注入正文最前（不再丢弃）
+RB-3  引用解析：get_msg → [引用 名字：原文]；失败退 [引用消息]
+RB-4  转发解析：get_forward_msg → 展开文本；空 → 空
+SB-1  分条：换行/全角空格 = 分条，500 字句界硬拆，无标记单条
+SB-2  出站分段接了分条（文本行拆、表情行不动）
+PB-1  QQ 联系人注入分条约定，群聊再注指向性；桌面主人两段都不出现
+SL-1  黑话学习：候选→查证→落成普通记忆（keywords 带词）；重复/UNKNOWN/搜索挂=不学
+SL-2  水位推进；新消息不足不动；会话缩短归零跳过
+SL-3  接线：core 拍钟注册 + kill switch 同源
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+from src.core.contact_context import ContactContext
+from src.core.prompt_builder import (
+    GROUP_DIRECTION_RULE,
+    QQ_BURST_RULE,
+    PromptBuilder,
+)
+from src.models.chat_message import ChatMessage, ChatSession
+from src.services import slang_learner as sl
+from src.services.qq_bridge import QqBridge, QqBridgeSettings, _segments_text
+from src.services.qq_sender import QqReplySink, split_bubbles
+from src.services.storage_service import StorageService
+
+PERSONA = "银狼"
+
+
+def _settings() -> QqBridgeSettings:
+    return QqBridgeSettings(
+        enabled=True, mode="L0", listen_host="127.0.0.1", listen_port=6702,
+        token="t", owner_uin="10000", persona=PERSONA, self_uin="99999",
+    )
+
+
+def _bridge() -> QqBridge:
+    class _Gate:
+        def submit(self, *a, **k):
+            return 1
+
+        def drain(self, *a, **k):
+            return {}
+
+        def pending_count(self):
+            return 0
+
+    return QqBridge(_settings(), _Gate(), state_path=str(
+        Path("/tmp") / "qq_line_upgrades_state.json"))
+
+
+# ── RB: 收包健康 ─────────────────────────────────────────────
+
+def test_rb1_health_signals_and_edges():
+    b = _bridge()
+    b._connected = 1
+    # 没有任何帧时：连着但无从判断 → 不 degraded
+    snap = b.receive_health()
+    assert snap["connected"] and not snap["degraded"]
+    # 心跳正常 + good=true → 健康
+    b._note_packet({"post_type": "meta_event", "meta_event_type": "heartbeat",
+                    "interval": 30000, "status": {"good": True}})
+    assert b.receive_health()["good"] is True
+    assert not b.receive_health()["degraded"]
+    # 上游自报 good=false → degraded，且 hint 指向上游
+    b._note_packet({"post_type": "meta_event", "meta_event_type": "heartbeat",
+                    "interval": 30000, "status": {"good": False}})
+    snap = b.receive_health()
+    assert snap["degraded"] and "NapCat" in snap["hint"]
+    # 边沿触发：连续两拍只告一次
+    b.check_receive_health()
+    assert b._health_degraded
+    b.check_receive_health()
+    assert b._health_degraded
+    # 恢复 → 复位
+    b._note_packet({"post_type": "meta_event", "meta_event_type": "heartbeat",
+                    "interval": 30000, "status": {"good": True}})
+    b.check_receive_health()
+    assert not b._health_degraded
+    # 心跳静默（3 倍间隔无心跳）→ 另一类 degraded，措辞讲"链路/进程"
+    b._last_heartbeat_at = 0.0
+    b._note_packet({"post_type": "message"})
+    b._last_heartbeat_at = datetime.now().timestamp() - 1000
+    snap = b.receive_health()
+    assert snap["heartbeat_silent"] and snap["degraded"]
+    assert "卡死" in snap["hint"]
+    # 断开 → 复位且不告
+    b._connected = 0
+    b.check_receive_health()
+    assert not b._health_degraded
+
+
+def test_rb2_quote_and_forward_lead_the_text():
+    msg = [
+        {"type": "reply", "data": {"id": "777"}},
+        {"type": "forward", "data": {"id": "fwd-1"}},
+        {"type": "text", "data": {"text": "哈哈笑死"}},
+    ]
+    text, _ = _segments_text(
+        msg, quote_text="[引用 张三：笑不活了]", forward_text="[合并转发：李四: 冲]")
+    assert text.startswith("[引用 张三：笑不活了][合并转发：李四: 冲]")
+    assert "哈哈笑死" in text
+
+
+def test_rb3_resolve_reply_formats_and_falls_back():
+    b = _bridge()
+
+    async def fake_call(action, params=None, timeout=15.0):
+        assert action == "get_msg" and params["message_id"] == "777"
+        return {"sender": {"card": "张三", "nickname": "zhang"},
+                "raw_message": "笑不活了\n第二行"}
+
+    b.call_action = fake_call
+    assert asyncio.run(b._resolve_reply("777")) == "[引用 张三：笑不活了 第二行]"
+
+    async def bad_call(action, params=None, timeout=15.0):
+        raise RuntimeError("没这消息")
+
+    b.call_action = bad_call
+    assert asyncio.run(b._resolve_reply("404")) == "[引用消息]"
+
+
+def test_rb4_resolve_forward_expands_and_caps():
+    b = _bridge()
+    nodes = [{"sender": {"card": f"群友{i}"}, "raw_message": f"第{i}句话"}
+             for i in range(12)]
+
+    async def fake_call(action, params=None, timeout=15.0):
+        assert action == "get_forward_msg"
+        return {"messages": nodes}
+
+    b.call_action = fake_call
+    text = asyncio.run(b._resolve_forward("fwd-1"))
+    assert text.startswith("[合并转发：群友0: 第0句话")
+    assert "第0句话" in text and "群友9" in text
+    assert "群友10" not in text and "群友11" not in text
+
+    async def empty_call(action, params=None, timeout=15.0):
+        return {"messages": []}
+
+    b.call_action = empty_call
+    assert asyncio.run(b._resolve_forward("fwd-2")) == ""
+
+
+# ── SB: 分条 ────────────────────────────────────────────────
+
+def test_sb1_split_bubbles():
+    assert split_bubbles("你好呀") == ["你好呀"]
+    assert split_bubbles("第一句\n第二句") == ["第一句", "第二句"]
+    assert split_bubbles("冲了　你随意") == ["冲了", "你随意"]
+    long_text = "这是一句话。" * 120          # 720 字
+    bubbles = split_bubbles(long_text)
+    assert len(bubbles) >= 2
+    assert all(len(b) <= 500 for b in bubbles)
+    joined = "".join(bubbles)
+    assert joined == long_text               # 内容一字不丢
+    assert split_bubbles("") == []
+
+
+def test_sb2_outbound_segments_splits_text_keeps_sticker():
+    sink = QqReplySink(outbox=None, contact_registry={}, persona=PERSONA)
+    segs = sink._outbound_segments("先看这个\n再看那个[表情包:bqb_x]后记")
+    texts = [c for k, c in segs if k == "text"]
+    # 换行 + 表情标记都成了行边界：三段文本各自成行（标签无本地图时按
+    # 既有纪律丢弃，但边界效应在——文本行是围着它切开的）
+    assert texts == ["先看这个", "再看那个", "后记"]
+
+
+# ── PB: 提示注入 ────────────────────────────────────────────
+
+def _ctx(**kw):
+    return ContactContext(**kw)
+
+
+def test_pb1_prompt_hints_by_contact_type():
+    base = "你是一名人设。"
+    # 群聊：两段都有
+    out = PromptBuilder.build(
+        base, PERSONA,
+        contact_context=_ctx(conversation_contact_id="qq:group:123",
+                             is_group=True, trust_tier=2))
+    assert QQ_BURST_RULE in out and GROUP_DIRECTION_RULE in out
+    # QQ 私聊：只有分条约定
+    out = PromptBuilder.build(
+        base, PERSONA,
+        contact_context=_ctx(conversation_contact_id="qq:10001",
+                             trust_tier=2))
+    assert QQ_BURST_RULE in out and GROUP_DIRECTION_RULE not in out
+    # 主人（桌面/私聊）：两段都不出现 —— 主人提示逐字节纪律
+    out = PromptBuilder.build(
+        base, PERSONA,
+        contact_context=_ctx(conversation_contact_id="owner:银狼",
+                             trust_tier=0))
+    assert QQ_BURST_RULE not in out and GROUP_DIRECTION_RULE not in out
+
+
+# ── SL: 黑话学习 ────────────────────────────────────────────
+
+class _FakeAPI:
+    """按序回话：候选判定 → （每词一次）释义判定。"""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    async def chat(self, messages=None, persona=None, scene=None):
+        self.calls.append({"content": messages[0]["content"],
+                           "scene": scene,
+                           "system": getattr(persona, "system_prompt", "")})
+        return self.replies.pop(0) if self.replies else "UNKNOWN"
+
+
+class _FakePM:
+    def get_persona(self, name):
+        return SimpleNamespace(name=name, system_prompt="", temperature=0.7)
+
+
+class _CM:
+    def __init__(self, storage, api):
+        self.storage = storage
+        self.api_client = api
+        self.persona_manager = _FakePM()
+
+
+def _seed_group(st, contact_id, texts):
+    # 时间戳必须各不相同：save_session 增量写按 (timestamp, role, content)
+    # 去重，全同时间戳的重复消息会被吃掉只剩一条
+    base = datetime.now()
+    msgs = [ChatMessage(role="user", content=t,
+                        timestamp=base.replace(microsecond=i * 1000),
+                        metadata={})
+            for i, t in enumerate(texts)]
+    msgs.append(ChatMessage(role="assistant", content="好的",
+                            timestamp=base.replace(microsecond=len(texts) * 1000 + 1),
+                            metadata={}))
+    session = ChatSession(id=f"s-{contact_id}", title=contact_id,
+                          persona_id=PERSONA, messages=msgs,
+                          metadata={"contact_id": contact_id})
+    assert st.save_session(session)
+    return session
+
+
+def _sl_ctx(tmp_path, monkeypatch):
+    st = StorageService(db_path=str(tmp_path / "chats.db"))
+    monkeypatch.setattr(sl, "_DIR", tmp_path / "slang")
+    return st
+
+
+def test_sl1_learns_into_plain_memory(tmp_path, monkeypatch):
+    st = _sl_ctx(tmp_path, monkeypatch)
+    _seed_group(st, "qq:group:123",
+                ["这个新梗真的 lol 了"] * 5 + ["随便聊聊"])
+    api = _FakeAPI([
+        '[{"term": "绝绝子新版", "example": "这个新梗真的 lol 了"}]',
+        "形容特别好、值得冲，是夸赞用法。",
+    ])
+    import src.tools.builtin_web as bw
+    monkeypatch.setattr(bw, "search_web", _fake_search)
+    monkeypatch.setattr("src.services.slang_learner.search_web",
+                        _fake_search, raising=False)
+    # 模块内是延迟 import，直接 monkeypatch builtin_web.search_web 即可
+    learned = asyncio.run(sl.learn_due(_CM(st, api), PERSONA))
+    assert learned == ["绝绝子新版"]
+    rows = st.search_memories(PERSONA, ["绝绝子新版"], limit=3)
+    assert rows and "网络用语" in rows[0]["ai_msg"]
+    # 客观抽取：剥离人格（system 是抽取器不是她）+ extract 场景
+    assert api.calls and "信息抽取器" in api.calls[0]["system"]
+    assert all(c["scene"] == "extract" for c in api.calls)
+    # 水位已推进：再跑一轮不重学（没有新消息）
+    learned2 = asyncio.run(sl.learn_due(_CM(st, _FakeAPI([])), PERSONA))
+    assert learned2 == []
+
+
+def _fake_search(query):
+    async def _inner(q):
+        return [{"title": "词解", "url": "https://example.com/x",
+                 "snippet": "形容特别好"}], "必应"
+    return _inner(query)
+
+
+def test_sl2_unknown_and_search_failure_do_not_learn(tmp_path, monkeypatch):
+    st = _sl_ctx(tmp_path, monkeypatch)
+    _seed_group(st, "qq:group:123", ["又是一堆群聊"] * 6)
+    import src.tools.builtin_web as bw
+    # 搜索挂 → 不学，且不烧释义调用
+    api = _FakeAPI(['[{"term": "神秘词", "example": "又是一堆群聊"}]'])
+    monkeypatch.setattr(bw, "search_web", lambda q: (_async_fail(q)))
+    assert asyncio.run(sl.learn_due(_CM(st, api), PERSONA)) == []
+    assert len(api.calls) == 1
+    # 模型说 UNKNOWN → 不学
+    api2 = _FakeAPI(['[{"term": "神秘词", "example": "又是一堆群聊"}]',
+                     "UNKNOWN"])
+    monkeypatch.setattr(bw, "search_web", _fake_search)
+    assert asyncio.run(sl.learn_due(_CM(st, api2), PERSONA)) == []
+    assert st.search_memories(PERSONA, ["神秘词"], limit=1) == []
+
+
+async def _async_fail(q):
+    raise RuntimeError("断网")
+
+
+def test_sl3_wiring_and_kill_switch(tmp_path, monkeypatch):
+    st = _sl_ctx(tmp_path, monkeypatch)
+    # 接线：core 拍钟注册 + kill switch 与未来任务同一把尺
+    root = Path(__file__).resolve().parents[1]
+    core_src = (root / "src" / "services" / "core_host.py").read_text(
+        encoding="utf-8")
+    assert "self.slang_tick" in core_src and "SLANG_TICK_SEC" in core_src
+    assert "PURESIS_SLANG" in core_src

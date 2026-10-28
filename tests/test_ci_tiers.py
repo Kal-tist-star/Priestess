@@ -245,9 +245,11 @@ def test_fast_tier_stays_fast():
     台账纯逻辑) 和 `test_skills`(5 用例, tmp_path 技能包)，11 用例 2.2s。
     2026-10-28 调到 111: `test_lookup_tools`(9 用例 / 2.0s, 主动查两件
     search_memory / read_group_history，真 sqlite 无网络)。
+    2026-10-28 再调到 112: `test_qq_line_upgrades`(10 用例 / 1.0s, QQ 线
+    五件升级：收包健康/引用/分条/黑话/转发，假桥无网络)。
     """
-    assert len(ci.FAST) <= 111, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 111 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 112, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 112 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

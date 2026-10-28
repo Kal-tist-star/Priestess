@@ -168,6 +168,13 @@ class BackgroundWiringMixin:
         """
         # B2.4：先看桥是不是刚从"断"变"通"，断了就把积压的 approved 补发。
         self._check_qq_reconnect()
+        # 收包路径健康：连着 ≠ 收得到（2026-10-28，边沿触发告警在桥内）。
+        bridge = getattr(self, "_qq_bridge", None)
+        if bridge is not None:
+            try:
+                bridge.check_receive_health()
+            except Exception:  # noqa: BLE001 —— 健康检查失败不拖同步
+                pass
         # L1：自动放行的行不会有人点审核面板 —— 每轮同步钟都让发送器
         # 扫一眼。没有 approved 行时 `claim_next` 立刻返回 None，开销只是
         # 一次 SQLite 查询。断着的时候 `_drain_qq_outbox` 自己会挡。

@@ -52,6 +52,7 @@ PROACTIVE_TICK_SEC = 300  # 她先开口：5 分钟一问（真节奏由 Proacti
 PEER_PROACTIVE_TICK_SEC = 600  # 主动找别人：10 分钟一问（6 小时节流 + 频控在模块里）
 REMINDER_TICK_SEC = 30   # 到点提醒：半分钟一拍（到点误差不该超过一分钟）
 FUTURE_TASK_TICK_SEC = 30  # 定时任务：半分钟一拍，与提醒同口径（误差 ≤1 分钟）
+SLANG_TICK_SEC = 7200    # 黑话学习：2 小时一拍（成本闸：每拍最多 1 群 2 词）
 OUTBOX_TICK_SEC = 2      # 出站 drain 快拍：回复进 outbox 后最迟 2 秒发出
 
 
@@ -313,6 +314,12 @@ class CoreRuntime:
         self._last_connections = conns
         if reconnecting:
             logger.info("core: NapCat 已连上（0→1），开始补发断线期积压")
+        # 收包路径健康：连着 ≠ 收得到（2026-10-28，边沿触发告警在桥内）
+        if conns > 0 and bridge is not None:
+            try:
+                bridge.check_receive_health()
+            except Exception:  # noqa: BLE001 —— 健康检查失败不拖主循环
+                pass
 
         if conns > 0 and self.stack.sender is not None:
             try:
@@ -548,6 +555,35 @@ class CoreRuntime:
         except Exception as exc:  # noqa: BLE001 —— 任务失败不拖主循环
             logger.warning("core: 定时任务拍钟失败: %s", exc)
 
+    async def slang_tick(self) -> None:
+        """黑话学习（2026-10-28）：群里的新梗她自己弄懂，落成普通记忆。
+
+        成本闸都在模块里（每拍 1 群 2 词、新增 ≥5 条才判定）；这里只管
+        节奏与隔离——一个人设学砸了不许拖别人。
+        """
+        if self.stack.chat_manager is None:
+            return
+        try:
+            if os.environ.get("PURESIS_SLANG", "1") != "1":
+                return
+            from . import slang_learner
+            cm = self.stack.chat_manager
+            if getattr(cm, "storage", None) is None:
+                return
+            names = self.stack.persona_names or \
+                [self.stack.persona or "普瑞赛斯"]
+            for name in names:
+                try:
+                    learned = await slang_learner.learn_due(cm, name)
+                    if learned:
+                        logger.info("core: [%s] 学到新黑话：%s",
+                                    name, "、".join(learned))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("core: [%s] 黑话学习失败（下一个继续）: %s",
+                                   name, exc)
+        except Exception as exc:  # noqa: BLE001 —— 学习失败不拖主循环
+            logger.warning("core: 黑话拍钟失败: %s", exc)
+
     async def prime(self) -> None:
         """启动即补算离线空白（GUI/_run_wechat_bot 旧路径的同款第一步）。
 
@@ -622,6 +658,8 @@ class CoreRuntime:
                 self.reminder_tick, REMINDER_TICK_SEC)),
             asyncio.ensure_future(self._loop(
                 self.future_task_tick, FUTURE_TASK_TICK_SEC)),
+            asyncio.ensure_future(self._loop(
+                self.slang_tick, SLANG_TICK_SEC)),
         ]
         tasks = [t for t in tasks if t is not None]
         try:

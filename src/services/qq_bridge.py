@@ -127,12 +127,17 @@ class QqBridgeSettings:
 # ── 事件归一化 ──────────────────────────────────────────────────
 
 
-def _segments_text(message: Any, self_uin: str = "") -> tuple:
+def _segments_text(message: Any, self_uin: str = "",
+                   quote_text: str = "", forward_text: str = "") -> tuple:
     """从 OneBot 消息段里取纯文本，并收集图片段。
 
     `self_uin` 是「她自己的 QQ 号」：给了就**认得出来哪一条 @ 是 @ 她**，
     并把 `@你` 写进正文。B2 时这里恒为空串，于是别人的 @ 一律渲染成
     `@某人` —— 她自己都不知道有人在叫她，群聊也就无从谈起「接一句」。
+
+    `quote_text` / `forward_text` 是 `_handler` 入箱前异步解析好的引用/合并
+    转发内容（`[引用 名字：原文]` / `[合并转发：…]`）——引用关系曾在这里被
+    直接丢弃，她在群里永远看不到"这句话是在回谁"。
     """
     if isinstance(message, str):
         return message, []
@@ -140,6 +145,10 @@ def _segments_text(message: Any, self_uin: str = "") -> tuple:
         return "", []
     parts: List[str] = []
     images: List[Dict[str, str]] = []
+    if quote_text:
+        parts.append(quote_text)
+    if forward_text:
+        parts.append(forward_text)
     for seg in message:
         if not isinstance(seg, dict):
             continue
@@ -172,7 +181,12 @@ def _segments_text(message: Any, self_uin: str = "") -> tuple:
         elif seg_type == "record":
             parts.append("[语音]")
         elif seg_type == "reply":
-            continue  # 引用关系记在 payload["quote_of"]
+            # 引用关系由 `_handler` 的 `_enrich_extras` 解析成 quote_text
+            # 注在正文最前（2026-10-28）；这里跳过原始段，避免重复。
+            continue
+        elif seg_type == "forward":
+            # 合并转发卡片同上：解析成 forward_text 注在正文最前。
+            continue
     text = "".join(parts).strip()
     return text[:MAX_TEXT_LEN], images
 
@@ -238,8 +252,11 @@ def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, 
         user = str(raw.get("user_id") or "")
         if not user:
             return None
-        text, images = _segments_text(raw.get("message"),
-                                      self_uin=str(settings.self_uin or ""))
+        text, images = _segments_text(
+            raw.get("message"),
+            self_uin=str(settings.self_uin or ""),
+            quote_text=str(raw.get("_puresis_quote") or ""),
+            forward_text=str(raw.get("_puresis_forward") or ""))
         is_owner = bool(owner) and user == owner
         tier = TIER_OWNER if is_owner else TIER_UNKNOWN
         base = {
@@ -354,6 +371,198 @@ class QqBridge:
             "events": 0, "accepted": 0, "duplicates": 0, "dropped": 0,
             "actions": 0, "action_errors": 0, "rejected": 0,
         }
+        # ── 收包路径健康（2026-10-28，逆向 qq-bridge 借来的一课）──
+        # 「连上了 ≠ 收得到」：NapCat 进程与这条 WS 都活着时，QQ 侧数据链路
+        # 仍可能已经死了（hook 类框架的通病，10-27 那次断链的近亲）。桥接本身
+        # 不可能造成这种失败，它该做的是把这个失败变得**可诊断**：
+        #   · last_packet_at   —— 最近一个来自 NapCat 的帧（含心跳）。
+        #     心跳停了 = 上游进程/链路卡死（另一类故障，与"收不到 QQ 数据"措辞分开）；
+        #   · hb_good          —— 心跳载荷 status.good（OneBot 约定字段）。
+        #     NapCat 若提供且自报 False = 上游自己说接收链路不健康；
+        #   · 两个信号都**边沿触发**告警，避免每拍钟刷屏。
+        self._last_packet_at: float = 0.0
+        self._last_heartbeat_at: float = 0.0
+        self._hb_interval_s: float = 30.0    # 心跳间隔（NapCat 心跳事件带 interval 毫秒）
+        self._hb_good: Optional[bool] = None
+        self._health_degraded: bool = False
+        # 引用/转发解析的小缓存（同一条消息被反复引用时不重查 NapCat）
+        self._msg_cache: "Dict[str, str]" = {}
+
+    # ── 收包路径健康 ─────────────────────────────────────────
+
+    def receive_health(self) -> Dict[str, Any]:
+        """只读快照：连接层与"QQ → NapCat → 这条 WS"的数据链路各是各的。
+
+        `heartbeat_silent` 只能证明"连它都没动静了"（进程/WS 层）；
+        `good` 是 NapCat 对自己接收链路的自评（OneBot 心跳的 status.good，
+        某些实现不带这个字段 —— 不带就当不知道，不能当坏）。
+        """
+        now = datetime.now().timestamp()
+        hb_ago = now - self._last_heartbeat_at if self._last_heartbeat_at else None
+        pkt_ago = now - self._last_packet_at if self._last_packet_at else None
+        # 阈值：3 个心跳周期，最短 90 秒（心跳是上游本地定时器无条件发的，
+        # 收不到心跳 = 链路/进程层的问题，与群静不静无关）
+        silent_after = max(3.0 * self._hb_interval_s, 90.0)
+        silent = bool(self._last_heartbeat_at) and hb_ago > silent_after
+        confirmed = self._hb_good is False
+        if confirmed:
+            hint = ("QQ 上游自报接收链路异常（心跳 status.good=false）："
+                    "NapCat 侧收不到 QQ 客户端的数据，消息进不来。"
+                    "这不是桥接的问题——请查看 NapCat 的日志（找 receive/hook 相关行）。")
+        elif silent:
+            hint = (f"WS 未断但 {int((hb_ago or 0) / 60)} 分钟没收到任何帧"
+                    f"（连心跳都没有）：NapCat 进程或链路疑似卡死。"
+                    f"请查看 NapCat 是否还在正常运行。")
+        else:
+            hint = ""
+        return {
+            "connected": self._connected > 0,
+            "last_packet_ago_s": round(pkt_ago, 1) if pkt_ago is not None else None,
+            "last_heartbeat_ago_s": round(hb_ago, 1) if hb_ago is not None else None,
+            "heartbeat_interval_s": self._hb_interval_s,
+            "good": self._hb_good,
+            "heartbeat_silent": silent,
+            "degraded": confirmed or silent,
+            "hint": hint,
+        }
+
+    def check_receive_health(self) -> None:
+        """边沿触发的健康告警：只在状态翻转时打日志，不刷屏。
+
+        由常驻拍钟（core 30s tick / GUI 同步定时器）周期调用。已断开时静默
+        （断开本身有连接日志），只管"连着但不健康"这一形态。
+        """
+        if self._connected <= 0:
+            self._health_degraded = False
+            return
+        snap = self.receive_health()
+        if snap["degraded"] and not self._health_degraded:
+            self._health_degraded = True
+            logger.warning("QQ 上游不健康：%s", snap["hint"])
+        elif not snap["degraded"] and self._health_degraded:
+            self._health_degraded = False
+            logger.info("QQ 上游已恢复正常（心跳在流、自评未报异常）")
+
+    def _note_packet(self, raw: Any) -> None:
+        """任何来自 NapCat 的帧都算"上游还活着"的证据；心跳另记自评。"""
+        now = datetime.now().timestamp()
+        self._last_packet_at = now
+        if not isinstance(raw, dict):
+            return
+        if raw.get("post_type") == "meta_event" \
+                and raw.get("meta_event_type") == "heartbeat":
+            self._last_heartbeat_at = now
+            try:
+                interval_ms = float(raw.get("interval") or 0)
+                if interval_ms > 0:
+                    self._hb_interval_s = min(max(interval_ms / 1000.0, 5.0), 300.0)
+            except (TypeError, ValueError):
+                pass
+            status = raw.get("status")
+            if isinstance(status, dict) \
+                    and isinstance(status.get("good"), bool):
+                self._hb_good = status["good"]
+
+    # ── 引用/转发的入箱前解析 ────────────────────────────────
+
+    async def _enrich_extras(self, raw: Any) -> None:
+        """把 reply / forward 段解析成人话，挂到 raw 上给 normalize_event 用。
+
+        为什么在这里而不是 `normalize_event` 里：解析要调 NapCat（异步
+        `get_msg` / `get_forward_msg`），归一化是纯函数。任何失败都静默
+        退回占位文案——解析坏了不能让消息收不进来。
+        """
+        if not isinstance(raw, dict) or raw.get("post_type") != "message":
+            return
+        message = raw.get("message")
+        if not isinstance(message, list):
+            return
+        reply_id = ""
+        forward_id = ""
+        for seg in message:
+            if not isinstance(seg, dict):
+                continue
+            data = seg.get("data") or {}
+            if seg.get("type") == "reply" and not reply_id:
+                reply_id = str(data.get("id") or "")
+            elif seg.get("type") == "forward" and not forward_id:
+                forward_id = str(data.get("id") or data.get("res_id") or "")
+        if reply_id and "_puresis_quote" not in raw:
+            text = self._msg_cache.get(f"q:{reply_id}", "")
+            if not text:
+                text = await self._resolve_reply(reply_id)
+                if text:
+                    self._cache_msg(f"q:{reply_id}", text)
+            if text:
+                raw["_puresis_quote"] = text
+        if forward_id and "_puresis_forward" not in raw:
+            text = self._msg_cache.get(f"f:{forward_id}", "")
+            if not text:
+                text = await self._resolve_forward(forward_id)
+                if text:
+                    self._cache_msg(f"f:{forward_id}", text)
+            if text:
+                raw["_puresis_forward"] = text
+
+    def _cache_msg(self, key: str, text: str) -> None:
+        if len(self._msg_cache) > 200:
+            self._msg_cache.clear()
+        self._msg_cache[key] = text
+
+    async def _resolve_reply(self, reply_id: str) -> str:
+        """被引用的那条 → 「[引用 名字：原文]」。查不到退回「[引用消息]」。"""
+        try:
+            data = await self.call_action("get_msg", {"message_id": reply_id},
+                                          timeout=4.0)
+        except Exception:  # noqa: BLE001 —— 解析失败不拖消息入库
+            return "[引用消息]"
+        if not isinstance(data, dict):
+            return "[引用消息]"
+        sender = data.get("sender") or {}
+        name = ""
+        if isinstance(sender, dict):
+            name = str(sender.get("card") or sender.get("nickname") or "")
+        quoted = data.get("raw_message") or ""
+        if not quoted and isinstance(data.get("message"), list):
+            quoted, _ = _segments_text(data.get("message"))
+        quoted = str(quoted or "").replace("\n", " ")[:60]
+        if name and quoted:
+            return f"[引用 {name}：{quoted}]"
+        if quoted:
+            return f"[引用 某人：{quoted}]"
+        return "[引用消息]"
+
+    async def _resolve_forward(self, forward_id: str) -> str:
+        """合并转发卡片 → 展开成可读文本（前 10 条、每条 60 字、总 800 字）。"""
+        try:
+            data = await self.call_action(
+                "get_forward_msg", {"message_id": forward_id}, timeout=6.0)
+        except Exception:  # noqa: BLE001
+            return ""
+        nodes = []
+        if isinstance(data, dict):
+            nodes = data.get("messages") or data.get("message") or []
+        if not isinstance(nodes, list) or not nodes:
+            return ""
+        lines = []
+        for node in nodes[:10]:
+            if not isinstance(node, dict):
+                continue
+            sender = node.get("sender") or {}
+            name = ""
+            if isinstance(sender, dict):
+                name = str(sender.get("card") or sender.get("nickname") or "")
+            content = node.get("raw_message") or ""
+            if not content and isinstance(node.get("content"), list):
+                content, _ = _segments_text(node.get("content"))
+            elif not content and isinstance(node.get("message"), list):
+                content, _ = _segments_text(node.get("message"))
+            text = str(content or "").replace("\n", " ")[:60]
+            if text:
+                lines.append(f"{name or '有人'}: {text}")
+        if not lines:
+            return ""
+        return "[合并转发：" + "；".join(lines)[:800] + "]"
 
     # ── 状态 ──
 
@@ -548,6 +757,13 @@ class QqBridge:
                 if isinstance(raw, dict) and "echo" in raw and "post_type" not in raw:
                     self._resolve_action(raw)
                     continue
+                # 收包健康挂账（任何帧都算，心跳另记自评/间隔）
+                self._note_packet(raw)
+                # 引用/转发的入箱前解析（查不到原样进去，绝不拖消息入库）
+                try:
+                    await self._enrich_extras(raw)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("引用/转发解析失败（不影响入库）: %s", exc)
                 self.handle_event(raw)
         except Exception as exc:  # noqa: BLE001
             logger.warning("QQ 桥接连接异常: %s", exc)
