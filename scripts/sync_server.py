@@ -4,30 +4,64 @@
 只监听 127.0.0.1，通过 SSH 隧道安全访问。
 
 接口:
-  GET  /health              → {"ok": true, "persona": "银狼"}
+  GET  /health              → {"ok": true}
   GET  /chats.db            → 下载 SQLite 聊天数据库
   POST /chats.db            → 上传覆盖（body = 文件内容）
-  GET  /memories/<name>     → 下载指定人设的记忆 JSON
-  POST /memories/<name>     → 上传记忆 JSON
+  GET  /memories/<name>     → 下载记忆 JSON（<name> 必须是 memories/ 下的直属 *.json）
+  POST /memories/<name>     → 上传记忆 JSON（同上）
 
 启动方式:
   python scripts/sync_server.py --port 8765
   # 或在 wechat_bot.py 中调用 run_sync_server()
+
+────────────────────────────────────────────────────────────────────────
+2026-10-28 安全修复（改前实测可利用，证据见 docs 里 05-可迁移到普瑞赛斯.md）
+
+  · 路径穿越：`GET /memories/../../config/settings.json` 曾返回 200 并吐回完整
+    settings.json —— 其中 `deepseek_api_key` 是 DPAPI blob，而 DPAPI 的 user scope
+    保护的是"当前用户下的任意进程"，不是"仅本应用"，所以拿到密文就能解出明文密钥。
+    POST 侧同理可写任意文件（`/memories/../../src/services/x.py` → 下次启动执行）。
+    现在文件名一律过 _safe_memory()。
+  · CORS 全开：`Access-Control-Allow-Origin: *` 让浏览器页面可跨域读响应。
+    本地专用服务不需要 CORS，该头已移除。
+  · /health 曾回 data_dir 绝对路径，泄露本机用户名 —— 现在只回 ok。
+  · HTTPServer 是单线程，一个慢请求卡死全部 —— 换 ThreadingHTTPServer。
 """
 
 import json
-import os
-import sys
-import shutil
 import logging
 from pathlib import Path
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import unquote
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 log = logging.getLogger("SyncServer")
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
 MEMORIES_DIR = DATA_DIR / "memories"
 CHATS_DB = DATA_DIR / "chats.db"
+
+
+def _safe_memory(name: str) -> Path | None:
+    """把 URL 里的文件名收敛到 MEMORIES_DIR 下的直属 *.json；不合法返回 None。
+
+    三件事缺一不可：
+      形态 —— 不收分隔符与前导点，只收 .json。挡掉 "..", "a/b", "\\x", ".env", "x.py"。
+      收敛 —— resolve() 解开 .. 与符号链接之后，必须仍落在 MEMORIES_DIR 内。
+      比对 —— 用 is_relative_to，不用 startswith（后者被 "subdir-evil" 与 "../.."
+               两个经典形态骗过，而且 Windows 上还要处理分隔符差异）。
+    """
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    if "\x00" in name:
+        return None
+    if not name.endswith(".json"):
+        return None
+    base = MEMORIES_DIR.resolve()
+    target = (base / name).resolve()
+    if not target.is_relative_to(base):
+        return None
+    return target
 
 
 class SyncHandler(BaseHTTPRequestHandler):
@@ -37,7 +71,6 @@ class SyncHandler(BaseHTTPRequestHandler):
     def _ok(self, data=None):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(json.dumps(data or {"ok": True}).encode())
 
@@ -55,7 +88,8 @@ class SyncHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(path.stat().st_size))
         self.end_headers()
         with open(path, "rb") as f:
-            shutil.copyfileobj(f, self.wfile)
+            while chunk := f.read(64 * 1024):
+                self.wfile.write(chunk)
 
     def _recv_file(self, path: Path):
         length = int(self.headers.get("Content-Length", 0))
@@ -64,6 +98,7 @@ class SyncHandler(BaseHTTPRequestHandler):
         # 先写临时文件，成功后再替换
         tmp = path.with_suffix(path.suffix + ".tmp")
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             with open(tmp, "wb") as f:
                 f.write(self.rfile.read(length))
             tmp.replace(path)
@@ -72,35 +107,46 @@ class SyncHandler(BaseHTTPRequestHandler):
             tmp.unlink(missing_ok=True)
             self._err(500, str(e))
 
+    def _route(self) -> str:
+        """取路径部分（忽略 query）并按 percent-encoding 解码。
+
+        must 解码：中文文件名（如 `普瑞赛斯_relationship.json`）浏览器/客户端发的是
+        percent-encoded，不解码就永远 404 —— 改前这里是裸 self.path，等于中文记忆
+        根本同步不了。解码后仍然要过 _safe_memory：%2e%2e%2f 解出来就是 "../"，
+        由形态检查（含 `/` 即拒）挡住。
+        """
+        return unquote(self.path.split("?", 1)[0])
+
     def do_GET(self):
-        if self.path == "/health":
-            return self._ok({"ok": True, "data_dir": str(DATA_DIR)})
-        elif self.path == "/chats.db":
+        route = self._route()
+        if route == "/health":
+            # 不回 data_dir：绝对路径里带本机用户名
+            return self._ok({"ok": True})
+        if route == "/chats.db":
             return self._send_file(CHATS_DB)
-        elif self.path.startswith("/memories/"):
-            name = self.path.split("/memories/", 1)[1].strip()
-            if not name:
-                return self._err(400, "缺少文件名")
-            return self._send_file(MEMORIES_DIR / name)
-        else:
-            return self._err(404, f"未知路径: {self.path}")
+        if route.startswith("/memories/"):
+            target = _safe_memory(route.split("/memories/", 1)[1])
+            # 非法名与不存在一律 404：不给攻击者"名字非法/文件不存在"的区分信号
+            if target is None:
+                return self._err(404, "文件不存在")
+            return self._send_file(target)
+        # 不回显 self.path：既是反射面，也没必要
+        return self._err(404, "未知路径")
 
     def do_POST(self):
-        if self.path == "/chats.db":
+        route = self._route()
+        if route == "/chats.db":
             return self._recv_file(CHATS_DB)
-        elif self.path.startswith("/memories/"):
-            name = self.path.split("/memories/", 1)[1].strip()
-            if not name:
-                return self._err(400, "缺少文件名")
-            MEMORIES_DIR.mkdir(parents=True, exist_ok=True)
-            return self._recv_file(MEMORIES_DIR / name)
-        else:
-            return self._err(404, f"未知路径: {self.path}")
+        if route.startswith("/memories/"):
+            target = _safe_memory(route.split("/memories/", 1)[1])
+            if target is None:
+                return self._err(404, "文件不存在")
+            return self._recv_file(target)
+        return self._err(404, "未知路径")
 
-    # CORS preflight
+    # CORS preflight：本地专用服务不需要跨域，只回 204，不发 Allow-Origin
     def do_OPTIONS(self):
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -108,7 +154,9 @@ class SyncHandler(BaseHTTPRequestHandler):
 
 def run_sync_server(port: int = 8765):
     """启动同步 HTTP 服务（阻塞，需要在线程中运行）"""
-    server = HTTPServer(("127.0.0.1", port), SyncHandler)
+    # ThreadingHTTPServer：单线程版会被一个慢请求（1.25 MB 的 chats.db）卡死全部
+    server = ThreadingHTTPServer(("127.0.0.1", port), SyncHandler)
+    server.daemon_threads = True
     log.info(f"Sync server listening on 127.0.0.1:{port}")
     try:
         server.serve_forever()
