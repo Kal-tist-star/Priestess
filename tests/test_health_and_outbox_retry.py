@@ -511,3 +511,71 @@ def test_health_panel_refresh_thread_lands_in_on_finished(qapp):
     assert current[0].items, "投回来的是空报告"
     assert not _port_open("127.0.0.1", 59_999)   # 顺带确认没留下坏状态
     panel.close()
+
+
+# ── QQ 接收链路（2026-10-29 融合审计收尾）────────────────────────────
+#
+# 由来：`check_receive_health` 的告警此前只进日志 —— "连着但不健康"（WS 不断、
+# 端口在听、但 NapCat 收不到 QQ 数据）这种形态，`_check_qq` 的端口探测看不见，
+# 主人只有翻日志才见得到。桥现在把快照写进自己的 state 文件，本检查读它。
+# 变异：把 `_check_qq_receive` 里 `if newest.get("degraded")` 改成恒 False ⇒
+# degraded 条红；删掉 600s 停更分支 ⇒ stale 条红。
+
+def _write_bridge_state(tmp_path, snap, persona="银狼"):
+    import json
+    mem = tmp_path / "memories"
+    mem.mkdir(exist_ok=True)
+    (mem / f"{persona}_bridge_state.json").write_text(
+        json.dumps({"receive_health": snap}, ensure_ascii=False),
+        encoding="utf-8")
+
+
+def _qq_receive_item(monkeypatch, tmp_path):
+    import src.services.health_service as hs
+    monkeypatch.setattr(hs, "data_root", lambda: tmp_path)
+    service = HealthCheckService(
+        settings={"qq": {"enabled": True, "persona": "银狼"}})
+    return _item(_report_of(service), "qq_receive")
+
+
+def test_health_qq_receive_healthy_snapshot_is_ok(tmp_path, monkeypatch):
+    _write_bridge_state(tmp_path, {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "degraded": False, "hint": "", "good": True,
+        "last_packet_ago_s": 3.2})
+    item = _qq_receive_item(monkeypatch, tmp_path)
+    assert item.status == OK
+    assert "心跳在流" in item.detail and "3 秒前" in item.detail
+
+
+def test_health_qq_receive_flags_degraded_hint(tmp_path, monkeypatch):
+    _write_bridge_state(tmp_path, {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "degraded": True, "hint": "QQ 上游自报接收链路异常", "good": False})
+    item = _qq_receive_item(monkeypatch, tmp_path)
+    assert item.status == WARN, "接收链路坏了还报绿 —— 静默失效本症复发"
+    assert "上游自报" in item.detail
+
+
+def test_health_qq_receive_flags_stale_record(tmp_path, monkeypatch):
+    _write_bridge_state(tmp_path, {
+        "at": (datetime.now() - timedelta(seconds=700)).isoformat(
+            timespec="seconds"),
+        "degraded": False, "hint": "", "good": True})
+    item = _qq_receive_item(monkeypatch, tmp_path)
+    assert item.status == WARN and "没更新" in item.detail
+
+
+def test_health_qq_receive_missing_record_when_enabled(tmp_path, monkeypatch):
+    item = _qq_receive_item(monkeypatch, tmp_path)   # memories 目录都不存在
+    assert item.status == WARN and "没有接收健康记录" in item.detail
+
+
+def test_health_qq_receive_silent_when_bridge_disabled(tmp_path, monkeypatch):
+    import src.services.health_service as hs
+    monkeypatch.setattr(hs, "data_root", lambda: tmp_path)
+    service = HealthCheckService(settings={"qq": {"enabled": False}})
+    items = _report_of(service).items
+    assert items, "报告空了 —— 别的检查被误伤"
+    assert all(i.key != "qq_receive" for i in items), (
+        "桥没启用时占一行是噪音 —— _check_qq 那行已说明")

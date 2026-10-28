@@ -431,6 +431,10 @@ class QqBridge:
 
         由常驻拍钟（core 30s tick / GUI 同步定时器）周期调用。已断开时静默
         （断开本身有连接日志），只管"连着但不健康"这一形态。
+
+        快照同时并进自己的 state 文件（`_persist_receive_health`）：健康
+        面板在**另一个进程**里，读日志看不到这边，读文件才够得着 —— 这是
+        core 与 GUI 之间唯一现成的通道。
         """
         if self._connected <= 0:
             self._health_degraded = False
@@ -439,9 +443,34 @@ class QqBridge:
         if snap["degraded"] and not self._health_degraded:
             self._health_degraded = True
             logger.warning("QQ 上游不健康：%s", snap["hint"])
+            self._persist_receive_health(snap, force=True)
         elif not snap["degraded"] and self._health_degraded:
             self._health_degraded = False
             logger.info("QQ 上游已恢复正常（心跳在流、自评未报异常）")
+            self._persist_receive_health(snap, force=True)
+        else:
+            self._persist_receive_health(snap)
+
+    def _persist_receive_health(self, snap: Dict[str, Any],
+                                force: bool = False) -> None:
+        """把接收健康快照并进 bridge state 文件（`data/memories/*_bridge_state.json`）。
+
+        翻转时 force 立即写；平时走 `_save_state` 的 30s 节流。写失败不拦
+        拍钟 —— 面板那一行退回"记录停更"，比让拍钟炸掉强。
+        """
+        try:
+            self._save_state(
+                force=force,
+                receive_health={
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                    "degraded": bool(snap.get("degraded")),
+                    "hint": str(snap.get("hint") or ""),
+                    "good": snap.get("good"),
+                    "last_packet_ago_s": snap.get("last_packet_ago_s"),
+                },
+            )
+        except Exception:  # noqa: BLE001 —— 面板少一行不能拖垮拍钟
+            logger.warning("接收健康快照落盘失败", exc_info=True)
 
     def _note_packet(self, raw: Any) -> None:
         """任何来自 NapCat 的帧都算"上游还活着"的证据；心跳另记自评。"""

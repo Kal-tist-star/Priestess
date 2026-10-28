@@ -25,6 +25,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from ..utils.atomic_json import load_json_or
+from ..utils.path_utils import data_root
+
 OK = "ok"
 WARN = "warn"
 BAD = "bad"
@@ -137,6 +140,7 @@ class HealthCheckService:
             self._check_models,
             self._check_ffmpeg,
             self._check_qq,
+            self._check_qq_receive,
             self._check_disk,
         ]
 
@@ -377,6 +381,57 @@ class HealthCheckService:
         else:
             self._add(report, "qq", "QQ 桥", WARN,
                       "已启用但 NapCat 未连接 —— 出站消息会堆在待发队列")
+
+    def _check_qq_receive(self, report: Report):
+        """「连着但不健康」这一形态的可视化 —— 日志告警之外的产品面。
+
+        WS 不断、端口在听，但 NapCat 收不到 QQ 数据（心跳停流/自评 bad）——
+        `_check_qq` 的端口探测看不见这种坏。快照由桥进程（core 无头或 GUI
+        回退）周期写进自己的 state 文件，这边读文件：不新开 IPC 通道。
+
+        记录停更本身也是信号：桥进程没在跑，或版本太老没这块 —— 如实说。
+        """
+        cfg = self._settings_body()
+        if not bool((cfg.get("qq") or {}).get("enabled")):
+            return          # 桥未启用时 `_check_qq` 那行已经说明了，不重复占行
+        newest: Dict[str, Any] = {}
+        try:
+            memories = data_root() / "memories"
+            if memories.is_dir():
+                for path in memories.glob("*_bridge_state.json"):
+                    snap = (load_json_or(str(path), {}) or {}).get(
+                        "receive_health")
+                    if isinstance(snap, dict) and snap.get("at"):
+                        if not newest or str(snap["at"]) > str(newest["at"]):
+                            newest = snap
+        except Exception:   # noqa: BLE001 —— 读不到就当没有记录，别炸自检
+            newest = {}
+        if not newest:
+            self._add(report, "qq_receive", "QQ 接收链路", WARN,
+                      "桥已启用但没有接收健康记录 —— 桥进程没在跑或从未连上"
+                      "（细看日志里 check_receive_health 相关行）")
+            return
+        try:
+            age_s = (datetime.now()
+                     - datetime.fromisoformat(str(newest["at"]))).total_seconds()
+        except ValueError:
+            self._add(report, "qq_receive", "QQ 接收链路", WARN,
+                      f"健康记录时间戳读不懂（{newest.get('at')!r}）—— 手改过？")
+            return
+        if age_s > 600:
+            self._add(report, "qq_receive", "QQ 接收链路", WARN,
+                      f"健康记录已 {int(age_s // 60)} 分钟没更新 —— 桥进程多半"
+                      "没在跑（core/GUI 没开，或 NapCat 挂了带走了它）")
+            return
+        if newest.get("degraded"):
+            self._add(report, "qq_receive", "QQ 接收链路", WARN,
+                      str(newest.get("hint") or "接收链路自评不健康"))
+            return
+        ago = newest.get("last_packet_ago_s")
+        ago_txt = (f"，最后数据帧 {ago:.0f} 秒前"
+                   if isinstance(ago, (int, float)) else "")
+        self._add(report, "qq_receive", "QQ 接收链路", OK,
+                  f"心跳在流、上游自评正常{ago_txt}")
 
     def _check_disk(self, report: Report):
         """库和日志都在这个盘上，写不进去就全线崩。"""
