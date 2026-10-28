@@ -100,6 +100,9 @@ FAST = (
     # 预算汇合点: 四人设记忆必到场 / 裁剪必 WARNING / 逐段不连坐 /
     # 预算随底座放大 / contact_hint 不重复 (2026-10-24 银狼记忆从未到场事故)
     "test_prompt_budget_gate.py",
+    # 上下文预算: messages 侧水位闸 —— emoji 计价/切轮保 system 与末轮/
+    # 保底轮数/窗口表与本地 32K (2026-10-28，自 test_prompt_budget_gate 拆出)
+    "test_context_budget.py",
     # 装配台账 + 健康面板读数: 滚动裁剪 / 落盘失败不拖聊天 / 裁剪必上面板 (批次 0-1)
     "test_prompt_audit_store.py",
     # 质量门禁 Layer1+3 (批次 1): 回放到 prompt 边界 + 后处理不破坏人设 +

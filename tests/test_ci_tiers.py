@@ -247,9 +247,13 @@ def test_fast_tier_stays_fast():
     search_memory / read_group_history，真 sqlite 无网络)。
     2026-10-28 再调到 112: `test_qq_line_upgrades`(10 用例 / 1.0s, QQ 线
     五件升级：收包健康/引用/分条/黑话/转发，假桥无网络)。
+    2026-10-28 调到 113: `test_prompt_budget_gate` 下半场拆成
+    `test_context_budget`(8 用例，messages 侧水位闸) —— 用例原样搬家，
+    净耗时 0s，换来文件名与守的对象一一对应(context_budget.py 的门禁
+    索引不再悬空)。
     """
-    assert len(ci.FAST) <= 112, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 112 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 113, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 113 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (
