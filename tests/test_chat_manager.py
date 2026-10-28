@@ -421,3 +421,79 @@ def test_p4_interrupt_never_delays_the_reply(tmp_path):
     assert msg is not None and msg.role == "user"
     assert not asyncio.iscoroutine(msg), "add_user_message 必须同步返回, 不许挂起"
 
+
+# ── 上下文水位闸接线门禁（2026-10-28，src/core/context_budget.py）────────
+# 只测 context_budget 本身不够：把 ChatManager 里那两行 `_fit_context` 删掉,
+# 单元测试照样全绿, 线上照样顶爆。所以这里既测闸门的判断, 也钉接线。
+
+class _FitProbe(ChatManager):
+    """最小可跑的 ChatManager —— 只覆盖 `_fit_context` 摸到的两个依赖。"""
+
+    _is_local = False          # 覆盖 property, 免得触发真实配置读取
+
+    def _get_config(self):
+        return SimpleNamespace(
+            config=SimpleNamespace(default_provider="local", max_history=200))
+
+
+def _probe():
+    return _FitProbe.__new__(_FitProbe)
+
+
+def _bulky_rounds(rounds=20, size=400):
+    """一轮 = 一大段 user + 一大段 assistant, 单位量级对齐真实长对话。"""
+    out = []
+    for i in range(rounds):
+        out.append({"role": "user", "content": f"第{i}件。" + "聊得很细，" * size})
+        out.append({"role": "assistant", "content": f"嗯{i}。" + "我记着呢，" * size})
+    return out
+
+
+def test_fit_context_trims_only_when_needed():
+    """变异: 去掉 `fit_messages` 里的 before<=budget 短路, 第一条断言变红。"""
+    cm = _probe()
+    persona = SimpleNamespace(name="银狼", max_tokens=512)
+
+    small = [{"role": "user", "content": "在吗"},
+             {"role": "assistant", "content": "在"}]
+    assert cm._fit_context(small, "你是银狼。", persona) == small, (
+        "没超预算却动了消息 —— 短路失效, 正常对话会被无端裁掉")
+
+    big = _bulky_rounds()
+    kept = cm._fit_context(big, "你是银狼。", persona)
+    assert len(kept) < len(big), "本地 32K 窗口下 20 轮长对话没被裁"
+    assert kept[-1] == big[-1], "最后一轮（这一轮要回的话）被裁了"
+    assert kept[0]["role"] == "user", "裁完开头成了 assistant —— 轮没切干净"
+
+
+def test_fit_context_counts_system_prompt():
+    """变异: `fit_messages` 漏算 system_prompt, 肥大 system 下不再多裁。"""
+    cm = _probe()
+    persona = SimpleNamespace(name="银狼", max_tokens=512)
+    big = _bulky_rounds(rounds=10)
+
+    lean = cm._fit_context(big, "你是银狼。", persona)
+    fat = cm._fit_context(big, "设定段落。" * 8000, persona)   # ≈51200 tok
+    assert len(fat) <= len(lean), "system prompt 撑大后没多裁 —— 漏算了它"
+    assert fat[-1] == big[-1]
+
+
+def test_fit_context_is_wired_into_both_reply_paths():
+    """AST 门禁: 两条回复路径都必须在调 API 之前过闸。
+
+    变异: 注释掉任一处 `api_messages = self._fit_context(...)`, 本条变红。
+    """
+    tree = ast.parse(Path(_CM_PATH).read_text(encoding="utf-8"), _CM_PATH)
+    wired = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for call in ast.walk(node):
+            if (isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "_fit_context"):
+                wired.setdefault(node.name, []).append(call.lineno)
+    for name in ("get_ai_response", "get_ai_response_stream"):
+        assert wired.get(name), (
+            f"{name} 没有过 `_fit_context` —— 上下文水位闸在这条路径上是空的")
+

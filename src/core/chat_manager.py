@@ -353,6 +353,57 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
 
 
+    def _fit_context(self, api_messages, system_prompt, persona):
+        """历史消息过水位闸（2026-10-28，见 src/core/context_budget.py）。
+
+        此前 messages 这一侧没有任何上限：摘要没触发时按 `max_history // 2`
+        轮全量发。本地模型 n_ctx=32768，一轮长对话配长回复就顶爆，而顶爆
+        不是降级 —— provider 直接抛异常，她那一轮回复凭空消失。
+
+        接入位置刻意放在 `full_prompt` 定型之后、API 调用之前：每日早报、
+        搜索上下文、时空提示在这之前都已拼进 api_messages，早一步就漏算。
+
+        分级：正常 debug（裁剪本该罕见）、裁了 WARNING（内容真的没到达
+        模型）、裁到保底轮数仍超 ERROR（丢历史救不回来了）。
+        """
+
+        from .context_budget import estimate_text, fit_messages
+
+        cfg = self._get_config()
+
+        result = fit_messages(
+            api_messages,
+            system_prompt=system_prompt,
+            provider=getattr(cfg.config, "default_provider", ""),
+            is_local=getattr(self, "_is_local", False),
+            max_output_tokens=getattr(persona, "max_tokens", 0),
+        )
+
+        if result.over_budget:
+            logger.error(
+                "上下文裁到保底轮数仍超窗 [人设=%s] 窗口=%d 预算=%d 实际≈%d "
+                "system≈%d —— 丢历史救不回来了，得缩 system prompt",
+                getattr(persona, "name", "?"), result.window, result.budget,
+                result.after_tokens, estimate_text(system_prompt),
+            )
+        elif result.clipped:
+            logger.warning(
+                "历史消息超窗被裁 [人设=%s] 丢 %d 轮(≈%d tok) %d→%d "
+                "预算=%d 窗口=%d —— 这些内容这一轮没有到达模型",
+                getattr(persona, "name", "?"), result.dropped_rounds,
+                result.dropped_tokens, result.before_tokens,
+                result.after_tokens, result.budget, result.window,
+            )
+        else:
+            logger.debug(
+                "上下文在预算内 [人设=%s] %d tok / 预算 %d（窗口 %d）",
+                getattr(persona, "name", "?"), result.before_tokens,
+                result.budget, result.window,
+            )
+
+        return result.messages
+
+
     async def get_ai_response(self) -> Optional[ChatMessage]:
 
         if not self.current_session or not self.current_session.messages:
@@ -806,6 +857,11 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
 
 
+        # 水位闸：system prompt + 历史 + 输出预留一起算，超了整轮丢最旧的
+        api_messages = self._fit_context(api_messages, full_prompt, persona_copy)
+
+
+
         try:
 
             # 生成口在 tool_reply 里：有工具走工具循环，任何异常退回纯文本。
@@ -1251,6 +1307,11 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         persona_copy = copy.copy(persona)
 
         persona_copy.system_prompt = full_prompt
+
+
+
+        # 水位闸：流式这条路径与非流式共用同一道（2026-10-28）
+        api_messages = self._fit_context(api_messages, full_prompt, persona_copy)
 
 
 
