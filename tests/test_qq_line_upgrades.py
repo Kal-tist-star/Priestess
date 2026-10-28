@@ -2,11 +2,13 @@
 """QQ 线五件升级门禁（2026-10-28，逆向 qq-bridge 借来的机制）
 
 RB-1  收包健康：心跳挂账 / good 自评 / 边沿告警只翻一次 / 断开复位
+RB-5  收包健康快照落盘进 state 文件（健康面板跨进程读的就是它）
 RB-2  引用与合并转发注入正文最前（不再丢弃）
 RB-3  引用解析：get_msg → [引用 名字：原文]；失败退 [引用消息]
 RB-4  转发解析：get_forward_msg → 展开文本；空 → 空
 SB-1  分条：换行/全角空格 = 分条，500 字句界硬拆，无标记单条
 SB-2  出站分段接了分条（文本行拆、表情行不动）
+SB-3  约定文本教的记号 = split_bubbles 认的记号（双侧耦合，单改一边必红）
 PB-1  QQ 联系人注入分条约定，群聊再注指向性；桌面主人两段都不出现
 SL-1  黑话学习：候选→查证→落成普通记忆（keywords 带词）；重复/UNKNOWN/搜索挂=不学
 SL-2  水位推进；新消息不足不动；会话缩短归零跳过
@@ -31,6 +33,7 @@ from src.services import slang_learner as sl
 from src.services.qq_bridge import QqBridge, QqBridgeSettings, _segments_text
 from src.services.qq_sender import QqReplySink, split_bubbles
 from src.services.storage_service import StorageService
+from src.utils.atomic_json import load_json_or
 
 PERSONA = "银狼"
 
@@ -150,6 +153,29 @@ def test_rb4_resolve_forward_expands_and_caps():
     assert asyncio.run(b._resolve_forward("fwd-2")) == ""
 
 
+def test_rb5_receive_health_snapshot_persists(tmp_path):
+    """健康快照必须并进 state 文件 —— 健康面板在**另一个进程**里，只有文件够得着。
+
+    变异：删掉 `check_receive_health` 里的 `_persist_receive_health` 调用 ⇒ 本条红。
+    """
+    b = _bridge()
+    b._state_path = str(tmp_path / f"{PERSONA}_bridge_state.json")
+    b._connected = 1
+    b._note_packet({"post_type": "meta_event", "meta_event_type": "heartbeat",
+                    "interval": 30000, "status": {"good": True}})
+    b.check_receive_health()
+    snap = (load_json_or(b._state_path, {}) or {}).get("receive_health")
+    assert isinstance(snap, dict), "健康快照没落盘 —— 面板那行将永远显示『没有记录』"
+    assert snap["at"] and snap["degraded"] is False
+
+    # 翻转成坏 → force 立即写（不吃 30s 节流），hint 跟着进文件
+    b._note_packet({"post_type": "meta_event", "meta_event_type": "heartbeat",
+                    "interval": 30000, "status": {"good": False}})
+    b.check_receive_health()
+    snap = (load_json_or(b._state_path, {}) or {}).get("receive_health")
+    assert snap["degraded"] is True and "NapCat" in snap["hint"]
+
+
 # ── SB: 分条 ────────────────────────────────────────────────
 
 def test_sb1_split_bubbles():
@@ -172,6 +198,29 @@ def test_sb2_outbound_segments_splits_text_keeps_sticker():
     # 换行 + 表情标记都成了行边界：三段文本各自成行（标签无本地图时按
     # 既有纪律丢弃，但边界效应在——文本行是围着它切开的）
     assert texts == ["先看这个", "再看那个", "后记"]
+
+
+def test_sb3_rule_and_sender_agree_on_markers():
+    """[QQ 发送约定] 教的记号必须就是 split_bubbles 认的记号。
+
+    两侧是各自独立测试钉的（SB-1 钉发送层字面量、PB-1 import 常量）——
+    单改一边两边都还绿，不认的标记会原样飞出去。这条把两边**互相**钉住：
+    变异一：QQ_BURST_RULE 里「　」改成别的记号（不同步改发送层）⇒ 红；
+    变异二：split_bubbles 加逗号拆分（不同步改约定文本）⇒ 红。
+    """
+    import re as _re
+    marks = _re.findall(r"「(.+?)」", QQ_BURST_RULE)
+    assert marks == ["　"], f"约定文本教的分条记号变了：{marks}"
+    assert "换行" in QQ_BURST_RULE, "约定里『换行』这条记号被删了"
+    for m in marks:
+        assert split_bubbles(f"甲{m}乙") == ["甲", "乙"], (
+            f"约定教了 {m!r} 但发送层不认 —— 她会发出带着死记号的一条")
+    assert split_bubbles("甲\n乙") == ["甲", "乙"], "约定教了换行但发送层不认"
+
+    # 反向：没被教进约定的常见标点，发送层不许自作主张拆
+    for sep in ("，", "。", "；", "、", " ", "！"):
+        assert split_bubbles(f"甲{sep}乙") == [f"甲{sep}乙"], (
+            f"发送层拆了约定没教的 {sep!r} —— 约定文本与实现脱节")
 
 
 # ── PB: 提示注入 ────────────────────────────────────────────
