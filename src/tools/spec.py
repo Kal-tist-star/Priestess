@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -63,6 +64,29 @@ GROUP_COMPUTER = "computer"
 GROUP_WEB = "web"
 
 _DEFAULT_GROUPS = (GROUP_QQ, GROUP_MEMORY, GROUP_WEB)
+
+#: 一个工具最多跑多久。**这是止血闸，不是性能优化**。
+#:
+#: 此前 `execute()` 里是裸 `await spec.handler(...)` —— 工具一旦卡住（网页不
+#: 响应、外部进程不退出、bridge 那头没人接），整个工具循环就停在这一行，主人
+#: 那边既没有回复也没有报错，只有"她不理我"。一轮对话凭空消失是最难查的故障，
+#: 因为日志里什么都看不出来。
+#:
+#: 分组给值而不是一刀切：抓网页和起子进程的合理时限差一个数量级，用同一个数
+#: 要么误杀正常工具、要么放过真卡死的。个别工具可以自己声明 `timeout=`。
+GROUP_TIMEOUTS = {
+    GROUP_MEMORY: 20.0,      # 本地 SQLite + 文件读写
+    GROUP_QQ: 40.0,          # 走 QQ 侧 bridge，有网络往返
+    GROUP_WEB: 45.0,         # 抓网页/搜索
+    # computer 组必须盖住工具自己声明的上限（`computer.py:_MAX_TIMEOUT = 300`）：
+    # 组兜底比它小的话，子进程按 300 秒在跑、`wait_for` 却先掐断 —— 日志写
+    # "被掐断"，可进程还在后台跑完。她以为没做成，其实做成了，静默跑完比
+    # 失败更难查。改 `_MAX_TIMEOUT` 时记得同步这行，有测试钉着。
+    GROUP_COMPUTER: 320.0,
+}
+
+#: 没在 `GROUP_TIMEOUTS` 里登记的分组走这个数。
+DEFAULT_TIMEOUT = 30.0
 
 #: 进程内有效权限（由 `services.permissions` 从 settings.tools 写入）。
 #: `None` = 没有配置来源，走环境变量/默认。环境变量仍然**优先于**这里。
@@ -156,6 +180,9 @@ class ToolSpec:
     entries: tuple = ("chat", "qq")
     #: 只在主人本人、且不在群里时出现/执行。computer 组和 post_qzone 用。
     owner_only: bool = False
+    #: 单个工具的硬时限（秒）。0 = 按分组自动取（`GROUP_TIMEOUTS`）。个别工具
+    #: 确实要跑很久时自己声明，别去改全局数 —— 那会把别的工具一起放宽。
+    timeout: float = 0.0
 
     def validate(self) -> None:
         """注册时自检。写错的规格在这里就炸，绝不带进生产。
@@ -485,12 +512,50 @@ def audit(record: Dict[str, Any]) -> None:
         logger.debug("工具审计写入失败（不影响调用）: %s", exc)
 
 
+def resolve_timeout(spec: ToolSpec) -> float:
+    """这个工具该等多久：自己声明 > 分组默认 > 兜底。
+
+    显式 `timeout=` 优先，因为只有写那个工具的人知道它真要多久；全局数只
+    用来兜住"没想过这件事"的工具。
+    """
+    if spec.timeout and spec.timeout > 0:
+        return float(spec.timeout)
+    return GROUP_TIMEOUTS.get(spec.group, DEFAULT_TIMEOUT)
+
+
+async def _invoke(spec: ToolSpec, args: Dict[str, Any],
+                  ctx: ToolContext) -> ToolResult:
+    """跑 handler，把**工具自己**的异常在这里收掉。
+
+    收在这里而不是外层，是为了让 `wait_for` 抛出的 `TimeoutError` 只可能来自
+    "真的到点了" —— 否则 `socket.timeout` 之类也是 `TimeoutError`，日志里就分
+    不清"她卡住了"和"对端服务器慢"，那是事后排查最要命的歧义。
+
+    `CancelledError` 是 `BaseException` 的子类，不会被这里吞掉，所以外层取消
+    仍然穿透得出去。
+    """
+    try:
+        result = await spec.handler(dict(args or {}), ctx)
+    except Exception as exc:  # noqa: BLE001 - 工具失败不该带崩整轮
+        logger.warning("工具 %s 执行失败: %s", spec.name, exc, exc_info=True)
+        return ToolResult.fail(f"{type(exc).__name__}: {exc}")
+    if not isinstance(result, ToolResult):
+        return ToolResult.done(str(result))
+    return result
+
+
 async def execute(spec: ToolSpec, args: Dict[str, Any],
                   ctx: ToolContext) -> ToolResult:
-    """跑一个工具：校验参数 → 执行 → 留痕。
+    """跑一个工具：校验参数 → 执行（带时限）→ 留痕。
 
     **异常在这里收口**：工具内部抛什么都不能把调用方（主对话）带崩 ——
     一次工具失败最多让这一轮回答少一个事实，不该让整条回复消失。
+
+    **时限的真实边界**：`wait_for` 掐得断的是 await 点。如果 handler 自己在
+    async 函数里跑了同步阻塞代码（`time.sleep`、`requests.get`、读一个大文件），
+    它占着事件循环，这条闸给不了保证 —— 那种写法要在工具侧改成
+    `asyncio.to_thread`，不能指望这里兜。`validate()` 已经拦掉"同步 handler"，
+    但拦不住"async 外壳里塞同步 IO"。
     """
     started = time.time()
     if spec.owner_only and not ctx.owner_ok():
@@ -505,10 +570,20 @@ async def execute(spec: ToolSpec, args: Dict[str, Any],
     elif problem:
         result = ToolResult.fail(problem)
     else:
+        timeout = resolve_timeout(spec)
         try:
-            result = await spec.handler(dict(args or {}), ctx)
-            if not isinstance(result, ToolResult):
-                result = ToolResult.done(str(result))
+            result = await asyncio.wait_for(
+                _invoke(spec, args, ctx), timeout=timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            # 到点了。工具没做完，但这一轮必须往前走 —— 回给模型的文案要
+            # 说清"没办成"和"别再原样撞一次"，否则它只会再调一遍。
+            logger.warning("工具 %s 超时（%.0fs）被掐断", spec.name, timeout)
+            result = ToolResult.fail(
+                f"{spec.name} 跑了 {timeout:.0f} 秒还没回来，已经掐断。这件事这一轮"
+                f"没做成 —— 别原样再调一次，换个参数或换个办法；"
+                f"实在不行就直接告诉主人没办成。",
+                timeout=True,
+            )
         except Exception as exc:  # noqa: BLE001 - 详见下方注释
             logger.warning("工具 %s 执行失败: %s", spec.name, exc, exc_info=True)
             result = ToolResult.fail(f"{type(exc).__name__}: {exc}")
@@ -521,6 +596,10 @@ async def execute(spec: ToolSpec, args: Dict[str, Any],
         "danger": spec.danger,
         "args": _clip(dict(args or {})),
         "ok": result.ok,
+        # 超时和"工具自己报失败"在台账里必须分得开：前者是闸门替你止损（该
+        # 调时限或改工具实现），后者是事情真做不成（该看工具逻辑）。混在一起
+        # 的话，一次超时会被读成"工具有 bug"，方向就带偏了。
+        "timeout": bool(result.data.get("timeout")),
         "ms": int((time.time() - started) * 1000),
         # 敏感结果（KB 段落/群历史/技能正文/任务结果）由工具给摘要；
         # 没给才退回正文前 200 字。

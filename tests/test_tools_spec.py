@@ -14,6 +14,7 @@
 """
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -196,3 +197,100 @@ def test_registry_subset_filters_by_entry():
                           handler=_ok, entries=("qq",)))
     assert [s.name for s in reg.subset(entry="chat")] == ["chat_only"]
     assert [s.name for s in reg.subset(entry="qq")] == ["qq_only"]
+
+
+# ── 时限闸（2026-10-28）─────────────────────────────────────
+#
+# 此前 `execute()` 是裸 `await spec.handler(...)`：工具一卡住（网页不响应、
+# 外部进程不退出、bridge 那头没人接），整个工具循环就停在那行 —— 主人那边
+# 既没有回复也没有报错，只有"她不理我"。下面钉死"到点必须掐断，且这一轮
+# 还能往前走"。
+#
+# 变异方式（应让对应条变红）:
+#   G-TO1: 去掉 wait_for（回到裸 await）—— 卡住的工具把整轮拖死
+#   G-TO2: 时限压到 0 或极小 —— 正常工具被误杀
+#   G-TO3: resolve_timeout 永远返回同一个数 —— 抓网页和读本地库共用一个时限
+#   G-TO4: 超时不打 timeout 标记 —— 台账里读成"工具 bug"，排查方向被带偏
+
+
+async def _slow(args, ctx):
+    """模拟卡死的工具：不抛异常，就是不返回。"""
+    await asyncio.sleep(30)
+    return ToolResult.done("不该走到这里")
+
+
+def _spec_with(name, handler, group=ts.GROUP_MEMORY, timeout=0.0, danger=DANGER_SAFE):
+    return ToolSpec(name=name, description="测试用工具，描述足够长到能通过校验",
+                    danger=danger, group=group, timeout=timeout,
+                    parameters={"type": "object", "properties": {
+                        "what": {"type": "string", "description": "做什么"}},
+                        "required": ["what"]},
+                    handler=handler)
+
+
+def test_timeout_kills_a_hung_tool():
+    """G-TO1：卡住的工具必须被掐断，回来的是"失败"而不是异常或挂起。"""
+    result = _run(ts.execute(_spec_with("hung_probe", _slow, timeout=0.05),
+                             {"what": "随便"}, _CTX))
+    assert result.ok is False
+    assert result.data.get("timeout") is True, "超时没被标记，台账里会读成工具 bug"
+    assert "掐断" in result.text, "没告诉模型发生了什么"
+    assert "别原样再调" in result.text, "没告诉模型下一步该怎么办"
+
+
+def test_fast_tool_is_not_killed():
+    """G-TO2：闸不能误杀正常工具 —— 全掐也"绿"的用例没有意义。"""
+    result = _run(ts.execute(_spec_with("quick_probe", _ok, timeout=0.05),
+                             {"what": "随便"}, _CTX))
+    assert result.ok is True
+    assert not result.data.get("timeout")
+
+
+def test_group_defaults_and_explicit_override():
+    """G-TO3：时限按分组给值，工具可以自己声明覆盖。"""
+    web = _spec_with("web_probe", _ok, group=ts.GROUP_WEB)
+    mem = _spec_with("mem_probe", _ok, group=ts.GROUP_MEMORY)
+    assert ts.resolve_timeout(web) == ts.GROUP_TIMEOUTS[ts.GROUP_WEB]
+    assert ts.resolve_timeout(mem) == ts.GROUP_TIMEOUTS[ts.GROUP_MEMORY]
+    assert ts.resolve_timeout(mem) < ts.resolve_timeout(web), \
+        "抓网页和读本地库不该共用一个时限"
+    own = _spec_with("own_probe", _ok, group=ts.GROUP_WEB, timeout=7.0)
+    assert ts.resolve_timeout(own) == 7.0, "工具自己声明的时限没生效"
+    odd = _spec_with("odd_probe", _ok, group="没登记过的组")
+    assert ts.resolve_timeout(odd) == ts.DEFAULT_TIMEOUT
+
+
+def test_timeout_is_audited(tmp_path, monkeypatch):
+    """G-TO4：超时要进台账 —— 否则"她为什么没回"事后永远查不出来。"""
+    monkeypatch.delenv("PURESIS_AUDIT_DIR", raising=False)
+    ts.set_audit_dir(tmp_path)
+    try:
+        _run(ts.execute(_spec_with("audit_hung", _slow, timeout=0.05),
+                        {"what": "随便"}, _CTX))
+        ok_row = _run(ts.execute(_spec_with("audit_fine", _ok, timeout=5.0),
+                                 {"what": "随便"}, _CTX))
+    finally:
+        ts.set_audit_dir(None)
+    assert ok_row.ok is True
+    rows = [json.loads(line) for line in
+            (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    by_tool = {r["tool"]: r for r in rows}
+    assert by_tool["audit_hung"]["timeout"] is True
+    assert by_tool["audit_hung"]["ok"] is False
+    assert by_tool["audit_fine"]["timeout"] is False
+
+
+def test_computer_group_budget_covers_its_own_ceiling():
+    """G-TO5：computer 组的兜底时限必须盖住工具自己声明的上限。
+
+    `computer_shell` / `computer_python` 允许调用方传 `timeout_s`，最多
+    `computer._MAX_TIMEOUT`。组兜底比它小的时候会出现这种事：子进程按 300 秒
+    在跑，`wait_for` 在 180 秒就掐断 —— 日志写"工具超时被掐断"，可那个进程
+    还在后台跑完。她以为没做成，其实做成了。静默跑完比失败更难查。
+    """
+    from src.tools import computer
+
+    budget = ts.GROUP_TIMEOUTS[ts.GROUP_COMPUTER]
+    assert budget > computer._MAX_TIMEOUT, (
+        f"组时限 {budget}s 盖不住工具上限 {computer._MAX_TIMEOUT}s："
+        f"子进程会被丢在后台继续跑")

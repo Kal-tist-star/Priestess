@@ -388,3 +388,43 @@ def test_c6_qq_responder_lazy_cm_gets_sync(monkeypatch):
     cm = r._ensure_cm()
     assert cm.qq_bridge is bridge
     assert cm.qq_profile_sync is sync
+
+
+# ── 卡住的工具不许拖死整轮（2026-10-28）──────────────────────
+
+
+def test_hung_tool_does_not_stall_the_round():
+    """G-T8：一个不返回的工具必须被掐断，然后她接着说下一句。
+
+    此前这里是裸 `await execute(...)`：工具不返回，`chat_with_tools` 就永远不
+    返回，调用方（桌面那条回复路径）连超时都等不到 —— 主人看到的是"她不理我"，
+    日志里一个字都没有。
+    """
+    import asyncio
+
+    async def _hang(args, ctx):
+        await asyncio.sleep(30)
+        return ToolResult.done("不该走到这里")
+
+    reg = ToolRegistry()
+    reg.register(ToolSpec(
+        name="hung_tool",
+        description="测试用的卡死工具，说明写够了十二个字以上",
+        parameters={"type": "object", "properties": {
+            "what": {"type": "string", "description": "做什么事"}},
+            "required": ["what"]},
+        handler=_hang,
+        timeout=0.05,
+        entries=("chat", "qq"),
+    ))
+
+    api = _FakeApi([
+        _reply("我先查一下。", [_call("hung_tool", {"what": "查"}, cid="c1")]),
+        _reply("没查到，那件事没办成。", []),
+    ])
+    text, trace = _run(loop.chat_with_tools(
+        api, [{"role": "user", "content": "帮我查个东西"}], object(), reg, _CTX))
+
+    assert text == "没查到，那件事没办成。", "工具卡死之后她没能接着说"
+    assert trace[-1]["reason"] == "timeout", "轨迹里没标出超时，事后查不出来"
+    assert loop.summarize_trace(trace).endswith("hung_tool✗timeout")

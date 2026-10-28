@@ -160,7 +160,12 @@ async def chat_with_tools(
             result = await tools_spec.execute(spec, call.arguments, ctx)
             work.append({"role": "tool", "tool_call_id": call.id or "",
                          "content": result.to_message_content()})
-            trace.append({"tool": call.name, "ok": result.ok, "args": call.arguments})
+            item = {"tool": call.name, "ok": result.ok, "args": call.arguments}
+            if not result.ok and result.data.get("timeout"):
+                # 超时单独标出来：`summarize_trace` 会显示成 `工具名✗timeout`，
+                # 一眼能分辨"她卡住了"和"工具报错"。
+                item["reason"] = "timeout"
+            trace.append(item)
 
     # 步数用尽：把最后一拍她说过的话交出去（可能为空，调用方按空处理）
     logger.info("工具循环达到上限 %d 拍，收尾", max_steps)
