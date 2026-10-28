@@ -98,7 +98,23 @@ a = Analysis(
                    'src.services.voice_service', 'src.services.gpt_sovits_service',
                    'src.services.cosyvoice_service', 'src.services.speech_synthesis',
                    'src.services.memory_service',
-                   'src.services.audio_player', 'src.services.screen_service', 'src.services.game_service'],
+                   'src.services.audio_player', 'src.services.screen_service', 'src.services.game_service',
+                   # core 常驻链（2026-10-28）: `Puresis.exe --core` 从 main.py
+                   # 顶部函数内 import puresis_core 转入；提醒链从
+                   # src/core/chat_parts/post_reply_fanout.py 的函数内
+                   # from ...services import reminders 进来。modulegraph 现在
+                   # 跟得到 inline import，但哪天有人把它们挪进
+                   # importlib.import_module / 字符串表，包会在无人察觉的情况
+                   # 下丢掉整条功能链（不报错，只是提醒不响）—— 显式登记是
+                   # 零成本保险（门禁: tests/test_build_packaging.py 的
+                   # hiddenimports 覆盖用例）。dist/ 下 `_stale_1024_no_corehost`
+                   # 就是这条缺口上一次咬人的现场。
+                   'puresis_core', 'src.services.core_host',
+                   'src.services.reminders', 'src.services.future_tasks',
+                   'src.services.permissions', 'src.services.skills',
+                   'src.services.proactive_peers', 'src.services.qzone_requests',
+                   'src.tools.builtin_reminder', 'src.tools.builtin_future_task',
+                   'src.tools.builtin_skills', 'src.tools.builtin_qzone'],
     hookspath=[_join('hooks')],
     hooksconfig={},
     runtime_hooks=[_join('hooks', 'runtime_add_site_packages.py')],

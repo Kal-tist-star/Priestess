@@ -412,3 +412,54 @@ def test_backup_db_releases_its_handles(tmp_path):
     dst.unlink()                    # 被占用就 PermissionError
     src.unlink()
     assert not dst.exists()
+
+
+# ── 7. hiddenimports 覆盖 core 常驻链（2026-10-28）────────────────────
+#
+# 由来（2026-10-28）：`Puresis.exe --core` 从 main.py 顶部函数内
+# `import puresis_core` 转入；提醒链从 src/core/chat_parts/post_reply_fanout.py
+# 的函数内 `from ...services import reminders` 进来。两处都是 inline import，
+# modulegraph 现在跟得到 —— 所以真实风险不是"一定扫不到"，而是**没有回归
+# 保护**：哪天有人把 import 挪进 importlib.import_module / 字符串表，包会
+# 在无人察觉的情况下丢掉整条功能链（不报错，只是提醒不响）。dist/ 下
+# `_stale_1024_no_corehost` 就是这条缺口上一次咬人的现场。
+
+CORE_CHAIN_MODULES = (
+    "puresis_core",
+    "src.services.core_host",
+    "src.services.reminders",
+    "src.services.future_tasks",
+    "src.services.permissions",
+    "src.services.skills",
+    "src.services.proactive_peers",
+    "src.services.qzone_requests",
+    "src.tools.builtin_reminder",
+    "src.tools.builtin_future_task",
+    "src.tools.builtin_skills",
+    "src.tools.builtin_qzone",
+)
+
+
+def _spec_hiddenimports_block():
+    """spec 里 hiddenimports=[ ... ] 那一段文本。
+
+    文本断言，不 AST 解析 —— spec 是可执行 Python（顶层跑 glob/环境变量
+    分支），拿 ast 锁它的结构太脆，意图也模糊。
+    """
+    src = SPEC.read_text(encoding="utf-8")
+    start = src.index("hiddenimports=[")
+    end = src.index("],", start)
+    return src[start:end]
+
+
+def test_hiddenimports_cover_core_chain():
+    """core 常驻链每个模块必须显式出现在 hiddenimports 段落里。
+
+    变异：从 Puresis.spec 的 hiddenimports 删掉任一条 ⇒ 本条红。
+    """
+    block = _spec_hiddenimports_block()
+    missing = [m for m in CORE_CHAIN_MODULES if f"'{m}'" not in block]
+    assert missing == [], (
+        f"Puresis.spec 的 hiddenimports 丢了 {missing} —— "
+        "core 链/提醒链可能从包里静默消失"
+    )
