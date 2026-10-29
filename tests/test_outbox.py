@@ -291,3 +291,67 @@ def test_g24_approved_roundtrip_json(storage, box):
     outbox_id = box.submit("qq:123", KIND_TEXT, {"text": "带表情 [sticker:smug]"})
     payload = json.dumps(box.get(outbox_id), ensure_ascii=False, default=str)
     assert "sticker:smug" in payload
+
+
+# ── 断线期积压补偿（2026-10-30）────────────────────────────────
+#
+# 背景：主人发图那天，`outbox` 里四条主动消息从 00:35 躺到 02:52。写它们的
+# 时候桥是断的，好友名单为空 ⇒ `is_friend()` 恒 False ⇒ pending；桥恢复后
+# 没有任何环节回头重问。这三条守的就是"恢复时要补，但只补该补的"。
+
+
+@pytest.fixture()
+def friends_172(tmp_path):
+    """把 172379699 放进好友缓存，用例结束清干净（模块级全局）。"""
+    from src.services import qq_friends
+
+    qq_friends.set_friends({"172379699"})
+    try:
+        yield "172379699"
+    finally:
+        qq_friends.clear()
+
+
+def _replay_sink(box, storage):
+    return QqReplySink(box, ContactRegistry(storage), "银狼",
+                       full_auto_friends=True)
+
+
+def test_g28d_replay_pending_approves_recent_row(box, storage, friends_172):
+    """窗口内的 pending 在桥恢复后被补批准（不然她憋着的话永远发不出去）。"""
+    sink = _replay_sink(box, storage)
+    outbox_id = box.submit("qq:172379699", KIND_TEXT, {"text": "喂。吃饭那个提醒。"})
+    assert box.get(outbox_id)["status"] == STATUS_PENDING
+
+    assert sink.replay_pending() == 1
+
+    row = box.get(outbox_id)
+    assert row["status"] == STATUS_APPROVED
+    assert row["approved_by"] == "auto:l2"
+
+
+def test_g28d_replay_pending_skips_rows_older_than_window(box, storage, friends_172):
+    """10-27 的「晚了三天」不该现在念出来 —— 补偿只补"刚才想说没说成"。"""
+    sink = _replay_sink(box, storage)
+    outbox_id = box.submit("qq:172379699", KIND_TEXT, {"text": "晚了三天，我刚看到。"})
+    with box._conn() as conn:          # 直接把 ts 拨回三天前
+        conn.execute("UPDATE outbox SET ts = ? WHERE id = ?",
+                     ("2026-10-27T16:11:25", outbox_id))
+
+    assert sink.replay_pending(max_age_hours=6.0) == 0
+    assert box.get(outbox_id)["status"] == STATUS_PENDING
+
+
+def test_g28d_replay_pending_limit_scans_oldest_first(box, storage, friends_172):
+    """`Outbox.list` 是 `ORDER BY id` 升序 —— limit 太小时最新的行根本扫不到。
+
+    首版 `limit=20` 就是这样：日志报"11 条已补批准"，而真正该发的四条
+    （id 55~58）一条都没被看到。用例把这个语义钉住，免得有人再把 limit 调小。
+    """
+    sink = _replay_sink(box, storage)
+    older = box.submit("qq:172379699", KIND_TEXT, {"text": "第一条"})
+    newer = box.submit("qq:172379699", KIND_TEXT, {"text": "第二条"})
+
+    assert sink.replay_pending(limit=1) == 1
+    assert box.get(older)["status"] == STATUS_APPROVED
+    assert box.get(newer)["status"] == STATUS_PENDING

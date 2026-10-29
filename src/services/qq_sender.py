@@ -463,6 +463,66 @@ class QqReplySink:
             return [(KIND_TEXT, text)]
         return out
 
+    def replay_pending(self, limit: int = 200,
+                       max_age_hours: float = 6.0) -> int:
+        """重连后把断线期写下的 pending 行重新过一遍批准闸。
+
+        2026-10-30：主人发图那天发现 `outbox` 里四条主动消息从 00:35 躺到
+        02:52 —— 一句都没发出去。写它们的时候 NapCat 正断线，好友名单是空
+        的，`is_friend()` 恒 False ⇒ 不放行 ⇒ pending；**而没有任何环节回头
+        重问**。主人看到的不是"她不想说话"，是"她明明有话憋着却不发"，
+        跟别的框架里角色会自己接着说完全两样。
+
+        只在桥从断变通时调用（名单这会儿刚拉完，判定才有意义）。仍不放行
+        的行保持原状 —— 那是真的该给人审，不是补偿逻辑该硬塞的。
+
+        **两个必须的护栏**（首版都踩到了）：
+
+        - `limit` 要够大：`Outbox.list` 是 `ORDER BY id LIMIT ?`（**升序**，
+          取最老的那批）。首版 `limit=20` 只翻到 10-27 的老行，最新的四条
+          反而根本没被扫到，日志却照样报"11 条已补批准"。
+        - `max_age_hours`：10-27 的「晚了三天，我刚看到」现在补发出去只会更
+          怪。断线补偿的语义是"刚才想说没说成"，不是"把积压的历史都念一遍"。
+        """
+        approved = 0
+        cutoff = ""
+        try:
+            from datetime import datetime, timedelta
+
+            cutoff = (datetime.now() - timedelta(hours=float(max_age_hours))
+                      ).isoformat(timespec="seconds")
+        except Exception:  # noqa: BLE001 —— 算不出窗口就不做时间过滤
+            cutoff = ""
+        try:
+            rows = self._outbox.list(status="pending", limit=max(1, int(limit)))
+        except Exception as exc:  # noqa: BLE001 —— 补偿逻辑不该拖垮主循环
+            logger.warning("pending 重放：读取失败（%s）", exc)
+            return 0
+        skipped_old = 0
+        for row in rows or []:
+            cid = str(row.get("contact_id") or "")
+            oid = row.get("id")
+            if not cid or oid is None:
+                continue
+            ts = str(row.get("ts") or "")
+            if cutoff and ts and ts < cutoff:
+                skipped_old += 1
+                continue
+            contact = None
+            try:
+                contact = self._registry.get(cid) if self._registry else None
+            except Exception:  # noqa: BLE001 —— 通讯录坏了退回无 contact 判定
+                contact = None
+            try:
+                if self._maybe_auto_approve(cid, int(oid), contact or {}):
+                    approved += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("pending 重放：id=%s 失败（%s）", oid, exc)
+        if approved or skipped_old:
+            logger.info("pending 重放：%d 条补批准、%d 条超 %.0f 小时不再补发",
+                        approved, skipped_old, float(max_age_hours))
+        return approved
+
     def _approve(self, contact_id: str, outbox_id: int, contact: dict,
                  approved_by: str = "") -> None:
         """显式 approved_by 优先（主动私聊的 auto:relation）；否则走旧闸。"""

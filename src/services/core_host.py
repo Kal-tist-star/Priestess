@@ -314,6 +314,19 @@ class CoreRuntime:
         self._last_connections = conns
         if reconnecting:
             logger.info("core: NapCat 已连上（0→1），开始补发断线期积压")
+            # 2026-10-30：原来只发"已批准"的积压（见下面 send_approved），
+            # 断线期写下的 pending 行没人回头重问，就永久卡在 outbox 里。
+            # 名单这会儿刚拉完，重放一次批准闸 —— 她憋着的话才发得出去。
+            try:
+                _cm = getattr(self.stack, "chat_manager", None)
+                _sink = _cm.get_qq_reply_sink() if _cm is not None else None
+                if _sink is not None and hasattr(_sink, "replay_pending"):
+                    _n = _sink.replay_pending()
+                    if _n:
+                        logger.info(
+                            "core: 断线期 %d 条待批消息已补批准，交由 outbox 发送", _n)
+            except Exception as exc:  # noqa: BLE001 —— 补偿失败不拖主循环
+                logger.warning("core: pending 重放失败（下一拍再试）: %s", exc)
         # 收包路径健康：连着 ≠ 收得到（2026-10-28，边沿触发告警在桥内）
         if conns > 0 and bridge is not None:
             try:

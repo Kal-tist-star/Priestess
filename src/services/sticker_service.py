@@ -807,6 +807,14 @@ def resolve_sticker_tags(persona: str, user_emotion: str = "",
             _add(tag)
     for tag in ("happy", "thinking", "smug", "sad"):
         _add(tag)
+    # 2026-10-30：上面那四个是"银狼那套英文 tag"的命名。大肥鱼/流萤的图库
+    # 全是 `bqb_*` 风格（24~28 个），四个硬编码一个都不命中 ⇒ 兜底拿空 ⇒
+    # `offer_sticker_for_prompt` 前半段判定通过也会被这里清成 offer=False。
+    # 实测「大肥鱼 resolve_sticker_tags → []」，等于这个人设永远发不了图。
+    # 兜底改成"从已装里取" —— 名字对不对不重要，能发出去才重要。
+    if not picked:
+        for tag in sorted(installed)[: max(1, limit)]:
+            _add(tag)
     return picked
 
 
@@ -845,7 +853,13 @@ def offer_sticker_for_prompt(*, persona: str, relationship=None, mood_engine=Non
             # 设计 §8.1 的 0.6 折减放在这里：阶段频率是"关系允许的上限"，不是
             # 实际出手频率。放在 should_offer_sticker 里会让显式传进来的 freq
             # 也再打一次折，测试和线上就两套口径了。
-            freq=_stage_frequency(relationship) * 0.6,
+            #
+            # 2026-10-30：折减从 0.6 提到 0.9。实测 694 条回复里一次图都没发
+            # 过（`银狼_sticker.json` 的 `recent` 一直是空数组）。折减只是其中
+            # 一环（还有 tag 兜底拿空的问题），但 0.6 让"认识但不熟"这一档的
+            # 实际频率掉到 18%/轮，配合 turn 的 crc32 分桶，35 轮只命中 7 轮，
+            # 再被采样噪声一冲就接近零。0.9 是"上限几乎就等于实际频率"。
+            freq=_stage_frequency(relationship) * 0.9,
         )
         if not offer:
             return {"offer": False, "tags": [], "turn_index": turn_index}

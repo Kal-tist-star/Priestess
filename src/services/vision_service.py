@@ -6,6 +6,13 @@ from pathlib import Path
 
 log = logging.getLogger("VisionService")
 
+# 视觉调用的输出预算。**不能按"描述只要几十字"来定**——`deepseek-flash`
+# 这类带推理的模型会先烧 reasoning token 再出正文，300 的预算实测被思考
+# 全吃掉、`content` 回来是空串（finish_reason=length），调用方只看到"看不清"。
+# 2026-10-29 头像闸门踩过一次（446 reasoning，那条调到 900 才通），
+# 2026-10-30 QQ 收图又踩一次（用户发猫脸，她回"又糊了"）。四条分支统一到 1200。
+_VISION_MAX_TOKENS = 1200
+
 
 def describe_image(image_path: str, claude_api_key: str = "", openai_api_key: str = "") -> str:
     """识别图片内容
@@ -58,7 +65,7 @@ def _claude_vision(path: Path, api_key: str, model: str = "") -> str:
         mime = _get_mime(path)
         msg = client.messages.create(
             model=model,
-            max_tokens=300,
+            max_tokens=_VISION_MAX_TOKENS,
             messages=[{
                 "role": "user",
                 "content": [
@@ -91,7 +98,7 @@ def _openai_vision(path: Path, api_key: str, model: str = "") -> str:
         mime = _get_mime(path)
         resp = client.chat.completions.create(
             model=model,
-            max_tokens=300,
+            max_tokens=_VISION_MAX_TOKENS,
             messages=[{
                 "role": "user",
                 "content": [
@@ -177,11 +184,11 @@ def describe_image_base64(image_base64: str, model: str = "",
                 vision_model = model or getattr(cfg.config, "deepseek_vision_model", "deepseek-flash")
                 resp = client.chat.completions.create(
                     model=vision_model,
-                    # 900 而不是 300：deepseek-flash 是推理型，思考链先烧 token 再出正文。
-                    # 实测「判断这张图是不是银狼」用掉 446 个 reasoning token，
-                    # 预算 300 时正文被挤成空串（finish_reason=length），调用方看到的是
-                    # "视觉模型没给出明确结论" —— 头像闸门因此永远不过，她换不了头像。
-                    max_tokens=900,
+                    # 预算见 `_VISION_MAX_TOKENS`：deepseek-flash 是推理型，思考链
+                    # 先烧 token 再出正文。实测「判断这张图是不是银狼」用掉 446 个
+                    # reasoning token，300 时正文被挤成空串（finish_reason=length）。
+                    # 2026-10-29 头像闸门、2026-10-30 QQ 收图都栽在这同一个坑。
+                    max_tokens=_VISION_MAX_TOKENS,
                     messages=[{
                         "role": "user",
                         "content": [
@@ -214,7 +221,7 @@ def describe_image_base64(image_base64: str, model: str = "",
                 client = openai.OpenAI(**kw)
                 resp = client.chat.completions.create(
                     model=cfg.config.openai_model,
-                    max_tokens=300,
+                    max_tokens=_VISION_MAX_TOKENS,
                     messages=[{
                         "role": "user",
                         "content": [
