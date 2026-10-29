@@ -42,7 +42,12 @@ def _session():
 
 
 def _to_base64(img: dict) -> Optional[str]:
-    """一条图片段（file/url）→ base64。失败返回 None。"""
+    """一条图片段（file/url）→ base64。失败返回 None（并说明为什么）。
+
+    2026-10-30：原来所有失败分支都静默 `return None`，出过一次「她回
+    『图糊了没看清』但日志里一条线索都没有」的排查事故。降级行为不变，
+    只补可观测性。
+    """
     url = str(img.get("url") or "")
     file = str(img.get("file") or "")
 
@@ -52,7 +57,12 @@ def _to_base64(img: dict) -> Optional[str]:
             p = Path(file.replace("file:///", "").replace("file://", ""))
             if p.exists() and 0 < p.stat().st_size <= _MAX_IMAGE_BYTES:
                 return base64.b64encode(p.read_bytes()).decode()
-        except OSError:
+            logger.info(
+                "图片本地文件不可用: file=%r exists=%s size=%s",
+                file, p.exists(), p.stat().st_size if p.exists() else "-",
+            )
+        except OSError as e:
+            logger.warning("图片本地文件读取失败: file=%r err=%s", file, e)
             return None
 
     # http 下载
@@ -60,13 +70,23 @@ def _to_base64(img: dict) -> Optional[str]:
         try:
             r = _session().get(url, timeout=_DOWNLOAD_TIMEOUT, stream=True)
             if r.status_code != 200:
+                logger.warning(
+                    "图片下载失败: status=%s type=%s file=%r",
+                    r.status_code, r.headers.get("Content-Type"), file,
+                )
                 return None
             data = r.raw.read(_MAX_IMAGE_BYTES + 1, decode_content=True)
-            if not data or len(data) > _MAX_IMAGE_BYTES:
+            if not data:
+                logger.warning("图片下载内容为空: file=%r", file)
+                return None
+            if len(data) > _MAX_IMAGE_BYTES:
+                logger.warning("图片超过 %s 字节上限: file=%r", _MAX_IMAGE_BYTES, file)
                 return None
             return base64.b64encode(data).decode()
-        except Exception:
+        except Exception as e:   # noqa: BLE001 —— 降级纪律 G-I2
+            logger.warning("图片下载异常: file=%r err=%s", file, e)
             return None
+    logger.warning("图片段既无可用本地文件也无 http url: keys=%s", sorted(img))
     return None
 
 
@@ -78,7 +98,12 @@ def describe_qq_image(img: dict) -> Optional[str]:
     try:
         from .vision_service import describe_image_base64
         desc = describe_image_base64(b64)
-        return desc.strip() or None
+        if not desc or not desc.strip():
+            # 2026-10-30：VLM 预算打满时 content 是空串（推理型模型把
+            # max_tokens 全烧在 reasoning 上）。这条日志是那次事故的哨兵。
+            logger.warning("图片描述为空（VLM 无返回，检查 vision_service 预算）: %d base64 字符", len(b64))
+            return None
+        return desc.strip()
     except Exception:
         logger.warning("图片描述失败（降级占位）", exc_info=True)
         return None
