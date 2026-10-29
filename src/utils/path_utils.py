@@ -1,5 +1,6 @@
 """统一路径与运行时工具——消除各模块中分散的重复逻辑"""
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -53,6 +54,44 @@ def _is_writable(d: Path) -> bool:
 
 
 _warned_roots = set()
+# kind → 实际落点。**回落是可观测的**：低权限会话里 data/logs 会飘到用户目录
+# 甚至临时目录，临时目录那份重启就没了。只有一行 WARNING 时，无人值守的
+# 夜间编排看不见它，第二天只会看到"记忆没了"。健康面板/启动横幅读这个。
+_fallbacks: dict = {}
+
+
+def runtime_fallbacks() -> dict:
+    """本进程发生过的落点回落（kind → 实际目录，返回副本）"""
+    return dict(_fallbacks)
+
+
+def _note_fallback(kind: str, path: Path, level: int, msg: str, *args):
+    """记下落点并只告警一次（`_warned_roots` 去重，避免每次调用刷屏）"""
+    _fallbacks[kind] = path
+    if kind in _warned_roots:
+        return
+    _warned_roots.add(kind)
+    logging.getLogger("puresis.path").log(level, msg, *args)
+
+
+def _data_root_override():
+    """`PURESIS_DATA_ROOT` 指定的数据根（未设/空串/非法 → None）
+
+    这是**模拟沙箱的唯一生产改动**（2026-10-29 自动化闭环计划书 §7 批次 1）：
+    自博弈 driver 要在不碰真实 `data/chats.db`、`data/memories/` 的前提下跑真链路，
+    只能把落点整体搬到临时沙箱。未设该变量时，本函数的返回值让
+    `_writable_root` 的既有顺序**逐字节不变**。
+
+    只做展开，不做可写性判断 —— 判可写与回落告警都在 `_writable_root` 里，
+    这样"设了但指到不可写盘"和"应用根不可写"走同一条可观测路径。
+    """
+    raw = (os.environ.get("PURESIS_DATA_ROOT") or "").strip()
+    if not raw:
+        return None
+    try:
+        return Path(raw).expanduser()
+    except Exception:
+        return None
 
 
 def _writable_root(kind: str) -> Path:
@@ -64,7 +103,8 @@ def _writable_root(kind: str) -> Path:
     目录（本机 2026-10-20 实测 `D:\\普瑞塞斯` 整个子树对低 IL 都是拒绝访问），
     都会让 `sqlite3` / `json.dump` / `RotatingFileHandler` 在**启动期**抛异常。
 
-    顺序：<应用根>/<kind>（开发模式与可写部署保持原行为，数据就跟程序放一起）
+    顺序：PURESIS_DATA_ROOT/<kind>（**只在显式设了该环境变量时**，模拟沙箱用）
+        → <应用根>/<kind>（开发模式与可写部署保持原行为，数据就跟程序放一起）
         → %LOCALAPPDATA%/Puresis/<kind>（标准用户数据位置）
         → %APPDATA%/Puresis/<kind>
         → <临时目录>/Puresis/<kind>
@@ -74,7 +114,15 @@ def _writable_root(kind: str) -> Path:
     结果**不缓存**：测试里会 monkeypatch `project_root`，缓存会让那次替换失效。
     探测本身很便宜（写一个 1 字节文件），而调用方基本都是单例构造期。
     """
-    import logging
+    override = _data_root_override()
+    if override is not None:
+        cand = override / kind
+        if _is_writable(cand):
+            return cand
+        _note_fallback(
+            kind, cand, logging.WARNING,
+            "PURESIS_DATA_ROOT 指向的 %s 不可写, 回落默认位置", cand)
+
     primary = project_root() / kind
     if _is_writable(primary):
         return primary
@@ -85,20 +133,21 @@ def _writable_root(kind: str) -> Path:
             continue
         cand = Path(val) / "Puresis" / kind
         if _is_writable(cand):
-            if kind not in _warned_roots:
-                _warned_roots.add(kind)
-                logging.getLogger("puresis.path").warning(
-                    "应用根不可写, %s 回落到 %s", kind, cand)
+            _note_fallback(
+                kind, cand, logging.WARNING,
+                "应用根不可写, %s 回落到 %s", kind, cand)
             return cand
 
     try:
         import tempfile
         cand = Path(tempfile.gettempdir()) / "Puresis" / kind
         if _is_writable(cand):
-            if kind not in _warned_roots:
-                _warned_roots.add(kind)
-                logging.getLogger("puresis.path").warning(
-                    "应用根/用户目录均不可写, %s 回落到临时目录 %s（重启可能丢失）", kind, cand)
+            _note_fallback(
+                kind, cand, logging.ERROR,
+                "应用根/用户目录均不可写, %s 回落到临时目录 %s —— "
+                "本次运行产生的 %s 不会保留到下次启动。把程序放到可写目录, "
+                "或设 PURESIS_DATA_ROOT 指向固定位置。",
+                kind, cand, kind)
             return cand
     except Exception:
         pass

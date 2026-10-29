@@ -155,3 +155,17 @@ def test_cb8_local_window_is_the_real_32k():
     assert cut.clipped is True
     assert cut.after_tokens <= cut.budget < 32_768
     assert cut.messages[-1] == msgs[-1]
+
+
+def test_cb9_safety_ratio_is_locked():
+    """SAFETY_RATIO 是"窗口 → 可用预算"的唯一杠杆（2026-10-29 findings）。
+
+    调大：输出和下一轮没有落脚地，线上开始截断；调小：白扔上下文。
+    0.72 是拿 128K×0.72≈92K 与 persona.max_tokens=12288 实测比对后定的。
+    变异：改成 0.9 / 0.5 而本条不在 ⇒ 其余门禁全绿，线上才炸。
+    """
+    assert cb.SAFETY_RATIO == 0.72
+    # 语义兜底：可用预算必须仍装得下最大输出 + 一轮对话
+    usable = int(cb.DEFAULT_CONTEXT_WINDOW * cb.SAFETY_RATIO)
+    assert usable >= 12_288 + 8_000, f"可用预算 {usable} 装不下输出+一轮"
+    assert usable < cb.DEFAULT_CONTEXT_WINDOW, "比率没留任何余量"

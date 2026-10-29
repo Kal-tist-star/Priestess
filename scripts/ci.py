@@ -170,6 +170,10 @@ FAST = (
     "test_speech_routing.py",
     # 门禁自身的门禁: 只读 ci.py 的表, 不跑任何用例(单文件 <0.1s)
     "test_ci_tiers.py",
+    # 落点回落可观测性: 全 monkeypatch, 不碰 Qt, 4 条 <1s
+    "test_path_utils_fallback.py",
+    # 托盘未读徽章: 只碰 QPixmap 不建真托盘, 4 条 <1s
+    "test_tray_badge.py",
     # 跨联系人社交事实: 全假件 + tmp_path, 不碰 Qt
     # (2.4s 里约 2s 是 ChatManager 首次 import, 12 条用例本身 ~0.2s/条)
     "test_cross_contact_facts.py",
@@ -262,6 +266,7 @@ KNOWN_SLOW = (
     "test_pet_animation.py",
     "test_smoke_glass.py",
     "test_toast_pet_surfaces.py",
+    "test_sim_driver.py",         # 模拟 driver 的邮箱/打桩接口; import scripts/sim, 走全档
 )
 
 # 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到
@@ -318,6 +323,47 @@ def _preflight():
     except Exception as e:                           # noqa: BLE001
         problems.append(f"临时目录不可用({type(e).__name__}) —— 需设置 TEMP/TMP")
     return (not problems), problems
+
+
+# 需要额外系统能力才能跑的用例数。受限上下文(低完整性沙箱 / 无开发者模式的
+# Windows / 无 SeCreateSymbolicLinkPrivilege 的会话)里这些用例按设计 skip,
+# 数量棘轮必须按**本环境实际能力**归一, 否则门禁在这些上下文里永远判红 ——
+# 夜间编排会把「环境失败」记成「用例退化」, 进而误判修复无效(2026-10-29 实锤)。
+CONDITIONAL_CASES = {
+    "symlink": 1,   # tests/test_config_security.py: settings 目录符号链接必须被拒
+}
+
+
+def _capabilities():
+    """探测"用例只在特定环境才跑得了"的系统能力。
+
+    只探能力, 不判死: 探不到就记 False, 由棘轮归一化兜底。
+    探测本身写临时目录, 失败一律按"没有该能力"处理。
+    """
+    caps = {"symlink": False}
+    try:
+        import shutil
+        d = Path(tempfile.mkdtemp(prefix=".ci_cap_"))
+        try:
+            target = d / "t.txt"
+            target.write_text("x", encoding="utf-8")
+            link = d / "link.txt"
+            link.symlink_to(target)
+            caps["symlink"] = True
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    except Exception:                        # noqa: BLE001 —— 没有能力是正常状态
+        pass
+    return caps
+
+
+def _missing_conditional(cond, caps):
+    """算出本环境缺的能力一共带走了多少条用例。
+
+    `cond` 来自基线文件(旧基线没有这一节 → 视为 0, 向后兼容);
+    `caps` 里没记录的键按"有该能力"处理, 免得新加的能力名把旧环境全判红。
+    """
+    return sum(int(n) for cap, n in (cond or {}).items() if not caps.get(cap, True))
 
 
 def _env_for_run():
@@ -552,6 +598,7 @@ def main(argv=None):
 
     counts = _counts(out)
     base = _load_baseline()
+    caps = _capabilities()
     ratchet_note = ""
 
     if counts is None:
@@ -559,19 +606,28 @@ def main(argv=None):
     elif not args.no_baseline and args.tier in ("fast", "full"):
         want = (base.get(args.tier) or {}).get("passed")
         got = counts.get("passed", 0)
+        cond = (base.get(args.tier) or {}).get("conditional")
+        missing = _missing_conditional(cond, caps)
+        want_eff = want - missing if want is not None else None
+        if missing:
+            lack = [c for c in (cond or {}) if not caps.get(c, True)]
+            _say(f"\nℹ️ 本环境缺少能力({', '.join(lack)}): {missing} 条用例按设计 skip, "
+                 f"有效基线 {want_eff}(原 {want}) —— 这不是用例退化。")
         if want is None:
             ratchet_note = f"基线未建立(本次 passed={got})"
             _say(f"\nℹ️ 基线未建立: 记下 --tier {args.tier} passed={got}, "
                  f"跑 --update-baseline 固化。")
-        elif got < want:
-            _say(f"\n❌ 数量棘轮: passed={got} < 基线 {want} —— 有用例被删/被跳过。"
+        elif got < want_eff:
+            _say(f"\n❌ 数量棘轮: passed={got} < 有效基线 {want_eff} "
+                 f"(满能力基线 {want}, 本环境缺 {missing} 条) —— 有用例被删/被跳过。"
                  f"若是有意精简, 跑 --update-baseline 并说明理由。")
             rc = 1
-        elif got > want:
-            ratchet_note = f"passed={got} > 基线 {want}(新增用例, 记得 --update-baseline)"
-            _say(f"\nℹ️ 新增 {got - want} 个用例, 基线待更新: --update-baseline")
+        elif got > want_eff:
+            ratchet_note = (f"passed={got} > 有效基线 {want_eff}"
+                            f"(新增用例, 记得 --update-baseline)")
+            _say(f"\nℹ️ 新增 {got - want_eff} 个用例, 基线待更新: --update-baseline")
         else:
-            ratchet_note = f"passed={got} = 基线"
+            ratchet_note = f"passed={got} = 有效基线 {want_eff}"
 
     if args.tier == "fast" and elapsed > FAST_BUDGET_S:
         _say(f"\n⚠️ 快档耗时 {elapsed:.1f}s 超出预算 {FAST_BUDGET_S:.0f}s —— "
@@ -603,6 +659,8 @@ def main(argv=None):
         "tier": args.tier, "hook": args.hook or None, "status": status,
         "exit_code": rc, "elapsed_s": round(elapsed, 1),
         "counts": counts, "targets": len(targets),
+        "capabilities": caps,
+        "conditional_missing": _missing_conditional(CONDITIONAL_CASES, caps),
     })
 
     if args.update_baseline and counts is not None:
@@ -610,10 +668,16 @@ def main(argv=None):
             _say("⚠️ 本次门禁没通过, **不更新基线** —— 拿失败的计数当基线会把棘轮"
                  "永久设成错误的值。")
         else:
-            base[args.tier] = {"passed": counts.get("passed", 0),
+            # 基线记的是"满能力"下的 passed: 缺能力环境里少跑的那几条折算回去,
+            # 否则在沙箱里更新一次基线, 满能力环境立刻判"新增用例"。
+            missing_now = _missing_conditional(CONDITIONAL_CASES, caps)
+            passed_full = counts.get("passed", 0) + missing_now
+            base[args.tier] = {"passed": passed_full,
+                               "conditional": dict(CONDITIONAL_CASES),
                                "when": datetime.now().isoformat(timespec="seconds")}
             _save_baseline(base)
-            _say(f"✅ 基线已更新: {args.tier} passed={counts.get('passed', 0)}")
+            _say(f"✅ 基线已更新: {args.tier} passed={passed_full}"
+                 + (f"(本环境缺 {missing_now} 条, 已折算)" if missing_now else ""))
     return rc
 
 

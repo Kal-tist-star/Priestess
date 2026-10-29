@@ -50,11 +50,6 @@ def _make_chat_manager(tmp_path, monkeypatch):
     return ChatManager(MockAPI(), PersonaManager(), ConfigManager())
 
 
-@pytest.mark.asyncio if False else pytest.mark.skipif(False, reason="")
-def _noop():
-    pass
-
-
 def test_g1_full_pipeline_reaches_all_trigger_blocks(tmp_path, monkeypatch):
     """全链路: get_ai_response 无 is_error + 四个接线点全部触发"""
     calls = {"fact": 0, "core": 0, "life": 0, "semantic": 0}

@@ -8,8 +8,51 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
-from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QSystemTrayIcon
+
+# 未读徽章的红点色。取与健康面板 BAD 同一个值 —— 这两处是"要你看一眼"的
+# 同一种语义，不该在托盘上换个颜色。字形固定白色，深浅主题下都可读。
+_BADGE_FILL = "#e06c75"
+_BADGE_TEXT = "#ffffff"
+
+
+def _badged_pixmap(base: QPixmap, count: int) -> QPixmap:
+    """在托盘图标的**右上角**画一个未读数红点（>99 显示 99+）。
+
+    `count <= 0` 原样返回（调用方负责恢复基础图标）。
+    单独成模块级函数是为了能直接被门禁测像素 —— 走 QSystemTrayIcon 的话
+    在 offscreen 宿主里拿不到渲染结果。
+    """
+    if count <= 0:
+        return base
+    src = base
+    if src is None or src.isNull():
+        src = QPixmap(64, 64)
+        src.fill(Qt.GlobalColor.transparent)
+    canvas = src.copy()
+    w = canvas.width() or 64
+    d = max(16, int(w * 0.55))
+
+    painter = QPainter(canvas)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(_BADGE_FILL))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QRectF(w - d, 0, d, d))
+        text = "99+" if count > 99 else str(count)
+        font = QFont()
+        font.setBold(True)
+        font.setPixelSize(max(8, int(d * (0.58 if len(text) == 1 else 0.44))))
+        painter.setFont(font)
+        painter.setPen(QColor(_BADGE_TEXT))
+        painter.drawText(QRectF(w - d, 0, d, d),
+                         Qt.AlignmentFlag.AlignCenter, text)
+    finally:
+        painter.end()
+    return canvas
+
 
 
 class NotificationType(Enum):
@@ -75,6 +118,9 @@ class NotificationService(QObject):
         self.config_manager = config_manager
         self.notifications: List[Notification] = []
         self.tray_icon: Optional[QSystemTrayIcon] = None
+        # 徽章是"在基础图标上叠一层"，必须留住原图 —— 否则清空未读时
+        # 会把上一轮画了红点的图当成基础图，红点永远擦不掉。
+        self._tray_base_icon: Optional[QIcon] = None
         from ..utils.path_utils import data_root
         self.storage_path = str(data_root() / "notifications.json")
 
@@ -90,6 +136,7 @@ class NotificationService(QObject):
     def set_tray_icon(self, tray_icon: QSystemTrayIcon):
         """设置系统托盘图标"""
         self.tray_icon = tray_icon
+        self._tray_base_icon = tray_icon.icon() if tray_icon is not None else None
 
     def load_notifications(self):
         """加载通知"""
@@ -308,11 +355,27 @@ class NotificationService(QObject):
         )
 
     def update_tray_icon_badge(self):
-        """更新托盘图标徽章（显示未读数量）"""
+        """更新托盘图标徽章（右上角红点显示未读数；0 则恢复原图）
+
+        每次都从**基础图标**重画，而不是在上一帧上叠 —— 否则未读数 3→1
+        会留下"3"的残影，清空未读后红点也擦不掉。
+        """
         if not self.tray_icon:
+            return
+        if self._tray_base_icon is None:
+            self._tray_base_icon = self.tray_icon.icon()
+        base = self._tray_base_icon
+        if base is None or base.isNull():
+            logger.debug("托盘没有基础图标，未读徽章跳过")
             return
 
         unread_count = self.get_unread_count()
-        if unread_count > 0:
-            # TODO: 实现托盘图标徽章（可能需要自定义图标）
-            pass
+        if unread_count <= 0:
+            self.tray_icon.setIcon(base)
+            return
+
+        icon = QIcon()
+        for size in (16, 22, 24, 32, 48, 64):
+            icon.addPixmap(
+                _badged_pixmap(base.pixmap(size, size), unread_count))
+        self.tray_icon.setIcon(icon)

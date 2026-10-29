@@ -13,6 +13,7 @@ PB-1  QQ 联系人注入分条约定，群聊再注指向性；桌面主人两�
 SL-1  黑话学习：候选→查证→落成普通记忆（keywords 带词）；重复/UNKNOWN/搜索挂=不学
 SL-2  水位推进；新消息不足不动；会话缩短归零跳过
 SL-3  接线：core 拍钟注册 + kill switch 同源
+RB-6  落盘节流 30s 锁死（健康面板"至多 ~60s 陈旧"的推导依据）
 """
 
 from __future__ import annotations
@@ -364,3 +365,13 @@ def test_sl3_wiring_and_kill_switch(tmp_path, monkeypatch):
         encoding="utf-8")
     assert "self.slang_tick" in core_src and "SLANG_TICK_SEC" in core_src
     assert "PURESIS_SLANG" in core_src
+
+
+def test_rb6_state_save_throttle_is_locked():
+    """落盘节流 30s 是健康面板"至多 ~60s 陈旧"承诺的推导依据（2× 节流）。
+
+    变异：改成 5 或 600 而本条不在 ⇒ 面板新鲜度承诺失真而门禁全绿。
+    """
+    from src.services import qq_bridge as qb
+    assert qb.BRIDGE_STATE_SAVE_S == 30.0
+    assert qb.BRIDGE_STATE_SAVE_S * 2 <= 120, "面板陈旧上限承诺不能超过 2 分钟"

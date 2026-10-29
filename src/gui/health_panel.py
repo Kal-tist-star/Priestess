@@ -10,7 +10,9 @@
 
 1. **跑在后台线程**。`HealthCheckService.run()` 里有数据库 integrity 检查
    和模型目录扫描，实测 0.6s 起步，慢盘上几秒。UI 线程同步跑就是卡死。
-   结果用 pyqtSignal 回到主线程 —— Qt 的跨线程信号是排队投递的，安全。
+   结果经 `queue.Queue` 回主线程、由 QTimer 取走渲染 —— **不从工作线程
+   emit Qt 信号**：面板被关掉后 bound signal 指向已析构的 C++ 对象，
+   emit 会原生访问越界（Python 异常抓不到），2026-10-25 崩过一次。
 2. **重入保护**。自检没跑完又点一次，旧线程的结果会覆盖新的，于是"❌ 1"
    闪一下变回"❌ 3"。`_gen` 递增世代号，过期结果直接丢。
 3. **不写内联样式表**。glass 门禁对 `setStyleSheet` 有两向扫描（新增一处
@@ -19,9 +21,10 @@
 
 from __future__ import annotations
 
+import queue
 import threading
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
@@ -47,6 +50,15 @@ def _status_color(status: str, tokens: dict) -> str:
     return value or _FALLBACK.get(status, tokens.get("text_secondary", "#999"))
 
 
+def _exc_report(exc: Exception) -> Report:
+    """把后台线程里的异常折成一条"自检本身坏了"的报告项"""
+    from ..services.health_service import CheckItem
+    report = Report()
+    report.items = [CheckItem(key="self", title="自检本身", status=BAD,
+                              detail=f"{type(exc).__name__}: {exc}")]
+    return report
+
+
 def _emit(signal, payload, gen: int, exc: Exception = None):
     """后台线程回投结果 —— **关窗了就不投**。
 
@@ -66,13 +78,7 @@ def _emit(signal, payload, gen: int, exc: Exception = None):
     `tests/test_health_and_outbox_retry.py::test_health_panel_emit_delivers_generation_and_report`
     （直接调 `_emit`，签名再错就红）。
     """
-    if exc is not None:
-        from ..services.health_service import CheckItem
-        report = Report()
-        report.items = [CheckItem(key="self", title="自检本身", status=BAD,
-                                  detail=f"{type(exc).__name__}: {exc}")]
-    else:
-        report = payload
+    report = _exc_report(exc) if exc is not None else payload
     try:
         signal.emit((gen, report))
     except (AttributeError, RuntimeError, TypeError):
@@ -82,7 +88,8 @@ def _emit(signal, payload, gen: int, exc: Exception = None):
 class HealthPanel(QDialog):
     """健康自检对话框：一表看全，坏的在最上面。"""
 
-    # 后台线程 → 主线程 (Report 是纯 dataclass，Qt.QueuedConnection 能过)
+    # 兼容入口：非队列场景（测试/一次性投递）仍可直接投这个信号。
+    # **后台线程不再走它** —— 见 __init__ 里的 _results 队列。
     _finished = pyqtSignal(object)
 
     def __init__(self, parent=None, *, storage=None, outbox=None,
@@ -92,12 +99,22 @@ class HealthPanel(QDialog):
             storage=storage, outbox=outbox)
         self._gen = 0
         self._report: Report = None
+        # 线程只往这个 queue 里放结果（queue.Queue 是纯 Python 对象，跨线程安全），
+        # 主线程的 QTimer 再取出来渲染。**不从工作线程 emit 任何 Qt 信号**：
+        # 面板 close/deleteLater 之后，工作线程手里的 bound signal 指向已析构的
+        # C++ 对象，emit 是原生访问越界（access violation），Python 的 try/except
+        # 抓不到 —— 2026-10-25 全档首跑因此崩过一次，复跑即绿，属于最难查的那类。
+        self._results: "queue.Queue" = queue.Queue()
         self.setObjectName("HealthPanel")
         self.setWindowTitle("健康自检 — 哪些线没接上")
         self.resize(760, 520)
         self.setModal(False)
         self._finished.connect(self._on_finished)
         self._build_ui()
+        self._pump = QTimer(self)
+        self._pump.setInterval(80)
+        self._pump.timeout.connect(self._drain_results)
+        self._pump.start()
         self.refresh()
 
     # ── 构建 ────────────────────────────────────────────────
@@ -181,17 +198,27 @@ class HealthPanel(QDialog):
         self._table.setRowCount(0)
 
         service = self._service
-        signal = self._finished
+        results = self._results      # 局部引用：线程不碰 self 的任何 Qt 属性
 
         def _work():
             try:
                 report = service.run()
             except Exception as exc:  # noqa: BLE001 —— 理论上 run() 自己兜住了
-                _emit(signal, None, gen, exc)
+                results.put((gen, None, exc))
                 return
-            _emit(signal, report, gen)
+            results.put((gen, report, None))
 
         threading.Thread(target=_work, daemon=True, name="health-check").start()
+
+    def _drain_results(self):
+        """主线程取走后台结果（QTimer 每 80ms 一次；测试可直接调用驱动）。"""
+        while True:
+            try:
+                gen, report, exc = self._results.get_nowait()
+            except queue.Empty:
+                return
+            self._on_finished(
+                (gen, _exc_report(exc) if exc is not None else report))
 
     def _on_finished(self, payload):
         gen, report = payload

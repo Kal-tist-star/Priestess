@@ -1,10 +1,16 @@
 {
   "fast": {
-    "passed": 1213,
-    "when": "2026-10-29T03:18:57"
+    "passed": 1231,
+    "conditional": {
+      "symlink": 1
+    },
+    "when": "2026-10-29T09:30:00"
   },
   "full": {
-    "passed": 1532,
-    "when": "2026-10-29T03:29:48"
+    "passed": 1557,
+    "conditional": {
+      "symlink": 1
+    },
+    "when": "2026-10-29T09:52:00"
   }
 }

@@ -496,7 +496,17 @@ def test_health_panel_refresh_thread_lands_in_on_finished(qapp):
     panel = HealthPanel(service=HealthCheckService(
         storage=None, outbox=None, settings={"api": {}}))
     landed = []
-    panel._finished.connect(lambda p: landed.append(p))
+    emitted = []
+    orig = panel._on_finished
+
+    def _spy(payload):
+        landed.append(payload)
+        orig(payload)
+
+    # 队列路径：线程放进 _results，QTimer 在主线程取走。旧实现是工作线程直接
+    # emit 信号 —— 面板关掉后那条路径会原生越界崩，2026-10-25 崩过一次。
+    panel._on_finished = _spy
+    panel._finished.connect(lambda p: emitted.append(p))
 
     panel.refresh()                  # 构造函数自己也刷过一次，这里再刷 ⇒ 世代 +1
     target = panel._gen
@@ -509,7 +519,44 @@ def test_health_panel_refresh_thread_lands_in_on_finished(qapp):
     current = [r for g, r in landed if g == target]
     assert current, f"最新一代({target})没回来，回来的只有 {[g for g, _ in landed]}"
     assert current[0].items, "投回来的是空报告"
+    assert not emitted, (
+        "工作线程又走回了 emit 信号的老路 —— 面板销毁时会原生越界(UAF)，"
+        "而 Python 异常抓不到")
     assert not _port_open("127.0.0.1", 59_999)   # 顺带确认没留下坏状态
+    panel.close()
+
+
+def test_health_panel_drain_drops_stale_generation(qapp):
+    """重入保护：旧一代的结果即便晚到，也不许覆盖新一次自检的渲染。"""
+    from src.gui.health_panel import HealthPanel
+    from src.services.health_service import CheckItem as CI
+
+    panel = HealthPanel(service=HealthCheckService(
+        storage=None, outbox=None, settings={"api": {}}))
+    panel._gen = 9
+    fresh = Report()
+    fresh.items = [CI(key="fresh", title="新", status=OK)]
+    stale = Report()
+    stale.items = [CI(key="stale", title="旧", status=BAD)]
+    panel._results.put((8, stale, None))     # 过期：世代比当前小
+    panel._results.put((9, fresh, None))
+    panel._drain_results()
+    assert panel._report is fresh, "过期结果覆盖了当前渲染"
+    assert panel._table.rowCount() == 1
+    panel.close()
+
+
+def test_health_panel_drain_turns_exception_into_bad_item(qapp):
+    """线程里炸了要变成一条「自检本身坏了」，而不是让面板静默卡住。"""
+    from src.gui.health_panel import HealthPanel
+
+    panel = HealthPanel(service=HealthCheckService(
+        storage=None, outbox=None, settings={"api": {}}))
+    gen = panel._gen
+    panel._results.put((gen, None, ValueError("探测器坏了")))
+    panel._drain_results()
+    assert panel._report.items[0].status == BAD
+    assert "ValueError" in panel._report.items[0].detail
     panel.close()
 
 

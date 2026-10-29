@@ -251,9 +251,12 @@ def test_fast_tier_stays_fast():
     `test_context_budget`(8 用例，messages 侧水位闸) —— 用例原样搬家，
     净耗时 0s，换来文件名与守的对象一一对应(context_budget.py 的门禁
     索引不再悬空)。
+    2026-10-29 调到 115: `test_path_utils_fallback`(4 用例 / 0.6s, 落点
+    回落可观测性) + `test_tray_badge`(4 用例 / 0.4s, QPixmap 叠徽章)。
+    两个都是纯函数级、不建窗口, 合计 +1.0s, 快档仍在 40s 量级。
     """
-    assert len(ci.FAST) <= 113, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 113 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 115, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 115 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (
@@ -357,3 +360,29 @@ def test_counts_parser_reads_pytest_summary():
     assert ci._counts("no summary here") is None, (
         "没有 summary 行时必须返回 None(让棘轮报「无法核对」), 不能返回空 dict 冒充通过"
     )
+
+
+def test_missing_conditional_only_counts_absent_capabilities():
+    """棘轮归一化(2026-10-29): 缺能力才扣, 有能力的档位那条用例必须计入基线。
+
+    事故背景: 低完整性会话 / 无开发者模式的 Windows 建不了符号链接,
+    test_config_security.py 那条按设计 skip → passed 少 1 → 棘轮判红。
+    夜间编排会把「环境失败」记成「用例退化」, 进而误判修复无效。
+    """
+    assert ci._missing_conditional({"symlink": 1}, {"symlink": True}) == 0
+    assert ci._missing_conditional({"symlink": 1}, {"symlink": False}) == 1
+    assert ci._missing_conditional(None, {"symlink": False}) == 0, (
+        "旧基线没有 conditional 这一节时必须按 0 处理, 否则老仓一升级就全红"
+    )
+    assert ci._missing_conditional({"unheard_of": 3}, {"symlink": True}) == 0, (
+        "能力名没被 _capabilities 探测到时按「有」处理, "
+        "否则新增一个能力名会把所有已部署环境判红"
+    )
+
+
+def test_capabilities_reports_symlink_boolean():
+    """能力探测必须给布尔 —— 探不到要静默记 False, 抛异常会让门禁在受限环境直接崩。"""
+    caps = ci._capabilities()
+    assert isinstance(caps, dict), caps
+    assert "symlink" in caps, caps
+    assert isinstance(caps["symlink"], bool), caps
