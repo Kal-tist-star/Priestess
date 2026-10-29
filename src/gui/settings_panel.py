@@ -661,6 +661,15 @@ class SettingsPanel(QWidget):
         self._add_form_row(card_lay, "她记住了什么:", self._memory_mgr_btn,
                            "查看/删除事实记忆、认知块、生活片段与反思洞察")
 
+        # ── 关系星图入口（知识图谱面板）──
+        # 记忆管理是"读清单"，星图是"看形状"：谁和谁一起出现、哪些记忆真被用上、
+        # 有没有跨人设的边。窗口非模态——它是一张仪表，可以一直开着。
+        self._graph_btn = QPushButton("关系星图…")
+        self._graph_btn.setObjectName("GlassInput")
+        self._graph_btn.clicked.connect(self._open_graph_panel)
+        self._add_form_row(card_lay, "记忆长成了什么:", self._graph_btn,
+                           "把记忆、实体、跨人设关系画成一张星图（只读；点节点看原文）")
+
         lay.addStretch(1)
         return page
 
@@ -676,6 +685,37 @@ class SettingsPanel(QWidget):
             dlg.exec()
         except Exception as e:
             QMessageBox.warning(self, "记忆管理", f"打开失败: {e}")
+
+    def _open_graph_panel(self):
+        """打开关系星图（非模态）。
+
+        人设筛选按主窗口当前人设预选；取不到就落到"全部"——面板自己会从库里
+        列出所有人设，不依赖调用方给对参数。
+        """
+        try:
+            from .graph_panel import GraphPanel
+
+            persona = None
+            parent = self.parent()
+            getter = getattr(parent, "_current_persona_name", None)
+            if callable(getter):
+                try:
+                    persona = getter()
+                except Exception:
+                    persona = None
+            panel = getattr(self, "_graph_panel", None)
+            if panel is None:
+                panel = GraphPanel(persona=persona, parent=None)
+                panel.destroyed.connect(self._on_graph_closed)
+                self._graph_panel = panel
+            panel.show()
+            panel.raise_()
+            panel.activateWindow()
+        except Exception as e:
+            QMessageBox.warning(self, "关系星图", f"打开失败: {e}")
+
+    def _on_graph_closed(self, *_args):
+        self._graph_panel = None
 
     # ══════════════════════════════════════════════════════
     #  导航切换

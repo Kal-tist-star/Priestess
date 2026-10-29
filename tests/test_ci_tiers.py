@@ -254,9 +254,13 @@ def test_fast_tier_stays_fast():
     2026-10-29 调到 115: `test_path_utils_fallback`(4 用例 / 0.6s, 落点
     回落可观测性) + `test_tray_badge`(4 用例 / 0.4s, QPixmap 叠徽章)。
     两个都是纯函数级、不建窗口, 合计 +1.0s, 快档仍在 40s 量级。
+    2026-10-29 调到 116: `test_knowledge_graph.py`(24 用例 / 1.3s, sqlite tmp_path
+    造库 + 纯力导向布局, 不建窗口) —— 守记忆↔实体的图数据，不碰 GUI。
+    `test_graph_panel.py`(8 用例) 因为建 offscreen 窗口 + grab 像素, 按同一把尺子
+    进了 KNOWN_SLOW(全档), 不进快档。
     """
-    assert len(ci.FAST) <= 115, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 115 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 116, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 116 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

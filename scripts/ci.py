@@ -255,6 +255,11 @@ FAST = (
     # 守的是"上次那个也要想得起来"——桥词模糊题词法棘轮(hit3 全中+MRR≥0.6)/
     # 纯指代词法理应落空(反证)/语义路补位捞到第 1 位(同义词组假编码器)。
     "test_memory_fuzzy_gate.py",
+    # 知识图谱数据层(2026-10-29): 24 用例 / 1.3s，纯逻辑 + tmp_path 造库，不建窗口。
+    # 守的是"图说的和库说的一致"——节点/边数与库内记忆对齐、used_count 只在真用上
+    # 时点亮、实体两两共现去重、跨人设边(撞名)单独标 kind、布局确定性与边界钳制、
+    # 400 节点上限、坏 entity_tags 不炸。
+    "test_knowledge_graph.py",
 )
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
@@ -267,6 +272,7 @@ KNOWN_SLOW = (
     "test_smoke_glass.py",
     "test_toast_pet_surfaces.py",
     "test_sim_driver.py",         # 模拟 driver 的邮箱/打桩接口; import scripts/sim, 走全档
+    "test_graph_panel.py",        # 关系星图面板: 建 offscreen 顶层窗口 + grab 像素(8 用例 / 1.1s)
 )
 
 # 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到

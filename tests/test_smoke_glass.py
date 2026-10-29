@@ -312,6 +312,10 @@ _INDIRECT_INLINE_SHEETS = {
     ("src/gui/desktop_overlay.py", "DesktopOverlay._sync_outfit_menu"): 1,
     ("src/gui/desktop_overlay.py", "DesktopOverlay.apply_theme"): 2,
     ("src/gui/glass_decor.py", "apply_glass"): 1,
+    # 星图面板: 整窗一份模块级 _QSS(深空底 + 条/下拉/按钮 + 六条 #graph* 作用域规则),
+    # 由 __init__ 一次性挂上。选择器全部带 #锚(与 setObjectName 字面量配对, 由 12c 后半
+    # 那条门禁管), 这里只是"实参是变量"的已知盲区, 记站点不记内容。
+    ("src/gui/graph_panel.py", "GraphPanel.__init__"): 1,
     ("src/gui/history_panel.py", "HistoryPanelMixin._on_history_context_menu"): 1,
     ("src/gui/main_window.py", "MainWindow._create_persona_header"): 4,
     ("src/gui/main_window.py", "MainWindow._create_sidebar"): 1,
