@@ -56,7 +56,22 @@
 
 1. 大脑是 GLM：长程一致性、工具调用倾向与 DeepSeek 有差；
 2. 用户也是子代理：模拟用户会「配合演出」，真实用户更跳跃；
-3. 工具全 stub：涉及真实世界副作用的能力（发消息、读文件）测不到，只能测
-   **决策是否合理**，测不到**执行是否正确**。
+3. 工具执行是真的（真 registry、真 handler、真返回值），只有**副作用面**被
+   `sandbox_policy.BLOCKED` 换成拦截文案。所以「决策是否合理」「撞墙后是否收敛」
+   都测得到；测不到的是"真发出去的 QQ 消息长什么样"。而且通用模型不保证用
+   工具——整场不调用是常态，别把它当成 bug。
 
 凡行为类立案，必须在真实 provider 上抽查复核一轮（计划书 §3 P1 已知偏差）。
+
+## 6. 机械用法
+
+裁决之外的部分都交给 `judge.py`（它不调模型，只算账）：
+
+```powershell
+python scripts\sim\judge.py prepare --box <场目录>            # 出 judge_input.md
+python scripts\sim\judge.py ingest  --box <场目录> --verdict verdict.json
+python scripts\sim\judge.py rollup  --root <批次目录>
+```
+
+`ingest` 会按五维权重重算 `weighted`，与 verdict 里写的不一致就纠正并记
+`drift`（裁判手算错不稀奇，账必须由代码算）。低于 2.0 的场次自动进台账。

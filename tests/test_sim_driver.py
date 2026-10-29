@@ -29,6 +29,21 @@ mailbox_mod = _load("sim_mailbox_for_test", "scripts/sim/mailbox.py")
 driver_mod = _load("sim_driver_for_test", "scripts/sim/driver.py")
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _restore_tools_execute():
+    """install_stubs 会把 `tools_spec.execute` 换成屏蔽包装，替换是进程级的。
+
+    driver 单次跑完进程就退，没影响；但 pytest 全档是一个进程，包装会一路留到
+    后面的 `test_tools_spec`（2026-10-29 实测红三条：危险工具不再被判危险）。
+    每个用例结束都把原函数还原回去。
+    """
+    yield
+    driver_mod.uninstall_tool_shield()
+
+
 # ── S-1 / S-2 邮箱 ────────────────────────────────────────────
 def test_mailbox_reply_is_idempotent(tmp_path):
     box = mailbox_mod.Mailbox(tmp_path / "box")

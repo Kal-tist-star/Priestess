@@ -258,9 +258,13 @@ def test_fast_tier_stays_fast():
     造库 + 纯力导向布局, 不建窗口) —— 守记忆↔实体的图数据，不碰 GUI。
     `test_graph_panel.py`(8 用例) 因为建 offscreen 窗口 + grab 像素, 按同一把尺子
     进了 KNOWN_SLOW(全档), 不进快档。
+    2026-10-29 调到 120: 模拟层批次 2 的四个文件(`test_sim_tool_markup` /
+    `test_sim_judge` / `test_sim_matrix` / `test_sim_regress`, 共 57 用例 / 1.2s,
+    纯标准库 + tmp_path) —— 标记协议、裁判机械层、场景矩阵、回归断言。
+    `test_sim_driver.py` 仍留在 KNOWN_SLOW: 它要 import 整条 src 链路。
     """
-    assert len(ci.FAST) <= 116, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 116 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 120, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 120 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (
