@@ -104,6 +104,26 @@ class ToolReply:
                 f"unsupported={self.unsupported!r})")
 
 
+def _with_system(persona, messages):
+    """把 persona 的 system 补到 messages 最前面（不动调用方的列表）。
+
+    `chat_tools` 早期直接把调用方给的 messages 原样发出去，而调用方
+    （`chat_manager.api_messages`）里只装 user/assistant —— **人设、记忆、风格
+    约束一条都没进工具回路**。症状是「一调工具就退回通用助手腔」：客服腔开场、
+    markdown 列表、句长四五十字，而同一轮的纯文本路径（`_chat_with_*` 会自己
+    拼 system）完全正常。
+
+    2026-10-29 真模型抽查（replay-002，`scripts/sim`）发现的正是这个：加权 1.85
+    → fail，扣满 persona/tone 两维。纯文本路径的同一份 prompt 在 `build()` 里
+    **构建正确**（`build_style_tail` 门禁钉着），它只是没被这条路用上。
+    """
+    sys_text = getattr(persona, "system_prompt", "") or ""
+    if not sys_text:
+        return list(messages)
+    return ([{"role": "system", "content": sys_text}]
+            + [m for m in messages if m.get("role") != "system"])
+
+
 class APIClient:
     """API 客户端"""
 
@@ -625,7 +645,7 @@ class APIClient:
 
         kwargs: dict = {
             "model": model,
-            "messages": messages,
+            "messages": _with_system(persona, messages),
             "tools": tools,
             "tool_choice": tool_choice,
             "max_tokens": max_tokens or persona.get_max_tokens_for_mode(False),

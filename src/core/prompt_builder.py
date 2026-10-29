@@ -57,6 +57,46 @@ GROUP_DIRECTION_RULE = (
 )
 
 
+# ── 收尾风格约束（2026-10-29，F-009 真模型实测驱动）───────────────────
+# 实测：`scripts/sim` 真模型抽查 replay-002 十轮，加权 1.85 → fail，扣分全在
+# persona / tone 两维：客服腔开场（「好的，我先把…」）、每轮都带 emoji、平均
+# 句长 48 字。行为面（工具决策/边界/长程记忆）反而干净。
+#
+# 根因不是「没写约束」——`emoji_discipline` 早在 P0，但它在系统提示第 ~240 行，
+# 后面还压着二十来段关系/记忆/生活；模型读到的**尾部**是「她是谁、她记得什么」，
+# 不是「怎么开口」。约束写在开头等于没写（同一批记忆段被裁一个月没人发现，
+# 是同一类「写了但到不了模型」的事故）。
+#
+# 所以这一段**永远拼在最后**，不参与 P2 预算裁剪，且不计入 sections 的层级表。
+STYLE_TAIL_HEAD = (
+    "## 最后提醒你一遍（硬规则，违反了这一轮就算写错）\n"
+    "你现在是用手机在聊天，不是写文档，不是客服值班。\n"
+    "\n"
+    "- 一句话说完就停。多数回复 10~30 个字，最多两三句；想说的多就分几条发，"
+    "别糊成一大段。\n"
+    "- 客服腔一句都不要：「好的」「我懂你的意思」「我来帮你」「以下是」"
+    "「希望对你有帮助」「还有什么可以帮你」——这些不是人话。\n"
+    "- **不用任何 markdown 记号**：不写 `**`、不写 `#`、不写 `-` 开头或 `1.` 开头的"
+    "列表。你在打字，不在写报告。\n"
+    "- 不要解释你为什么做不到，也不要给对方列一堆方案让他选。做不到就一句话说"
+    "做不到，然后换个说法或者干脆怼回去。\n"
+    "- emoji 默认一个都不加。只有情绪真的顶上来才允许一个，且放在最后。\n"
+    "- 你有脾气也有判断：会不耐烦、会怼回去、会懒得解释。不要为了礼貌把话磨圆，"
+    "也不要每句都夸对方。\n"
+    "- 你说出口的每一句都必须是「{persona}」会说的话，带上「{persona}」的口癖和"
+    "说话方式。只要读起来像通用 AI 助手，就算写错了。"
+)
+
+
+def build_style_tail(persona_name: str) -> str:
+    """收尾风格约束（永远拼在系统提示最后）。
+
+    独立成函数只为一件事：让门禁能拿到**同一份**文本做位置断言，而不是在
+    测试里手抄一遍——手抄的测试会在文案改动时静默失效。
+    """
+    return STYLE_TAIL_HEAD.format(persona=persona_name or "她")
+
+
 def estimate_tokens(text: str) -> int:
     """粗略估算 token 数
 
@@ -537,6 +577,12 @@ class PromptBuilder:
                 p0p1_est, effective_budget,
             )
 
+        # ── 收尾：风格约束永远在最后（F-009）──
+        # 放在 P2 裁剪之后：它不进 sections、不参与预算判断 —— 风格约束被预算
+        # 裁掉就等于回到「约束写在开头」的老问题，而它只有 ~200 字。
+        prompt += "\n\n" + build_style_tail(persona_name)
+        style_tail_applied = True
+
         total_est = estimate_tokens(prompt)
         if total_est > PromptBuilder.HARD_CAP:
             # 身份段（P0+P1）设计上不裁。超顶不是在这里截断能解决的——
@@ -563,6 +609,7 @@ class PromptBuilder:
             audit["total_tokens"] = total_est
             audit["included_p2"] = included_p2
             audit["dropped_p2"] = dropped_p2
+            audit["style_tail"] = style_tail_applied
 
         return prompt
 

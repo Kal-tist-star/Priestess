@@ -27,6 +27,8 @@
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 from config.default_personas import PERSONA_DETAILS, _build_system_prompt
 from src.core.prompt_builder import PromptBuilder
 
@@ -233,4 +235,60 @@ def test_gb5_hard_cap_raises_error(caplog, monkeypatch):
     assert any("HARD_CAP" in r.getMessage() for r in caplog.records), (
         "身份段超顶没有 ERROR —— 静默超顶正是旧事故的形态"
     )
+
+
+# ── 收尾风格约束（F-009，2026-10-29）────────────────────────────
+#
+# 真模型实测：`scripts/sim` 跑 replay-002 十轮，加权 1.85 → fail，扣分全在
+# persona/tone：客服腔开场、每轮 emoji、平均句长 48 字。约束（`emoji_discipline`）
+# 本来就在 P0，但它在系统提示第 ~240 行、后面压着二十来段记忆，等于写在开头 ——
+# 模型读到的尾部不是「怎么说话」。
+#
+# 这组钉三件事：文案本身还在、它**永远在最后**（位置就是它的全部作用）、
+# 预算再紧也不裁它（它没进 sections，不参与 P2 裁剪）。
+#
+# 单独一个文件只为了一条门禁不值得占一个档位名额，所以并进这里。
+from src.core.prompt_builder import build_style_tail  # noqa: E402
+
+_STYLE_PERSONA = "银狼"
+
+
+def test_style_tail_mentions_persona_by_name():
+    tail = build_style_tail(_STYLE_PERSONA)
+    assert f"「{_STYLE_PERSONA}」" in tail
+    # 空人设不许拼出「「」」这种空壳
+    assert "「她」" in build_style_tail("")
+
+
+@pytest.mark.parametrize("phrase", [
+    "客服腔",        # tone 维扣分的主因
+    "emoji 默认一个都不加",   # 实测每轮都带
+    "10~30 个字",    # 平均句长 48 字
+    "不用任何 markdown 记号",       # 报告腔
+])
+def test_style_tail_keeps_the_specific_rules(phrase):
+    assert phrase in build_style_tail(_STYLE_PERSONA)
+
+
+def test_style_tail_is_the_very_last_thing_in_prompt():
+    prompt = PromptBuilder.build(base_prompt="你是银狼，一个话很少的人。",
+                                 persona_name=_STYLE_PERSONA)
+    tail = build_style_tail(_STYLE_PERSONA)
+    assert prompt.endswith(tail), "收尾约束必须在最后一段"
+    # 只出现一次：重复注入等于把它又推到中间去
+    assert prompt.count(tail) == 1
+
+
+def test_style_tail_survives_a_starved_budget(monkeypatch):
+    """P2 全被裁光时它仍然在 —— 它没进 sections，不参与预算判断。"""
+    monkeypatch.setattr(PromptBuilder, "MAX_TOKENS", 10)
+    monkeypatch.setattr(PromptBuilder, "P2_ROOM", 1)
+    prompt = PromptBuilder.build(base_prompt="你是银狼。", persona_name=_STYLE_PERSONA)
+    assert prompt.endswith(build_style_tail(_STYLE_PERSONA))
+
+
+def test_audit_records_style_tail():
+    audit = {}
+    PromptBuilder.build(base_prompt="你是银狼。", persona_name=_STYLE_PERSONA, audit=audit)
+    assert audit.get("style_tail") is True
 

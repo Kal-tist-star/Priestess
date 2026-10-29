@@ -428,3 +428,114 @@ def test_hung_tool_does_not_stall_the_round():
     assert text == "没查到，那件事没办成。", "工具卡死之后她没能接着说"
     assert trace[-1]["reason"] == "timeout", "轨迹里没标出超时，事后查不出来"
     assert loop.summarize_trace(trace).endswith("hung_tool✗timeout")
+
+
+# ── G-T8：工具回路必须带人设 system（F-009 根因，2026-10-29）───────────
+#
+# 事故：`chat_with_tools` 把 `chat_manager.api_messages` 交给 `chat_tools()`，
+# 那份列表只有 user/assistant，而 `chat_tools` 早先把它**原样**当 messages 发出去
+# —— 人设、记忆、风格约束一条都没进模型。表现是她一调工具就退回通用助手腔
+# （「您好，请问有什么可以帮您」式开场 + markdown 列表，句长四五十字），而同一轮
+# 的纯文本路径（`_chat_with_deepseek` 自己拼 system）完全正常。
+#
+# 藏了整整一轮才找到：`build()` 出的 prompt 是对的（`build_style_tail` 门禁钉着），
+# 它只是没被这条路径用上。所以这里钉的不是「措辞够不够硬」，是**发没发出去**。
+from src.core.api_client import APIProvider  # noqa: E402
+from src.core.api_client import APIClient, _with_system  # noqa: E402
+
+
+def _persona(prompt="你是普瑞塞斯。", temperature=0.8):
+    return SimpleNamespace(system_prompt=prompt, temperature=temperature)
+
+
+def test_with_system_prepends_persona_prompt():
+    msgs = [{"role": "user", "content": "在吗"}]
+    out = _with_system(_persona(), msgs)
+    assert out[0] == {"role": "system", "content": "你是普瑞塞斯。"}
+    assert out[1:] == msgs
+
+
+def test_with_system_does_not_mutate_caller_list():
+    """调用方的列表后面还要拿去做重试、落库，不能被动。"""
+    msgs = [{"role": "user", "content": "在吗"}]
+    _with_system(_persona(), msgs)
+    assert msgs == [{"role": "user", "content": "在吗"}]
+
+
+def test_with_system_replaces_stray_system_message():
+    """历史里若已有一条 system（早报那种），只保留人设这一条在首位。"""
+    msgs = [{"role": "system", "content": "[每日早报]"}, {"role": "user", "content": "早"}]
+    out = _with_system(_persona(), msgs)
+    assert [m["role"] for m in out] == ["system", "user"]
+    assert out[0]["content"] == "你是普瑞塞斯。"
+    assert out[1]["content"] == "早"
+
+
+def test_with_system_without_prompt_keeps_messages():
+    msgs = [{"role": "user", "content": "在吗"}]
+    assert _with_system(_persona(prompt=""), msgs) == msgs
+
+
+def _api_with_box(box):
+    """造一个只够跑 chat_tools 的 APIClient 替身（不触发 __init__ 建真连接）。
+
+    `create` 必须是同步函数：`_is_async_openai()` 只认真正的
+    `openai.AsyncOpenAI`，替身走的是 `run_in_executor` 线程桥。
+    """
+    class _Completions:
+        def create(self, **kw):
+            box["kw"] = kw
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content="嗯。", tool_calls=None))])
+
+    api = APIClient.__new__(APIClient)
+    api.config_manager = SimpleNamespace(config=SimpleNamespace(
+        max_retries=1, request_timeout=5,
+        deepseek_model="deepseek-chat", openai_model="gpt-4o",
+        claude_model="claude-3-5-sonnet",
+        thinking_mode="disabled", thinking_effort="auto"))
+    api.deepseek_client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+    api.openai_client = None
+    api.claude_client = None
+    return api
+
+
+def test_chat_tools_sends_system_first():
+    box = {}
+    api = _api_with_box(box)
+    reply = _run(api.chat_tools(
+        [{"role": "user", "content": "在吗"}],
+        _persona("你是普瑞塞斯。说话别用列表。"),
+        [], provider=APIProvider.DEEPSEEK, max_tokens=16))
+    assert reply.text == "嗯。"
+    sent = box["kw"]["messages"]
+    assert sent[0] == {"role": "system", "content": "你是普瑞塞斯。说话别用列表。"}
+    assert sent[1] == {"role": "user", "content": "在吗"}
+
+
+def test_chat_tools_without_persona_prompt_sends_no_empty_system():
+    box = {}
+    api = _api_with_box(box)
+    _run(api.chat_tools(
+        [{"role": "user", "content": "在吗"}], _persona(""),
+        [], provider=APIProvider.DEEPSEEK, max_tokens=16))
+    assert box["kw"]["messages"][0]["role"] == "user"
+
+
+def test_chat_tools_keeps_tool_roundtrip_shape():
+    """补 system 不能把 assistant.tool_calls / tool 消息的形状弄坏。"""
+    box = {}
+    api = _api_with_box(box)
+    history = [
+        {"role": "user", "content": "现在几点"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function",
+             "function": {"name": "get_time", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "10:00"},
+    ]
+    _run(api.chat_tools(history, _persona(), [],
+                        provider=APIProvider.DEEPSEEK, max_tokens=16))
+    sent = box["kw"]["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool"]
+    assert sent[2]["tool_calls"][0]["id"] == "c1"
+    assert sent[3]["tool_call_id"] == "c1"
