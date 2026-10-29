@@ -62,6 +62,27 @@ def test_g13b_identity_gate_blocks_when_vision_silent(store, tmp_path):
     assert result["stage"] == "identity"
 
 
+def test_g13b2_identity_gate_reads_decorated_verdict(store, tmp_path):
+    """视觉模型爱加装饰（`**是**` / `1. 是`）—— 判读要能剥掉再看。
+
+    实测事故（2026-10-29）：预算不够时正文为空，闸门永远"没给出明确结论"，
+    她连着 5 次换不了头像。修完预算后正文回来了，但格式是 markdown，
+    这里把"装饰不影响判读"钉住。
+    """
+    from src.services.avatar_gate import AvatarGate
+
+    img = _make_png(tmp_path / "decorated.png")
+    for answer in ("**是**\n银色长发、银灰瞳，非真人",
+                   "1. 是\n2. 银色长发、银灰瞳，非真人",
+                   "「是」\n银色长发、银灰瞳，非真人"):
+        gate = AvatarGate(store, describer=lambda p, q, a=answer: a,
+                          min_interval_days=0)
+        result = gate.approve(str(img), f"换一个（{answer[:4]}）")
+        assert result["ok"] is True, answer
+        # 全过时 stage 是 "all"；被拦才停在具体那道闸门
+        assert result["stage"] == "all", answer
+
+
 def test_g13c_unlocked_persona_skips_identity_but_keeps_other_gates(tmp_path):
     """没登记 identity 的人设：跳过"像不像"，理由与尺寸仍然管。"""
     from src.services.avatar_gate import AvatarGate
@@ -403,3 +424,70 @@ def test_g16b_avatar_tool_offloads_both_sync_paths():
     src = inspect.getsource(builtin_qq._change_avatar)
     assert src.count("asyncio.to_thread") >= 2, \
         "换头像的同步调用没有全部挪到线程池，会阻塞事件循环"
+
+
+# ── 视觉调用预算（2026-10-29 事故：max_tokens=300 被思考链吃光，正文变空串）──
+# 原先在 tests/test_vision_budget.py；快档文件数上限 120 已满，合并到这里。
+
+import sys as _vb_sys
+from types import SimpleNamespace as _VbNS
+
+
+class _VbFakeCfg:
+    """替身 ConfigManager：只回答 describe_image_base64 会问的三件事。"""
+
+    def __init__(self):
+        self.config = _VbNS(
+            deepseek_base_url="", deepseek_vision_model="deepseek-flash")
+
+    def get_api_key(self, name):
+        return "sk-test" if name == "deepseek" else ""
+
+
+def _vb_install_fakes(monkeypatch, captured, content="是\n符合特征"):
+    """把 ConfigManager 与 openai.OpenAI 都换成记账假件。"""
+    from src.models import config as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "ConfigManager", _VbFakeCfg)
+
+    class _Completions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            msg = _VbNS(content=content, reasoning_content="")
+            return _VbNS(choices=[_VbNS(message=msg, finish_reason="stop")])
+
+    class _Chat:
+        def __init__(self):
+            self.completions = _Completions()
+
+    class _OpenAI:
+        def __init__(self, **kwargs):
+            captured["_client"] = kwargs
+            self.chat = _Chat()
+
+    monkeypatch.setitem(_vb_sys.modules, "openai", _VbNS(OpenAI=_OpenAI))
+    return captured
+
+
+def test_g17a_vision_budget_leaves_room_for_reasoning(monkeypatch):
+    """预算必须 ≥800 —— 300 会被思考链吃光，正文变空串。"""
+    captured: dict = {}
+    _vb_install_fakes(monkeypatch, captured)
+    import src.services.vision_service as vs
+
+    out = vs.describe_image_base64("iVBORw0KGgoAAAANSUhEUg==", prompt="是或否")
+    assert out == "是\n符合特征"
+    assert captured["model"] == "deepseek-flash"
+    assert captured["max_tokens"] >= 800, f"预算 {captured['max_tokens']} 又掉回危险区"
+
+
+def test_g17b_vision_uses_png_mime_for_png_payload(monkeypatch):
+    """PNG 的 base64 前缀 iVBOR 要映射成 image/png，不然某些网关按 jpeg 解会歪。"""
+    captured: dict = {}
+    _vb_install_fakes(monkeypatch, captured)
+    import src.services.vision_service as vs
+
+    vs.describe_image_base64("iVBORw0KGgoAAAANSUhEUg==", prompt="x")
+    parts = captured["messages"][0]["content"]
+    url = next(p["image_url"]["url"] for p in parts if p["type"] == "image_url")
+    assert url.startswith("data:image/png;base64,")

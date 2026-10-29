@@ -44,6 +44,9 @@ def settings():
         self_uin="10000",
         owner_uin="99999",
         mode="L0",
+        # 0 = 系统分配端口。别写 6700：那是生产端口，本机真跑着桥接时
+        # 这 4 条 WS 用例会集体 Errno 10048（2026-10-29 踩过）。
+        listen_port=0,
     )
 
 
@@ -639,3 +642,48 @@ def test_g22c_at_self_survives_into_inbox_payload(bridge, storage):
 
     payload = json.loads(_inbox_rows(storage)[0][2])
     assert payload["at_self"] is True
+
+
+def test_image_only_message_reaches_responder(settings, storage, monkeypatch):
+    """纯图片（一个字都没打）也必须进 responder —— 2026-10-29 实机回归。
+
+    原来 `build_bridge._on_incoming` 里是 `if not text.strip(): return`，
+    只发表情包/图片的消息在进 responder 之前就被扔了；而 `qq_responder.handle()`
+    里那段「收图 → annotate_images 变成 [系统: …] 附言 → 她看得见」因此永远收
+    不到图。现象：发文字有反应，发表情包一点动静都没有，日志里也没有一行。
+
+    变异方式：把判断改回 `if not text.strip(): return` ⇒ 第一条断言红。
+    """
+    from dataclasses import asdict
+
+    from src.services import qq_responder as qr
+    from src.services.qq_bridge import build_bridge
+
+    submitted = []
+
+    class _Stub:
+        def submit(self, payload, contact_id):
+            submitted.append((payload, contact_id))
+
+    # `build_bridge` 里是函数内 `from .qq_responder import build_responder`，
+    # 改模块属性即可命中（不需要真 QqResponder，它要事件循环与 ChatManager）。
+    monkeypatch.setattr(qr, "build_responder", lambda *a, **k: _Stub())
+
+    class _Cfg:
+        def get(self, key, default=None):
+            return asdict(settings) if key == "qq_bridge" else default
+
+    b = build_bridge(_Cfg(), _RecordingChat(storage))
+    assert b is not None
+
+    b._gate.submit("incoming_msg", "owner:99999",
+                   {"text": "", "images": [{"file": "a.jpg"}]},
+                   dedup_key="qq:1")
+    b.drain_once()
+    assert submitted, "纯图片消息被丢在 responder 之前了"
+    assert submitted[0][1] == "owner:99999"
+    assert submitted[0][0]["images"]
+
+    b._gate.submit("incoming_msg", "owner:99999", {"text": ""}, dedup_key="qq:2")
+    b.drain_once()
+    assert len(submitted) == 1, "既没字也没图的事件不该惊动生成"

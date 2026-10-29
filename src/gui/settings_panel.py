@@ -248,6 +248,15 @@ class SettingsPanel(QWidget):
         self._tts_check.blockSignals(True)
         self._tts_check.setChecked(cfg.tts_enabled)
         self._tts_check.blockSignals(False)
+
+        # 桌宠开关：走 config_manager 而不是 cfg 的属性 —— 这个字段是后加的，
+        # 老 settings.json 里没有它，取值口径要与 MainWindow 启动时那一处一致
+        # （都是 `get(..., True)`），否则这里显示"未勾"、启动却照样冒出来。
+        if hasattr(self, "_pet_check") and self._config_manager is not None:
+            self._pet_check.blockSignals(True)
+            self._pet_check.setChecked(
+                bool(self._config_manager.get("ui.pet_enabled", True)))
+            self._pet_check.blockSignals(False)
         self._gptsovits_check.blockSignals(True)
         self._gptsovits_check.setChecked(cfg.gpt_sovits_enabled)
         self._gptsovits_check.blockSignals(False)
@@ -514,6 +523,15 @@ class SettingsPanel(QWidget):
         self._font_spin.setObjectName("GlassInput")
         self._add_form_row(card_lay, "字体大小:", self._font_spin,
                            "10-24px | 默认13px")
+
+        # 桌宠（2026-10-29）：持久开关。输入行的宠物键只管当下这一次开合，
+        # 关掉重启还会回来 —— 使用者要的是「记住我不想要它」。
+        self._pet_check = QCheckBox("桌面显示桌宠")
+        self._pet_check.setObjectName("GlassSwitch")
+        self._add_form_row(card_lay, "桌宠:", self._pet_check,
+                           "关掉后启动不出现 | 输入行的宠物键可随时开合")
+        self._pet_check.toggled.connect(
+            lambda v: self._save_setting("ui.pet_enabled", bool(v)))
 
         lay.addStretch(1)
         return page

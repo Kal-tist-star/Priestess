@@ -120,7 +120,9 @@ class QqBridgeSettings:
                 "qq_bridge.owner_uin 必填：这是唯一能让 trust_tier=0 的号，"
                 "不能从消息内容推断"
             )
-        if not (1 <= int(self.listen_port) <= 65535):
+        # 0 = 让系统分配（测试用）。别把测试钉在 6700：那是生产端口，
+        # 本机真跑着桥接时 4 条 WS 用例会集体 Errno 10048 变红（2026-10-29 踩过）。
+        if not (0 <= int(self.listen_port) <= 65535):
             raise ValueError(f"qq_bridge.listen_port 越界: {self.listen_port}")
 
 
@@ -998,7 +1000,12 @@ def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
                 tracker.note(text)
             except Exception:  # noqa: BLE001 —— 观察件坏了不拖消息
                 logger.warning("主人观察记账失败", exc_info=True)
-        if not text.strip():
+        if not text.strip() and not payload.get("images"):
+            # 2026-10-29 实测踩坑：这里原来只判 `not text.strip()` 就 return，
+            # 于是「只发一张图/一个表情包」的消息在进入 responder 之前就被
+            # 扔掉了 —— 而 `qq_responder.handle()` 里那段「收图 → 她看得见」
+            # （annotate_images 把图变成「[系统: …]」附言）从来没机会跑。
+            # 现象就是：发文字有反应，发表情包完全没反应、日志里连一行都没有。
             return
         responder.submit(payload, contact_id)
 

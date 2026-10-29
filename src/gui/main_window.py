@@ -167,12 +167,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # double_clicked 同形); 再把它推回去, 于是下次启动还是那一套。
         self.pet_overlay.outfit_changed.connect(self._on_outfit_changed)
         self._restore_pet_outfit()
-        self.pet_overlay.show()
-        # 输入行的宠物键必须**如实**反映浮层现状(P3C-4): 这里是浮层唯一被显示的地方
-        # (桌宠右键菜单只有"隐藏"), 所以启动态 = 已显示 = 键已勾选。不这么设的话,
-        # 第一次点它是"勾上但什么都没发生"(setVisible(True) 打不开已经开着的浮层),
-        # 用户得点两下才关得掉。
-        self.chat_view.pet_btn.setChecked(True)
+        self._apply_initial_pet_visibility()
 
         # 桌宠行为引擎
         from ..services.desktop_pet import DesktopPet

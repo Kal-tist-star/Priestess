@@ -282,6 +282,11 @@ KNOWN_SLOW = (
     "test_toast_pet_surfaces.py",
     "test_sim_driver.py",         # 模拟 driver 的邮箱/打桩接口; import scripts/sim, 走全档
     "test_graph_panel.py",        # 关系星图面板: 建 offscreen 顶层窗口 + grab 像素(8 用例 / 1.1s)
+    # 桌宠持久开关(2026-10-29): 5 用例 / 瞬完, 纯配置往返 + 未绑定方法调用。
+    # **它本身够快，本该进 FAST**，但 FAST 的文件数上限是 120 且已满 —— 为了
+    # 不把门禁拖慢，宁可放慢档；核心的配置往返断言在 test_config.py 里也有一份
+    # （那条在快档，能第一时间抓到「存了但读不回来」）。
+    "test_pet_enabled_flag.py",
 )
 
 # 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到

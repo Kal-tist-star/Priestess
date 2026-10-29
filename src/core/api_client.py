@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+import time
 from typing import List
 from enum import Enum
 import anthropic
@@ -658,6 +659,15 @@ class APIClient:
                                             provider == APIProvider.DEEPSEEK, scene))
 
         last_error = None
+        # 2026-10-29：QQ 侧「发了消息不回复、日志里一片空白」排查过一轮 ——
+        # py-spy 显示事件循环空闲、没有任何协程在等 socket，说明请求早就
+        # 结束/失败了，只是**没有一行日志**能看出来它跑过。工具回路是
+        # 唯一一条"失败可能返回空正文却不抛异常"的路径，所以这里把
+        # 请求/返回/超时三处都打出来（INFO 级，量很小：每轮对话一条）。
+        logger.info("chat_tools 请求 model=%s tools=%d msgs=%d max_tokens=%s timeout=%ss scene=%s",
+                    model, len(tools or []), len(kwargs["messages"]),
+                    kwargs.get("max_tokens"), timeout, scene)
+        _t0 = time.monotonic()
         for attempt in range(max_retries):
             try:
                 if _is_async_openai(client):
@@ -669,13 +679,21 @@ class APIClient:
                         loop.run_in_executor(
                             None, lambda: client.chat.completions.create(**kwargs)),
                         timeout=timeout)
-                return self._parse_tool_reply(resp)
+                reply = self._parse_tool_reply(resp)
+                logger.info("chat_tools 返回 %.1fs 正文=%d字 tool_calls=%d",
+                            time.monotonic() - _t0, len(reply.text or ""),
+                            len(reply.tool_calls or []))
+                return reply
             except asyncio.TimeoutError:
                 last_error = Exception(f"API 请求超时（{timeout}秒）")
+                logger.warning("chat_tools 超时（%ss，第 %d/%d 次）",
+                               timeout, attempt + 1, max_retries)
                 if attempt < max_retries - 1:
                     await asyncio.sleep(2 ** attempt + 0.5)
             except Exception as exc:      # noqa: BLE001 - 重试判定在下面
                 last_error = exc
+                logger.warning("chat_tools 异常（第 %d/%d 次）: %r",
+                               attempt + 1, max_retries, exc)
                 if not self._is_retryable(exc) or attempt >= max_retries - 1:
                     raise Exception(f"工具调用失败: {exc}") from exc
                 await asyncio.sleep((2 ** attempt) + random.uniform(0, 1))

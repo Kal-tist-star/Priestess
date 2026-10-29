@@ -300,6 +300,13 @@ class QqResponder:
                 )
                 # 3) 生成。内部的 _route_reply_outbound 会把结果投进 outbox。
                 response = await cm.get_ai_response()
+                # 2026-10-29 排查「发了消息没回」时加的：生成这一段有两条
+                # 静默出口（content 为空 / silence 决策），原来一条日志都不打，
+                # 出问题时只能看到"prompt 装配完就没下文了"。
+                logger.info("QQ 生成完成（%s）: content=%d字 silence=%s",
+                            contact_id,
+                            len(getattr(response, "content", "") or ""),
+                            bool((getattr(response, "metadata", None) or {}).get("silence")))
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
                 if sink is not None:
@@ -312,11 +319,13 @@ class QqResponder:
         content = getattr(response, "content", None) or ""
         if not content.strip():
             self.stats["empty"] += 1
+            logger.info("QQ 回复为空，不发（%s）stats=%s", contact_id, dict(self.stats))
             return None
         # 沉默决策命中时不发（与微信桥接同一口径）
         meta = getattr(response, "metadata", None) or {}
         if meta.get("silence"):
             self.stats["empty"] += 1
+            logger.info("QQ 沉默决策命中，不发（%s）", contact_id)
             return None
         self.stats["replied"] += 1
         if is_group:

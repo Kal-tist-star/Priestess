@@ -14,12 +14,27 @@ class BackgroundWiringMixin:
     """启动后的后台接线：微信 / QQ 桥接 / 生活时钟"""
 
     def _auto_start_wechat(self):
-        """启动时自动连接微信"""
+        """启动时按配置连接微信 —— **默认不连**（`ui.wechat_auto_start`）
+
+        从「无条件自启」改成开关，起因是 2026-10-29 的实机反馈：没有有效
+        token 时必然走扫码，而扫码窗每 4 分钟弹一次、还是模态的，开机就
+        拦一道。要连微信：点聊天区的微信按钮 / 径向菜单「微信连接」——
+        手动入口不受这个开关影响。
+
+        保留方法本体（而不是删掉 __init__ 里那行 singleShot）：三份沙箱
+        都按「启动期延迟回调清单」逐字比对源码里的 QTimer.singleShot，
+        删一处会让三份清单同时失配（见 test_sandbox_patches_every_delayed_callback）。
+        """
         try:
-            if not self._wechat_ctrl.is_running:
-                # setChecked(True) 会触发 toggled 信号 → _handle_wechat_toggle → start()
-                # 不需要再直接调用 start()，否则会启动两次
-                self.chat_view.wechat_btn.setChecked(True)
+            if self._wechat_ctrl.is_running:
+                return
+            _cfg = getattr(self, "config_manager", None)
+            if not bool(getattr(getattr(_cfg, "config", None),
+                                "wechat_auto_start", False)):
+                return
+            # setChecked(True) 会触发 toggled 信号 → _handle_wechat_toggle → start()
+            # 不需要再直接调用 start()，否则会启动两次
+            self.chat_view.wechat_btn.setChecked(True)
         except Exception:
             pass
 

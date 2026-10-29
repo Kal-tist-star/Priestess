@@ -233,6 +233,18 @@ class AppConfig:
     #    本仓"名字和人物对不上"那一族的又一扇门。
     pet_outfits: Dict[str, str] = field(default_factory=dict)
 
+    # 微信桥接：启动时**自动**连接（默认关）。
+    # 从「无条件自启」改成开关，起因是 2026-10-29 的实机反馈：没有有效 token
+    # 时 WechatBot 会走扫码，而扫码窗口每 4 分钟弹一次，开机就怼上来。
+    # 关掉不影响手动入口 —— 聊天区的微信按钮 / 径向菜单「微信连接」一直在。
+    wechat_auto_start: bool = False
+
+    # 桌宠（桌面浮层）：启动时是否显示（默认显示）。
+    # 输入行的宠物键能临时开合，但那个状态各进程内有效、不落盘 —— 关掉重启又
+    # 出现在桌面上。2026-10-29 实机反馈要的是「记住的选择」：设置页与宠物键都
+    # 写这一格，启动时按它决定要不要 show()。
+    pet_enabled: bool = True
+
     # 语音配置
     tts_enabled: bool = True
     auto_speak: bool = True
@@ -315,7 +327,9 @@ class AppConfig:
                 "language": self.language,
                 # dict(...) 不是装饰：不加的话递出去的是**活着的那个字典**，
                 # ConfigManager.set 会改到它 = 绕过 save_config 的"改了没存"。
-                "pet_outfits": dict(self.pet_outfits)
+                "pet_outfits": dict(self.pet_outfits),
+                "wechat_auto_start": self.wechat_auto_start,
+                "pet_enabled": self.pet_enabled,
             },
             "voice": {
                 "tts_enabled": self.tts_enabled,
@@ -395,6 +409,8 @@ class AppConfig:
             window_height=ui.get("window_height", 800),
             language=ui.get("language", "zh-CN"),
             pet_outfits=_str_map(ui.get("pet_outfits")),
+            wechat_auto_start=bool(ui.get("wechat_auto_start", False)),
+            pet_enabled=bool(ui.get("pet_enabled", True)),
 
             # 语音配置
             tts_enabled=voice.get("tts_enabled", True),

@@ -120,3 +120,20 @@ def test_malformed_pet_outfits_does_not_wipe_the_rest():
         assert all(isinstance(k, str) and isinstance(v, str)
                    for k, v in c.pet_outfits.items()), "放进来了非字符串的键值"
         assert c.theme == "light", "坏了一格却把别的格也丢了"
+
+
+def test_pet_enabled_defaults_to_true():
+    """老 settings.json 里没有 `ui.pet_enabled` ⇒ 显示。
+
+    读成 False 等于替使用者做了他没做过的选择（他一升级桌宠就消失了）。
+    """
+    assert AppConfig().pet_enabled is True
+    assert AppConfig.from_dict({"ui": {}}).pet_enabled is True
+
+
+def test_pet_enabled_survives_roundtrip():
+    """只在 to_dict 里加了、from_dict 漏掉 ⇒ 「存了但启动照样显示」，本用例红。"""
+    c = AppConfig()
+    c.pet_enabled = False
+    assert c.to_dict()["ui"]["pet_enabled"] is False
+    assert AppConfig.from_dict(c.to_dict()).pet_enabled is False

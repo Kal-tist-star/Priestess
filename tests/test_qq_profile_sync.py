@@ -90,13 +90,11 @@ def test_longnick_and_status_pushed_with_correct_params(store, sync):
 
     res = asyncio.run(sync.sync_once())
     assert res["pushed"] == ["longnick", "status"]
-    assert sync._bridge.calls[0] == ("set_long_nick",
-                                     {"longNick": "今天也在打排位"})
-    assert sync._bridge.calls[1] == (
-        "set_online_status",
-        {"status": STATUS_CODES["busy"], "ext_status": 0, "battery_status": 100},
-    )
-
+    # 签名走 set_qq_profile 的 personal_note；nickname 只在读得到时才带
+    assert ("set_qq_profile", {"personal_note": "今天也在打排位"}) in sync._bridge.calls
+    assert ("set_online_status",
+            {"status": STATUS_CODES["busy"], "ext_status": 0,
+             "battery_status": 100}) in sync._bridge.calls
 
 def test_small_avatar_skipped_and_stays_pending(store, sync, tmp_path):
     img = _make_png(tmp_path / "tiny.png", size=50)

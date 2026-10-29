@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -51,16 +52,30 @@ _VISION_PROMPT = (
 _AFFIRMATIVE = ("是", "是的", "yes", "Yes", "对")
 _NEGATIVE = ("否", "不是", "no", "No")
 
+# 视觉模型的装饰字符（`**是**` / `「是」` / `"- 是"`）与序号（`1. 是`）。
+_DECOR = re.compile(r"[*_`#>~\"'「」『』]")
+_ORDINAL = re.compile(r"^[\s\d]+[.、)）]\s*")
+
 
 def _decode_first_line(text: str) -> Optional[bool]:
     """从视觉模型的两行回答里读出 yes/no。
 
     返回 ``None`` 表示"读不出结论"（此时调用方按不通过处理）——
     比默认 True 安全：没有明确确认就不换。
+
+    宽容两件事（都是实测踩出来的）：
+    * 模型爱加装饰：``**是**``、``- 是``、``1. 是``，要剥掉再判；
+    * 首行可能是"是\n理由"或"**是**\n理由"—— 只看首行，不看全文，
+      因为理由里常出现"不是真人照片"，全文匹配会把否读成是。
     """
     if not text:
         return None
-    head = text.strip().splitlines()[0].strip() if text.strip() else ""
+    cleaned = _DECOR.sub("", text).strip()
+    head = cleaned.splitlines()[0].strip() if cleaned else ""
+    if not head:
+        return None
+    # 剥掉 "1." "2、" "(1)" 这类序号
+    head = _ORDINAL.sub("", head).strip()
     if not head:
         return None
     # 先判否定，"不是真人"这种句子里含"是"，顺序反了会读成通过

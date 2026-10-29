@@ -46,7 +46,9 @@ SCHEMA_VERSION = 1
 SYNC_INTERVAL_S = 30.0
 
 ACTION_AVATAR = "set_qq_avatar"
-ACTION_LONGNICK = "set_long_nick"
+# NapCat 4.18 没有 set_long_nick（实测回「不支持的Api set_long_nick」），
+# 签名只能走 set_qq_profile 的 personal_note 字段。
+ACTION_LONGNICK = "set_qq_profile"
 ACTION_STATUS = "set_online_status"
 
 # 本地 kind（PersonaSelf.set_status 的语义）↔ NapCat 的数值码。
@@ -172,8 +174,20 @@ class QqProfileSync:
         if kind == "avatar":
             return await self._push_avatar(snap["avatar"])
         if kind == "longnick":
-            await self._bridge.call_action(ACTION_LONGNICK,
-                                           {"longNick": snap["longnick"]})
+            # NapCat 的 set_qq_profile 把 nickname 列为必填（少传回
+            # "Schema compilation error: Expected required property"），
+            # 所以先读当前昵称原样带回去，只动 personal_note。
+            nick = ""
+            try:
+                info = await self._bridge.call_action("get_login_info", {})
+                if isinstance(info, dict):
+                    nick = str(info.get("nickname") or "")
+            except Exception:  # noqa: BLE001 - 读不到就当没有，不阻断推送
+                nick = ""
+            params: Dict[str, Any] = {"personal_note": snap["longnick"]}
+            if nick:
+                params["nickname"] = nick
+            await self._bridge.call_action(ACTION_LONGNICK, params)
             return {"ok": True}
         if kind == "status":
             code = STATUS_CODES.get(snap["status"])

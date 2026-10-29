@@ -276,6 +276,27 @@ class MessageFlowMixin:
         else:
             self.voice_service.stop_recording()
 
+    def _apply_initial_pet_visibility(self):
+        """启动时的桌宠态：读 `ui.pet_enabled`，浮层与输入行那只键同步。
+
+        2026-10-29 实机反馈之前，`main_window.__init__` 里是硬编码的
+        `self.pet_overlay.show()` + `pet_btn.setChecked(True)` —— 关掉浮层重启
+        又回来。键必须**如实**反映浮层现状(P3C-4)：这里是浮层唯一被显示的地方
+        （右键菜单只有"隐藏"），不这么设的话第一次点它是"勾上但什么都没发生"
+        （setVisible(True) 打不开已经开着的浮层），用户得点两下才关得掉。
+
+        搬来这里是 LOC 棘轮的缘故：`main_window.py` 有"只许下降"的行数上限，
+        而这段本来就是 `_handle_pet_toggle` 的启动期兄弟。
+        """
+        if not hasattr(self, 'pet_overlay'):
+            return
+        on = True
+        if getattr(self, 'config_manager', None) is not None:
+            on = bool(self.config_manager.get("ui.pet_enabled", True))
+        self.pet_overlay.setVisible(on)
+        if hasattr(self, 'chat_view'):
+            self.chat_view.pet_btn.setChecked(on)
+
     def _handle_pet_toggle(self, checked):
         """输入行的宠物键 → 桌宠浮层的开合(P3C-4; 此前只有 show, 没有回来的入口)
 
@@ -288,6 +309,11 @@ class MessageFlowMixin:
         """
         if hasattr(self, 'pet_overlay'):
             self.pet_overlay.setVisible(bool(checked))
+            # 落盘（2026-10-29）：这只键原来是纯运行时状态，关掉浮层重启又回来。
+            # 右键菜单的「隐藏」这条路径不经过这里（直连 hide()），所以它仍不同步
+            # 按钮、也不落盘 —— 已知残余，与上面那段说明同一口径。
+            if getattr(self, 'config_manager', None) is not None:
+                self.config_manager.set("ui.pet_enabled", bool(checked))
 
     def _on_voice_recognized(self, text):
         if text and text.strip():

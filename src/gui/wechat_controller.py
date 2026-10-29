@@ -43,6 +43,10 @@ class WeChatController:
         self._status_signal = status_signal
         self._bot = None
         self._thread = None
+        # 扫码弹窗只弹一次(见 _update_ui)。`_qr_dialog` 只是保引用:
+        # 非模态窗口若没人持有 Python 引用, 会被 GC 掉、窗口瞬间消失。
+        self._qr_notified = False
+        self._qr_dialog = None
 
         # 连接信号
         self._status_signal.connect(self._update_ui)
@@ -82,6 +86,7 @@ class WeChatController:
         if self._bot:
             self._bot.stop()
             self._bot = None
+        self._drop_qr_dialog()
         self._status_label.setText("")
         self._set_state("idle")
 
@@ -90,8 +95,19 @@ class WeChatController:
         if self._bot:
             self._bot.revoke()
             self._bot = None
+        self._drop_qr_dialog()
         self._status_label.setText("")
         self._set_state("idle")
+
+    def _drop_qr_dialog(self):
+        """收起遗留的扫码窗并复位"只弹一次"标记（下次手动开启还能弹）"""
+        self._qr_notified = False
+        d, self._qr_dialog = self._qr_dialog, None
+        if d is not None:
+            try:
+                d.close()
+            except Exception:
+                pass
 
     def _on_status(self, status: str, detail: str = ""):
         """微信状态回调（从后台线程调用，通过信号回到主线程）"""
@@ -133,7 +149,13 @@ class WeChatController:
         self._status_label.setText(text)
         self._set_state(state)
         if status == "qr_ready":
-            self._show_qr_dialog(detail)
+            # 只弹第一次。bot 侧 run() 是 `while not await login()` 的死循环,
+            # 二维码 4 分钟超时后会再来一次 qr_ready; 每次都 exec() 就是每 4 分钟
+            # 一块模态遮罩砸脸上(2026-10-29 实测: 用户关一次弹一次, 以为程序坏了)。
+            # 后续 qr_ready 只更新状态栏文案 —— 想再看弹窗就重新开关一次微信按钮。
+            if not self._qr_notified:
+                self._qr_notified = True
+                self._show_qr_dialog(detail)
         elif status == "error":
             self._status_label.setToolTip(detail)
 
@@ -233,4 +255,12 @@ class WeChatController:
         btn_layout.addWidget(close_btn)
 
         layout.addLayout(btn_layout)
-        dialog.exec()
+        # 非模态: 扫码是"有空再处理"的事, 不该挡住聊天窗口(模态 exec 期间
+        # 主窗口不响应输入)。关窗只关窗, bot 仍在轮询 —— 这是原设计,
+        # 但现在不会再自动弹第二次。
+        dialog.finished.connect(self._on_qr_closed)
+        dialog.show()
+        self._qr_dialog = dialog
+
+    def _on_qr_closed(self, _result: int = 0):
+        self._qr_dialog = None

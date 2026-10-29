@@ -41,7 +41,7 @@ PERSONA = "银狼"
 
 def _settings() -> QqBridgeSettings:
     return QqBridgeSettings(
-        enabled=True, mode="L0", listen_host="127.0.0.1", listen_port=6702,
+        enabled=True, mode="L0", listen_host="127.0.0.1", listen_port=0,
         token="t", owner_uin="10000", persona=PERSONA, self_uin="99999",
     )
 

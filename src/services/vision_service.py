@@ -177,7 +177,11 @@ def describe_image_base64(image_base64: str, model: str = "",
                 vision_model = model or getattr(cfg.config, "deepseek_vision_model", "deepseek-flash")
                 resp = client.chat.completions.create(
                     model=vision_model,
-                    max_tokens=300,
+                    # 900 而不是 300：deepseek-flash 是推理型，思考链先烧 token 再出正文。
+                    # 实测「判断这张图是不是银狼」用掉 446 个 reasoning token，
+                    # 预算 300 时正文被挤成空串（finish_reason=length），调用方看到的是
+                    # "视觉模型没给出明确结论" —— 头像闸门因此永远不过，她换不了头像。
+                    max_tokens=900,
                     messages=[{
                         "role": "user",
                         "content": [
@@ -190,7 +194,13 @@ def describe_image_base64(image_base64: str, model: str = "",
                 if text:
                     log.info(f"DeepSeek Vision({vision_model}): {text[:80]}")
                     return text
-                log.debug(f"DeepSeek Vision({vision_model}) 返回空内容 —— 该模型可能不支持图像理解")
+                log.warning(
+                    "DeepSeek Vision(%s) 返回空正文（finish_reason=%s, reasoning=%d tok）"
+                    " —— 预算不够或模型不支持图像理解",
+                    vision_model,
+                    getattr(resp.choices[0], "finish_reason", "?"),
+                    len(getattr(resp.choices[0].message, "reasoning_content", "") or ""),
+                )
             except Exception as e:
                 log.debug(f"DeepSeek Vision 失败: {e}")
 
