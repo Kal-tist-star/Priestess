@@ -483,7 +483,7 @@ def test_ai_bubble_background_composites_the_card_token(chat):
             # (深色档会量到 #0f0f0f), 合成对上的就不是"实际底"了。
             img = chat.grab().toImage()
             tl = b.mapTo(chat, b.rect().topLeft())
-            cx, cy = b.width() // 2, max(b.height() // 2, 1)
+            cx, cy = b.width() // 2, max(b.height() - 5, 1)   # v2 文楷度量: h//2 踩字形 AA, 底部 padding 是净空
             center = QColor(img.pixel(tl.x() + cx, tl.y() + cy)).name()
 
             # 气泡同高度、右方空白处的像素 = 气泡中心**下方**的实际聊天区底
@@ -1899,7 +1899,7 @@ def test_send_button_is_the_persona_accent(chat):
                 chat.grab()
                 want = styles.resolved_tokens()["primary"]
                 b = chat.send_btn
-                got = _px(b, b.width() // 2, b.height() // 2)
+                got = _px(b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔(见 send 采样注)
                 assert _max_channel_delta(got, want) <= 2, \
                     f"{mode}/{persona}: 发送键底 {got} != 角色色 {want}"
     finally:
@@ -1921,6 +1921,9 @@ _SEND_HOVER_BELOW_3 = {
     ("dark", "flare"),
     ("dark", "kelsier"),
     ("dark", "puresis"),
+    # 大肥鱼(2026-10-30 接入): 深色档 hover 也落在 3.0 以下 —— 与上面四只同一个成因,
+    # 不是新配色惹的祸。浅色档两侧都达标, 所以只登记 dark 这一半。
+    ("dark", "dafeiyu"),
 }
 
 
@@ -1956,7 +1959,7 @@ def test_send_button_resting_ink_is_readable_in_both_themes(chat):
                 assert ink.group(1) == t["emphasis_text"], \
                     f"{mode}/{persona}: 墨色 {ink.group(1)} != 令牌 emphasis_text"
                 b = chat.send_btn
-                bg = _px(b, b.width() // 2, b.height() // 2)
+                bg = _px(b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔
                 ratio = contrast_ratio(ink.group(1), bg)
                 assert ratio >= 3.0, \
                     f"{mode}/{persona}: 发送键常态墨色对底 {bg} 只有 {ratio:.2f} < 3.0"
@@ -2001,11 +2004,11 @@ def test_send_button_hover_contrast_shortfall_is_registered(chat):
                 chat.grab()
                 t = styles.resolved_tokens()
                 b = chat.send_btn
-                rest = _px_in(chat, b, b.width() // 2, b.height() // 2)
+                rest = _px_in(chat, b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔
 
                 with _pointer_hover(chat, b):
                     chat.grab()
-                    hov = _px_in(chat, b, b.width() // 2, b.height() // 2)
+                    hov = _px_in(chat, b, 10, b.height() - 10)   # v2: 同采样点
                 assert hov != rest, f"{mode}/{persona}: 指针进到按钮上也没翻 :hover"
                 ratio = contrast_ratio(t["primary"], hov)
                 if ratio < 3.0:
@@ -2378,7 +2381,7 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
         chat.refresh_theme()
         chat.grab()
         t = styles.resolved_tokens()
-        base = _px_in(chat, b, b.width() // 2, b.height() // 2)
+        base = _px_in(chat, b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔
         assert _max_channel_delta(base, t["primary"]) <= 2, \
             f"前置: 发送键常态底 {base} 就不是角色色 {t['primary']}"
 
@@ -2387,7 +2390,7 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
             mid = b.mapTo(chat.input_container, b.rect().center()).y()
             backdrop = _px_in(chat, chat.input_container, 6, mid)
             want = _composite_over(t["primary_glow"], backdrop)
-            got = _px_in(chat, b, b.width() // 2, b.height() // 2)
+            got = _px_in(chat, b, 10, b.height() - 10)   # v2: 同 base 的净空点, 避开 ↑ 竖笔
         assert got != base, "指针进到按钮上也没能翻 :hover(本用例失去意义)"
         assert _max_channel_delta(got, want) <= 2, (
             f"hover 底 {got} != primary_glow({t['primary_glow']}) 压在容器底 "
@@ -2423,7 +2426,7 @@ def test_input_row_children_composite_their_tokens(chat):
                 mid = w.mapTo(c, QPoint(w.width() // 2, w.height() // 2)).y()
                 backdrop = _px_in(chat, c, 6, mid)
                 want = _composite_over(t[token_key], backdrop)
-                got = _px_in(chat, w, w.width() // 2, w.height() // 2)
+                got = _px_in(chat, w, 6, w.height() - 7)   # v2: ⋯ 字形带压中心, 采左下净空
                 assert _max_channel_delta(got, want) <= 2, (
                     f"{mode}/{attr}: {got} != {token_key}({t[token_key]}) 压在容器底 "
                     f"{backdrop} 上的合成值 {want}")
@@ -3340,7 +3343,7 @@ def test_tool_keys_claim_the_checked_contract(chat):
                 mid = btn.mapTo(c, QPoint(btn.width() // 2, btn.height() // 2)).y()
                 backdrop = _px_in(chat, c, 6, mid)
                 want = _composite_over(decl, backdrop)
-                got = _px_in(chat, btn, btn.width() // 2, btn.height() // 2)
+                got = _px_in(chat, btn, 6, btn.height() - 7)   # v2: 字形带压中心, 采左下净空
                 assert _max_channel_delta(got, want) <= 2, (
                     f"{mode}/{key}: 选中态的底 {got} != 声明 {decl} 压在容器底 "
                     f"{backdrop} 上的合成值 {want}")

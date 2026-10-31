@@ -91,7 +91,12 @@ def get_theme_markdown_colors() -> dict:
     t = styles.resolved_tokens()
     p = t["primary"]
     return {
-        "code_bg": _opaque(t["bg_input"], t["bg_start"]),
+        # 代码块底 = "凹面"语义。v2 墨空后深色档若沿用 bg_input(白纱)压 bg_start,
+        # 会把代码块抬到和角色主色几乎同亮度(银狼 link 对 code_bg 只有 2.44,
+        # 3.0 门禁红) —— 深色档改黑纱压 bg_end(比气泡更暗一档, 主色对比 4.5+,
+        # 五角色全过); 浅色档维持原配方(纸窗上 bg_input 实心压 bg_start)。
+        "code_bg": (_opaque("rgba(0,0,0,0.25)", t["bg_end"]) if t["mode"] == "dark"
+                    else _opaque(t["bg_input"], t["bg_start"])),
         "code_text": t["text_primary"],
         "code_border": t["border"],
         "text_secondary": t["text_secondary"],   # 代码块语言标签等弱化前景色
@@ -265,7 +270,7 @@ def _render_inline(text: str, theme_colors: dict) -> str:
         lambda m: (
             f'<code style="background:{theme_colors["code_bg"]};'
             f'color:{theme_colors["code_text"]};padding:1px 6px;border-radius:4px;'
-            f'font-family:Consolas,monospace;font-size:{base - 1}px;">'
+            f'font-family:JetBrains Mono,Consolas,monospace;font-size:{base - 1}px;">'
             f'{m.group(1)}</code>'
         ),
         text
@@ -319,7 +324,7 @@ def _render_code_block(code: str, lang: str, theme_colors: dict) -> str:
             # quote_border 仍留给引用块左边框(那里语义正确)。
             f'<div style="font-size:{base - 2}px;color:{theme_colors["text_secondary"]};'
             f'padding:6px 12px 0 12px;'
-            f'font-family:Consolas,monospace;">{escape(lang)}</div>'
+            f'font-family:JetBrains Mono,Consolas,monospace;">{escape(lang)}</div>'
         )
 
     return (
@@ -328,7 +333,7 @@ def _render_code_block(code: str, lang: str, theme_colors: dict) -> str:
         f'border-radius:8px;margin:6px 0;overflow:hidden;">'
         f'{lang_label}'
         f'<pre style="margin:0;padding:8px 12px;overflow-x:auto;'
-        f'font-family:Consolas,monospace;font-size:{base - 1}px;'
+        f'font-family:JetBrains Mono,Consolas,monospace;font-size:{base - 1}px;'
         f'color:{theme_colors["code_text"]};'
         f'white-space:pre-wrap;word-wrap:break-word;">'
         f'{code}</pre></div>'

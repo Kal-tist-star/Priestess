@@ -20,6 +20,7 @@ from PyQt6.QtGui import QFont, QFontDatabase, QColor
 #  新令牌层接入 (P1) — 旧 Theme/COLORS 全部保留, 此处只加新 API
 # ============================================================
 from . import design_tokens as _dt
+from . import fonts as _fonts   # v2 字体家族常量（纯数据, 无 Qt 依赖）
 
 _persona_accent = _dt.DEFAULT_PERSONA
 _theme_mode = _dt.DEFAULT_MODE
@@ -243,7 +244,11 @@ def _available_families():
 # 家族候选表(按优先级)。pt 与 px 两套出口共用这两张表 —— 分开写就是两份真相,
 # 改一处漏一处就是"同一个 UI 里两种字体"。
 MONO_FAMILIES = ("JetBrains Mono", "Cascadia Code", "Consolas", "Courier New")
-SANS_FAMILIES = ("Microsoft YaHei", "Noto Sans SC", "SimHei")
+# v2(2026-11-01 计划书 §3.3): 正文 = 霞鹜文楷(随包注册, 见 .fonts.register_bundled_fonts
+# —— 注册必须发生在任何家族解析**之前**, conftest/main.py 两个调用点都排在最前)。
+# 没注册成功时逐级回落: 完整版文楷 → 系统楷体 → 雅黑。家族名须与 TTF 内部名逐字一致。
+SANS_FAMILIES = (_fonts.FAMILY_CJK, "LXGW WenKai", "KaiTi",
+                 "Microsoft YaHei", "Noto Sans SC", "SimHei")
 
 
 # ── 三个 pt 出口已在 P6 删除（`mono_font` / `sans_font` / `_try_mono_font`）──

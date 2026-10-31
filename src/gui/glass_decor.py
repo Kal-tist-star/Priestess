@@ -151,16 +151,24 @@ QWidget#settingsPanel {{
     border-bottom-right-radius: {r['drawer']}px;
 }}
 /* ── 页面容器表面 ── 比卡片低一档。深色与 bg_card 同值(逐层叠加提亮, 零回归);
-   浅色必须比卡片暗, 否则容器与卡片同为 #ffffff, 卡片只剩 1px 边框可辨。 */
+   浅色必须比卡片暗, 否则容器与卡片同为 #ffffff, 卡片只剩 1px 边框可辨。
+   v2(2026-11-01) Liquid Glass 双缘: 上缘高光/下缘暗缘(计划书 §1.5) —— QSS 无
+   box-shadow, 双缘用**分边描边**表达; 左右仍走常规 border。 */
 #GlassSurface {{
     background: {t['bg_container']};
-    border: 1px solid {t['border']};
+    border-top: 1px solid {t['glass_edge_top']};
+    border-left: 1px solid {t['border']};
+    border-right: 1px solid {t['border']};
+    border-bottom: 1px solid {t['glass_edge_bottom']};
     border-radius: {r['card']}px;
 }}
-/* ── 卡片/分组 ── */
+/* ── 卡片/分组 ── 双缘同上(高光在上、暗缘在下 = 光从上方来) */
 #GlassCard {{
     background: {t['bg_card']};
-    border: 1px solid {t['border']};
+    border-top: 1px solid {t['glass_edge_top']};
+    border-left: 1px solid {t['border']};
+    border-right: 1px solid {t['border']};
+    border-bottom: 1px solid {t['glass_edge_bottom']};
     border-radius: {r['card']}px;
 }}
 #GlassSectionTitle {{

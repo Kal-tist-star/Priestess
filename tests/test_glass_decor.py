@@ -432,3 +432,25 @@ def test_send_button_resting_ink_readable_in_both_themes_token_arithmetic():
     # 变了红的只有"看不见的那一档"。所以这里显式钉住"两档 × 全角色"都跑过了。
     assert visited == {(m, k) for m in ("dark", "light") for k in dt.ACCENTS}, (
         f"跑过的档位不全: {sorted(visited)} —— 判据是**关类**的, 收窄循环等于偷偷放行")
+
+
+def test_liquid_glass_edges_are_wired_into_the_contract():
+    """v2 批 N0 变异门禁: Liquid Glass 双缘必须真的写进 #GlassCard 契约
+
+    有人删掉 glass_qss 里的分边描边(改回单一 border) → 这里红;
+    有人把 edge_top/edge_bottom 的**取值来源**改成字面量 → 断言读令牌,
+    令牌拨动后字面量不同步也红(test_design_tokens 的亮度不变量管方向,
+    这条管"契约里真的出现了令牌值")。
+    """
+    from src.gui import design_tokens as dt
+    from src.gui.glass_decor import glass_qss
+    for mode in ("dark", "light"):
+        t = dt.resolve("silver_wolf", mode)
+        qss = glass_qss(t)
+        card = qss[qss.index("#GlassCard"):]
+        card = card[:card.index("}")]   # card 从 #GlassCard 起, 首个 } 即块尾
+        assert f"border-top: 1px solid {t['glass_edge_top']};" in card, \
+            f"{mode}: #GlassCard 缺上缘高光(liquid glass 双缘被拆了?)"
+        assert f"border-bottom: 1px solid {t['glass_edge_bottom']};" in card, \
+            f"{mode}: #GlassCard 缺下缘暗缘"
+        assert card.count("1px solid") == 4, f"{mode}: 双缘写法退化成单边框?"

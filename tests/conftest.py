@@ -273,6 +273,10 @@ def _qt_app_lives_for_the_whole_session():
     global _QT_APP
     from PyQt6.QtWidgets import QApplication
     _QT_APP = QApplication.instance() or QApplication([])
+    # 视觉语言 v2(2026-11-01): 随包字体注册 —— 离屏门禁必须与真机同一套字体
+    # 度量, 否则文楷生效后像素基线就是两把尺子。必须赶在**任何**控件构建前。
+    from src.gui.fonts import register_bundled_fonts
+    register_bundled_fonts()
     yield _QT_APP
     # 故意不 del: 会话结束后进程即退, 这里把引用交还给解释器收尾即可;
     # 若在 sessionfinish 前后析构, Qt 侧还会再经历一次"app 没了"的状态。

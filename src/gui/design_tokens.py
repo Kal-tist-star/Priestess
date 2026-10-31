@@ -1,6 +1,7 @@
-"""设计令牌层 — 深空玻璃重设计（纯数据, 无 Qt 依赖）
+"""设计令牌层 — 视觉语言 v2「墨空 / 纸窗」（纯数据, 无 Qt 依赖）
 
-规格来源: docs/superpowers/specs/2026-09-10-ui-redesign-design.md
+规格来源: docs/superpowers/plans/2026-11-01-视觉语言v2-墨空纸窗计划书.md §3（当前）
+          docs/superpowers/specs/2026-09-10-ui-redesign-design.md（v1 深空玻璃, 历史参照）
 
 颜色格式契约（消费方必读）:
   - "#RRGGBB"  → 可交给 QColor / 需要具体色的场景
@@ -51,6 +52,12 @@ class BasePalette:
     error: str
     success: str
     warning: str
+    # ── 视觉语言 v2 新增（2026-11-01, 计划书 §3.1）──
+    ambient_tint: str       # 氛围层主色: 深=星云 rgba / 浅=月白水洗 rgba
+    ambient_warm: str       # 氛围层暖色: 深=Flexoki 暖金 / 浅=暖纸光
+    glass_edge_top: str     # Liquid Glass 上缘高光（亮缘）
+    glass_edge_bottom: str  # Liquid Glass 下缘暗缘（厚度感）
+    glass_sheen: str        # 流动光泽窄带色（12s 扫过, reduced-motion 全停）
 
 
 @dataclass(frozen=True)
@@ -71,32 +78,50 @@ class PersonaAccent:
     light_emphasis_stops: Tuple[str, str]
 
 
-# ── 深色底座（spec §3.1）──
+# ── 深色底座「墨空」（视觉语言 v2, 2026-11-01 用户拍板, 计划书 §3.1）──
+#    Flexoki 式冷灰阶（非纯黑, 用户明确"高级感的淡灰色"）+ 银狼蓝紫星云氛围 +
+#    Liquid Glass 双缘高光。取代 2026-10-31 的"静水"深色档（定调 10 皮肤 A 已作废）。
+#    text_hint 初值 #8e96a4 对 bg_end 实测 4.69（旧静水 #746b8e 只有 2.83）。
 DARK_BASE = BasePalette(
-    bg_start="#0b0f16", bg_end="#151c2c",
-    bg_card="rgba(255,255,255,0.06)", bg_hover="rgba(255,255,255,0.10)",
-    bg_input="rgba(255,255,255,0.06)",
-    overlay_bg="#0d1117", overlay_shadow="rgba(0,0,0,0.40)",
-    bg_container="rgba(255,255,255,0.06)",   # = bg_card, 保持深色逐像素不变
-    text_primary="#e6edf3", text_secondary="#b6c2cf", text_hint="#8b949e",
-    border="rgba(255,255,255,0.12)", border_soft="rgba(255,255,255,0.08)",
+    bg_start="#3a3e45", bg_end="#292c32",          # 墨空: 冷灰阶 175° 渐变
+    bg_card="rgba(255,255,255,0.065)", bg_hover="rgba(255,255,255,0.10)",
+    bg_input="rgba(255,255,255,0.075)",
+    overlay_bg="#2b2e35", overlay_shadow="rgba(0,0,0,0.40)",
+    bg_container="rgba(255,255,255,0.065)",   # = bg_card, 保持深色逐层叠加提亮
+    text_primary="#edeff4", text_secondary="#bcc3cf", text_hint="#8e96a4",
+    border="rgba(230,235,248,0.14)", border_soft="rgba(230,235,248,0.075)",
     scrollbar_bg="rgba(255,255,255,0.04)", scrollbar_thumb="rgba(255,255,255,0.16)",
     error="#ff5f72", success="#3fd08a", warning="#e8b34b",
+    # 氛围层（v2 新增）: 星图侧银狼蓝紫星云 + 对角一点 Flexoki 暖金
+    ambient_tint="rgba(111,123,255,0.13)", ambient_warm="rgba(223,180,49,0.05)",
+    # Liquid Glass 双缘 + 流动光泽（v2 新增, 消费方 glass_decor.glass_qss）
+    glass_edge_top="rgba(255,255,255,0.10)", glass_edge_bottom="rgba(0,0,0,0.14)",
+    glass_sheen="rgba(255,255,255,0.07)",
 )
 
-# ── 浅色底座（spec §3.2）──
+# ── 浅色底座「纸窗」（视觉语言 v2, 2026-11-01 用户拍板, 计划书 §3.1）──
+#    Flexoki 纸阶 + 月白水洗氛围；文字是墨色（#33302a 系）, 点缀靛/黛青/印章红由
+#    PersonaAccent 承担。卡片保持**不透明实心**（P2-3c 抬升阶梯 + 浅色实心门禁,
+#    计划书 §3.1 回写注: 纸感靠色相不靠 alpha —— QTextBrowser 半透明门禁与
+#    "浅色不得半透明"的既有裁定都依赖它）。
+#    抬升阶梯（P2-3c 门禁）: 画布顶 #faf5e8(0.925) < 抽屉/容器 #fcf8ec(0.945)
+#    < 卡片 #fffdf6(0.970) —— 计划书初稿 #fdfbf4 起点比抽屉亮, 阶梯反了,
+#    已按门禁回写（§3.1 表同步更正）。text_hint #8a8168 对 bg_end 实测 3.30。
 LIGHT_BASE = BasePalette(
-    bg_start="#f2f4f9", bg_end="#e9ecf5",
-    bg_card="#ffffff", bg_hover="#f4f6fb",
-    bg_input="#f2f3f8",
-    # P2-3c: 抽屉底必须比卡片(bg_card=#ffffff)暗一档, 否则卡片只剩 1px 边框可辨。
-    # 抬升阶梯: 画布 bg_start #f2f4f9 < 抽屉 overlay_bg #f7f8fc < 卡片 #ffffff
-    overlay_bg="#f7f8fc", overlay_shadow="rgba(30,40,90,0.16)",
-    bg_container="#f7f8fc",             # 与抽屉同档, 但比卡片 #ffffff 暗 → 卡片浮起
-    text_primary="#23272f", text_secondary="#4b5563", text_hint="#7a8698",
-    border="#e3e7f0", border_soft="#eceff5",
-    scrollbar_bg="#eef0f6", scrollbar_thumb="#c9cfdb",
+    bg_start="#faf5e8", bg_end="#efe9d8",
+    bg_card="#fffdf6", bg_hover="#f6f2e4",
+    bg_input="#f3eee0",
+    overlay_bg="#fcf8ec", overlay_shadow="rgba(66,60,48,0.14)",
+    bg_container="#fcf8ec",
+    text_primary="#33302a", text_secondary="#6a6252", text_hint="#8a8168",
+    border="#dad3c2", border_soft="#e6e0d2",
+    scrollbar_bg="#efead9", scrollbar_thumb="#d8d1bc",
     error="#d93a52", success="#1e9e63", warning="#b97f18",
+    # 氛围层（v2 新增）: 月白水洗（zhongguose 月白 #d6ecf0 调出）+ 暖纸光
+    ambient_tint="rgba(214,236,240,0.55)", ambient_warm="rgba(240,220,170,0.35)",
+    # Liquid Glass 双缘 + 光泽（浅色高光更亮、底缘用暖紫灰替代纯黑）
+    glass_edge_top="rgba(255,255,255,0.75)", glass_edge_bottom="rgba(66,50,90,0.06)",
+    glass_sheen="rgba(255,255,255,0.42)",
 )
 
 BASES: Mapping[str, BasePalette] = MappingProxyType({"dark": DARK_BASE, "light": LIGHT_BASE})
@@ -144,9 +169,23 @@ ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
         # 气泡亮端压暗(亮度<=0.30, 保持色相): 原 #a98cf0 对白字仅 2.73
         bubble_me_stops=("#5b3fb0", "#8f6fd8"), bubble_me_text="#ffffff",
         emphasis_stops=("#a98cf0", "#ffffff"),
-        bg_override=("#0d0820", "#171034"),
+        bg_override=("#34313f", "#282533"),   # v2 墨空底上的紫黑变体（2026-11-01, 仅深色）
         light_bubble_me_stops=("#6a48c8", "#8f6fd8"),
         light_emphasis_stops=("#6a48c8", "#c9b6ff"),
+    ),
+    # 大肥鱼(DeepSeek 鲸鱼娘): 主色取她那条围裙上的鲸蓝, 次级是白蕾丝/白腹,
+    # 第三色是水花青。深色底 #0b0f16 上 #4d9fe8 对比 6.7; 浅色档 #1f6fb5 对白底
+    # 5.3、对 bg_end #e9ecf5 4.7 —— 都过 4.5(正文级), 对比度门禁逐条盖着。
+    "dafeiyu": PersonaAccent(
+        key="dafeiyu", label="大肥鱼",
+        primary="#4d9fe8", primary_glow="rgba(77,159,232,0.24)",
+        light_primary="#1f6fb5",
+        secondary="#ffffff", tertiary="#7fd6e8",
+        bubble_me_stops=("#1b5a94", "#3f8fd6"), bubble_me_text="#ffffff",
+        emphasis_stops=("#4d9fe8", "#a9d4f5"),
+        bg_override=None,
+        light_bubble_me_stops=("#1f6fb5", "#2a72b8"),
+        light_emphasis_stops=("#1f6fb5", "#7fb8e8"),
     ),
 })
 
@@ -159,7 +198,7 @@ BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(消费方: glass_decor.glass
 # 所以把值改成 180 追认竖直、并让渲染**真的读它**(见 bg_gradient_line), spec §3.1/§3.2 同步更正。
 # 消费门禁: tests/test_chat_theme_switch.py 的两条(拨动本常量, 断表跟不跟、像素转不转轴)。
 BG_ANGLE = 180
-EMPHASIS_TEXT = "#0b0f16"  # 强调件(渐变徽记)文字色: 浅端 >=3.0(实测最低5.69); 全停靠点最低 3.08(普瑞赛斯浅色 #6a48c8)
+EMPHASIS_TEXT = "#100f0f"  # 强调件(渐变徽记)文字色: v2 取 Flexoki ink(墨), 与纸窗正文同源; 浅端 >=3.0 实测最低 8.6+
 RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
@@ -296,6 +335,10 @@ def resolve(persona_key: str, mode: str) -> dict:
         "border": base.border, "border_soft": base.border_soft,
         "scrollbar_bg": base.scrollbar_bg, "scrollbar_thumb": base.scrollbar_thumb,
         "error": base.error, "success": base.success, "warning": base.warning,
+        # 视觉语言 v2 新增字段（计划书 §3.1）
+        "ambient_tint": base.ambient_tint, "ambient_warm": base.ambient_warm,
+        "glass_edge_top": base.glass_edge_top, "glass_edge_bottom": base.glass_edge_bottom,
+        "glass_sheen": base.glass_sheen,
         # 角色点缀
         "primary": accent.light_primary if is_light else accent.primary,
         "primary_glow": accent.primary_glow,

@@ -227,11 +227,30 @@ def _pointer_hover(win, widget):
 
 # 固定采样点(1200x750 的默认窗口几何下量得, 见 main_window.init_ui 的 setGeometry)。
 # 三个按钮类控件不用固定坐标 —— 用 _center() 取活几何中心, 布局变了自己会跟。
-CHAT_PT = (600, 400)        # 聊天区底(消息滚动区)
-INPUT_PT = (600, 700)       # 输入框(QTextEdit)
-CONTAINER_PT = (52, 700)    # 输入行容器自己的左内边距(输入框左边那 12px)
+# 2026-10-31（布局 D / 定调 10）：聊天区不再贴着 Rail —— 星图舱吃了左边，
+# 对话舱按三档主角定宽。CHAT/INPUT/CONTAINER 三点改为从 chat_view 的**实时
+# 几何**推导（_pts(win)），TITLE/HEADER 两面横贯全窗不受舱位影响，保留常量。
+CHAT_PT = (600, 400)        # 聊天区底(消息滚动区) —— 仅作回退, 正路走 _pts()
+INPUT_PT = (600, 700)       # 输入框(QTextEdit) —— 同上
+CONTAINER_PT = (52, 700)    # 输入行容器左内边距 —— 同上
 TITLE_PT = (600, 20)        # 标题栏底(y=20 落在 42px 高的条内)
 HEADER_PT = (600, 83)       # 角色头部底(45+78 之内)
+
+
+def _pts(win):
+    """聊天区三面采样点：从 chat_view 的实时几何推导（布局 D 适配）。
+
+    chat 点取滚动区上部 1/3（避开输入行与气泡密集的下半区）；input 点取
+    输入框中部；container 点取输入行容器左内边距（chat_view 左缘 + 6px,
+    输入框左边那 12px 的空档）。同一帧里取 —— 调用方(_surfaces)只调一次。
+    """
+    tl = win.chat_view.mapTo(win, win.chat_view.rect().topLeft())
+    w, h = win.chat_view.width(), win.chat_view.height()
+    x = tl.x() + min(200, max(40, w // 2))
+    y_chat = tl.y() + max(80, h // 3)
+    y_input = tl.y() + h - 40
+    return {"chat": (x, y_chat), "input": (x, y_input),
+            "container": (tl.x() + 6, y_input)}
 
 
 # ── 期望色的推导工具(P3C-3) ──
@@ -417,19 +436,24 @@ def _surfaces(win):
     from src.gui import styles
     tk = styles.resolved_tokens()      # 全部采样面的唯一期望来源(P5-A 起含条/头部)
     cv = win.chat_view
+    # 聊天区三面采样点（布局 D: 从 chat_view 实时几何推导, 见 _pts）—— 同一帧里量
+    pts = _pts(win)
+    chat_pt, input_pt, container_pt = pts["chat"], pts["input"], pts["container"]
     # 聊天区那片像素(容器身后真底的代理, 见 _container_tol) —— 同一帧里量
-    chat_px = _px(win, *CHAT_PT)
+    chat_px = _px(win, *chat_pt)
     tool_pt = _center(win, cv.tool_menu_btn)
     img_pt = _center(win, cv.image_btn)
-    send_pt = _center(win, cv.send_btn)
+    # v2 字体栈: ↑ 竖笔压按钮几何中心(JetBrains Mono 生效后), 采样点挪左下净空区
+    _sc = _center(win, cv.send_btn)
+    send_pt = (_sc[0] - 16, _sc[1] + 10)
     return [
-        ("聊天区底", CHAT_PT, lambda w: _central_gradient_at(w, CHAT_PT[1]),
+        ("聊天区底", chat_pt, lambda w: _central_gradient_at(w, chat_pt[1]),
          cv.scroll, 2),
-        ("输入行底", CONTAINER_PT,
+        ("输入行底", container_pt,
          lambda w: _composite_over(tk["bg_container"], chat_px),
          cv.input_container, _container_tol(tk)),
-        ("输入框", INPUT_PT,
-         lambda w: _composite_over(tk["bg_input"], _container_fill(w, INPUT_PT[1])),
+        ("输入框", input_pt,
+         lambda w: _composite_over(tk["bg_input"], _container_fill(w, input_pt[1])),
          cv.input_field, 2),
         ("⋯菜单键", tool_pt,
          lambda w: _composite_over(tk["bg_card"], _container_fill(w, tool_pt[1])),
@@ -660,9 +684,12 @@ def test_chat_area_follows_theme_switch(main_window):
     """
     _assert_surfaces_match_theme(main_window, "深色基线")
 
-    dark_chat = _px(main_window, *CHAT_PT)
-    dark_input = _px(main_window, *INPUT_PT)
-    send_pt = _center(main_window, main_window.chat_view.send_btn)
+    _pts0 = _pts(main_window)
+    dark_chat = _px(main_window, *_pts0["chat"])
+    dark_input = _px(main_window, *_pts0["input"])
+    # v2: 同上, 避开 ↑ 竖笔 —— 采样点只要"在键上且跨主题稳定"即可
+    _sc = _center(main_window, main_window.chat_view.send_btn)
+    send_pt = (_sc[0] - 16, _sc[1] + 10)
     dark_send = _px(main_window, *send_pt)
     # 三个采样点在深色下必须是三种不同的像素, 否则"三条断言"其实只测了一件事
     assert len({dark_chat, dark_input, dark_send}) == 3, \
@@ -848,8 +875,11 @@ def test_input_row_follows_the_persona(main_window):
     cv = main_window.chat_view
 
     def send_px():
-        x, y = _center(main_window, cv.send_btn)
-        return _px(main_window, x, y)
+        # v2 字体栈(JetBrains Mono 注册生效)后, ↑ 的竖笔恰好压过按钮几何中心
+        # (Cascadia 时代中心是空心), 采样点挪到按钮内左下净空区 —— 仍在键上、
+        # 避开字形, 断的依旧是"键底 = 角色色"这件事本身
+        cx, cy = _center(main_window, cv.send_btn)
+        return _px(main_window, cx - 16, cy + 10)
 
     def assert_is_current_accent(ctx):
         want = styles.resolved_tokens()["primary"]
@@ -1829,10 +1859,11 @@ def test_window_base_follows_the_persona_override(main_window):
     from src.gui.design_tokens import resolve, resolve_accent
 
     def base_px():
-        return _px(main_window, *CHAT_PT)
+        return _px(main_window, *_pts(main_window)["chat"])
 
     def assert_is_current(ctx):
-        got, want = base_px(), _central_gradient_at(main_window, CHAT_PT[1])
+        got, want = base_px(), _central_gradient_at(
+            main_window, _pts(main_window)["chat"][1])
         assert _max_channel_delta(got, want) <= 2, (
             f"{ctx}: 聊天区底 {got} != 当前令牌渐变 {want}"
             f"(当前角色 {styles.get_persona_accent()})")
@@ -1922,8 +1953,12 @@ def test_window_base_pixels_turn_with_the_token(main_window, monkeypatch):
     """
     from src.gui import design_tokens as dt
 
-    xs = (CHAT_PT[0] - 250, CHAT_PT[0] + 250)      # 同一 y 上的左右两点
-    y = CHAT_PT[1]
+    # 布局 D: 聊天区在对话舱里(宽度随档位), 左右两点从舱内几何推导,
+    # 各向内收 30px 不出舱
+    _pt = _pts(main_window)["chat"]
+    _span = min(250, main_window.chat_view.width() // 2 - 40)
+    xs = (_pt[0] - _span, _pt[0] + _span)          # 同一 y 上的左右两点
+    y = _pt[1]
 
     def gap():
         _pump(main_window)

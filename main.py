@@ -208,6 +208,12 @@ async def main_async(dlog=None):
     app.setApplicationDisplayName("普瑞赛斯")
     app.setOrganizationName("普瑞赛斯")
 
+    # 视觉语言 v2(2026-11-01): 随包字体注册（文楷/rajdhani/jetbrains mono,
+    # 见 src/gui/fonts.py）—— 必须赶在任何 QSS/控件构建之前: 家族解析
+    # (styles._get_families)有缓存, 晚注册就是"真机有文楷、界面没文楷"。
+    from src.gui.fonts import register_bundled_fonts
+    register_bundled_fonts()
+
     # 单实例限制
     #
     # 锁文件落在应用根（exe 旁 / 项目根）。**但那个位置经常不可写**：

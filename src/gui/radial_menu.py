@@ -131,7 +131,7 @@ def item_qss(tok: dict) -> str:
                 stop:0 {color_alpha(tok["primary"], 20)},
                 stop:1 {color_alpha(tok["overlay_bg"], 95)});
             color: {tok["primary"]};
-            border: 1.5px solid {color_alpha(tok["primary"], 120)};
+            border: 1.5px solid {color_alpha(tok["primary"], 165)};
             border-radius: 24px;   /* 48px 按钮之半 = 正圆 */
         }}
         QPushButton:hover {{

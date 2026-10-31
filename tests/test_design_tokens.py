@@ -1,4 +1,12 @@
-"""设计令牌层测试（纯 Python，不依赖 Qt）"""
+"""设计令牌层测试（纯 Python，不依赖 Qt）
+
+2026-11-01 底座整体迁到视觉语言 v2（用户六轮预览拍板, 计划书 §3.1）：
+深色「墨空」bg #3a3e45/#292c32、墨 #edeff4/#bcc3cf/#8e96a4；浅色「纸窗」
+bg #faf5e8/#efe9d8、墨 #33302a/#6a6252/#8a8168；普瑞赛斯紫黑变体
+#34313f/#282533。EMPHASIS_TEXT 换 Flexoki ink #100f0f。新增氛围/玻璃五字段
+（ambient_tint/ambient_warm/glass_edge_top/glass_edge_bottom/glass_sheen）。
+旧"静水"深色档（#0b0912 系）作废。
+"""
 import os
 import sys
 
@@ -8,17 +16,27 @@ from src.gui import design_tokens as dt
 
 
 def test_bases_exist_and_differ():
-    assert dt.DARK_BASE.bg_start == "#0b0f16"
-    assert dt.LIGHT_BASE.bg_start == "#f2f4f9"
+    assert dt.DARK_BASE.bg_start == "#3a3e45"
+    assert dt.LIGHT_BASE.bg_start == "#faf5e8"
     for field in ("bg_start", "bg_end", "bg_card", "text_primary", "border"):
         assert getattr(dt.DARK_BASE, field) != getattr(dt.LIGHT_BASE, field)
 
 
-def test_four_accents_present_with_project_slugs():
+def test_every_project_persona_has_an_accent():
+    """每个**已注册人设**都要有配色档 —— 缺一个, 那个角色就会被静默染成银狼色
+
+    2026-10-30: 大肥鱼接入桌宠后这条从"钉死四个 slug"改成"对着人设表核对"。
+    原来写死 `{"silver_wolf", ...}` 只是当时恰好四个人设; 加角色时它红, 但红的是
+    "字面量过时了", 不是"有人忘了配色" —— 判据没盯着真正要防的那件事。现在改成
+    从 `config.persona_manager` 拿全量人设名, 反查 ACCENTS 的 label, 少一个就红。
+    """
+    from src.models.persona import PersonaManager
+
+    names = {p.name for p in PersonaManager().get_all_personas()}
+    labelled = {a.label for a in dt.ACCENTS.values()}
+    assert names <= labelled, f"这些人设没有配色档, 会被静默染成默认色: {sorted(names - labelled)}"
     # 键与项目 slug 一致(kelsier, 非 kaltsit)
-    assert set(dt.ACCENTS) == {"silver_wolf", "flare", "kelsier", "puresis"}
-    # 显示名齐全 —— 接入层按 label 做中文名容错映射时依赖它
-    assert {a.label for a in dt.ACCENTS.values()} == {"银狼", "流萤", "凯尔希", "普瑞赛斯"}
+    assert set(dt.ACCENTS) >= {"silver_wolf", "flare", "kelsier", "puresis", "dafeiyu"}
     assert len({a.label for a in dt.ACCENTS.values()}) == len(dt.ACCENTS)  # label 唯一, 中文名解析无歧义
 
 
@@ -62,7 +80,7 @@ def test_identity_fields_pinned():
 
 def test_only_puresis_has_bg_override():
     assert [key for key, a in dt.ACCENTS.items() if a.bg_override] == ["puresis"]
-    assert dt.ACCENTS["puresis"].bg_override == ("#0d0820", "#171034")
+    assert dt.ACCENTS["puresis"].bg_override == ("#34313f", "#282533")
 
 
 def test_every_accent_complete_and_key_consistent():
@@ -87,7 +105,7 @@ def test_shape_constants_pinned():
     # 消费由 Qt 侧那两条(test_chat_theme_switch.py: 轴跟不跟 / 像素转不转轴, 拨动常量)
     # 守着; 本行只钉**设计值**, 跟 RADIUS/SPACING 一个性质。
     assert dt.BG_ANGLE == 180
-    assert dt.EMPHASIS_TEXT == "#0b0f16"
+    assert dt.EMPHASIS_TEXT == "#100f0f"
 
 
 def test_color_format_contract():
@@ -107,13 +125,19 @@ def test_color_format_contract():
         assert is_hex(base.bg_start) and is_hex(base.bg_end) and is_hex(base.overlay_bg)
         assert is_hex(base.text_primary) and is_hex(base.text_hint)
 
-    # rgba 字段集合钉死(深色为玻璃质感, 浅色仅阴影)
-    # P2-3d: 新增 bg_container —— 深色与 bg_card 同为半透明白纱(逐层叠加提亮, 零回归),
+    # rgba 字段集合钉死(深色为玻璃质感, 浅色卡片仍实心但氛围/玻璃层是 rgba)
+    # P2-3d: bg_container —— 深色与 bg_card 同为半透明白纱(逐层叠加提亮, 零回归),
     # 浅色为不透明 hex(必须比卡片暗)。故它只出现在深色集合里。
+    # v2(2026-11-01): 两底座新增氛围层(ambient_tint/ambient_warm)与 Liquid Glass
+    # 三件(edge_top/edge_bottom/sheen), 全为 rgba —— 浅色的玻璃质感靠双缘高光与
+    # 光泽, 不靠卡片半透明(浅色"不得半透明"裁定不变, bg_card 仍 hex)。
     assert {n for n, v in vars(dt.DARK_BASE).items() if is_rgba(v)} == {
         "bg_card", "bg_hover", "bg_input", "bg_container", "border", "border_soft",
-        "scrollbar_bg", "scrollbar_thumb", "overlay_shadow"}
-    assert {n for n, v in vars(dt.LIGHT_BASE).items() if is_rgba(v)} == {"overlay_shadow"}
+        "scrollbar_bg", "scrollbar_thumb", "overlay_shadow",
+        "ambient_tint", "ambient_warm", "glass_edge_top", "glass_edge_bottom", "glass_sheen"}
+    assert {n for n, v in vars(dt.LIGHT_BASE).items() if is_rgba(v)} == {
+        "overlay_shadow", "ambient_tint", "ambient_warm",
+        "glass_edge_top", "glass_edge_bottom", "glass_sheen"}
 
     for a in dt.ACCENTS.values():
         assert is_hex(a.primary) and is_hex(a.secondary) and is_hex(a.light_primary)
@@ -190,7 +214,7 @@ def test_bubble_text_readable_on_both_stops():
 def test_resolve_merges_base_and_accent():
     t = dt.resolve("silver_wolf", "dark")
     assert t["primary"] == "#6f7bff"
-    assert t["bg_start"] == "#0b0f16"
+    assert t["bg_start"] == "#3a3e45"
     assert t["mode"] == "dark"
     assert t["persona"] == "silver_wolf"
 
@@ -198,15 +222,15 @@ def test_resolve_merges_base_and_accent():
 def test_puresis_overrides_background_only():
     t_p = dt.resolve("puresis", "dark")
     t_w = dt.resolve("silver_wolf", "dark")
-    assert t_p["bg_start"] == "#0d0820"      # 紫黑星空变体(仅深色)
-    assert t_w["bg_start"] == "#0b0f16"      # 其余角色不受影响
+    assert t_p["bg_start"] == "#34313f"      # 墨空底上的紫黑变体(仅深色)
+    assert t_w["bg_start"] == "#3a3e45"      # 其余角色不受影响
     t_pl = dt.resolve("puresis", "light")
-    assert t_pl["bg_start"] == "#f2f4f9" and t_pl["bg_end"] == "#e9ecf5"  # 浅色不得套用紫黑变体
+    assert t_pl["bg_start"] == "#faf5e8" and t_pl["bg_end"] == "#efe9d8"  # 浅色不得套用紫黑变体
 
 
 def test_light_mode_swaps_base_and_primary():
     t = dt.resolve("silver_wolf", "light")
-    assert t["bg_start"] == "#f2f4f9"
+    assert t["bg_start"] == "#faf5e8"
     assert t["primary"] == "#4f5bd5"
     assert t["bubble_me_stops"] == ("#4f5bd5", "#7b6ff0")
 
@@ -223,7 +247,7 @@ def test_unknown_inputs_fall_back():
     assert t["persona"] == "silver_wolf" and t["mode"] == "dark"
     assert dt.resolve_accent("不存在") .key == "silver_wolf"
     assert dt.resolve("银狼", [])["mode"] == "dark"            # 不可哈希输入也回落而非抛错
-    assert dt.resolve("银狼", [])["bg_start"] == "#0b0f16"      # 底座选择同步回落(与 mode 一致)
+    assert dt.resolve("银狼", [])["bg_start"] == "#3a3e45"      # 底座选择同步回落(与 mode 一致)
     assert dt.resolve_accent([]).key == "silver_wolf"          # 身份解析同样容错非 str 输入
 
 
@@ -310,20 +334,40 @@ def test_set_persona_accent_reports_fallback(caplog):
 
 def test_bases_pinned_and_gates_derived():
     """底座关键色钉值 + 门禁锚点改为派生自底座(不再硬编码字面量)"""
-    # 深色底座钉值(此前仅 bg_start 被钉, 终审 I-1/I-2)
-    assert dt.DARK_BASE.bg_end == "#151c2c"
-    assert dt.DARK_BASE.text_primary == "#e6edf3"
-    assert dt.DARK_BASE.text_secondary == "#b6c2cf"
-    assert dt.DARK_BASE.text_hint == "#8b949e"
-    # 浅色底座钉值(含本轮调整后的 text_hint)
-    assert dt.LIGHT_BASE.bg_end == "#e9ecf5"
-    assert dt.LIGHT_BASE.text_primary == "#23272f"
-    assert dt.LIGHT_BASE.text_secondary == "#4b5563"
-    assert dt.LIGHT_BASE.text_hint == "#7a8698"
+    # 深色底座「墨空」钉值(2026-11-01 视觉语言 v2)
+    assert dt.DARK_BASE.bg_end == "#292c32"
+    assert dt.DARK_BASE.text_primary == "#edeff4"
+    assert dt.DARK_BASE.text_secondary == "#bcc3cf"
+    assert dt.DARK_BASE.text_hint == "#8e96a4"
+    # 浅色底座「纸窗」钉值
+    assert dt.LIGHT_BASE.bg_end == "#efe9d8"
+    assert dt.LIGHT_BASE.text_primary == "#33302a"
+    assert dt.LIGHT_BASE.text_secondary == "#6a6252"
+    assert dt.LIGHT_BASE.text_hint == "#8a8168"
+    # v2 回归线: hint 对 bg_end 双档 ≥3.0(旧静水深色 #746b8e 只有 2.83, v2 修复)
+    assert dt.contrast_ratio(dt.DARK_BASE.text_hint, dt.DARK_BASE.bg_end) >= 3.0
+    assert dt.contrast_ratio(dt.LIGHT_BASE.text_hint, dt.LIGHT_BASE.bg_end) >= 3.0
+    # Liquid Glass 不变量: 上缘高光合成后必须比下缘暗缘**亮**(厚度感的来源),
+    # 两档都是 —— 谁把 edge_top/edge_bottom 写反或写平, 这里红
+    import re
+    def _lum_over(hex_bg, rgba_fg):
+        m = re.fullmatch(r"rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", rgba_fg)
+        assert m, rgba_fg
+        a = float(m.group(4))
+        h = hex_bg.lstrip("#")
+        bg = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+        fg = tuple(int(m.group(i)) for i in (1, 2, 3))
+        comp = tuple(round(f * a + b * (1 - a)) for f, b in zip(fg, bg))
+        return dt.relative_luminance("#%02x%02x%02x" % comp)
+    for base in (dt.DARK_BASE, dt.LIGHT_BASE):
+        top = _lum_over(base.bg_end, base.glass_edge_top)
+        bot = _lum_over(base.bg_end, base.glass_edge_bottom)
+        assert top > bot, f"{base.bg_start}: edge_top {top:.4f} <= edge_bottom {bot:.4f}"
     # 门禁锚点改为派生: 角色主色对真实卡片底(深=bg_end, 浅=三锚点, 最难优先)
     for key, a in dt.ACCENTS.items():
         assert dt.contrast_ratio(a.primary, dt.DARK_BASE.bg_end) >= 3.0, key
-        # 实测(锚 bg_end): silver_wolf 4.82 / flare 10.86 / kelsier 5.78 / puresis 6.24
+        # 实测(墨空 bg_end #292c32): silver_wolf 3.97 / flare 8.93 / kelsier 7.75
+        # / puresis 5.13 / dafeiyu 4.96
         assert dt.contrast_ratio(a.emphasis_stops[0], dt.DARK_BASE.bg_end) >= 3.0, \
             f"{key} dark emphasis_stops[0] on bg_end"
         for bg in (dt.LIGHT_BASE.bg_end, dt.LIGHT_BASE.bg_start, dt.LIGHT_BASE.bg_card):

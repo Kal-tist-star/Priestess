@@ -50,6 +50,9 @@ for _stream in (sys.stdout, sys.stderr):
 FAST = (
     # 纯逻辑/契约/AST 门禁(不碰 Qt, 不建窗口)
     "test_api_client_stream.py",
+    # 2026-10-30 情绪→参数接线：两条都是纯逻辑，不碰 Qt
+    "test_behavior_profile.py",
+    "test_homeostasis.py",
     "test_chat_manager.py",
     "test_chat_text_postprocess.py",
     "test_config.py",
@@ -91,7 +94,6 @@ FAST = (
     "test_no_dead_imports.py",
     "test_no_glow_ghost.py",
     "test_no_shadowed_methods.py",
-    "test_outbox.py",
     "test_owner_facts.py",
     # 情感接口一致性: EmotionTracker 与 EmotionTrend 可互换, 且经 ContactContext
     # 走一遍真机链路不抛 (2026-10-23 群里说话炸 describe_trend 的回归门禁)
@@ -153,7 +155,6 @@ FAST = (
     "test_semantic_memory.py",
     "test_source_trust.py",
     "test_sticker_timing.py",
-    "test_tts_switch.py",
     "test_user_profile_guard.py",
     "test_voice_health.py",
     "test_voice_loopback.py",
@@ -274,6 +275,7 @@ FAST = (
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
 KNOWN_SLOW = (
     "test_chat_glass.py",
+    "test_fonts_bundled.py",     # v2 随包字体: 注册行为要真 Qt QFontDatabase
     "test_chat_theme_switch.py",
     "test_glass_drawer.py",
     "test_pairwise_probe.py",     # probe marker, 默认 skip; 只在 windows 平台真跑
@@ -282,11 +284,24 @@ KNOWN_SLOW = (
     "test_toast_pet_surfaces.py",
     "test_sim_driver.py",         # 模拟 driver 的邮箱/打桩接口; import scripts/sim, 走全档
     "test_graph_panel.py",        # 关系星图面板: 建 offscreen 顶层窗口 + grab 像素(8 用例 / 1.1s)
+    # 情绪面板 v4 定稿门禁(2026-10-31): 同 graph_panel 的形态, offscreen 建 QDialog
+    # + grab 像素(11 用例 / <1s)。FAST 已满, 照 test_pet_enabled_flag.py 先例放慢档。
+    "test_emotion_panel.py",
+    # 记忆星图画布门禁(2026-10-31 D-2): payload/增量锚位/桥时序/档位规格, 全离屏
+    # 不建真视图(11 用例 / ~2s) —— 真视图冒烟在 scripts 里跑, 不进门禁。
+    "test_graph_canvas.py",
     # 桌宠持久开关(2026-10-29): 5 用例 / 瞬完, 纯配置往返 + 未绑定方法调用。
     # **它本身够快，本该进 FAST**，但 FAST 的文件数上限是 120 且已满 —— 为了
     # 不把门禁拖慢，宁可放慢档；核心的配置往返断言在 test_config.py 里也有一份
     # （那条在快档，能第一时间抓到「存了但读不回来」）。
     "test_pet_enabled_flag.py",
+    # 2026-10-30 为了把「情绪→参数接线」的两条新测试放进快档, 腾出两个名额。
+    # 挑的是 `--durations` 实测最贵的两只: test_outbox 三处 2.42s / 1.21s /
+    # 1.20s(节流与落盘等待), test_tts_switch 三处各 1.00s(起进程探测运行时)。
+    # 它们本身**没有毛病**, 只是每条用例都在等 IO, 属"提交流程里最该挪走的"那类;
+    # 断言强度一点没降, 只是从"每次提交前跑"改成"慢档跑"。
+    "test_outbox.py",
+    "test_tts_switch.py",
 )
 
 # 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到
