@@ -44,7 +44,7 @@ import math
 import os
 import zlib
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
@@ -327,7 +327,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   /* ── 氛围底形态(page_mode=False): HUD 紧凑化, 让位 rail 与聊天柱 ── */
   body:not(.page) .search{display:none}
   body:not(.page) .brand{left:84px;top:10px}
-  body:not(.page) #stats{left:104px;top:16px;right:auto}
+  body:not(.page) #stats{display:none}   /* 与 brand 玻璃卡重叠; 节点数在主窗状态条 */
   body:not(.page) #card{left:84px;bottom:44px;right:auto;top:auto;width:300px}
   #legend i{width:7px;height:7px;border-radius:50%;display:inline-block;
     border:1.5px solid var(--n-ent);vertical-align:-1px;margin-right:4px}
@@ -374,7 +374,8 @@ var clock = 0, running = true, dragging = null;
 var PULSE = {chain: null, t0: 0, next: 1100};
 var HL = {}, accent = "#7f97ff";
 var bridge = null;
-var VIEW = {cx: 0, cy: 0, w: 0};   /* viewBox 状态（0 = 未初始化, 用元素尺寸） */
+var VIEW = {cx: null, cy: null, w: 0};   /* viewBox 状态; cx/cy=null = 首次按窗口中心推导
+   （N6 实测: 初始 (0,0) 会把 viewBox 拉到负象限, 整张星图"缩"进右下角） */
 
 function hash32(s){ var h = 2166136261;
   for (var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
@@ -583,6 +584,9 @@ searchbox.addEventListener("keydown", function(ev){
 function applyView(){
   var w = VIEW.w || Math.max(600, window.innerWidth);
   var h = w * window.innerHeight / Math.max(1, window.innerWidth);
+  if (VIEW.cx == null){
+    VIEW.cx = w / 2; VIEW.cy = h / 2;   /* 首帧: 中心对准画布 */
+  }
   svg.setAttribute("viewBox", (VIEW.cx - w/2) + " " + (VIEW.cy - h/2) + " " + w + " " + h);
 }
 svg.addEventListener("wheel", function(ev){
@@ -959,6 +963,24 @@ class GraphCanvas(QWidget):
         self._bridge._pending_delta = None
         self.refresh()
 
+    def resizeEvent(self, event):  # noqa: N802 - Qt 命名
+        """画布宽显著变化（如星图窗从 640 默认尺寸撑到真实尺寸）→ 重排一次。
+
+        力导向坐标绑定"布局那一刻的画布宽"——星图窗构造时 widget 还是 640×480
+        默认尺寸, show 后撑到 1280, 不重排就是 N6 实测的"节点挤在左上四分之一"。
+        阈值 40px 吸收拖拽窗口时的连续 resize; 单发脉冲防重入。
+        """
+        super().resizeEvent(event)
+        w = self.width()
+        if self._view is not None and abs(w - getattr(self, "_layout_w", 0)) > 40                 and not getattr(self, "_relayout_pending", False):
+            self._relayout_pending = True
+            QTimer.singleShot(0, self._relayout_now)
+
+    def _relayout_now(self):
+        self._relayout_pending = False
+        self._layout_w = self._canvas_w()
+        self.refresh()
+
     def refresh(self):
         """从库全量重推（含布局）。打开/切角色/手动刷走这条路。
 
@@ -971,6 +993,7 @@ class GraphCanvas(QWidget):
         keep = pick_nodes(data)
         view = subset_graph(data, keep)
         positions = kg.layout(view, self._canvas_w(), self._canvas_h())
+        self._layout_w = self._canvas_w()      # 布局绑定的画布宽(resize 重排判据)
         self._current_keys = {n.key for n in data.nodes}
         self._current_pos = positions
         self._bridge.python_load(self._payload(data, positions))

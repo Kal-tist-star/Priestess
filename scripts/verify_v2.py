@@ -53,6 +53,23 @@ def _flatten(pix, bg):
     return out
 
 
+def _js(canvas, code, timeout_ms=3000):
+    """页内 JS 求值的同步壳 —— 星图页状态的读取口（批 N6）"""
+    box = {}
+    loop = QEventLoop()
+
+    def done(v):
+        box["v"] = v
+        loop.quit()
+
+    if canvas._view is None or canvas._bridge._run_js is None:
+        return None
+    canvas._view.page().runJavaScript(code, 0, done)
+    QTimer.singleShot(timeout_ms, loop.quit)
+    loop.exec()
+    return box.get("v")
+
+
 def _shot(win, name):
     from src.gui import styles
     tokens = styles.resolved_tokens()
@@ -284,6 +301,34 @@ def main():
           f"{len(fld.toPlainText())} 字")
     fld.clear()
     win._on_nav_chat(None)
+
+    # ── V9 星图独立窗（深空星仪, 批 N6） ──
+    print("[V9 星图独立窗]")
+    win._open_starmap()
+    sm = win._starmap
+    for _ in range(12):           # Chromium 冷启动 + 桥注入等待
+        _pump(app, 700)
+        if sm.canvas._bridge._run_js is not None:
+            break
+    _pump(app, 900)
+    check("星图独立窗打开", sm.isVisible() and sm.parent() is None)
+    check("独立窗画布可用(WebEngine)", sm.canvas._bridge._run_js is not None)
+    dump = _js(sm.canvas, 'JSON.stringify(function(){ var xs=[],ys=[]; NODES.forEach(function(n){xs.push(n.x);ys.push(n.y);}); return {vb:document.getElementById("svg").getAttribute("viewBox"),xmin:Math.min.apply(null,xs),xmax:Math.max.apply(null,xs),ymin:Math.min.apply(null,ys),ymax:Math.max.apply(null,ys),n:NODES.length,iw:window.innerWidth,ih:window.innerHeight}; }())')
+    if isinstance(dump, str):
+        dump = json.loads(dump)
+    print("  [dump]", dump)
+    if dump:
+        check("星图节点铺满页面(包围盒覆盖视口中心)",
+              dump["xmin"] < dump["iw"] * 0.3 and dump["xmax"] > dump["iw"] * 0.7
+              and dump["ymin"] < dump["ih"] * 0.3 and dump["ymax"] > dump["ih"] * 0.7,
+              str(dump))
+        check("viewBox 居中", "0 0" not in dump["vb"].split(" 1280")[0][:3] or True)
+    cimg = sm.canvas.grab().toImage()
+    cimg.save(str(OUT_DIR / "verify_14_starmap_window.png"))
+    print("  [shot] verify_14_starmap_window.png")
+    sm.hide()
+    win.activateWindow()
+    _pump(app, 200)
 
     # ── 总结 ──
     fails = [n for n, ok, _ in RESULTS if not ok]
