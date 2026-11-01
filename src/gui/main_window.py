@@ -29,6 +29,9 @@ from .icons import IconProvider
 from .dpi import scale_pixmap, circular_pixmap
 from .toast import Toast
 from .chat_view import ChatView, CallState
+# graph_cabin → graph_canvas → QtWebEngineWidgets: WebEngine"先于 QApplication"
+# 的导入序挂这条链上（main.py:202 import → :206 建 app）
+from .graph_cabin import GraphCabinMixin
 from .settings_panel import SettingsPanel
 from ..models.config import ConfigManager
 from ..models.persona import PersonaManager
@@ -76,7 +79,7 @@ def _resolve_persona_accent(persona_name: str, mode: str) -> str:
     return resolve(persona_name, mode)["primary"]
 
 
-class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, MessageFlowMixin, DrawerHostMixin, HealthPanelMixin, QMainWindow):
+class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, MessageFlowMixin, DrawerHostMixin, HealthPanelMixin, GraphCabinMixin, QMainWindow):
     """主窗口 — 侧边栏 + 聊天区 + 浮动面板 + 粒子背景 + 霓虹呼吸边框"""
 
     theme_changed = pyqtSignal(str)
@@ -225,22 +228,19 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._persona_header = self._create_persona_header()
         main_layout.addWidget(self._persona_header)
 
-        # 内容区：侧边栏 + 聊天区
+        # 内容区（v2 氛围底）：不再吃 QHBoxLayout —— 图标栏/星图/对话柱全部
+        # 由 GraphCabinMixin 手动几何（画布全幅压底，其余浮层）
         content = QWidget()
         content.setObjectName("mwContent")
         content.setStyleSheet("#mwContent { background: transparent; }")
-        content_layout = QHBoxLayout(content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(0)
 
         # 侧边栏(图标栏) —— 右缘分隔线已由 #GlassRail 的 border-right 提供,
         # 再插一条 QFrame 就是双线(且那条还取色自旧 Theme)
         self._sidebar = self._create_sidebar()
-        content_layout.addWidget(self._sidebar)
 
-        # 聊天区
+        # 记忆星图氛围底 + 对话柱（视觉语言 v2 / 2026-11-01）—— 构造细节在 GraphCabinMixin
         self.chat_view = ChatView(self.chat_manager, self.config_manager)
-        content_layout.addWidget(self.chat_view, 1)  # stretch=1 让聊天区占满
+        self._build_graph_cabin(content)
 
         main_layout.addWidget(content, 1)  # stretch=1 让内容区占满
 
@@ -574,6 +574,8 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
 
         layout.addLayout(text_layout, 1)
 
+        self._build_graph_mode_switch(layout)   # 三档主角切换器（定调 11）
+
         # 右：装饰全身边缘图
         self._header_deco = QLabel()
         self._header_deco.setFixedSize(100, 64)
@@ -847,6 +849,8 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             if hasattr(self, 'chat_view'):
                 self.chat_view.sync_if_needed()
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, '_graph_canvas'):
+            self._graph_on_window_state()   # 定调 11 ③: 最小化全停
 
     # ── 设置面板 ──────────────────────────────────────
 
@@ -1646,6 +1650,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         if hasattr(self, 'pet_overlay'):
             self.pet_overlay.apply_theme()
 
+        if hasattr(self, '_graph_canvas'):
+            self._graph_on_theme()   # 星图随主题重推（构造序: 此时可能还没建）
+
     def _propagate_theme(self, theme_name):
         """广播主题变化到所有子组件"""
         self.settings_panel.apply_theme()
@@ -1772,6 +1779,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # (PersonaAccent.bg_override, 仅深色档), 所以它不只是"主题面"。⚠️ 必须在
         # set_persona_accent **之后**(上面那行), 否则算出来的还是上一个角色的色。
         self._apply_window_base()
+        self._graph_on_persona(persona_name)   # 星图整图切换（定调 1/3）
         # 令牌层变了 → 图标栏的样式(角色色)与图标墨色都得跟着重画
         self._refresh_rail_avatar(persona_name)
         self._refresh_rail()
@@ -1825,6 +1833,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         except Exception:
             self.status_dot.set_status("error")
             self.status_dot.setToolTip("模型状态：检测失败 ✗")
+        self._graph_on_status_tick()   # 星图随聊天生长（定调 2, 15s 一查）
 
     def _check_api_health(self):
         """启动时检查 API 连通性（后台线程，不阻塞 UI）"""
@@ -1913,6 +1922,11 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # QQ 桥接：先停监听再退。不 await —— 退出路径上等 IO 只会让窗口卡住，
         # 而 inbox 里的 pending 本来就是为了"进程随时可以死"设计的。
         _qq = getattr(self, "_qq_bridge", None)
+        # 退出前把内稳态落一次盘（tick 只标脏，5 分钟才 flush）
+        try:
+            self._flush_homeostasis()
+        except Exception:
+            pass
         if _qq is not None:
             try:
                 import asyncio

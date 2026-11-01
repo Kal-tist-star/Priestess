@@ -199,7 +199,7 @@ BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(消费方: glass_decor.glass
 # 消费门禁: tests/test_chat_theme_switch.py 的两条(拨动本常量, 断表跟不跟、像素转不转轴)。
 BG_ANGLE = 180
 EMPHASIS_TEXT = "#100f0f"  # 强调件(渐变徽记)文字色: v2 取 Flexoki ink(墨), 与纸窗正文同源; 浅端 >=3.0 实测最低 8.6+
-RADIUS = MappingProxyType({"card": 12, "bubble": 14, "bubble_tail": 4, "button": 9, "input": 9, "drawer": 16})
+RADIUS = MappingProxyType({"card": 16, "bubble": 16, "bubble_tail": 6, "button": 10, "input": 12, "drawer": 20})
 SPACING = (4, 8, 12, 16, 24, 32)
 FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
 

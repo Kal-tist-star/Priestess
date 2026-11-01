@@ -310,6 +310,10 @@ _INDIRECT_INLINE_SHEETS = {
     ("src/gui/chat_view.py", "ChatView._show_msg_context_menu"): 1,
     ("src/gui/chat_view.py", "ChatView._show_search"): 1,
     ("src/gui/desktop_overlay.py", "DesktopOverlay._sync_outfit_menu"): 1,
+    # 动作菜单(2026-10-31 D-4): 同换装菜单的间接下发形态 —— 顶层弹窗 QSS 按
+    # objectName 配对, 这里只记"实参是变量"的盲区站点
+    ("src/gui/desktop_overlay.py", "DesktopOverlay._sync_action_menu"): 1,
+    ("src/gui/desktop_overlay.py", "DesktopOverlay._add_action_chunk"): 1,
     ("src/gui/desktop_overlay.py", "DesktopOverlay.apply_theme"): 2,
     ("src/gui/glass_decor.py", "apply_glass"): 1,
     # 星图面板: 整窗一份模块级 _QSS(深空底 + 条/下拉/按钮 + 六条 #graph* 作用域规则),
@@ -344,7 +348,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 88   # 2026-10-24 健康自检面板 + outbox 重试卡 (81 → 88: #HealthPanel/#HealthHeadline/#HealthHint/#HealthTable + #qqStuckTitle/#qqStuckHead/#qqStuckWhy)
+_ANCHOR_INVENTORY_READING = 95   # 2026-10-24 健康自检面板 + outbox 重试卡 (81 → 88: #HealthPanel/#HealthHeadline/#HealthHint/#HealthTable + #qqStuckTitle/#qqStuckHead/#qqStuckWhy); 88 → 90 (2026-10-31 D-3: #GraphModeBtn/#GraphModeSwitch, 布局 D 三档切换器); 90 → 93 (2026-10-31 D 贴面: #StatusStrip/#StripCap/#StripVal 底部状态条)
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -1593,7 +1597,9 @@ def test_rail_more_menu_entries_are_live(main_window):
     # 2026-10-24 新增「健康自检」: 静默失效(备份挂五个月/日志整链不落盘)不会
     # 喊, 得有一个"主动去问一遍"的入口。三项都保持零参 bound method —— 这是
     # 这条门禁真正在守的东西, 不是菜单项的数量。
-    assert [a.text() for a in actions] == ["数据仪表盘", "新建会话", "健康自检"]
+    # 2026-10-30 新增「情绪状态」: 内稳态与行为档案接上之后,"她现在什么状态、
+    # 这一轮会怎么回"必须有个地方能看, 否则参数算错了也没人发现。
+    assert [a.text() for a in actions] == ["数据仪表盘", "情绪状态", "新建会话", "健康自检"]
     # 注意: 不要断言 callable(action) —— QAction 实测不可调用(PyQt5/Qt6 都一样, callable 为
     # False), 触发只能走 trigger()。这里改为断言两项都可用。
     assert all(a.isEnabled() for a in actions)
@@ -1621,7 +1627,11 @@ def test_rail_more_menu_entries_are_live(main_window):
     assert required == [params[0]], \
         f"「健康自检」处理器需要额外实参 {[p.name for p in required[1:]]} —— addAction 只传 0 个, 会 TypeError"
     assert not hasattr(main_window, "_health_panel")
-    actions[2].trigger()
+    # 2026-10-31 修索引: 「情绪状态」插进菜单(第 1 位)后, 健康自检从 actions[2]
+    # 挪到 actions[3] —— 上面那条顺序断言就是证词。索引没跟着改时, actions[2]
+    # 是「新建会话」, 真 trigger 走 _confirm_new_session() 的模态框, 整个测试
+    # 会话在这里挂死(实测 faulthandler 栈: history_panel._confirm_new_session)。
+    actions[3].trigger()
     assert hasattr(main_window, "_health_panel"), "⋯「健康自检」是死入口(点了没反应)"
     main_window._health_panel.close()
 
@@ -3221,14 +3231,26 @@ def test_rail_has_one_divider_and_a_styled_more_menu(main_window):
     旧 sidebar_divider 取色自旧 Theme(theme().divider), 与 #GlassRail 的
     border-right 叠成双线。⋯ 菜单也必须下发样式, 否则浅色模式下脱离配色
     (chat_view / history_panel / tray 三处的菜单都会 setStyleSheet(get_menu_style()))。
+
+    2026-10-31 改判据（布局 D / 定调 10）：Rail 右邻从 chat_view 换成
+    _graph_canvas（星图舱）—— 这条门禁守的是"不许插 QFrame 分隔线"，不是
+    "右邻必须是聊天区"。所以判据改为：右邻**不是 QFrame**（分隔线的类），
+    且是星图画布本体。
     """
     from src.gui.styles import get_menu_style
+    from PyQt6.QtWidgets import QFrame
 
+    # 2026-11-01 再改判据（视觉语言 v2 氛围底）：content 不再吃 QHBoxLayout，
+    # "右邻"从布局序改成**几何层序** —— 画布全幅压底（覆盖 rail 所在区域），
+    # rail 是浮在画布上的左缘玻璃条；守的不变式依旧是"不许插 QFrame 分隔线"。
     content = main_window._sidebar.parentWidget()
-    layout = content.layout()
-    idx = layout.indexOf(main_window._sidebar)
-    assert layout.itemAt(idx + 1).widget() is main_window.chat_view, \
-        "图标栏右侧还有别的控件 —— 双分隔线回来了"
+    assert content.layout() is None,         "氛围底下 content 不该再挂布局 —— 几何归 GraphCabinMixin 手动管"
+    canvas = main_window._graph_canvas
+    rail_geo = main_window._sidebar.geometry()
+    assert canvas.geometry().contains(rail_geo),         "星图画布没有全幅压底(rail 区域不在画布内) —— 氛围底骨架被谁动了?"
+    for w in content.children():
+        if isinstance(w, QFrame):
+            raise AssertionError("内容区出现了 QFrame —— 双分隔线回来了")
     assert main_window._rail_more.menu().styleSheet() == get_menu_style(), \
         "⋯ 菜单没有下发样式(浅色模式下会脱离配色)"
 

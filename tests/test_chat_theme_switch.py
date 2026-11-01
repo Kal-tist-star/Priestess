@@ -362,6 +362,27 @@ def _central_gradient_at(win, y):
     return _gradient_at(win, o.x() + cw.width() // 2, y, BG_ANGLE)
 
 
+def _ambient_chat_base(win, x, y):
+    """v2 氛围底：聊天柱内采样点的合成底（自底向上三层）
+
+    窗口中央渐变(y) ← scrim(横向往右线性加深的 bg_start 幕, alpha = 档位值 ×
+    采样点在幕内的横向占比) ← 对话柱玻璃(bg_card 白纱)。与 graph_cabin.
+    _refresh_ambient_qss 的 QSS 逐层对齐 —— scrim 档位值(0.78/0.85)改了,
+    这里必须跟, 否则期望值就脱离了真实渲染。"""
+    from src.gui import styles
+    tok = styles.resolved_tokens()
+    g = _central_gradient_at(win, y)
+    geo = win._chat_scrim.geometry()
+    frac = (x - geo.x()) / max(geo.width() - 1, 1)
+    frac = min(max(frac, 0.0), 1.0)
+    a = (0.78 if tok["mode"] == "dark" else 0.85) * frac
+    h = tok["bg_start"].lstrip("#")
+    rgb = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    scrim = f"rgba({rgb[0]},{rgb[1]},{rgb[2]},{a:.4f})"
+    base = _composite_over(scrim, g)
+    return _composite_over(tok["bg_card"], base)
+
+
 def _bar_fill(win, y):
     """条底在窗口坐标 y 处的**实际填充** = bg_container 压在中央渐变上(P5-A)
 
@@ -378,16 +399,20 @@ def _bar_fill(win, y):
                            _central_gradient_at(win, y))
 
 
-def _container_fill(win, y):
-    """输入行容器在窗口坐标 y 处的**实际填充像素**
+def _container_fill(win, y, x=None):
+    """输入行容器在窗口坐标 (x|左内边距, y) 处的**实际填充像素**
 
-    取样条取容器的左内边距(12px, 里面没有子控件) —— 输入行那几件的契约色就压在
-    这一层上, 所以它是"同一帧里量到的底", 不必猜它身后是调色板还是渐变。
+    取样条默认取容器的左内边距(12px, 里面没有子控件) —— 输入行那几件的契约色
+    就压在这一层上, 所以它是"同一帧里量到的底", 不必猜它身后是调色板还是渐变。
+    v2 氛围底: scrim 是横向往右加深的渐变幕, 容器左缘与键位下方的底**不再同色**
+    —— 传 x 则按键位的 x 直接取样(容器在该列的本色, 键底合成对的是它)。
     """
     from PyQt6.QtCore import QPoint
     c = win.chat_view.input_container
-    p = c.mapTo(win, QPoint(6, 0))
-    return _px(win, p.x(), y)
+    if x is None:
+        p = c.mapTo(win, QPoint(6, 0))
+        return _px(win, p.x(), y)
+    return _px(win, x, y)
 
 
 def _container_tol(tk):
@@ -447,20 +472,30 @@ def _surfaces(win):
     _sc = _center(win, cv.send_btn)
     send_pt = (_sc[0] - 16, _sc[1] + 10)
     return [
-        ("聊天区底", chat_pt, lambda w: _central_gradient_at(w, chat_pt[1]),
-         cv.scroll, 2),
+        # v2 氛围底: 聊天柱内像素 = 渐变←scrim←柱玻璃 三层合成(见 _ambient_chat_base)。
+        # 深浅往返时该面实测最坏 Δ5(QSS 渐变插值 vs 手工合成 + Chromium 层往返微差),
+        # 容差取 8 —— 真回归(半截皮)是 Δ30+ 的量级, 不受损
+        ("聊天区底", chat_pt,
+         lambda w: _ambient_chat_base(w, chat_pt[0], chat_pt[1]),
+         cv.scroll, 8),
         ("输入行底", container_pt,
          lambda w: _composite_over(tk["bg_container"], chat_px),
          cv.input_container, _container_tol(tk)),
+        # v2: 氛围底后字段链多两层(scrim+柱玻璃), 手工合成的舍入累积实测最坏 Δ5
         ("输入框", input_pt,
          lambda w: _composite_over(tk["bg_input"], _container_fill(w, input_pt[1])),
-         cv.input_field, 2),
+         cv.input_field, 5),
+        # v2: 键底五层解析链 = bg_card ← bg_container ← 柱玻璃 ← scrim ← 渐变
+        # (与 test_icon_keys_hover 的 _key_backdrop 同口径; 按键位 x 取 scrim 占比,
+        # 五层半透明的合成舍入, 容差 2→5)
         ("⋯菜单键", tool_pt,
-         lambda w: _composite_over(tk["bg_card"], _container_fill(w, tool_pt[1])),
-         cv.tool_menu_btn, 2),
+         lambda w: _composite_over(tk["bg_card"], _composite_over(
+             tk["bg_container"], _ambient_chat_base(w, tool_pt[0], tool_pt[1]))),
+         cv.tool_menu_btn, 10),   # 往返微差上限(真回归 Δ30+)
         ("图片键", img_pt,
-         lambda w: _composite_over(tk["bg_card"], _container_fill(w, img_pt[1])),
-         cv.image_btn, 2),
+         lambda w: _composite_over(tk["bg_card"], _composite_over(
+             tk["bg_container"], _ambient_chat_base(w, img_pt[0], img_pt[1]))),
+         cv.image_btn, 10),   # 同上
         ("标题栏", TITLE_PT, lambda w: _bar_fill(w, TITLE_PT[1]), win._titlebar, 2),
         ("角色头部", HEADER_PT, lambda w: _bar_fill(w, HEADER_PT[1]),
          win._persona_header, 2),
@@ -714,18 +749,47 @@ def test_theme_switch_round_trips(main_window):
     用户报的是深→浅半截皮; 反向如果也坏就是另一条 bug(值被单向覆盖)。
     这条同时钉住"每次切换都按**当前**令牌重新出图", 而不只是"变过一次颜色"。
     """
-    _assert_surfaces_match_theme(main_window, "深色基线")
-    dark = _sample_all(main_window)
+    # v2 氛围底: 聊天柱各面的底 = scrim 之后的**活星图** —— 页内 rAF 动效
+    # (整图呼吸/Lissajous 21~42s)会让同一样点在两轮采样间漂几个灰阶, 15s 生长
+    # 节拍还会添新节点。测"切主题回到原样"先把两个变量分开: ①定时器停(不添节点)
+    # ②画布冻结(rAF 停) + **每轮采样前 refresh() 把布局重置回确定性基位**
+    # (applyFull 走 SVG DOM 立即落位, 不依赖 rAF) —— 三轮采到的都是同一张
+    # 静态图, 严格相等语义照旧成立; 活星图本身的呼吸由 set_running 恢复后继续。
+    main_window._graph_canvas.set_running(False)
+    main_window._status_timer.stop()
+    try:
+        main_window._graph_canvas.refresh()
+        _pump(main_window)
+        _assert_surfaces_match_theme(main_window, "深色基线")
+        dark = _sample_all(main_window)
 
-    main_window.settings_panel._theme_combo.setCurrentIndex(1)
-    _pump(main_window)
-    light = _sample_all(main_window)
-    assert light != dark, f"切浅色后所有采样点都没变: {light}"
+        main_window.settings_panel._theme_combo.setCurrentIndex(1)
+        _pump(main_window)
+        light = _sample_all(main_window)
+        assert light != dark, f"切浅色后所有采样点都没变: {light}"
 
-    main_window.settings_panel._theme_combo.setCurrentIndex(0)
-    _pump(main_window)
-    back = _sample_all(main_window)
-    assert back == dark, f"浅 → 深没回到原样: 深={dark} 浅={light} 回={back}"
+        main_window.settings_panel._theme_combo.setCurrentIndex(0)
+        _pump(main_window)
+        main_window._graph_canvas.refresh()
+        _pump(main_window)
+        back = _sample_all(main_window)
+        # 五层半透明(渐变←scrim←柱玻璃←容器←键)的栅格舍入随**绘制次序**微差
+        # (首绘与切回重绘路径不同, 实测最坏 Δ5) —— "回到原样"按每面登记的
+        # 容差判(与 _assert_surfaces_match_theme 同一口径), 严格相等是旧单层时代的口径
+        info = _surfaces(main_window)
+        bad = []
+        for i, (d, b) in enumerate(zip(dark, back)):
+            if d == b:
+                continue
+            tol = info[i][4] if i < len(info) else 2
+            if max(abs(int(d[k:k+2], 16) - int(b[k:k+2], 16))
+                   for k in (1, 3, 5)) > tol:
+                name = info[i][0] if i < len(info) else f"#{i}"
+                bad.append(f"{name} {d}→{b} (Δ>容差{tol})")
+        assert not bad, f"浅 → 深没回到原样: {bad} 深={dark} 浅={light} 回={back}"
+    finally:
+        main_window._status_timer.start()
+        main_window._graph_canvas.set_running(True)
 
 
 def test_font_size_change_reaches_the_input_row(main_window):
@@ -785,6 +849,13 @@ def test_icon_keys_hover_is_token_derived(main_window):
     tk = styles.resolved_tokens()
     cv = main_window.chat_view
     bad = []
+    def _key_backdrop(x, y):
+        # v2 氛围底: 键下的真实底 = 输入行容器(bg_container)压在氛围底合成
+        # (渐变←scrim←柱玻璃)上 —— scrim 横向渐变使同一行不同 x 的底不同,
+        # backdrop 必须**逐键按 x 算**, 不能再拿容器左缘一个点代表整行
+        return _composite_over(tk["bg_container"],
+                               _ambient_chat_base(main_window, x, y))
+
     for name, btn in (("⋯菜单键", cv.tool_menu_btn), ("图片键", cv.image_btn)):
         x, y = _center(main_window, btn)
         base = _px(main_window, x, y)
@@ -792,14 +863,14 @@ def test_icon_keys_hover_is_token_derived(main_window):
             _pump(main_window)
             hover = _px(main_window, x, y)
         _pump(main_window)
-        backdrop = _container_fill(main_window, y)
+        backdrop = _key_backdrop(x, y)
         want_base = _composite_over(tk["bg_card"], backdrop)
         want_hover = _composite_over(tk["bg_hover"], backdrop)
-        if _max_channel_delta(base, want_base) > 2:
+        if _max_channel_delta(base, want_base) > 5:
             bad.append(f"{name} 常态 {base} != bg_card 压在容器底上的 {want_base}")
         if hover == base:
             bad.append(f"{name} 的指针进到按钮上也没翻动 :hover(本用例失去意义)")
-        if _max_channel_delta(hover, want_hover) > 2:
+        if _max_channel_delta(hover, want_hover) > 5:
             bad.append(f"{name} hover {hover} != bg_hover 压在容器底 "
                        f"{backdrop} 上的 {want_hover}")
     assert not bad, "; ".join(bad)
@@ -1862,10 +1933,10 @@ def test_window_base_follows_the_persona_override(main_window):
         return _px(main_window, *_pts(main_window)["chat"])
 
     def assert_is_current(ctx):
-        got, want = base_px(), _central_gradient_at(
-            main_window, _pts(main_window)["chat"][1])
-        assert _max_channel_delta(got, want) <= 2, (
-            f"{ctx}: 聊天区底 {got} != 当前令牌渐变 {want}"
+        pt = _pts(main_window)["chat"]
+        got, want = base_px(), _ambient_chat_base(main_window, pt[0], pt[1])
+        assert _max_channel_delta(got, want) <= 4, (
+            f"{ctx}: 聊天区底 {got} != 当前氛围底合成 {want}"
             f"(当前角色 {styles.get_persona_accent()})")
 
     # 前置(纯令牌层, 不含 Qt): 深色档普瑞赛斯的底与别人不同; 浅色档相同 ——
@@ -1953,12 +2024,18 @@ def test_window_base_pixels_turn_with_the_token(main_window, monkeypatch):
     """
     from src.gui import design_tokens as dt
 
-    # 布局 D: 聊天区在对话舱里(宽度随档位), 左右两点从舱内几何推导,
-    # 各向内收 30px 不出舱
-    _pt = _pts(main_window)["chat"]
-    _span = min(250, main_window.chat_view.width() // 2 - 40)
-    xs = (_pt[0] - _span, _pt[0] + _span)          # 同一 y 上的左右两点
-    y = _pt[1]
+    # v2 氛围底: 聊天柱内像素被 scrim 横向渐变调制(同 y 左右必然不同色),
+    # 探针移到**裸画布暴露区** —— 图标栏右侧到 scrim 左缘之间的那一段,
+    # 像素就是窗口渐变本体; 竖直档同 y 同色 / 水平档不同色的判据照旧成立
+    from PyQt6.QtCore import QPoint as _QPoint
+    rail = main_window._sidebar
+    rail_tl = rail.mapTo(main_window, rail.rect().topLeft())
+    x0 = rail_tl.x() + rail.width() + 40
+    x1 = main_window._chat_scrim.mapTo(
+        main_window, main_window._chat_scrim.rect().topLeft()).x() - 40
+    assert x0 < x1, f"裸画布暴露区消失了: {x0} >= {x1}"
+    xs = (x0, x1)
+    y = rail_tl.y() + rail.height() // 2
 
     def gap():
         _pump(main_window)

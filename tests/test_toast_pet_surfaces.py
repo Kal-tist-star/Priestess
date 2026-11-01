@@ -309,7 +309,7 @@ def test_toast_corner_radius_comes_from_the_radius_catalog(qapp, monkeypatch):
 
     tok = styles.resolved_tokens()
     card = tok["radius"]["card"]
-    assert card == 12, f"前提: spec §3.4 的卡片档是 12, 目录里是 {card}"
+    assert card == 16, f"前提: 视觉语言 v2(2026-11-01)的卡片档是 16, 目录里是 {card}"
 
     def corner_alpha(radius_card, x=3, y=3):
         fake = dict(tok, radius=dict(tok["radius"], card=radius_card))
