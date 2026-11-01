@@ -23,7 +23,7 @@ from PyQt6.QtCore import QEvent, QParallelAnimationGroup, QPropertyAnimation, \
     QEasingCurve, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from .graph_canvas import GraphCanvas
+from .ambient_canvas import AmbientCanvas
 from .starmap_window import StarmapWindow   # ⚠️ 模块层导入: 链着 QtWebEngineWidgets,
                                             # 必须先于 QApplication（批 N6 实测教训）
 from .styles import apply_px_font, color_alpha, resolved_tokens
@@ -53,10 +53,13 @@ class GraphCabinMixin:
         """氛围底装配。content = 主窗内容容器（v2 起不再吃 QHBoxLayout，
         全部子件改**手动几何**：画布全幅、其余浮层）。"""
         self._ambient_root = content
-        # ⚠️ GraphCanvas 在 offscreen（测试）下是占位件，不拉 Chromium —— 真视图
-        #    只在生产平台建（见 graph_canvas 的 enable_view 自决口径）。
-        self._graph_canvas = GraphCanvas(
-            all_personas=[p.name for p in self.persona_manager.get_all_personas()])
+        # 批 N7: 氛围底改 QPainter 自绘（零 Chromium）—— WebEngine 视图是原生
+        # 窗口, 永远浮在玻璃件之上(聊天柱被吃), 且 GPU 进程崩溃会无声带走整个
+        # GUI(实机两次)。深空星仪的完整交互面在独立窗(崩溃只损失那一个窗)。
+        self._graph_canvas = AmbientCanvas(
+            all_personas=[p.name for p in self.persona_manager.get_all_personas()],
+            persona=getattr(self.chat_manager.current_session, "persona_id", None)
+            or "银狼")
         self._graph_canvas.setMinimumWidth(1)     # 窄窗不许被画布撑住(0=未设置)
         self._graph_canvas.setParent(content)
         self._graph_canvas.lower()                # 氛围底 = 最底层
@@ -118,7 +121,11 @@ class GraphCabinMixin:
         cabin.setGeometry(cx, AMBIENT_PAD, cw, h - 2 * AMBIENT_PAD)
         scrim.setGeometry(cx - SCRIM_FADE, AMBIENT_PAD,
                           cw + SCRIM_FADE, h - 2 * AMBIENT_PAD)
-        scrim.lower()
+        # z 序: canvas(底) < scrim < cabin < rail —— scrim.lower() 是 N1 遗留
+        # 死代码(WebEngine 原生层时代 scrim 本来就被压住没画出来), QPainter
+        # 氛围底是不透明实绘, 再 lower 就把可读性防线彻底藏掉了(批 N7 实测)。
+        self._graph_canvas.raise_()
+        scrim.raise_()
         cabin.raise_()
         rail.raise_()
         self._place_status_strip()

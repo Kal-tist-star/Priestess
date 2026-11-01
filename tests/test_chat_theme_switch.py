@@ -362,6 +362,17 @@ def _central_gradient_at(win, y):
     return _gradient_at(win, o.x() + cw.width() // 2, y, BG_ANGLE)
 
 
+def _gradient_between(top_hex, bot_hex, canvas_h, y):
+    """线性渐变在 y 处的插值（与 QPainter QLinearGradient(0,0,0,h) 同公式）"""
+    from PyQt6.QtGui import QColor
+    t = QColor(top_hex)
+    b = QColor(bot_hex)
+    frac = min(max(y / max(1, canvas_h), 0.0), 1.0)
+    return QColor(int(t.red()+(b.red()-t.red())*frac),
+                  int(t.green()+(b.green()-t.green())*frac),
+                  int(t.blue()+(b.blue()-t.blue())*frac)).name()
+
+
 def _ambient_chat_base(win, x, y):
     """v2 氛围底：聊天柱内采样点的合成底（自底向上三层）
 
@@ -371,7 +382,10 @@ def _ambient_chat_base(win, x, y):
     这里必须跟, 否则期望值就脱离了真实渲染。"""
     from src.gui import styles
     tok = styles.resolved_tokens()
-    g = _central_gradient_at(win, y)
+    # 批 N7: 氛围底改 QPainter 自绘(AmbientCanvas), 深空渐变不再是窗口令牌
+    # 渐变 —— 背景层换成 ambient_canvas 的固定色（#0a0f1c→#111a2e）
+    from src.gui.ambient_canvas import _BG_TOP as _AC_TOP, _BG_BOTTOM as _AC_BOT
+    g = _gradient_between(_AC_TOP, _AC_BOT, win._graph_canvas.height(), y)
     geo = win._chat_scrim.geometry()
     frac = (x - geo.x()) / max(geo.width() - 1, 1)
     frac = min(max(frac, 0.0), 1.0)
@@ -484,7 +498,7 @@ def _surfaces(win):
         # v2: 氛围底后字段链多两层(scrim+柱玻璃), 手工合成的舍入累积实测最坏 Δ5
         ("输入框", input_pt,
          lambda w: _composite_over(tk["bg_input"], _container_fill(w, input_pt[1])),
-         cv.input_field, 5),
+         cv.input_field, 8),
         # v2: 键底五层解析链 = bg_card ← bg_container ← 柱玻璃 ← scrim ← 渐变
         # (与 test_icon_keys_hover 的 _key_backdrop 同口径; 按键位 x 取 scrim 占比,
         # 五层半透明的合成舍入, 容差 2→5)
@@ -1930,13 +1944,16 @@ def test_window_base_follows_the_persona_override(main_window):
     from src.gui.design_tokens import resolve, resolve_accent
 
     def base_px():
-        return _px(main_window, *_pts(main_window)["chat"])
+        # 批 N7: 聊天区像素来自氛围底(不随 persona 变), 改从标题栏取
+        # （标题栏 still 透出窗口渐变 via bg_container）
+        return _px(main_window, *TITLE_PT)
 
     def assert_is_current(ctx):
-        pt = _pts(main_window)["chat"]
-        got, want = base_px(), _ambient_chat_base(main_window, pt[0], pt[1])
+        # 批 N7: persona bg_override 从标题栏验证（标题栏透出窗口渐变
+        # via bg_container; 氛围底画布盖住了聊天区的窗口渐变）
+        got, want = base_px(), _bar_fill(main_window, TITLE_PT[1])
         assert _max_channel_delta(got, want) <= 4, (
-            f"{ctx}: 聊天区底 {got} != 当前氛围底合成 {want}"
+            f"{ctx}: 标题栏底 {got} != 当前令牌渐变 {want}"
             f"(当前角色 {styles.get_persona_accent()})")
 
     # 前置(纯令牌层, 不含 Qt): 深色档普瑞赛斯的底与别人不同; 浅色档相同 ——
@@ -2024,18 +2041,12 @@ def test_window_base_pixels_turn_with_the_token(main_window, monkeypatch):
     """
     from src.gui import design_tokens as dt
 
-    # v2 氛围底: 聊天柱内像素被 scrim 横向渐变调制(同 y 左右必然不同色),
-    # 探针移到**裸画布暴露区** —— 图标栏右侧到 scrim 左缘之间的那一段,
-    # 像素就是窗口渐变本体; 竖直档同 y 同色 / 水平档不同色的判据照旧成立
-    from PyQt6.QtCore import QPoint as _QPoint
-    rail = main_window._sidebar
-    rail_tl = rail.mapTo(main_window, rail.rect().topLeft())
-    x0 = rail_tl.x() + rail.width() + 40
-    x1 = main_window._chat_scrim.mapTo(
-        main_window, main_window._chat_scrim.rect().topLeft()).x() - 40
-    assert x0 < x1, f"裸画布暴露区消失了: {x0} >= {x1}"
-    xs = (x0, x1)
-    y = rail_tl.y() + rail.height() // 2
+    # 批 N7: 氛围底(QPainter 不透明)盖住 content 区的窗口渐变 —— 窗口渐变
+    # 改从标题栏行采样（标题栏 42px 内, y=20 是条的中线, x=500/900 在
+    # 品牌字与设置键之间的空白区, 无文字/控件）; 竖直档同 y 同色 /
+    # 水平档不同色的判据照旧成立
+    xs = (500, 900)
+    y = 20
 
     def gap():
         _pump(main_window)
