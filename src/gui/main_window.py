@@ -358,7 +358,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # 再挂内联表 —— 它离控件更近, 会压过条上那份(就近级联覆盖)。
         logo = QLabel("◆")
         logo.setObjectName("titleBarLogo")
-        apply_px_font(logo, 13, "mono", bold=True)
+        apply_px_font(logo, 13, "brand", bold=True)   # v2: 品牌字 Rajdhani
         layout.addWidget(logo)
 
         # 标题
@@ -367,7 +367,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # 与本件登记的字号抢同一个 QFont —— 详见 get_titlebar_style 的 docstring)
         title = QLabel("PURESIS")
         title.setObjectName("titleBarTitle")
-        apply_px_font(title, 12, "mono", bold=True)
+        apply_px_font(title, 12, "brand", bold=True)   # v2: 同上(PURESIS 词标)
         layout.addWidget(title)
 
         # 版本标签 —— 角色色徽记(P4-3 同 P4-2 的头部标签: 色走令牌层,

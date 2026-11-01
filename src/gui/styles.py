@@ -381,6 +381,9 @@ _PX_KINDS = {
     "sans": (SANS_FAMILIES, "sans-serif", None),
     "mono": (MONO_FAMILIES, "Courier New", QFont.StyleHint.Monospace),
     "mono_legacy": (_MONO_LEGACY_FAMILIES, "Courier New", QFont.StyleHint.Monospace),
+    # v2(2026-11-01 计划书 §3.3): 品牌字 = Rajdhani（随包注册）; ◆ 等符号字形
+    # Qt 逐字回落到 Cascadia/Consolas, 不用担心缺字。
+    "brand": ((_fonts.FAMILY_LATIN, "Cascadia Code", "Consolas"), "sans-serif", None),
 }
 
 

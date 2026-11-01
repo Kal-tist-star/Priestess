@@ -218,6 +218,9 @@ class GraphCabinMixin:
         self._graph_mode = mode
         if hasattr(self, "_graph_mode_btns"):
             self._refresh_graph_mode_check()
+        # v2 聚焦语义: 星图主=全亮 / 均衡=微退 / 聊天主=虚化退底(画布页 CSS)
+        if hasattr(self, "_graph_canvas"):
+            self._graph_canvas.set_focus(mode)
         self._animate_cabin(self.GRAPH_MODE_CABIN_W[mode], animate)
 
     def _refresh_graph_mode_check(self):

@@ -1028,7 +1028,7 @@ def test_every_registered_px_font_follows_the_setting(main_window):
     for w in reg:
         design = w.property(_PX_FONT_DESIGN)
         kind = w.property(_PX_FONT_KIND)
-        assert kind in ("sans", "mono", "mono_legacy"), (
+        assert kind in ("sans", "mono", "mono_legacy", "brand"), (  # v2: brand=Rajdhani 品牌字
             f"{w.objectName() or type(w).__name__} 的 kind={kind!r} 不在已知表里 —— "
             f"refresh 会静默跳过它(字体定格在构造那一刻)")
         _assert_follows_base(
