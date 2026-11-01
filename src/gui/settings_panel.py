@@ -509,7 +509,7 @@ class SettingsPanel(QWidget):
         card_lay = self._add_group_card(lay)
 
         self._theme_combo = QComboBox()
-        self._theme_combo.addItems(["霓虹黑夜", "浅紫白天"])
+        self._theme_combo.addItems(["墨空（深）", "纸窗（浅）"])   # v2 B1: 旧"霓虹黑夜/浅紫白天"退役
         self._theme_combo.setObjectName("GlassInput")
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self._add_form_row(card_lay, "主题风格:", self._theme_combo,

@@ -485,12 +485,14 @@ def color_alpha(hex_color: str, alpha: int) -> str:
 
 
 def get_menu_style() -> str:
-    t = _current
+    # v2(2026-11-01 批 N4): 菜单是次级界面最后一块旧 Theme 取色 —— 迁令牌,
+    # 深/浅跟随当前模式, 角色强调色跟随 PersonaAccent。
+    t = resolved_tokens()
     return f"""
         QMenu {{
-            background: {t.bg_card};
-            color: {t.text_primary};
-            border: 1px solid {t.border};
+            background: {t['overlay_bg']};
+            color: {t['text_primary']};
+            border: 1px solid {t['border']};
             padding: 6px;
             border-radius: 10px;
         }}
@@ -499,12 +501,12 @@ def get_menu_style() -> str:
             border-radius: 6px;
         }}
         QMenu::item:selected {{
-            background: {t.bg_hover};
-            color: {t.primary};
+            background: {t['bg_hover']};
+            color: {t['text_primary']};
         }}
         QMenu::separator {{
             height: 1px;
-            background: {t.divider};
+            background: {t['border_soft']};
             margin: 4px 10px;
         }}
     """
@@ -665,7 +667,7 @@ def get_persona_header_style() -> str:
     return f"""
         QWidget#personaHeader {{
             background: {tok['bg_container']};
-            border-bottom: 1px solid {_current.divider};
+            border-bottom: 1px solid {tok['border_soft']};
         }}
     """
 
