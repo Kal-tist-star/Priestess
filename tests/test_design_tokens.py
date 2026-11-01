@@ -95,7 +95,7 @@ def test_every_accent_complete_and_key_consistent():
 
 def test_shape_constants_pinned():
     assert dt.RADIUS == {"card": 16, "bubble": 16, "bubble_tail": 6,
-                         "button": 10, "input": 12, "drawer": 20}
+                         "button": 10, "input": 20, "drawer": 20}   # input 20 = 40px 输入条的一半 → 胶囊
     assert dt.SPACING == (4, 8, 12, 16, 24, 32)
     assert dt.FONT_SIZES == {"body": 15, "sub": 13, "hint": 11}
     assert dt.BUBBLE_ME_ANGLE == 130

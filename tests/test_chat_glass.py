@@ -2426,7 +2426,12 @@ def test_input_row_children_composite_their_tokens(chat):
                 mid = w.mapTo(c, QPoint(w.width() // 2, w.height() // 2)).y()
                 backdrop = _px_in(chat, c, 6, mid)
                 want = _composite_over(t[token_key], backdrop)
-                got = _px_in(chat, w, 6, w.height() - 7)   # v2: ⋯ 字形带压中心, 采左下净空
+                if attr == "input_field":
+                    # v2 胶囊(radius=input 20): x=6 已在圆角外; 顶部净带(边框下、
+                    # 占位文字字形带上方)才是它的实填充
+                    got = _px_in(chat, w, w.width() // 2, 5)
+                else:
+                    got = _px_in(chat, w, 6, w.height() - 7)   # v2: ⋯ 字形带压中心, 采左下净空
                 assert _max_channel_delta(got, want) <= 2, (
                     f"{mode}/{attr}: {got} != {token_key}({t[token_key]}) 压在容器底 "
                     f"{backdrop} 上的合成值 {want}")

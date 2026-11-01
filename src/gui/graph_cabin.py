@@ -385,6 +385,7 @@ class GraphCabinMixin:
                 background: transparent; border: none; }}
             #StatusStrip QLabel#StripVal {{ color: {t["text_secondary"]};
                 background: transparent; border: none; }}
+            #StatusStrip QLabel#StripVal[hot="true"] {{ color: {t["primary"]}; }}
         """)
 
     def _refresh_status_strip(self) -> None:
@@ -406,6 +407,12 @@ class GraphCabinMixin:
             lp = getattr(cm._get_proactive(name), "_last_proactive", None)
             vals["proactive"].setText(
                 lp.strftime("%H:%M") if lp else "还没主动过")
+            # v2 主动 chip: 主动过(有时间读数)才亮角色色 —— "她会来找你"看得见
+            hot = lp is not None
+            if vals["proactive"].property("hot") != hot:
+                vals["proactive"].setProperty("hot", hot)
+                st = vals["proactive"].style()
+                st.unpolish(vals["proactive"]); st.polish(vals["proactive"])
         except Exception:
             vals["proactive"].setText("—")
         try:

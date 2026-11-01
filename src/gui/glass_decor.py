@@ -195,6 +195,7 @@ QWidget#settingsPanel {{
     background: {t['bg_card']};
     color: {t['text_primary']};
     border: 1px solid {_rgba_from_hex(p, AI_BUBBLE_BORDER_ALPHA)};
+    border-top: 1px solid {t['glass_edge_top']};
     border-radius: {r['bubble']}px {r['bubble']}px {r['bubble']}px {r['bubble_tail']}px;
     padding: 10px 12px;
     font-size: {bubble_px}px;

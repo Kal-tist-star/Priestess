@@ -172,6 +172,7 @@ def payload_from_graph(data: kg.GraphData, positions: dict, *, accent: str,
             "used": bool(n.used), "fresh": n.key in fresh,
             "showLabel": n.kind != kg.KIND_MEMORY,
             "detail": n.detail or "",
+            "sal": round(float(getattr(n, "weight", 0.0) or 0.0), 2),
         })
     keys = {n["key"] for n in nodes}
     edges = [{"a": e.a, "b": e.b, "cross": e.kind == kg.EDGE_CROSS}
@@ -255,6 +256,9 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     border-radius:14px;padding:13px 15px;color:var(--card-ink);font-size:__FS_CARD__px;line-height:1.6}
   #card .k{color:var(--card-k);font-size:__FS_KIND__px;letter-spacing:.14em;margin-bottom:4px}
   #card .nm{font-size:__FS_NAME__px;font-weight:600}
+  /* 显著度条: 0.04 就是一条几乎看不见的细线 —— 诚实的信息设计(计划书 §1.6) */
+  #card .sal{height:3px;border-radius:2px;background:var(--n-stroke);margin-top:8px;overflow:hidden}
+  #card .sal i{display:block;height:100%;border-radius:2px;background:var(--accent)}
   #card .dt{color:var(--card-dt);margin-top:6px;max-height:120px;overflow:hidden}
   #stats{position:absolute;left:170px;top:16px;color:var(--meta-ink);font-size:__FS_STATS__px;
     letter-spacing:.06em}
@@ -299,7 +303,8 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   <span><i class="x"></i>跨人设边</span>
 </div>
 <div id="card"><div class="k" id="dc-kind"></div><div class="nm" id="dc-nm"></div>
-  <div class="dt" id="dc-dt"></div></div>
+  <div class="dt" id="dc-dt"></div>
+  <div class="sal" id="dc-sal-row" style="display:none"><i id="dc-sal"></i></div></div>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script>
 "use strict";
@@ -577,6 +582,14 @@ function showCard(n){
     (KIND_NAMES[n.kind] || n.kind) + (n.used ? " · 被用上" : "");
   document.getElementById("dc-nm").textContent = n.label || n.key;
   document.getElementById("dc-dt").textContent = n.detail || "—";
+  var row = document.getElementById("dc-sal-row");
+  if (typeof n.sal === "number" && n.sal > 0){
+    row.style.display = "block";
+    document.getElementById("dc-sal").style.width =
+      Math.max(2, Math.round(n.sal * 100)) + "%";
+  } else {
+    row.style.display = "none";
+  }
   document.getElementById("card").style.display = "block";
   if (bridge) bridge.on_node_selected(n.key);
 }
