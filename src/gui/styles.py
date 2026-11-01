@@ -1,14 +1,13 @@
-"""样式系统 V4 — 深度赛博朋克银狼主题
+"""样式系统 V5 — 视觉语言 v2「墨空 / 纸窗」（2026-11-01, 计划书见
+docs/superpowers/plans/2026-11-01-视觉语言v2-墨空纸窗计划书.md）
 
-设计语言：深紫黑底 + 霓虹青主色 + 品红强调 + 六边形底纹 + 粒子效果
+设计语言：墨空/纸窗双底座（令牌层唯一真相源）+ 霞鹜文楷正文 + Liquid Glass 双缘
++ 星图氛围底。新代码一律走:
+    from .styles import resolved_tokens
+    t = resolved_tokens()   # 角色 × 模式 合成令牌
 
-新代码应使用:
-    from .styles import theme, mono_font, sans_font, set_theme
-    t = theme()
-    color = t.primary
-
-旧代码仍可使用:
-    from .styles import COLORS, FONTS
+旧 Theme（THEME_NIGHT/DAY）与 COLORS/FONTS 已零消费者, 仅作兼容层保留
+（test_legacy_theme_untouched 钉值防误改; N5 后评估退役）。
 """
 
 from dataclasses import dataclass
