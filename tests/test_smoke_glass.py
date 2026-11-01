@@ -295,7 +295,11 @@ def test_contract_inline_sheet_scan_has_teeth(tmp_path):
 #     这批新名字而新匹配 ⇒ 第4笔的 setObjectName 字号坑无触发条件; 同进程配对探针
 #     (windows 平台)13 语境全 0。「改名只改一侧」⇒ 仍绿(has_teeth docstring 边界)。
 # 空表不是删表: 断言 dict(bad) == {} 照样两头生效(新增红; 空账没有"收口不销账"向)。
-_UNSCOPED_INLINE_SHEETS = {}
+_UNSCOPED_INLINE_SHEETS = {
+    # 批 N6 星图窗口: 下拉弹层是 Qt 内部件(QAbstractItemView), 无法挂 objectName ——
+    # 后代选择器里那一处裸类型登记为真缺口(弹层底/字色走令牌, 视觉受控)。
+    ('src/gui/starmap_window.py', 'StarmapWindow._style_bar', '裸类型'): 1,
+}
 
 # 三个叶子像素件的豁免**不是免检**: 处数照样钉住(spec §6.2 的老约定, 见用例 docstring)。
 _EXEMPT_LEAF_SITES = {
@@ -348,7 +352,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 95   # 2026-10-24 健康自检面板 + outbox 重试卡 (81 → 88: #HealthPanel/#HealthHeadline/#HealthHint/#HealthTable + #qqStuckTitle/#qqStuckHead/#qqStuckWhy); 88 → 90 (2026-10-31 D-3: #GraphModeBtn/#GraphModeSwitch, 布局 D 三档切换器); 90 → 93 (2026-10-31 D 贴面: #StatusStrip/#StripCap/#StripVal 底部状态条)
+_ANCHOR_INVENTORY_READING = 100  # 2026-10-24 健康自检面板 + outbox 重试卡 (81 → 88: #HealthPanel/#HealthHeadline/#HealthHint/#HealthTable + #qqStuckTitle/#qqStuckHead/#qqStuckWhy); 88 → 90 (2026-10-31 D-3: #GraphModeBtn/#GraphModeSwitch, 布局 D 三档切换器); 90 → 93 (2026-10-31 D 贴面: #StatusStrip/#StripCap/#StripVal 底部状态条)
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -1475,7 +1479,7 @@ def test_rail_is_46px_and_claims_contract(main_window):
     assert _CONSTRUCT_TOKEN_PRIMARIES, "构造期没有记录到 resolved_tokens() 调用"
     assert main_window._rail_avatar._bg_color == _CONSTRUCT_TOKEN_PRIMARIES[0]
 
-    assert set(main_window._nav_buttons) == {"history", "memory", "qq", "settings"}
+    assert set(main_window._nav_buttons) == {"starmap", "history", "memory", "qq", "settings"}
     for key, btn in main_window._nav_buttons.items():
         assert btn.objectName() == "GlassRailItem", key
         assert btn.width() == 36 and btn.height() == 36, key

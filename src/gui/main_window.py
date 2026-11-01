@@ -446,7 +446,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._rail_avatar.mousePressEvent = lambda e: self._on_nav_persona(None)
         layout.addWidget(self._rail_avatar, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        nav_items = [("history", "历史"), ("memory", "记忆"),
+        nav_items = [("starmap", "星图"), ("history", "历史"), ("memory", "记忆"),
                      ("qq", "QQ 待审"), ("settings", "设置")]
 
         self._nav_buttons = {}
@@ -460,7 +460,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
             btn.setObjectName("GlassRailItem")
             btn.setIconSize(QSize(RAIL_ICON_PX, RAIL_ICON_PX))
             btn.setIcon(getattr(icons, key)(active=False))
-            if key == "history":
+            if key == "starmap":
+                btn.clicked.connect(lambda checked, b=btn: self._open_starmap(b))
+            elif key == "history":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_history(b))
             elif key == "memory":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_memory(b))

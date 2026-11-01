@@ -61,9 +61,12 @@ os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 try:            # 导入序见模块 docstring；缺包只砍星图，不砍整个程序
     from PyQt6.QtWebEngineWidgets import QWebEngineView      # noqa: F401
     WEBENGINE_AVAILABLE = True
-except ImportError:
+except ImportError as _we_err:   # 静默降级曾让"为什么星图是占位符"无账可查
     QWebEngineView = None
     WEBENGINE_AVAILABLE = False
+    import logging as _logging
+    _logging.getLogger(__name__).warning(
+        "QtWebEngine 不可用, 星图降级为占位件 —— 原因: %s", _we_err)
 
 
 # ── 纯函数（门禁直接盖这里） ────────────────────────────────────────────
@@ -229,82 +232,137 @@ def diff_positions(old_pos: dict, data: kg.GraphData,
 _PAGE_TEMPLATE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
   __FONT_FACE__
-  html,body{margin:0;height:100%;overflow:hidden;background:transparent;
+  :root{
+    --bg0:#060a13;--ink:#e9eef8;--ink2:#a9b5cc;--ink3:#68758f;
+    --acc:#7f97ff;--acc2:#54d2ff;--panel:rgba(13,20,36,.72);
+    --line:rgba(148,180,255,.16);--edgeT:rgba(255,255,255,.09);--edgeB:rgba(0,0,0,.12);
+    --edge:rgba(148,180,255,.20);--sh:.42;
+    --n-core:#dfe7ff;--n-ent:#93a7e8;--n-mem:#5f76c9;--n-master:#e4c87e}
+  /* 纸窗墨阶（payload.mode=light）: 宣纸底 + 水墨星图 + 黛青连线 */
+  body.ink{
+    --bg0:#f6f2e6;--ink:#33302a;--ink2:#6a6252;--ink3:#8a8168;
+    --acc:#4a56a8;--acc2:#b5472f;--panel:rgba(253,251,244,.85);
+    --line:rgba(64,60,48,.15);--edgeT:rgba(255,255,255,.7);--edgeB:rgba(66,50,90,.05);
+    --edge:rgba(51,48,42,.20);--sh:.12;
+    --n-core:#33302a;--n-ent:#5a544a;--n-mem:#98917f;--n-master:#b5472f}
+  html,body{margin:0;height:100%;overflow:hidden;
     font-family:"LXGW WenKai Lite","LXGW WenKai","KaiTi","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
-  svg.map{width:100%;height:100%;display:block}
-  :root{--n-fill:#171a21;--n-stroke:rgba(255,255,255,.16);--n-ent-stroke:rgba(255,255,255,.34);--n-mem-stroke:rgba(255,255,255,.15);--n-mem-fill:rgba(23,26,33,.92);--ink:rgba(232,236,242,.78);--ink-dim:rgba(232,236,242,.38);--edge:rgba(255,255,255,.14);--card-bg:rgba(14,16,20,.96);--card-line:rgba(255,255,255,.14);--card-ink:#e8ecf2;--card-k:#5d6673;--card-dt:#9aa4b2;--head-ink:#efeaf8;--meta-ink:#8e96a4;--flow:#fff;--dot:rgba(255,255,255,.045);--nebula:rgba(111,123,255,.13);--warm:rgba(223,180,49,.05)}
-  /* 纸窗墨阶（payload.mode=light 时挂到 body）: 墨色节点/连线/字 */
-  body.ink{--n-fill:#33302a;--n-stroke:rgba(51,48,42,.30);--n-ent-stroke:rgba(51,48,42,.55);--n-mem-stroke:rgba(51,48,42,.22);--n-mem-fill:rgba(51,48,42,.16);--ink:rgba(51,48,42,.66);--ink-dim:rgba(51,48,42,.30);--edge:rgba(51,48,42,.16);--card-bg:rgba(253,251,244,.96);--card-line:rgba(64,60,48,.16);--card-ink:#33302a;--card-k:#8a8168;--card-dt:#6a6252;--head-ink:#33302a;--meta-ink:#8a8168;--flow:#4a56a0;--dot:rgba(51,48,42,.05);--nebula:rgba(214,236,240,.50);--warm:rgba(240,220,170,.35)}
-  .edge{stroke:var(--edge);stroke-width:1.2;stroke-linecap:round}
-  .edge.x{stroke-dasharray:5 4}
-  .edge.hl{stroke-width:2}
-  .flow{fill:var(--flow)}
-  .node text{fill:var(--ink);font-size:__FS_LABEL__px;text-anchor:middle;pointer-events:none}
-  .node.dim text{fill:var(--ink-dim)}
-  /* 三档描边：核心最亮、实体次之、记忆最暗 —— 层次不能只靠大小，
-     48 个节点里有一半是记忆，它们必须退到背景里去 */
-  .node circle.body{fill:var(--n-fill);stroke:var(--n-stroke);stroke-width:1}
-  .node.entity circle.body{stroke:var(--n-ent-stroke)}
-  .node.memory circle.body{stroke:var(--n-mem-stroke);fill:var(--n-mem-fill)}
-  .node.core circle.body{stroke-width:1.6}
+  body{color:var(--ink);
+    background:
+      radial-gradient(900px 420px at 22% -6%, var(--acc-soft, rgba(111,123,255,.14)), transparent 68%),
+      radial-gradient(760px 520px at 82% 108%, rgba(84,210,255,.07), transparent 70%),
+      radial-gradient(1100px 300px at 50% 62%, rgba(120,140,220,.05), transparent 75%),
+      linear-gradient(180deg,var(--bg0), color-mix(in srgb, var(--bg0) 82%, #ffffff))}
+  body.ink{
+    background:
+      radial-gradient(760px 420px at 18% -8%, rgba(214,236,240,.55), transparent 68%),
+      radial-gradient(620px 480px at 80% 106%, rgba(240,220,170,.35), transparent 72%),
+      linear-gradient(180deg,#faf5e8,#efe9d8)}
+  body.ink .dust{opacity:.35}
+  .dust{position:absolute;inset:0;pointer-events:none;
+    background-image:radial-gradient(rgba(190,205,255,.5) 1px,transparent 1.4px),
+      radial-gradient(rgba(255,255,255,.35) 1px,transparent 1.4px);
+    background-size:210px 190px,120px 140px;background-position:0 0,60px 80px;opacity:.5}
+  .glowband{position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(46% 30% at 50% 52%, rgba(127,151,255,.10), transparent 70%)}
+  svg.map{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .edge{stroke:var(--edge);stroke-width:1;fill:none;stroke-linecap:round}
+  .edge.x{stroke:var(--acc2);stroke-dasharray:5 4}
+  .edge.hot{stroke:var(--acc);stroke-width:1.6}
+  .edge.hl{stroke:var(--acc);stroke-width:1.6}
+  .edge.dim{opacity:.06}
+  .node{cursor:pointer}
+  .node circle.body{fill:var(--n-mem);stroke:var(--n-ent);stroke-width:1}
+  .node.entity circle.body{fill:var(--n-ent);stroke:#c6d2f8;stroke-width:1.2}
+  .node.master circle.body{fill:var(--n-master);stroke:none}
+  .node.core circle.core-c{filter:drop-shadow(0 0 12px var(--acc))}
   .node.used circle.body{stroke-width:1.6}
-  .node circle.freshring{fill:none;stroke-width:1.5}
-  .node{cursor:grab}
-  /* v2 满幅适配: 左缘让开图标栏(56px+边距), 底部让开状态条浮层 */
-  #card{position:absolute;left:84px;bottom:44px;max-width:320px;display:none;
-    background:var(--card-bg);border:1px solid var(--card-line);
-    border-radius:14px;padding:13px 15px;color:var(--card-ink);font-size:__FS_CARD__px;line-height:1.6}
-  #card .k{color:var(--card-k);font-size:__FS_KIND__px;letter-spacing:.14em;margin-bottom:4px}
-  #card .nm{font-size:__FS_NAME__px;font-weight:600}
-  /* 显著度条: 0.04 就是一条几乎看不见的细线 —— 诚实的信息设计(计划书 §1.6) */
-  #card .sal{height:3px;border-radius:2px;background:var(--n-stroke);margin-top:8px;overflow:hidden}
-  #card .sal i{display:block;height:100%;border-radius:2px;background:var(--accent)}
-  #card .dt{color:var(--card-dt);margin-top:6px;max-height:120px;overflow:hidden}
-  #stats{position:absolute;left:170px;top:16px;color:var(--meta-ink);font-size:__FS_STATS__px;
-    letter-spacing:.06em}
-  #maphead{position:absolute;left:84px;top:10px;font-weight:600;
-    color:var(--head-ink);font-size:__FS_TITLE__px;letter-spacing:.2em}
-  /* v2: 图例挪到左列(右缘是对话柱浮层, 会盖住) */
-  #legend{position:absolute;left:84px;top:40px;display:flex;gap:14px;
-    color:var(--meta-ink);font-size:__FS_LEGEND__px;align-items:center}
-  #legend i{display:inline-block;width:8px;height:8px;border-radius:50%;
-    margin-right:4px;border:1.5px solid var(--n-stroke);vertical-align:-1px}
-  #legend i.c{border-color:__ACCENT__;}
-  #legend i.u{background:var(--ink-dim);border-color:var(--n-ent-stroke)}
-  #legend i.x{border:none;width:14px;height:0;border-top:2px dashed var(--n-ent-stroke);
-    border-radius:0;vertical-align:2px}
-  body{background-image:radial-gradient(var(--dot) 1px, transparent 1px);
-    background-size:24px 24px}
-  /* ── v2 氛围层（计划书 §3.4）: 星云水洗 / 轨道环 / 脉冲星 / 聚焦语义 ── */
-  body::before{content:"";position:absolute;inset:0;pointer-events:none;
-    background:radial-gradient(640px 480px at 16% 14%, var(--nebula), transparent 70%),
-               radial-gradient(540px 440px at 76% 84%, var(--warm), transparent 72%)}
-  .orbitG ellipse{fill:none;stroke:var(--edge);stroke-width:1;stroke-dasharray:2 7;
-    transform-box:fill-box;transform-origin:center;animation:orbitSpin 64s linear infinite}
-  @keyframes orbitSpin{to{transform:rotate(360deg)}}
-  /* 脉冲星: 新记忆写入时的扩散环(3.2s 一次, 走 CSS——它是一次性演出,
-     与定调 11 "呼吸环不许 CSS"不冲突: 那条管的是持续动效的时钟源) */
-  .spawn-ring{fill:none;stroke:var(--accent);stroke-opacity:.6;stroke-width:1.5;
+  .node text{fill:var(--ink);font-size:__FS_LABEL__px;text-anchor:middle;pointer-events:none;
+    paint-order:stroke;stroke:var(--bg0);stroke-width:3px;stroke-linejoin:round}
+  .node.dim text{opacity:.3}
+  .node.dim{opacity:.5}
+  .node.faded{opacity:.07}
+  .node:hover circle.body{stroke-width:2.2}
+  .node circle.freshring{fill:none;stroke:var(--acc);stroke-width:1.5}
+  .spawn-ring{fill:none;stroke:var(--acc);stroke-opacity:.6;stroke-width:1.5;
     transform-box:fill-box;transform-origin:center;animation:spawnRing 3.2s ease-out forwards}
   @keyframes spawnRing{0%{transform:scale(.35);opacity:.75}70%,100%{transform:scale(2.3);opacity:0}}
-  /* 聚焦语义(三档): 星图主=全亮 / 均衡=微退 / 聊天主=虚化退底 */
-  body.focus-chat .map{opacity:.5;filter:blur(2px)}
-  body.focus-chat #maphead,body.focus-chat #stats,body.focus-chat #legend{opacity:.35}
-  body.focus-even .map{opacity:.78}
-</style></head><body>
+  /* ── HUD（深空星仪页） ── */
+  .hud{position:absolute;z-index:5}
+  .glass{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    backdrop-filter:blur(18px) saturate(1.2);-webkit-backdrop-filter:blur(18px) saturate(1.2);
+    box-shadow:inset 0 1px 0 var(--edgeT),inset 0 -1px 0 var(--edgeB),0 8px 24px rgba(0,0,0,var(--sh))}
+  .brand{left:16px;top:14px;display:flex;align-items:center;gap:9px;padding:9px 16px}
+  .brand .mark{color:var(--acc);font-size:__FS_KIND__px}
+  .brand .t{font-weight:600;font-size:__FS_NAME__px;letter-spacing:.26em}
+  .brand .sub{font-size:__FS_KIND__px;color:var(--ink3);letter-spacing:.08em}
+  .search{left:16px;top:64px;width:250px;display:flex;align-items:center;gap:8px;padding:9px 14px}
+  .search input{flex:1;background:transparent;border:none;outline:none;color:var(--ink);
+    font-size:__FS_CARD__px}
+  .search input::placeholder{color:var(--ink3)}
+  .search .k{font-size:__FS_LEGEND__px;color:var(--ink3);border:1px solid var(--line);
+    padding:2px 5px;border-radius:4px}
+  #stats{right:16px;top:14px;display:flex;gap:16px;padding:10px 18px}
+  #stats div{text-align:right}
+  #stats em{font-style:normal;display:block;font-size:__FS_LEGEND__px;color:var(--ink3);letter-spacing:.14em}
+  #stats b{font-size:__FS_NAME__px;line-height:1.4}
+  #stats b.acc{color:var(--acc)}
+  /* 信息卡（右侧固定, EVE 式） */
+  #card{right:16px;top:82px;width:264px;left:auto;bottom:auto;max-width:none;
+    padding:14px 16px;display:none;position:absolute;z-index:5;
+    background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+    box-shadow:inset 0 1px 0 var(--edgeT),inset 0 -1px 0 var(--edgeB),0 8px 24px rgba(0,0,0,var(--sh))}
+  #card .k{font-size:__FS_KIND__px;color:var(--acc);letter-spacing:.18em}
+  #card .nm{font-size:__FS_NAME__px;font-weight:600;margin-top:4px;line-height:1.4}
+  #card .dt{font-size:__FS_CARD__px;line-height:1.7;color:var(--ink2);margin-top:7px;
+    display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+  #card .sal{height:3px;border-radius:2px;background:var(--line);margin-top:10px;overflow:hidden}
+  #card .sal i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2));border-radius:2px}
+  #card .meta{display:flex;justify-content:space-between;margin-top:6px;
+    font-size:__FS_LEGEND__px;color:var(--ink3)}
+  /* 图例（左下） */
+  #legend{left:16px;bottom:14px;right:auto;top:auto;display:flex;gap:13px;padding:8px 14px;
+    font-size:__FS_LEGEND__px;color:var(--ink3);align-items:center}
+  /* ── 氛围底形态(page_mode=False): HUD 紧凑化, 让位 rail 与聊天柱 ── */
+  body:not(.page) .search{display:none}
+  body:not(.page) .brand{left:84px;top:10px}
+  body:not(.page) #stats{left:104px;top:16px;right:auto}
+  body:not(.page) #card{left:84px;bottom:44px;right:auto;top:auto;width:300px}
+  #legend i{width:7px;height:7px;border-radius:50%;display:inline-block;
+    border:1.5px solid var(--n-ent);vertical-align:-1px;margin-right:4px}
+  #legend i.c{background:var(--n-core);border-color:var(--acc)}
+  #legend i.e{background:var(--n-ent)}
+  #legend i.u{background:var(--acc)}
+  #legend i.x{border:none;width:14px;height:0;border-top:2px dashed var(--acc2);
+    border-radius:0;vertical-align:2px}
+</style></head><body class="__BODY_CLASS__">
+<div class="dust"></div><div class="glowband"></div>
 <svg class="map" id="svg"></svg>
-<div id="maphead">记 忆 星 图</div>
-<div id="stats"></div>
-<div id="legend">
+
+<div class="hud brand glass">
+  <span class="mark">◆</span><span class="t" style="font-size:__FS_TITLE__px" id="brand-t">MEMORY</span>
+  <span class="sub" id="brand-sub">// 星图</span>
+</div>
+<div class="hud search glass">
+  <span style="color:var(--ink3);font-size:__FS_KIND__px">⌕</span>
+  <input type="text" id="searchbox" placeholder="搜索记忆 / 实体…（回车定位并点亮）" aria-label="搜索星图节点">
+  <span class="k">Esc 清除</span>
+</div>
+<div id="stats" class="hud glass"></div>
+<aside id="card" aria-live="polite">
+  <div class="k" id="dc-kind"></div><div class="nm" id="dc-nm"></div>
+  <div class="dt" id="dc-dt"></div>
+  <div class="sal" id="dc-sal-row" style="display:none"><i id="dc-sal"></i></div>
+  <div class="meta"><span id="dc-used"></span><span id="dc-salv">显著度 —</span></div>
+</aside>
+<div id="legend" class="hud glass">
   <span><i class="c"></i>核心</span>
-  <span><i></i>实体</span>
-  <span><i class="u"></i>记忆 · 亮</span>
-  <span><i></i>记忆 · 暗</span>
+  <span><i class="e"></i>实体</span>
+  <span><i></i>记忆</span>
+  <span><i style="background:var(--n-master);border-radius:1px;transform:rotate(45deg)"></i>主人设定</span>
   <span><i class="x"></i>跨人设边</span>
 </div>
-<div id="card"><div class="k" id="dc-kind"></div><div class="nm" id="dc-nm"></div>
-  <div class="dt" id="dc-dt"></div>
-  <div class="sal" id="dc-sal-row" style="display:none"><i id="dc-sal"></i></div></div>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script>
 "use strict";
@@ -314,26 +372,24 @@ var NODES = [], EDGES = [];
 var nodeEl = {}, lineEl = {}, flowEl = {};
 var clock = 0, running = true, dragging = null;
 var PULSE = {chain: null, t0: 0, next: 1100};
-var HL = {}, accent = "#6f7bff";
+var HL = {}, accent = "#7f97ff";
 var bridge = null;
+var VIEW = {cx: 0, cy: 0, w: 0};   /* viewBox 状态（0 = 未初始化, 用元素尺寸） */
 
-/* 稳定的伪随机：同一节点永远拿到同一条轨道，重开窗口不换舞步 */
 function hash32(s){ var h = 2166136261;
   for (var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
   return h; }
 function rng(seed){ return function(){
   seed = (seed + 0x6D2B79F5) >>> 0;
-  var t = seed; t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  var t = seed; t = Math.imul(t ^ (t >>> 15), 1|seed);
+  t ^= t + Math.imul(t ^ (t >>> 7), 61|t); return ((t^t>>>14)>>>0)/4294967296; }; }
 
-/* Lissajous 轨道参数：周期 21–42s、摆幅 6–19px（定调 11 的数值即规格）。
-   hx/hy 在这里落定 —— 没有它们 step() 第一步就是 NaN。 */
 function orbits(n){
   n.hx = n.x; n.hy = n.y;
   var r = rng(hash32(n.key));
-  var period = 21 + r() * 21;
+  var period = 24 + r() * 22;
   n.wx = 6.2832 / period;  n.wy = 6.2832 / (period * (0.8 + r() * 0.4));
-  n.ax = 6 + r() * 13;     n.ay = 6 + r() * 13;
+  n.ax = 4 + r() * 9;      n.ay = 4 + r() * 9;
   n.px = r() * 6.2832;     n.py = r() * 6.2832;
   n.x = n.hx; n.y = n.hy;
 }
@@ -347,23 +403,22 @@ function applyFull(d){
   NODES.forEach(orbits);
   build();
   var s = d.stats || {};
-  document.getElementById("stats").textContent =
-    (d.persona || "") + " · 记忆 " + (s.memories != null ? s.memories : NODES.length) +
-    (s.cross_edges ? " · 跨人设 " + s.cross_edges : "");
+  document.getElementById("brand-sub").textContent =
+    "// " + (d.persona || "") + " · 记忆星图";
+  document.getElementById("stats").innerHTML =
+    '<div><em>记忆</em><b>' + (s.memories != null ? s.memories : NODES.length) + '</b></div>' +
+    '<div><em>实体</em><b>' + (s.entities || 0) + '</b></div>' +
+    '<div><em>跨人设</em><b class="acc">' + (s.cross_edges || 0) + '</b></div>';
   document.documentElement.style.setProperty("--accent", accent);
-  document.querySelectorAll("#legend i.c").forEach(function(el){
-    el.style.borderColor = accent; });
   hideCard();
 }
 
 function applyDelta(d){
-  /* 增量：新节点落位后补建 DOM —— 老节点的轨道参数、位置一律不动 */
   (d.nodes || []).forEach(function(n){ if (!nodeEl[n.key]) { NODES.push(n); orbits(n); } });
   (d.edges || []).forEach(function(e){
     if (!lineEl[e.a + "|" + e.b] && !lineEl[e.b + "|" + e.a]) EDGES.push(e);
   });
   build();
-  /* v2 脉冲星: 新写入的记忆在落位处扩散一圈(3.2s) —— "正在生长"看得见 */
   (d.nodes || []).forEach(function(n){
     if (!nodeEl[n.key]) return;
     var ring = document.createElementNS(NS, "circle");
@@ -373,6 +428,12 @@ function applyDelta(d){
     svg.appendChild(ring);
     setTimeout(function(){ if (ring.parentNode) ring.parentNode.removeChild(ring); }, 3600);
   });
+}
+
+function edgePath(a, b){
+  var mx = (a.x + b.x)/2 + (b.y - a.y)*.10;
+  var my = (a.y + b.y)/2 - (b.x - a.x)*.10;
+  return "M"+a.x+","+a.y+" Q"+mx+","+my+" "+b.x+","+b.y;
 }
 
 function build(){
@@ -385,41 +446,26 @@ function build(){
   svg.appendChild(defs);
 
   EDGES.forEach(function(e){
-    var ln = document.createElementNS(NS, "line");
-    ln.setAttribute("class", "edge" + (e.cross ? " x" : ""));
-    if (e.cross) ln.setAttribute("stroke", accent);
-    svg.appendChild(ln);
-    lineEl[e.a + "|" + e.b] = ln;
+    var p = document.createElementNS(NS, "path");
+    p.setAttribute("class", "edge" + (e.cross ? " x" : ""));
+    if (e.cross) p.setAttribute("stroke", accent);
+    svg.appendChild(p);
+    lineEl[e.a + "|" + e.b] = p;
     var fl = document.createElementNS(NS, "circle");
     fl.setAttribute("r", 1.6); fl.setAttribute("class", "flow");
+    fl.setAttribute("fill", "var(--acc)");
     svg.appendChild(fl);
     flowEl[e.a + "|" + e.b] = fl;
   });
 
-  /* v2 轨道环: 围绕核心的椭圆虚线慢转(64s/圈) —— 静置时的"仪器感"来源。
-     静态旋转烘进 g 的 transform(CSS 动画只转椭圆自身, 两者不打架),
-     核心不漂移(step() 里 kind==="core" 恒在 hx,hy), 建一次即可。 */
-  var coreN = null;
-  for (var ci = 0; ci < NODES.length; ci++){
-    if (NODES[ci].kind === "core"){ coreN = NODES[ci]; break; }
-  }
-  if (coreN){
-    var og = document.createElementNS(NS, "g");
-    og.setAttribute("class", "orbitG");
-    og.setAttribute("transform", "rotate(-18 " + coreN.x + " " + coreN.y + ")");
-    var oe = document.createElementNS(NS, "ellipse");
-    oe.setAttribute("cx", coreN.x); oe.setAttribute("cy", coreN.y);
-    oe.setAttribute("rx", 118); oe.setAttribute("ry", 76);
-    og.appendChild(oe);
-    svg.appendChild(og);
-  }
   NODES.forEach(function(n){
     var g = document.createElementNS(NS, "g");
     g.setAttribute("class", "node " + n.kind +
       (n.used ? " used" : (n.kind === "memory" ? " dim" : "")));
     if (n.kind === "core"){
       var halo = document.createElementNS(NS, "circle");
-      halo.setAttribute("r", 40); halo.setAttribute("fill", "url(#coreGlow)");
+      halo.setAttribute("r", 42); halo.setAttribute("fill", "url(#coreGlow)");
+      halo.setAttribute("class", "core-c");
       g.appendChild(halo);
     }
     var c = document.createElementNS(NS, "circle");
@@ -433,13 +479,13 @@ function build(){
       g.appendChild(ring);
     }
     var tx = null;
-    if (n.showLabel !== false){
+    if (n.showLabel !== false && (n.kind !== "memory" || n.label)){
       tx = document.createElementNS(NS, "text");
       tx.textContent = n.label || "";
       g.appendChild(tx);
     }
-    g.addEventListener("mouseenter", function(){ highlight(n.key, true); });
-    g.addEventListener("mouseleave", function(){ highlight(n.key, false); });
+    g.addEventListener("mouseenter", function(){ focusOn(n); });
+    g.addEventListener("mouseleave", function(){ clearFocus(); });
     g.addEventListener("click", function(){ showCard(n); });
     svg.appendChild(g);
     nodeEl[n.key] = {n: n, g: g, c: c, tx: tx,
@@ -449,19 +495,149 @@ function build(){
   paint();
 }
 
-/* ── 动效（数值即规格，见定调 11 / d-v3-motion.mp4） ─────────────────── */
+/* ── Obsidian 式: hover 高亮邻居, 其余淡出（个人知识图谱的黄金交互） ── */
+function neighbors(n){
+  var set = {};
+  set[n.key] = true;
+  EDGES.forEach(function(e){
+    if (e.a === n.key) set[e.b] = true;
+    if (e.b === n.key) set[e.a] = true;
+  });
+  return set;
+}
+function focusOn(n){
+  var nb = neighbors(n);
+  NODES.forEach(function(o){
+    var el = nodeEl[o.key];
+    if (el) el.g.classList.toggle("faded", !nb[o.key]);
+  });
+  EDGES.forEach(function(e){
+    var key = e.a + "|" + e.b;
+    var p = lineEl[key];
+    if (!p) return;
+    var hot = e.a === n.key || e.b === n.key;
+    p.classList.toggle("hot", hot);
+    p.classList.toggle("dim", !hot && !e.cross);
+  });
+  showCard(n);
+}
+function clearFocus(){
+  NODES.forEach(function(o){
+    var el = nodeEl[o.key];
+    if (el) el.g.classList.remove("faded");
+  });
+  EDGES.forEach(function(e){
+    var p = lineEl[e.a + "|" + e.b];
+    if (p){ p.classList.remove("hot"); p.classList.remove("dim"); }
+  });
+}
 
+var KIND_NAMES = {core: "人设核心 · 观测者", entity: "实体", memory: "记忆事件"};
+function showCard(n){
+  document.getElementById("dc-kind").textContent =
+    (KIND_NAMES[n.kind] || n.kind) + (n.used ? " · 被用上" : "");
+  document.getElementById("dc-nm").textContent = n.label || (n.kind === "memory" ? "记忆碎片" : n.key);
+  document.getElementById("dc-dt").textContent = n.detail || "—";
+  var row = document.getElementById("dc-sal-row");
+  if (typeof n.sal === "number" && n.sal > 0){
+    row.style.display = "block";
+    document.getElementById("dc-sal").style.width =
+      Math.max(2, Math.round(n.sal * 100)) + "%";
+  } else {
+    row.style.display = "none";
+  }
+  document.getElementById("dc-used").textContent =
+    n.used ? ("被用上 " + n.used + " 次") : "尚未被引用";
+  document.getElementById("dc-salv").textContent =
+    "显著度 " + (typeof n.sal === "number" ? n.sal.toFixed(2) : "—");
+  document.getElementById("card").style.display = "block";
+  if (bridge) bridge.on_node_selected(n.key);
+}
+function hideCard(){ document.getElementById("card").style.display = "none"; }
+
+/* ── 搜索定位（Obsidian 的 Ctrl+K） ── */
+var searchbox = document.getElementById("searchbox");
+searchbox.addEventListener("keydown", function(ev){
+  if (ev.key === "Escape"){ this.value = ""; clearFocus(); return; }
+  if (ev.key !== "Enter") return;
+  var q = this.value.trim();
+  if (!q){ clearFocus(); return; }
+  var hit = null;
+  for (var i = 0; i < NODES.length; i++){
+    if ((NODES[i].label || "").indexOf(q) >= 0){ hit = NODES[i]; break; }
+  }
+  if (!hit){
+    for (var j = 0; j < NODES.length; j++){
+      if ((NODES[j].detail || "").indexOf(q) >= 0){ hit = NODES[j]; break; }
+    }
+  }
+  if (hit){
+    focusOn(hit);
+    VIEW.cx = hit.x; VIEW.cy = hit.y;
+    if (VIEW.w > 700) VIEW.w = 700;
+    applyView();
+  }
+});
+
+/* ── 视口：滚轮缩放 + 空白拖拽平移（对 viewBox） ── */
+function applyView(){
+  var w = VIEW.w || Math.max(600, window.innerWidth);
+  var h = w * window.innerHeight / Math.max(1, window.innerWidth);
+  svg.setAttribute("viewBox", (VIEW.cx - w/2) + " " + (VIEW.cy - h/2) + " " + w + " " + h);
+}
+svg.addEventListener("wheel", function(ev){
+  ev.preventDefault();
+  var old = VIEW.w || window.innerWidth;
+  var w = Math.max(320, Math.min(2400, old * (ev.deltaY > 0 ? 1.12 : 0.89)));
+  VIEW.w = w;
+  applyView();
+}, {passive:false});
+window.addEventListener("resize", applyView);
+
+svg.addEventListener("pointerdown", function(ev){
+  var g = ev.target.closest ? ev.target.closest(".node") : null;
+  if (g){
+    for (var i = 0; i < NODES.length; i++){
+      if (nodeEl[NODES[i].key] && nodeEl[NODES[i].key].g === g){
+        if (NODES[i].kind !== "core") dragging = NODES[i];
+        break;
+      }
+    }
+    return;
+  }
+  dragging = {pan: true, px: ev.clientX, py: ev.clientY};
+});
+window.addEventListener("pointermove", function(ev){
+  if (!dragging) return;
+  var pt = svg.createSVGPoint();
+  pt.x = ev.clientX; pt.y = ev.clientY;
+  var p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  if (dragging.pan){
+    var w = VIEW.w || window.innerWidth;
+    VIEW.cx -= (ev.clientX - dragging.px) * w / Math.max(1, window.innerWidth);
+    VIEW.cy -= (ev.clientY - dragging.py) * w / Math.max(1, window.innerWidth);
+    dragging.px = ev.clientX; dragging.py = ev.clientY;
+    applyView();
+    return;
+  }
+  dragging.x = dragging.hx = Math.max(45, p.x);
+  dragging.y = dragging.hy = Math.max(40, p.y);
+  paint();
+});
+window.addEventListener("pointerup", function(){ dragging = null; });
+
+/* ── 动效（定调 11 三件套, 独立页幅度收敛） ── */
 function step(dt){
   clock += dt;
   var ts = clock / 1000;
-  var GX = 7.0 * Math.cos(0.105 * ts);
-  var GY = 5.2 * Math.sin(0.082 * ts);
+  var GX = 5.0 * Math.cos(0.105 * ts);
+  var GY = 3.8 * Math.sin(0.082 * ts);
   NODES.forEach(function(n){
     if (n.kind === "core"){ n.tx = n.hx; n.ty = n.hy; return; }
     n.tx = n.hx + n.ax * Math.cos(n.wx * ts + n.px) + GX;
     n.ty = n.hy + n.ay * Math.sin(n.wy * ts + n.py) + GY;
   });
-  if (dragging){
+  if (dragging && !dragging.pan){
     EDGES.forEach(function(e){
       var other = e.a === dragging.key ? e.b : (e.b === dragging.key ? e.a : null);
       if (!other) return;
@@ -471,11 +647,10 @@ function step(dt){
       o.ty += (dragging.y - dragging.hy) * 0.05;
     });
   }
-  /* 一阶指数平滑：无过冲、无振铃、帧率无关 —— 顺的根在这里（不许二阶弹簧） */
   var a = 1 - Math.exp(-dt / 190);
   NODES.forEach(function(n){
     if (n.kind === "core"){ n.x = n.hx; n.y = n.hy; return; }
-    if (dragging && dragging.key === n.key) return;
+    if (dragging && !dragging.pan && dragging.key === n.key) return;
     n.x += (n.tx - n.x) * a;
     n.y += (n.ty - n.y) * a;
   });
@@ -493,8 +668,7 @@ function paint(){
     var a = an.n, b = bn.n, key = e.a + "|" + e.b;
     var ln = lineEl[key];
     if (!ln) return;
-    ln.setAttribute("x1", a.x); ln.setAttribute("y1", a.y);
-    ln.setAttribute("x2", b.x); ln.setAttribute("y2", b.y);
+    ln.setAttribute("d", edgePath(a, b));
     var seg = -1;
     if (PULSE.chain){
       for (var i = 0; i < PULSE.chain.length - 1; i++){
@@ -521,11 +695,11 @@ function paint(){
     var grow = n.fresh ? Math.min(1, Math.max(0.15, (clock - 200) / 1100)) : 1;
     var breath = 1 + 0.032 * Math.sin(ts * 0.9 + n.px);
     var r = n.r * (n.fresh ? grow : 1) * breath;
+    if (n.kind === "core") r = 22 * breath;
     el.c.setAttribute("cx", n.x); el.c.setAttribute("cy", n.y);
     el.c.setAttribute("r", r);
     if (el.halo){ el.halo.setAttribute("cx", n.x); el.halo.setAttribute("cy", n.y); }
     if (el.ring){
-      /* 呼吸环 JS 驱动：与整体刷新同步，不会有 CSS 动画的错帧（定调 11 配套） */
       var ph = ((clock / 2600) % 1);
       el.ring.setAttribute("cx", n.x); el.ring.setAttribute("cy", n.y);
       el.ring.setAttribute("r", (r + 3 + ph * 9).toFixed(2));
@@ -535,12 +709,12 @@ function paint(){
     var on = PULSE.chain ? (PULSE.chain.indexOf(n.key) >= 0 && p >= 0 && p < 1.2) : false;
     el.g.classList.toggle("flash", on);
   });
+  applyView();
 }
 
 var last = 0;
 function loop(ts){
   requestAnimationFrame(loop);
-  /* 定调 11 ③：document.hidden 一路兜底 —— Qt 侧 hideEvent 再推一次双保险 */
   if (!running || document.hidden){ last = 0; return; }
   if (!last) last = ts;
   var dt = Math.min(48, ts - last); last = ts;
@@ -549,7 +723,6 @@ function loop(ts){
   if (clock > PULSE.next && NODES.length) firePulse();
 }
 
-/* 记忆脉冲：随机唤醒一条记忆链，从核心一路点亮出去（5–8.2s） */
 function firePulse(){
   var r = rng((Math.floor(clock) * 2654435761) >>> 0);
   var chain = ["core"], cur = "core";
@@ -576,71 +749,24 @@ function highlight(id, on){
   });
 }
 
-var KIND_NAMES = {core: "人设核心 · 观测者", entity: "实体", memory: "记忆事件"};
-function showCard(n){
-  document.getElementById("dc-kind").textContent =
-    (KIND_NAMES[n.kind] || n.kind) + (n.used ? " · 被用上" : "");
-  document.getElementById("dc-nm").textContent = n.label || n.key;
-  document.getElementById("dc-dt").textContent = n.detail || "—";
-  var row = document.getElementById("dc-sal-row");
-  if (typeof n.sal === "number" && n.sal > 0){
-    row.style.display = "block";
-    document.getElementById("dc-sal").style.width =
-      Math.max(2, Math.round(n.sal * 100)) + "%";
-  } else {
-    row.style.display = "none";
-  }
-  document.getElementById("card").style.display = "block";
-  if (bridge) bridge.on_node_selected(n.key);
-}
-function hideCard(){ document.getElementById("card").style.display = "none"; }
-
-/* 拖拽（邻居轻轻带一下的牵连感沿用 mockup） */
-svg.addEventListener("pointermove", function(ev){
-  if (!dragging) return;
-  var pt = svg.createSVGPoint();
-  pt.x = ev.clientX; pt.y = ev.clientY;
-  var p = pt.matrixTransform(svg.getScreenCTM().inverse());
-  dragging.x = dragging.hx = Math.max(45, p.x);
-  dragging.y = dragging.hy = Math.max(40, p.y);
-  paint();
-});
-window.addEventListener("pointerup", function(){ dragging = null; });
-svg.addEventListener("pointerdown", function(ev){
-  var g = ev.target.closest ? ev.target.closest(".node") : null;
-  if (!g) return;
-  for (var i = 0; i < NODES.length; i++){
-    if (nodeEl[NODES[i].key] && nodeEl[NODES[i].key].g === g){
-      if (NODES[i].kind !== "core") dragging = NODES[i];
-      break;
-    }
-  }
-});
-
-/* Python → JS 的三个入口（bridge._push 用 runJavaScript 调）。数据流不经过
-   QWebChannel —— 那条路只回传事件（node_selected），把时序耦合压到最小。 */
+/* Python → JS 的入口（bridge._push 用 runJavaScript 调） */
 function bridgeGraphicFull(s){ applyFull(JSON.parse(s)); }
 function applyGraphicDelta(s){ applyDelta(JSON.parse(s)); }
 function setRunningState(s){ running = (s === "true"); }
-/* v2 聚焦语义: 三档 → 画布透明度/虚化(body.focus-*) */
-function setFocusState(s){
-  document.body.classList.remove("focus-map", "focus-even", "focus-chat");
-  document.body.classList.add("focus-" + (s === "chat" ? "chat" : s === "map" ? "map" : "even"));
-}
 
-/* 守卫必须带上 qt：setWebChannel 没先于页面加载时（测试页/迟挂通道）
-   qt 不存在，裸抛 ReferenceError 会杀掉同一脚本块里后面的 rAF 启动。 */
 if (typeof QWebChannel !== "undefined" && typeof qt !== "undefined"){
   new QWebChannel(qt.webChannelTransport, function(ch){
-    bridge = ch.objects.bridge;   /* 只为 node_selected 回传 */
+    bridge = ch.objects.bridge;
   });
 }
+applyView();
 requestAnimationFrame(loop);
 </script></body></html>
 """
 
 
-def _page_html() -> str:
+
+def _page_html(page_mode: bool = False) -> str:
     """页面成品：把用户的字号设置烘进模板。每次 setHtml 现算 —— 比常量版
     多一次函数调用，换"设置里那格字号到得了星图里的每一个字"。"""
     from .styles import chat_font_px
@@ -659,6 +785,7 @@ def _page_html() -> str:
                      f"src:url('{medium.as_uri()}');}}")
     return (_PAGE_TEMPLATE
             .replace("__FONT_FACE__", face)
+            .replace("__BODY_CLASS__", "page" if page_mode else "")
             .replace("__FS_LABEL__", str(chat_font_px(11)))
             .replace("__FS_CARD__", str(chat_font_px(12)))
             .replace("__FS_KIND__", str(chat_font_px(10)))
@@ -723,11 +850,6 @@ class _Bridge(QObject):
         if self._run_js is not None:
             self._push("setRunningState", "true" if on else "false")
 
-    def python_focus(self, mode: str):
-        """v2 聚焦语义（三档 → 画布透明度/虚化）。走同一 _push 积压闸:
-        页面未加载时存起来, loadFinished 一并补推。"""
-        if self._run_js is not None:
-            self._push("setFocusState", mode)
 
     def flush_pending(self):
         """loadFinished 时调：JS 就绪，把积压的图补出去（full 优先于 delta）。"""
@@ -752,11 +874,15 @@ class GraphCanvas(QWidget):
 
     def __init__(self, db_path=None, persona: str | None = None,
                  parent=None, enable_view: bool | None = None,
-                 all_personas: list[str] | None = None):
+                 all_personas: list[str] | None = None,
+                 page_mode: bool = False):
         super().__init__(parent)
         self._db_path = db_path if db_path is not None else _default_db_path()
         self._persona = persona
         self._all_personas = all_personas
+        # v2 批 N6: page_mode=True = 深空星仪独立页(搜索/统计/固定信息卡全套 HUD);
+        # False = 主窗氛围底的紧凑形态(星图是背景, HUD 让位给聊天)。
+        self._page_mode = bool(page_mode)
         self._bridge = _Bridge(self)
         self._bridge.node_selected.connect(self.node_selected)
         self._current_keys: set[str] = set()
@@ -804,7 +930,8 @@ class GraphCanvas(QWidget):
         # 悄悄回落系统字体。指向字体目录 = file: 同源, @font-face 生效。
         from PyQt6.QtCore import QUrl
         from .fonts import font_dir
-        page.setHtml(_page_html(), QUrl.fromLocalFile(str(font_dir()) + "/"))
+        page.setHtml(_page_html(self._page_mode),
+                    QUrl.fromLocalFile(str(font_dir()) + "/"))
         self._view = view
         self.layout().addWidget(view)
 
@@ -875,11 +1002,7 @@ class GraphCanvas(QWidget):
         """定调 11 ③：后台全停，一点 CPU 都不占。hideEvent/showEvent 各推一次。"""
         self._bridge.python_running(on)
 
-    def set_focus(self, mode: str):
-        """v2 聚焦语义（星图主/均衡/聊天主 → 画布透明度/虚化）。"""
-        if mode not in ("map", "even", "chat"):
-            mode = "even"
-        self._bridge.python_focus(mode)
+
 
     # ── 内部 ──
 

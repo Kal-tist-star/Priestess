@@ -7,7 +7,8 @@
 import math
 
 from PyQt6.QtCore import Qt, QRectF, QPointF
-from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QPixmap, QIcon
+from PyQt6.QtGui import (QPainter, QPen, QColor, QPainterPath, QPixmap,
+                         QIcon, QPolygonF)
 from .styles import resolved_tokens
 from .dpi import current_dpr as _current_dpr      # 单一出口, 见 dpi.py 的说明
 
@@ -199,6 +200,58 @@ def _paint_data_active(p: QPainter, r: QRectF):
         p.setBrush(QColor(t["primary"]).darker(300))
         p.drawRoundedRect(QRectF(bx, bottom - bh, bw - 1, bh), 2, 2)
         p.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def _paint_starmap(p: QPainter, r: QRectF):
+    """四角星 — 一颗大星伴两颗小星（记忆星图的独立页入口, 批 N6）
+
+    取色走令牌层: 默认态 = text_hint; active 版由 _paint_starmap_active 覆盖主色。
+    """
+    t = resolved_tokens()
+    pen = QPen(QColor(t["text_hint"]), 2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    cx, cy = r.center().x(), r.center().y()
+    s = min(r.width(), r.height())
+
+    def star(cx, cy, rad):
+        path = QPolygonF()
+        for i in range(8):
+            ang = -3.14159 / 2 + i * 3.14159 / 4
+            rr = rad if i % 2 == 0 else rad * 0.42
+            path.append(QPointF(cx + rr * math.cos(ang), cy + rr * math.sin(ang)))
+        p.drawPolygon(path)
+
+    star(cx, cy - s * 0.06, s * 0.26)
+    star(cx - s * 0.24, cy + s * 0.20, s * 0.11)
+    star(cx + s * 0.26, cy + s * 0.22, s * 0.09)
+
+
+def _paint_starmap_active(p: QPainter, r: QRectF):
+    t = resolved_tokens()
+    pen = QPen(QColor(t["primary"]), 2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    cx, cy = r.center().x(), r.center().y()
+    s = min(r.width(), r.height())
+
+    def star(cx, cy, rad):
+        path = QPolygonF()
+        for i in range(8):
+            ang = -3.14159 / 2 + i * 3.14159 / 4
+            rr = rad if i % 2 == 0 else rad * 0.42
+            path.append(QPointF(cx + rr * math.cos(ang), cy + rr * math.sin(ang)))
+        p.drawPolygon(path)
+
+    star(cx, cy - s * 0.06, s * 0.26)
+    star(cx - s * 0.24, cy + s * 0.20, s * 0.11)
+    star(cx + s * 0.26, cy + s * 0.22, s * 0.09)
 
 
 def _paint_memory(p: QPainter, r: QRectF):
@@ -396,6 +449,7 @@ class IconProvider:
         if cache_key not in self._cache:
             paint_map = {
                 "chat": (_paint_chat, _paint_chat_active),
+                "starmap": (_paint_starmap, _paint_starmap_active),
                 "history": (_paint_history, _paint_history_active),
                 "persona": (_paint_persona, _paint_persona_active),
                 "data": (_paint_data, _paint_data_active),
@@ -411,6 +465,7 @@ class IconProvider:
         return self._cache[cache_key]
 
     def chat(self, active=False):       return self._get("chat", active)
+    def starmap(self, active=False):    return self._get("starmap", active)
     def history(self, active=False):    return self._get("history", active)
     def persona(self, active=False):    return self._get("persona", active)
     def data(self, active=False):       return self._get("data", active)

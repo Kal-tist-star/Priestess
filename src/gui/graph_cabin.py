@@ -24,6 +24,8 @@ from PyQt6.QtCore import QEvent, QParallelAnimationGroup, QPropertyAnimation, \
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .graph_canvas import GraphCanvas
+from .starmap_window import StarmapWindow   # ⚠️ 模块层导入: 链着 QtWebEngineWidgets,
+                                            # 必须先于 QApplication（批 N6 实测教训）
 from .styles import apply_px_font, color_alpha, resolved_tokens
 
 __all__ = ["GraphCabinMixin"]
@@ -218,9 +220,6 @@ class GraphCabinMixin:
         self._graph_mode = mode
         if hasattr(self, "_graph_mode_btns"):
             self._refresh_graph_mode_check()
-        # v2 聚焦语义: 星图主=全亮 / 均衡=微退 / 聊天主=虚化退底(画布页 CSS)
-        if hasattr(self, "_graph_canvas"):
-            self._graph_canvas.set_focus(mode)
         self._animate_cabin(self.GRAPH_MODE_CABIN_W[mode], animate)
 
     def _refresh_graph_mode_check(self):
@@ -306,6 +305,29 @@ class GraphCabinMixin:
         """最小化 → 全停（定调 11 ③）。浏览器自己的 document.hidden 在
         QtWebEngine 里未必触发，主程序在这里再推一次是双保险的那一足。"""
         self._graph_canvas.set_running(not self.isMinimized())
+
+    def _open_starmap(self, btn=None):
+        """rail「星图」键：打开深空星仪独立页（starmap_window, 关窗=藏）。
+
+        批 N6: 星图除氛围底外另有专门页面（用户拍板"星图单独做个页面"）——
+        页内是搜索/缩放/固定信息卡的完整观测面, 氛围底只是她的日常剪影。"""
+        sm = getattr(self, "_starmap", None)
+        if sm is None:
+            session = self.chat_manager.current_session
+            sm = self._starmap = StarmapWindow(
+                personas=[p.name for p in self.persona_manager.get_all_personas()],
+                persona=getattr(session, "persona_id", None) or "银狼",
+                on_close=lambda: self._sync_starmap_check(False))
+            sm.canvas.refresh()
+        sm.show()
+        sm.raise_()
+        sm.activateWindow()
+        self._sync_starmap_check(True)
+
+    def _sync_starmap_check(self, checked: bool):
+        btn = getattr(self, "_nav_buttons", {}).get("starmap")
+        if btn is not None:
+            btn.setChecked(checked)
 
     def _graph_on_status_tick(self):
         """随聊天生长（定调 2）：core 层没有信号可听（全仓 0 个 pyqtSignal），
