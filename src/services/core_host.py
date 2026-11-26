@@ -53,6 +53,7 @@ PEER_PROACTIVE_TICK_SEC = 600  # 主动找别人：10 分钟一问（6 小时节
 REMINDER_TICK_SEC = 30   # 到点提醒：半分钟一拍（到点误差不该超过一分钟）
 FUTURE_TASK_TICK_SEC = 30  # 定时任务：半分钟一拍，与提醒同口径（误差 ≤1 分钟）
 SLANG_TICK_SEC = 7200    # 黑话学习：2 小时一拍（成本闸：每拍最多 1 群 2 词）
+BRIDGE_CONTROL_TICK_SEC = 5  # 角色卡上点「接上 QQ」：5 秒内要看到反应
 OUTBOX_TICK_SEC = 2      # 出站 drain 快拍：回复进 outbox 后最迟 2 秒发出
 
 
@@ -63,14 +64,25 @@ class CoreStack:
     sender: Any = None
     sticker_sync: Any = None
     profile_sync: Any = None
+    # 2026-11-03 多开：上面四个是**主桥**（`bridges[0]`），语义与单桥时代
+    # 逐字节相同 —— 审核面板、`tool_reply`、提醒收件人全都还从它们取。
+    # 下面四个是**全部桥**，长度相同、下标一一对应；只想跑一个号的用户
+    # 永远看不到它们的存在。
+    bridges: list = field(default_factory=list)
+    senders: list = field(default_factory=list)
+    sticker_syncs: list = field(default_factory=list)
+    profile_syncs: list = field(default_factory=list)
     qzone_publishers: list = field(default_factory=list)
     life_clocks: list = field(default_factory=list)
     intake_provider: Any = None   # 批次 6：None = 摄入关闭（默认）
     persona_names: list = field(default_factory=list)
     persona: str = ""
     # 2026-10-26「她先开口」：主动消息上 QQ + 主人状态观察（醉酒求助）
-    proactive_qq: Any = None      # None = 拍钟直接跳过
-    peer_proactive: Any = None    # 好感度够了主动私聊别人（2026-10-27）
+    # 2026-11-03 起一个号一个：每个桥各有各的主动消息器，用自己的号发。
+    proactive_qqs: list = field(default_factory=list)
+    peer_proactives: list = field(default_factory=list)
+    proactive_qq: Any = None      # = proactive_qqs[0]（主桥，兼容老调用方）
+    peer_proactive: Any = None    # = peer_proactives[0]（好感度够了主动私聊别人）
     owner_state: Any = None       # bridge _on_incoming 喂它（合并前）
     # 2026-10-26「她想要东西」（设计稿 §D）：摄入后过她的眼光看中什么
     chat_manager: Any = None      # 愿望判断要借她的 api_client/persona_manager
@@ -82,6 +94,63 @@ class CoreStack:
         """有没有值得活着的东西。批次 2b 起**生活时钟也是活着的理由**：
         就算 QQ 没启用，她的时间轴也在 core 里独立走（GUI 关掉不冻结）。"""
         return self.bridge is not None or bool(self.life_clocks)
+
+
+def _persona_of(bridge) -> str:
+    """这个桥挂的是哪个角色（空串 = 不知道）。"""
+    st = getattr(bridge, "settings", None)
+    return str(getattr(st, "persona", "") or "").strip()
+
+
+def _wire_one_bridge(stack, br, *, primary: bool) -> None:
+    """给一个桥配齐发送器 / 表情同步 / 形象同步 / responder，并追加进 stack。
+
+    抽出来是为了「角色卡上点一下接上 QQ」（2026-11-03）：运行期新起的桥必须
+    和启动时起的桥长得一模一样 —— 否则会出现"能连上、但发不出去"这种只在
+    副号身上出现的怪事，而日志里一切正常。
+
+    `primary` 只有第一个桥是 True：共用 outbox 里那些**没有 `_bridge` 标记**
+    的老行/语音行只归主桥发，副桥跳过。
+    """
+    from .outbox import Outbox
+    from .qq_sender import QqSender
+    from .sticker_sync import StickerSync
+
+    chat_manager = stack.chat_manager
+    persona_name = (_persona_of(br) or _current_persona(chat_manager))
+    try:
+        stack.senders.append(QqSender(br, Outbox(chat_manager.storage),
+                                      br.settings, primary=primary,
+                                      proactive_for=getattr(chat_manager, "_get_proactive", None)))
+    except Exception as exc:  # noqa: BLE001
+        stack.senders.append(None)
+        logger.warning("core: %s 的发送器构建失败（approved 会积压）: %s",
+                       persona_name, exc)
+    try:
+        stack.sticker_syncs.append(StickerSync(br, persona_name))
+    except Exception as exc:  # noqa: BLE001
+        stack.sticker_syncs.append(None)
+        logger.warning("core: %s 的表情同步器构建失败: %s", persona_name, exc)
+    try:
+        ps = _build_profile_sync(br, chat_manager, persona_name)
+    except Exception as exc:  # noqa: BLE001
+        ps = None
+        logger.warning("core: %s 的自我形象同步器构建失败: %s",
+                       persona_name, exc)
+    stack.profile_syncs.append(ps)
+    # QQ 侧回复用的是 QqResponder 自己 new 的独立 ChatManager（独立
+    # current_session），core 的挂载到不了它 —— 必须单独递过去。
+    responder = getattr(br, "responder", None)
+    if responder is not None and hasattr(responder, "attach_profile_sync"):
+        responder.attach_profile_sync(br, ps)
+
+
+def _unwire_bridge_at(stack, idx: int) -> None:
+    """从 stack 的各条并行列表里摘掉第 idx 个桥（列表必须同长同序）。"""
+    for name in ("bridges", "senders", "sticker_syncs", "profile_syncs"):
+        lst = getattr(stack, name, None)
+        if isinstance(lst, list) and 0 <= idx < len(lst):
+            lst.pop(idx)
 
 
 def build_core_stack(config_manager, chat_manager) -> CoreStack:
@@ -120,56 +189,84 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
         logger.warning("core: 信息摄入装配失败: %s", exc)
 
     try:
-        from .qq_bridge import build_bridge
-        bridge = build_bridge(config_manager, chat_manager)
+        from .qq_bridge import build_bridges
+        bridges = build_bridges(config_manager, chat_manager)
     except Exception as exc:  # noqa: BLE001 —— 接线失败不连坐
         logger.warning("core: QQ 桥构建失败: %s", exc)
         return stack
-    if bridge is None:
+    if not bridges:
         logger.info("core: QQ 桥未启用（settings 关着或 mode=L0 且未配置）—— "
                     "生活时钟仍在此进程推进")
         return stack
-    stack.bridge = bridge
-    stack.settings = getattr(bridge, "settings", None)   # 提醒的收件人从这里来
-    stack.persona = (getattr(bridge.settings, "persona", "") or
+
+    # 2026-11-03 多开：一个号一个桥。`stack.bridge` 仍然只指**主桥**
+    # （第一个），后面所有"她是谁、发给谁"的老代码都从主桥取；
+    # 若要按号区分（审核面板、工具发消息），走 `stack.bridges`。
+    from .outbox import Outbox
+    from .qq_sender import QqSender
+    from .sticker_sync import StickerSync
+
+    stack.bridges = list(bridges)
+    for _idx, br in enumerate(bridges):
+        _wire_one_bridge(stack, br, primary=(_idx == 0))
+
+    stack.bridge = bridges[0]
+    # `bridge` 只作为"主桥"的局部别名（老调用方与门禁按这个名字取）。
+    # 2026-11-03 起 qzone / 主动消息 / 主动私聊**各自按号建实例**了，
+    # 不要再往这里收口 —— 主人定的规矩是"只能用自己的账号发信息"。
+    bridge = stack.bridge
+    stack.sender = stack.senders[0] if stack.senders else None
+    stack.sticker_sync = stack.sticker_syncs[0] if stack.sticker_syncs else None
+    stack.profile_sync = stack.profile_syncs[0] if stack.profile_syncs else None
+    stack.settings = getattr(stack.bridge, "settings", None)  # 提醒收件人从这里来
+    stack.persona = (getattr(stack.bridge.settings, "persona", "") or
                      _current_persona(chat_manager))
-
-    # 发送器（outbox drain 的执行端）
-    try:
-        from .outbox import Outbox
-        from .qq_sender import QqSender
-        stack.sender = QqSender(bridge, Outbox(chat_manager.storage),
-                                bridge.settings)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("core: 发送器构建失败（approved 会积压到下一拍）: %s", exc)
-
-    # 表情台账 + 自我形象同步（与 GUI 侧同款，失败不连坐）
-    try:
-        from .sticker_sync import StickerSync
-        stack.sticker_sync = StickerSync(bridge, stack.persona)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("core: 表情同步器构建失败: %s", exc)
-    try:
-        stack.profile_sync = _build_profile_sync(bridge, chat_manager,
-                                                 stack.persona)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("core: 自我形象同步器构建失败: %s", exc)
 
     # 形象工具要立刻推 QQ（2026-10-27）：把桥与同步器挂到 ChatManager，
     # `tool_reply` 才能把它们塞进 ToolContext。同步器构建失败时挂 None，
     # 工具会如实回"等连上再同步"，本地改动仍由 30 秒 tick 兜底。
+    # 多开时这里挂的仍是主桥；`qq_bridges` 给工具层按号选路用。
     chat_manager.qq_bridge = bridge
     chat_manager.qq_profile_sync = stack.profile_sync
-    # QQ 侧回复用的是 QqResponder 自己 new 的独立 ChatManager（独立
-    # current_session），core 的挂载到不了它 —— 必须单独递过去。
-    responder = getattr(bridge, "responder", None)
-    if responder is not None and hasattr(responder, "attach_profile_sync"):
-        responder.attach_profile_sync(bridge, stack.profile_sync)
-
-    # qzone（提前从 2c 挪进来：它的唯一出口是 bridge）
     try:
-        stack.qzone_publishers = _build_qzone(config_manager, chat_manager,
-                                              bridge)
+        chat_manager.qq_bridges = list(bridges)
+        # 同步器也要按号排好 —— `tool_reply` 会拿"当前角色"去两个列表里
+        # 找同一个下标，只挂主桥那一份的话，大肥鱼改头像会推到银狼的号上。
+        chat_manager.qq_profile_syncs = list(stack.profile_syncs)
+    except Exception:  # noqa: BLE001 —— 老 ChatManager 没有这个槽也不该炸
+        pass
+
+    # qzone / 主动消息 / 主动私聊：**一个号一个**（2026-11-03）
+    #
+    # 主人定的规矩：「不同的人有不同账号，而且只能用自己的账号发信息」。
+    # 这三样都是"主动往外发东西"的，共用主桥就意味着大肥鱼发说说会用
+    # 银狼的号 —— 而且日志里一切正常，只有对方看到的是别人的号在说话。
+    _rebuild_derived(stack)
+
+    return stack
+
+
+def _rebuild_derived(stack) -> None:
+    """按 `stack.bridges` 重算「一个号一个」的派生件。
+
+    启动时调一次；角色卡上点「接上 / 断开 QQ」（2026-11-03）之后也要重算 ——
+    桥的增删不带着这些走，就会出现"号连着、但她的说说永远不发"这种只在
+    某个号上出现的症状。
+    """
+    config_manager = stack.config_manager
+    chat_manager = stack.chat_manager
+    bridges = [b for b in (stack.bridges or []) if b is not None]
+    stack.qzone_publishers = []
+    stack.proactive_qqs = []
+    stack.peer_proactives = []
+    stack.proactive_qq = None
+    stack.peer_proactive = None
+    if not bridges or chat_manager is None:
+        return
+
+    try:
+        stack.qzone_publishers = _build_qzones(config_manager, chat_manager,
+                                               bridges)
     except Exception as exc:  # noqa: BLE001
         logger.warning("core: 发说说器构建失败: %s", exc)
 
@@ -181,13 +278,22 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
         if cfg_pro.get("enabled", True):
             from .owner_state import OwnerStateTracker
             from .proactive_qq import ProactiveQq
-            stack.owner_state = OwnerStateTracker()
-            stack.proactive_qq = ProactiveQq(
-                bridge.settings, chat_manager,
-                owner_state=stack.owner_state,
-                group_id=str(cfg_pro.get("help_group", "") or ""),
-            )
-            bridge.owner_state = stack.owner_state  # 入站侧喂它
+            # 观察件只有一份：它看的是**主人**在不在，与哪个号无关。
+            if stack.owner_state is None:
+                stack.owner_state = OwnerStateTracker()
+            for br in bridges:
+                try:
+                    stack.proactive_qqs.append(ProactiveQq(
+                        br.settings, chat_manager,
+                        owner_state=stack.owner_state,
+                        group_id=str(cfg_pro.get("help_group", "") or ""),
+                    ))
+                    br.owner_state = stack.owner_state  # 入站侧喂它
+                except Exception as exc:  # noqa: BLE001 —— 一个号坏了不拖别的
+                    logger.warning("core: %s 的主动消息构建失败: %s",
+                                   getattr(br.settings, "persona", "?"), exc)
+            stack.proactive_qq = (stack.proactive_qqs[0]
+                                  if stack.proactive_qqs else None)
     except Exception as exc:  # noqa: BLE001 —— 观察件坏了不拖 QQ
         logger.warning("core: 主动消息构建失败: %s", exc)
 
@@ -198,13 +304,18 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
             if config_manager else {}
         if (cfg_peer or {}).get("enabled", True):
             from .proactive_peers import PeerProactive
-            stack.peer_proactive = PeerProactive(
-                getattr(bridge, "settings", None), chat_manager, bridge,
-                config=cfg_peer or {})
+            for br in bridges:
+                try:
+                    stack.peer_proactives.append(PeerProactive(
+                        getattr(br, "settings", None), chat_manager, br,
+                        config=cfg_peer or {}))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("core: %s 的主动私聊构建失败: %s",
+                                   getattr(br.settings, "persona", "?"), exc)
+            stack.peer_proactive = (stack.peer_proactives[0]
+                                    if stack.peer_proactives else None)
     except Exception as exc:  # noqa: BLE001
         logger.warning("core: 主动私聊构建失败: %s", exc)
-
-    return stack
 
 
 def _current_persona(chat_manager) -> str:
@@ -243,6 +354,24 @@ def _build_qzone(config_manager, chat_manager, bridge) -> list:
              or _current_persona(chat_manager)]
     opts = qzone_options(cfg)
     return [QzonePublisher(chat_manager, n, bridge, **opts) for n in names]
+
+
+def _build_qzones(config_manager, chat_manager, bridges) -> list:
+    """一个号一个发说说器（2026-11-03）。
+
+    主人定的规矩：「不同的人有不同账号，而且只能用自己的账号发信息」。
+    共用主桥时，大肥鱼到点想发条说说，发出去的是银狼号的空间 —— 而且
+    日志里一切正常，只有她主人发现"这不是我的号"。
+    """
+    pubs: list = []
+    for br in bridges or []:
+        try:
+            pubs.extend(_build_qzone(config_manager, chat_manager, br))
+        except Exception as exc:  # noqa: BLE001 —— 一个号坏了不拖别的
+            logger.warning("core: %s 的发说说器构建失败: %s",
+                           getattr(getattr(br, "settings", None), "persona", "?"),
+                           exc)
+    return pubs
 
 
 async def execute_future_task(chat_manager, task: dict) -> tuple:
@@ -294,6 +423,19 @@ class CoreRuntime:
         self._ticks = 0
         self._last_connections = 0
 
+    @staticmethod
+    def _slot(lst, single, idx):
+        """多开取列表里的第 idx 个；没有列表就回落单例（单桥 / 老测试）。
+
+        为什么要这个：一批单元测试是手工 `stack.bridge = Fake()` +
+        `stack.sender = Fake()` 造的，`stack.senders` 是空的。多开后如果
+        直接下标取列表，那些用例会**静默不 drain**（2026-11-03 真红过 9 条，
+        断言是 `sender.sent == 3` 收到 0）。
+        """
+        if lst:
+            return lst[idx] if idx < len(lst) else None
+        return single if idx == 0 else None
+
     async def tick(self) -> None:
         """一拍。测试直接调它钉语义。"""
         self._ticks += 1
@@ -306,8 +448,12 @@ class CoreRuntime:
             except Exception as exc:  # noqa: BLE001 —— 权限刷新失败不拖主循环
                 logger.debug("core: 权限热刷新失败（保持旧值）: %s", exc)
         bridge = self.stack.bridge
+        # 多开（2026-11-03）：任意一个号从"没连上"变成"连上了"都算重连 ——
+        # 只看主桥的话，第二个号断线重连期间的积压没人回头补批。
         try:
-            conns = int(getattr(bridge, "connections", 0) or 0)
+            conns = sum(int(getattr(br, "connections", 0) or 0)
+                        for br in (self.stack.bridges or [bridge])
+                        if br is not None)
         except Exception:
             conns = 0
         reconnecting = conns > 0 and self._last_connections <= 0
@@ -327,33 +473,41 @@ class CoreRuntime:
                             "core: 断线期 %d 条待批消息已补批准，交由 outbox 发送", _n)
             except Exception as exc:  # noqa: BLE001 —— 补偿失败不拖主循环
                 logger.warning("core: pending 重放失败（下一拍再试）: %s", exc)
-        # 收包路径健康：连着 ≠ 收得到（2026-10-28，边沿触发告警在桥内）
-        if conns > 0 and bridge is not None:
+        # 收包路径健康 + 出站 drain：**每个桥各做一遍**（2026-11-03 多开）。
+        # 单桥时这就是原来那段代码，一次循环而已 —— `_slot` 在没有列表
+        # （老测试手工塞单例）时回落到单例字段，语义不变。
+        for idx, br in enumerate(self.stack.bridges or [bridge]):
             try:
-                bridge.check_receive_health()
+                b_conns = int(getattr(br, "connections", 0) or 0)
+            except Exception:
+                b_conns = 0
+            if b_conns <= 0:
+                continue
+            # 收包路径健康：连着 ≠ 收得到（2026-10-28，边沿触发告警在桥内）
+            try:
+                br.check_receive_health()
             except Exception:  # noqa: BLE001 —— 健康检查失败不拖主循环
                 pass
-
-        if conns > 0 and self.stack.sender is not None:
-            try:
-                await self.stack.sender.send_approved()
-            except Exception as exc:  # noqa: BLE001 —— 一拍失败不拖主循环
-                logger.warning("core: outbox drain 失败（下一拍再试）: %s", exc)
-
-        if self.stack.profile_sync is not None and conns > 0:
-            try:
-                await self.stack.profile_sync.sync_once()
-                if self._ticks % 10 == 1:
-                    await self.stack.profile_sync.pull()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("core: 自我形象同步失败: %s", exc)
-
-        if self._ticks % 10 == 1 and self.stack.sticker_sync is not None \
-                and conns > 0:
-            try:
-                await self.stack.sticker_sync.sync_once()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("core: 表情台账对账失败: %s", exc)
+            sender = self._slot(self.stack.senders, self.stack.sender, idx)
+            if sender is not None:
+                try:
+                    await sender.send_approved()
+                except Exception as exc:  # noqa: BLE001 —— 一拍失败不拖主循环
+                    logger.warning("core: outbox drain 失败（下一拍再试）: %s", exc)
+            ps = self._slot(self.stack.profile_syncs, self.stack.profile_sync, idx)
+            if ps is not None:
+                try:
+                    await ps.sync_once()
+                    if self._ticks % 10 == 1:
+                        await ps.pull()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("core: 自我形象同步失败: %s", exc)
+            ss = self._slot(self.stack.sticker_syncs, self.stack.sticker_sync, idx)
+            if self._ticks % 10 == 1 and ss is not None:
+                try:
+                    await ss.sync_once()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("core: 表情台账对账失败: %s", exc)
 
     async def outbox_tick(self) -> None:
         """2 秒一拍：只做出站 drain。
@@ -362,15 +516,23 @@ class CoreRuntime:
         对方会看到 30 秒以上的"已读不回"（2026-10-27 真机：10:05:54 入队，
         10:06:24 才发出去）。这一拍**不碰** profile/sticker 同步；断线时
         直接返回 —— 与 `tick` 同一条纪律：不发就不会白烧重试额度。
+
+        多开时每个桥各 drain 一遍：两个号各自有自己的待发队列，主桥发出去
+        不等于副桥的也发了。
         """
         bridge = self.stack.bridge
-        try:
-            conns = int(getattr(bridge, "connections", 0) or 0)
-        except Exception:
-            conns = 0
-        if conns > 0 and self.stack.sender is not None:
+        for idx, br in enumerate(self.stack.bridges or [bridge]):
             try:
-                await self.stack.sender.send_approved()
+                conns = int(getattr(br, "connections", 0) or 0)
+            except Exception:
+                conns = 0
+            if conns <= 0:
+                continue
+            sender = self._slot(self.stack.senders, self.stack.sender, idx)
+            if sender is None:
+                continue
+            try:
+                await sender.send_approved()
             except Exception as exc:  # noqa: BLE001 —— 一拍失败不拖快拍循环
                 logger.warning(
                     "core: outbox drain 失败（快拍下一拍再试）: %s", exc)
@@ -389,25 +551,25 @@ class CoreRuntime:
         """30 秒一拍：处理 GUI(core 模式) 排进来的 `post_qzone` 请求。
 
         请求已经带着她写好的正文，这里**不再跑一次决策 LLM**，只过物理闸
-        和发送。没有连接时不 claim —— 让请求留在 pending，连上再发。
+        和发送。
+
+        **只领自己的、只用自己的号发**（2026-11-03，主人定的规矩：
+        「不同的人有不同账号，而且只能用自己的账号发信息」）。所以是
+        "按桥遍历 → 每桥只 claim 自己 persona 的请求"，而不是"随便领一条
+        再找桥"：后者一旦那个号没连上，就容易滑向"用主桥代发"，也就是
+        冒名。没连上的号什么都不领，请求留 pending 等它。
         """
         cm = self.stack.chat_manager
-        bridge = self.stack.bridge
-        if cm is None or bridge is None:
+        if cm is None or getattr(cm, "storage", None) is None:
             return
-        try:
-            conns = int(getattr(bridge, "connections", 0) or 0)
-        except Exception:
-            conns = 0
-        if conns <= 0:
+        bridges = self.stack.bridges or (
+            [self.stack.bridge] if self.stack.bridge else [])
+        if not bridges:
             return
-
         from .qzone_publisher import QzonePublisher, qzone_options
         from .qzone_requests import QzoneRequests
 
-        reqs = QzoneRequests(getattr(cm, "storage", None))
-        if getattr(cm, "storage", None) is None:
-            return
+        reqs = QzoneRequests(cm.storage)
         try:
             cfg = self.stack.config_manager.get("qzone", {}) \
                 if self.stack.config_manager is not None else {}
@@ -415,24 +577,154 @@ class CoreRuntime:
             cfg = {}
         opts = qzone_options(cfg)
 
-        for _ in range(10):
-            req = reqs.claim_next()
+        for bridge in bridges:
+            persona = str(getattr(getattr(bridge, "settings", None),
+                                  "persona", "") or "")
+            if not persona:
+                continue
+            try:
+                conns = int(getattr(bridge, "connections", 0) or 0)
+            except Exception:
+                conns = 0
+            if conns <= 0:
+                continue          # 她的号没连上：不领，也不借别人的
+            for _ in range(10):
+                req = reqs.claim_next(persona=persona)
+                if req is None:
+                    break
+                try:
+                    pub = QzonePublisher(cm, persona, bridge, **opts)
+                    result = await pub.publish_text(
+                        req["text"], source=req.get("source") or "tool",
+                        trigger="request")
+                    if result.get("ok"):
+                        reqs.mark_sent(req["id"], result.get("tid"))
+                    else:
+                        reqs.mark_failed(
+                            req["id"],
+                            result.get("reason") or result.get("error") or "")
+                except Exception as exc:  # noqa: BLE001 —— 一条失败不拖下一拍
+                    reqs.mark_failed(req["id"], str(exc))
+                    logger.warning("core: 发说说请求失败: %s", exc)
+
+    # ── 角色卡上的「接上 / 断开 QQ」（2026-11-03）────────────────────
+    async def bridge_control_tick(self) -> None:
+        """把角色卡上点的按钮落到实处。
+
+        GUI 和 core 是两个进程：按钮点下去只能写一条 `bridge_requests`（库当
+        邮箱，和发说说请求同一个范式），由这里取出来执行、回执写回库里给界面
+        显示。**谁执行都得照配置走** —— 界面那份配置可能是旧的。
+        """
+        chat_manager = self.stack.chat_manager
+        storage = getattr(chat_manager, "storage", None) \
+            if chat_manager is not None else None
+        if storage is None:
+            return
+        from .bridge_control import ACTION_ENABLE, BridgeControl
+
+        ctl = BridgeControl(storage)
+        if ctl.count_pending() <= 0:
+            return
+        # 界面是另一个进程，按钮填的号只落到磁盘上；core 这份 config_manager
+        # 是**启动时**加载的。不在这里重读，就会拿旧的 token / 空的 self_uin
+        # 去建桥 —— 2026-11-04 实测：界面显示已填好，core 连报三次
+        # 「qq_bridge.token 必填」，6701 一次没监听起来。空拍不重读，省 IO。
+        cfg = getattr(self.stack, "config_manager", None)
+        if cfg is not None:
+            try:
+                cfg.reload()
+            except Exception as exc:  # noqa: BLE001 —— 文件坏了别拖死这一拍
+                logger.warning("core: 重载配置失败，沿用旧的: %s", exc)
+        for _ in range(4):  # 一拍最多处理 4 条：连点刷出来的请求不拖死这一拍
+            req = ctl.claim_next()
             if req is None:
                 return
+            persona = str(req.get("persona") or "")
+            action = str(req.get("action") or "")
             try:
-                pub = QzonePublisher(cm, req["persona"], bridge, **opts)
-                result = await pub.publish_text(
-                    req["text"], source=req.get("source") or "tool",
-                    trigger="request")
-                if result.get("ok"):
-                    reqs.mark_sent(req["id"], result.get("tid"))
+                if action == ACTION_ENABLE:
+                    msg = await self.enable_bridge(persona)
                 else:
-                    reqs.mark_failed(
-                        req["id"],
-                        result.get("reason") or result.get("error") or "")
-            except Exception as exc:  # noqa: BLE001 —— 一条失败不拖下一拍
-                reqs.mark_failed(req["id"], str(exc))
-                logger.warning("core: 发说说请求失败: %s", exc)
+                    msg = await self.disable_bridge(persona)
+            except Exception as exc:  # noqa: BLE001 —— 坏一个号不拖别的
+                logger.warning("core: %s 的 %s 请求失败: %s",
+                               persona or "?", action, exc)
+                ctl.mark_failed(req["id"], str(exc) or type(exc).__name__)
+                continue
+            ctl.mark_done(req["id"], msg)
+            logger.info("core: %s", msg)
+
+    async def enable_bridge(self, persona: str) -> str:
+        """接上某个角色的 QQ 号（已经在听就复用，不重建）。
+
+        绝不回落到 `qq_bridge` —— 回落等于拿主号的 token 和 uin 冒充别人。
+        """
+        from .qq_bridge import _build_one_bridge, strict_settings_for
+
+        stack = self.stack
+        chat_manager = stack.chat_manager
+        if chat_manager is None:
+            raise RuntimeError("core 里没有 chat_manager")
+        persona = (persona or "").strip()
+        if not persona:
+            raise RuntimeError("请求里没有角色名")
+
+        for br in list(stack.bridges or []):
+            if _persona_of(br) != persona:
+                continue
+            if br.is_running:
+                return f"{persona} 本来就在线上"
+            await br.start()
+            _rebuild_derived(stack)
+            return f"{persona} 已重新连上"
+
+        settings, why = strict_settings_for(stack.config_manager, persona)
+        if settings is None:
+            raise RuntimeError(why or "这个角色没有可用的 QQ 配置")
+
+        want_port = int(getattr(settings, "listen_port", 0) or 0)
+        if want_port:
+            for br in list(stack.bridges or []):
+                port = int(getattr(br.settings, "listen_port", 0) or 0)
+                if port == want_port:
+                    raise RuntimeError(
+                        f"端口 {port} 已经被 {_persona_of(br) or '另一个号'} 占着")
+
+        br = _build_one_bridge(settings, chat_manager)
+        stack.bridges.append(br)
+        _wire_one_bridge(stack, br, primary=False)
+        try:
+            await br.start()
+        except Exception:
+            # 起不来就把刚塞进去的整套撤掉 —— 别留一个"存在但不在听"的洞
+            _unwire_bridge_at(stack, len(stack.bridges) - 1)
+            raise
+        _rebuild_derived(stack)
+        return f"{persona} 已接上（端口 {want_port}）"
+
+    async def disable_bridge(self, persona: str) -> str:
+        """断开某个角色的号。
+
+        只许断副桥：`stack.bridge/sender/settings` 都指着第一个，把它摘掉会
+        让一票老调用方拿到 None。主号要停就改配置重启。
+        """
+        stack = self.stack
+        persona = (persona or "").strip()
+        for idx, br in enumerate(list(stack.bridges or [])):
+            if _persona_of(br) != persona:
+                continue
+            if idx == 0:
+                raise RuntimeError(
+                    "主号不能在这里断 —— 它是配置里的第一条，"
+                    "要停就改配置后重启")
+            try:
+                await br.stop()
+            except Exception as exc:  # noqa: BLE001 —— 停不下来也照摘
+                logger.warning("core: %s 停止时出错（照删）: %s", persona, exc)
+            _unwire_bridge_at(stack, idx)
+            _rebuild_derived(stack)
+            return f"{persona} 已断开"
+        raise RuntimeError(f"{persona} 本来就没在跑")
 
     async def life_tick(self) -> None:
         """60 秒一拍：到点的时钟各推进一步（没到点的一次 API 都不发）。
@@ -453,26 +745,34 @@ class CoreRuntime:
 
         真正的节奏（30 分钟最小间隔/每日上限/收敛）在 ProactiveSystem 里；
         这里只是钟。fire() 内部生成什么、发不发、发谁，全归她。
+
+        一个号一个（2026-11-03）：每个有 QQ 的角色各问各的 —— 大肥鱼想说话
+        就走大肥鱼的号，不会借用银狼的。
         """
-        if self.stack.proactive_qq is None:
-            return
-        try:
-            if not self.stack.proactive_qq.due():
-                return
-            await self.stack.proactive_qq.fire()
-        except Exception as exc:  # noqa: BLE001 —— 观察件失败不拖主循环
-            logger.warning("core: 主动消息失败: %s", exc)
+        for pro in (self.stack.proactive_qqs or
+                    ([self.stack.proactive_qq] if self.stack.proactive_qq
+                     else [])):
+            try:
+                if not pro.due():
+                    continue
+                await pro.fire()
+            except Exception as exc:  # noqa: BLE001 —— 一个号失败不拖别的
+                logger.warning("core: 主动消息失败（%s）: %s",
+                               getattr(getattr(pro, "_settings", None),
+                                       "persona", "?"), exc)
 
     async def peer_proactive_tick(self) -> None:
         """好感度够了主动找别人：10 分钟一问，due() 不过零 API。"""
-        if self.stack.peer_proactive is None:
-            return
-        try:
-            if not self.stack.peer_proactive.due():
-                return
-            await self.stack.peer_proactive.fire()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("core: 主动私聊失败: %s", exc)
+        for peer in (self.stack.peer_proactives or
+                     ([self.stack.peer_proactive] if self.stack.peer_proactive
+                      else [])):
+            try:
+                if not peer.due():
+                    continue
+                await peer.fire()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("core: 主动私聊失败（%s）: %s",
+                               getattr(peer, "_persona", "?"), exc)
 
     async def reminder_tick(self) -> None:
         """到点提醒（2026-10-26）：主人托付过的事，到点了就先说一句。
@@ -652,9 +952,17 @@ class CoreRuntime:
     async def run(self) -> None:
         """主循环：桥 + 六拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
         await self.prime()
+        # 2026-11-03 多开：**每个桥都要 start**。只启主桥的话，副桥的
+        # WebSocket 监听端口永远不打开，NapCat 那边表现为"连不上"，
+        # 而日志里主桥一切正常 —— 最难查的一类故障。
+        bridge_tasks = [
+            asyncio.ensure_future(br.start())
+            for br in (self.stack.bridges or ([self.stack.bridge]
+                                              if self.stack.bridge else []))
+            if br is not None
+        ]
         tasks = [
-            asyncio.ensure_future(self.stack.bridge.start())
-            if self.stack.bridge is not None else None,
+            *bridge_tasks,
             asyncio.ensure_future(self._loop(self.tick, TICK_SEC)),
             asyncio.ensure_future(
                 self._loop(self.outbox_tick, OUTBOX_TICK_SEC)),
@@ -673,6 +981,8 @@ class CoreRuntime:
                 self.future_task_tick, FUTURE_TASK_TICK_SEC)),
             asyncio.ensure_future(self._loop(
                 self.slang_tick, SLANG_TICK_SEC)),
+            asyncio.ensure_future(self._loop(
+                self.bridge_control_tick, BRIDGE_CONTROL_TICK_SEC)),
         ]
         tasks = [t for t in tasks if t is not None]
         try:

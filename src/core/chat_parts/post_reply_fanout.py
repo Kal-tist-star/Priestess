@@ -49,7 +49,8 @@ class PostReplyFanoutMixin:
 
             episodic.try_encode(last_user_msg.content, clean_text, user_emotion,
 
-                                {"exchange_count": exchange_count})
+                                {"exchange_count": exchange_count,
+                                 "submission_id": (last_user_msg.metadata or {}).get("submission_id")})
 
         except Exception:
 
@@ -295,11 +296,13 @@ class PostReplyFanoutMixin:
 
         # 每10轮对话触发AI记忆总结 + 每20轮触发自我反思
 
-        if exchange_count % 10 == 0:
+        from ...utils.contact_ids import is_owner_contact
+        owner = is_owner_contact(_scope, persona.name)
+        if owner and exchange_count % 10 == 0:
 
             self._spawn(self._ai_summarize_memories(persona.name))
 
-        if exchange_count % 20 == 0:
+        if owner and exchange_count % 20 == 0:
 
             self._spawn(self._ai_self_reflection(persona.name, response_text))
 

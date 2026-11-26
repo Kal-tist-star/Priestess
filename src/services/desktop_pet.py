@@ -75,6 +75,11 @@ PERSONA_PREFERENCES = {
         "rare": ["jump", "bounce"],
         "style": "沉静、温柔",
     },
+    "大肥鱼": {
+        "frequent": ["idle", "sit", "blink"],
+        "rare": ["dance", "jump"],
+        "style": "毒舌嘴硬、贪吃、懒得动",
+    },
 }
 
 
@@ -185,6 +190,7 @@ class DesktopPet:
             "普瑞赛斯": ["你在吗？", "……", "有点想你"],
             "凯尔希": ["在忙？", "有空吗", "嗯"],
             "流萤": ["在做什么呀？", "好久没聊了呢", "嘿嘿"],
+            "大肥鱼": ["哦。", "喂食呢？", "还活着？", "戳什么戳。"],
         }
         msgs = messages.get(self._persona, ["在吗"])
         return random.choice(msgs)

@@ -21,6 +21,7 @@
    沿用括号 = 8 个情绪里 `thinking`/`love` 先天不可达。
 """
 import ast
+import pytest
 import os
 import re
 import sys
@@ -307,20 +308,11 @@ def test_pet_emotion_comes_from_metadata_not_from_scanning_the_text():
             f"_update_pet_emotion 里还留着中文子串扫描({tag!r})—— 新机制下它永不"
             f"命中, 只会把**用户自己打的**括号词当成 AI 的情绪")
 
-    # 调用处: 传进去的必须是 **metadata**, 不能再是正文 —— 这正是"读的是哪个"的判据
-    #
-    # 两条调用路径(图片那条 / 文字那条)在 main_window 拆分批 3 之后位于
-    # `src/gui/message_flow.py`(MessageFlowMixin), 定义仍在 main_window。
-    # 判据不弱化: 仍然要求**合计** ≥2 处、每处只传一个参数、且是 `.metadata`
-    # —— 放宽到"两个文件随便哪边有就行"就等于把这条门禁做空了。
+    # 文字、图片与流式共用一个正式结果展示出口，metadata 只有一个写入点。
     flow_src, flow_tree = _read_ast("src/gui/message_flow.py")
-    calls = [(src, n) for n in ast.walk(tree) if isinstance(n, ast.Call)
+    calls = [(flow_src, n) for n in ast.walk(flow_tree) if isinstance(n, ast.Call)
              and getattr(n.func, "attr", None) == "_update_pet_emotion"]
-    calls += [(flow_src, n) for n in ast.walk(flow_tree) if isinstance(n, ast.Call)
-              and getattr(n.func, "attr", None) == "_update_pet_emotion"]
-    assert len(calls) >= 2, (
-        f"只找到 {len(calls)} 个 _update_pet_emotion 调用处(期望 ≥2: 图片那条 / "
-        f"文字那条)—— 少了就是有一条回复路径不再驱动桌宠")
+    assert len(calls) == 1, "正式结果的桌宠情绪应只有一个展示出口"
     bad = []
     for own_src, c in calls:
         seg = ast.get_source_segment(own_src, c.args[0]) if c.args else None
@@ -435,39 +427,44 @@ def _assigned_names(target):
     return []
 
 
-def test_the_streaming_path_also_cleans_before_storage():
-    """E9: 流式路径(通话档)也走**同一个出口** —— 它原先只剥了动作那一半
+def test_the_streaming_path_also_cleans_before_storage(tmp_path, monkeypatch):
+    """流式入口的正式正文、数据库、记忆后处理都不含机器情绪标记。"""
+    import asyncio
+    from unittest.mock import MagicMock
+    from test_reply_scope import make_manager
+    cm = make_manager(tmp_path, monkeypatch)
+    fanout = MagicMock()
+    monkeypatch.setattr(cm, "_run_post_reply_fanout", fanout)
+    async def stream(**kwargs):
+        yield "你好。"
+        yield "[情绪:"
+        yield "开心]"
+    cm.api_client.chat_stream = stream
+    async def run():
+        return [part async for part in cm.get_ai_response_stream()]
+    assert "".join(asyncio.run(run())) == "你好。"
+    message = cm.storage.load_session("a").messages[-1]
+    assert message.content == "你好。"
+    assert message.metadata["pet_emotion"] == "happy"
+    fanout.assert_called_once()
+    assert fanout.call_args.kwargs["clean_text"] == "你好。"
 
-    F6(规格审查): `get_ai_response_stream` 落库与落记忆那两处写的都是
-    `strip_actions(full_text.strip())` —— 清洗链只走了前半截, 于是 `[情绪:开心]`
-    跟着进了 `chats.db`, 还进了 `mem.record_exchange`(会被回注下一轮 p2 段 ⇒ 与 D3
-    是同一个洞, 只是换了条路径)。现在两处都改成 `clean_for_storage`。
 
-    ⚠️ 本函数**零调用者**, 所以这条门禁守的是"以后接上不会漏标记", 不是现网症状 ——
-    别把它读成"通话模式已验收"。它断的是**结构**(赋值来源), 不是那句调用写成什么样。
-    """
-    _src, tree = _read_ast("src/core/chat_manager.py")
-    fns = [n for n in ast.walk(tree)
-           if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-           and n.name == "get_ai_response_stream"]
-    assert len(fns) == 1, f"get_ai_response_stream 找到 {len(fns)} 个(期望 1)"
-
-    sources, half = [], []
-    for node in ast.walk(fns[0]):
-        if isinstance(node, ast.Call):
-            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-            if name == "strip_actions":
-                half.append("第 %d 行还在直接调 strip_actions" % node.lineno)
-        if isinstance(node, ast.Assign):
-            if "clean_text" not in [n for t in node.targets
-                                    for n in _assigned_names(t)]:
-                continue
-            callee = getattr(node.value, "func", None)
-            sources.append(getattr(callee, "attr", None)
-                           or getattr(callee, "id", None))
-
-    assert sources, ("get_ai_response_stream 里找不到给 clean_text 赋值的地方 —— "
-                     "改名了本门禁会**静默空跑**, 请同步")
-    assert not half, "流式路径的清洗又只走了一半: " + "; ".join(half)
-    assert set(sources) == {"clean_for_storage"}, (
-        f"clean_text 的来源是 {sorted(set(sources))}, 期望只有 clean_for_storage")
+@pytest.mark.parametrize("entry", ["text", "image", "stream"])
+def test_all_reply_views_forward_metadata(tmp_path, monkeypatch, entry):
+    import asyncio
+    from src.core.reply_generation import ReplyEvent
+    from src.models.chat_message import ChatMessage
+    from test_reply_requests import window
+    win = window(tmp_path, monkeypatch, stream=entry == "stream")
+    response = ChatMessage(role="assistant", content="普通正文", metadata={"pet_emotion": "happy"})
+    async def reply(**kwargs):
+        return response
+    async def events(**kwargs):
+        yield ReplyEvent("completed", message=response)
+    monkeypatch.setattr(win.chat_manager, "get_ai_response", reply)
+    monkeypatch.setattr(win.chat_manager, "get_ai_response_events", events)
+    monkeypatch.setattr("src.services.vision_service.describe_image_base64", lambda *a: "图片内容")
+    asyncio.run(win._async_handle_image_message("图片", "fake") if entry == "image"
+                else win._async_handle_message("测试"))
+    win._update_pet_emotion.assert_called_once_with(response.metadata)

@@ -163,6 +163,7 @@ class VoiceService(SpeechSynthesisMixin, QObject):
     partial_text = pyqtSignal(str)  # 实时部分识别结果
     recording_status = pyqtSignal(bool)
     speaking_status = pyqtSignal(bool)
+    preview_finished = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
 
     def __init__(self):

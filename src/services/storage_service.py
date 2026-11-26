@@ -6,12 +6,15 @@ import os
 import threading
 from datetime import datetime
 from typing import List, Dict, Any, Optional
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from ..models.chat_message import ChatMessage, ChatSession
 from ..utils.logger import get_logger
 from .storage_memory import StorageMemoryMixin
+from .storage_input import StorageInputMixin
+from ..utils.state_lock import state_lock
 
 logger = get_logger(__name__)
 
@@ -23,7 +26,9 @@ logger = get_logger(__name__)
 #   4 = B2：inbox.dedup_key（重连重投去重）+ outbox 表（出站审核）
 #   5 = 2026-10-27：qzone_requests 表（GUI core 模式 → core 的发说说交接）
 #   6 = 2026-10-27：future_tasks / future_task_runs（定时任务）
-SCHEMA_VERSION = 6
+#   7 = 2026-11-03：bridge_requests（角色卡上点「接上 QQ」→ core 的交接）
+#   8 = 2026-11-12：desktop_drafts / input_submissions（草稿与输入提交）
+SCHEMA_VERSION = 8
 
 # 每一步迁移自己的目标版本号。**不能都写 SCHEMA_VERSION**：老库（version=0）
 # 跑完 P0 会把版本直接顶到最新，后面的步骤就永远进不去了。
@@ -32,9 +37,10 @@ _B1_P2_VERSION = 3
 _B2_VERSION = 4
 _B5_VERSION = 5
 _B6_VERSION = 6
+_B7_VERSION = 7
 
 
-class StorageService(StorageMemoryMixin):
+class StorageService(StorageInputMixin, StorageMemoryMixin):
     """存储服务 — 线程级连接池 + WAL 模式"""
 
     def __init__(self, db_path: str = None):
@@ -43,7 +49,10 @@ class StorageService(StorageMemoryMixin):
             db_path = str(data_root() / "chats.db")
         self.db_path = Path(db_path)
         self._local = threading.local()  # 线程级连接池
-        self._init_database()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with state_lock(str(self.db_path) + '.schema'):
+            self._backup_before_input_migration()
+            self._init_database()
 
     def _init_database(self):
         """初始化数据库"""
@@ -215,6 +224,9 @@ class StorageService(StorageMemoryMixin):
             self._migrate_b5_qzone_requests(conn, cursor)
             # ── 2026-10-27：future_tasks / future_task_runs ─────────────
             self._migrate_b6_future_tasks(conn, cursor)
+            # ── 2026-11-03：bridge_requests（角色卡"接上 QQ"→ core 执行）──
+            self._migrate_b7_bridge_control(conn, cursor)
+            self._migrate_input_state(conn)
 
     def _repair_fts_if_needed(self):
         """FTS 索引与内容表失同步时整体重建。
@@ -618,6 +630,52 @@ class StorageService(StorageMemoryMixin):
             logger.error(f"B6 迁移失败，已回滚: {e}")
             raise
 
+    def _migrate_b7_bridge_control(self, conn, cursor):
+        """bridge_requests：角色卡上的「接上 QQ」按钮 → core 执行（2026-11-03）。
+
+        为什么要一张表而不是直接改配置：core 模式下桥活在 core 进程里，GUI
+        没有桥。点了按钮得让 core 真的去 `start()`，并把失败原因说回来
+        （端口被占 / token 没填 / NapCat 没开，界面要分得开）。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+        if current >= _B7_VERSION:
+            return
+        logger.info(f"数据库迁移: user_version {current} → {_B7_VERSION}")
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS bridge_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    persona TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    result TEXT,
+                    processed_at TEXT
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_bridge_requests_status
+                ON bridge_requests (status, id)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_bridge_requests_persona
+                ON bridge_requests (persona, id)
+            """)
+            cursor.execute(f"PRAGMA user_version = {_B7_VERSION}")
+            conn.commit()
+            logger.info("B7 迁移完成: bridge_requests 就绪")
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"B7 迁移失败，已回滚: {e}")
+            raise
+
     @contextmanager
     def _get_connection(self):
         """获取数据库连接（线程级复用，WAL 模式）"""
@@ -625,6 +683,7 @@ class StorageService(StorageMemoryMixin):
         if conn is None:
             conn = sqlite3.connect(self.db_path, check_same_thread=False)
             conn.row_factory = sqlite3.Row
+            conn.execute('PRAGMA foreign_keys=ON')
             self._local.conn = conn
         try:
             yield conn
@@ -642,19 +701,7 @@ class StorageService(StorageMemoryMixin):
             with self._get_connection() as conn:
                 cursor = conn.cursor()
 
-                # 插入或更新会话
-                cursor.execute("""
-                    INSERT OR REPLACE INTO sessions
-                    (id, title, persona_id, created_at, updated_at, metadata)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                """, (
-                    session.id,
-                    session.title,
-                    session.persona_id,
-                    session.created_at.isoformat(),
-                    session.updated_at.isoformat(),
-                    json.dumps(session.metadata or {}, ensure_ascii=False),
-                ))
+                self._save_session_header(cursor, session)
 
                 if incremental:
                     # 增量模式：只插入DB中不存在的消息（按时间戳+角色+内容去重）
@@ -684,6 +731,8 @@ class StorageService(StorageMemoryMixin):
                 return True
 
         except Exception as e:
+            if 'conn' in locals():
+                conn.rollback()
             logger.error(f"保存会话失败: {e}")
             return False
 
@@ -743,43 +792,17 @@ class StorageService(StorageMemoryMixin):
 
     def load_latest_session_by_persona(self, persona_id: str,
                                        contact_id: str = None) -> Optional[ChatSession]:
-        """按人设加载最近的会话（优先加载有消息的会话）
-
-        B1 P1: `contact_id` 给值时只找**归属于那个人**的会话（`sessions.metadata`
-        里的 `$.contact_id`）。**不给时 SQL 与今天逐字节相同** —— 桌面端一个字节
-        都不会变（G-10 门禁钉死）。
-
-        为什么按 `msg_count DESC` 排：历史原因，微信桥接当年和桌面端共用一条
-        session，"消息最多的那条"就是主战场。QQ 场景下这个准则对每个联系人
-        各自成立，所以直接沿用。
-        """
+        """按角色和联系人加载会话，未标记联系人的旧会话归主人。"""
         try:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
-                if contact_id:
-                    # json_extract 走的是 SQLite 的 json1 扩展（本机 3.42.0 已实测可用）。
-                    # 不用 LIKE：'%qq:123%' 会把 qq:1234 也匹配进来。
-                    cursor.execute("""
-                        SELECT s.id, COUNT(m.id) as msg_count
-                        FROM sessions s
-                        LEFT JOIN messages m ON s.id = m.session_id
-                        WHERE s.persona_id = ?
-                          AND json_extract(s.metadata, '$.contact_id') = ?
-                        GROUP BY s.id
-                        ORDER BY msg_count DESC, s.updated_at DESC
-                        LIMIT 1
-                    """, (persona_id, contact_id))
-                else:
-                    # 优先加载有消息的最近会话
-                    cursor.execute("""
-                        SELECT s.id, COUNT(m.id) as msg_count
-                        FROM sessions s
-                        LEFT JOIN messages m ON s.id = m.session_id
-                        WHERE s.persona_id = ?
-                        GROUP BY s.id
-                        ORDER BY msg_count DESC, s.updated_at DESC
-                        LIMIT 1
-                    """, (persona_id,))
+                cursor.execute("""
+                    SELECT s.id, COUNT(m.id) AS msg_count FROM sessions s
+                    LEFT JOIN messages m ON m.session_id = s.id
+                    WHERE s.persona_id=? AND json_valid(COALESCE(s.metadata, '{}'))
+                      AND COALESCE(json_extract(s.metadata, '$.contact_id'), '') = ?
+                    GROUP BY s.id ORDER BY msg_count DESC, s.updated_at DESC LIMIT 1
+                """, (persona_id, contact_id or ""))
                 row = cursor.fetchone()
                 if row:
                     return self.load_session(row["id"])
@@ -797,6 +820,8 @@ class StorageService(StorageMemoryMixin):
                 conn.commit()
                 return cursor.rowcount > 0
         except Exception as e:
+            if 'conn' in locals():
+                conn.rollback()
             logger.error(f"删除会话失败: {e}")
             return False
 
@@ -873,6 +898,8 @@ class StorageService(StorageMemoryMixin):
                 return True
 
         except Exception as e:
+            if 'conn' in locals():
+                conn.rollback()
             logger.error(f"添加消息失败: {e}")
             return False
 
@@ -1264,7 +1291,10 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
             backup_dir = str(data_root() / "backups")
         backup_path = Path(backup_dir)
         backup_path.mkdir(parents=True, exist_ok=True)
+        with state_lock(backup_path / "backup_info.json"):
+            return self._write_backup(backup_path)
 
+    def _write_backup(self, backup_path):
         count = 0
         total_size = 0
 
@@ -1275,16 +1305,11 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
         #    copy2 只拷主库文件 → 备份缺尾部数据（2026-10-24 实测 1149 条只拷到
         #    1144 条，缺 5 条）。backup API 走 SQLite 的一致性快照，不受 WAL 影响。
         db_backup = backup_path / "chats.db"
-        try:
-            with self._get_connection() as src_conn:
-                dst = sqlite3.connect(str(db_backup))
-                try:
-                    src_conn.backup(dst)
-                finally:
-                    dst.close()
-            total_size += os.path.getsize(db_backup)
-        except Exception as e:
-            logger.warning(f"数据库备份失败: {e}")
+        if db_backup.resolve() == self.db_path.resolve():
+            raise ValueError("备份目录不能指向活动数据库")
+        with self._get_connection() as src_conn:
+            self._verified_snapshot(src_conn, db_backup)
+        total_size = db_backup.stat().st_size
 
         # 备份每个活跃会话为 Markdown（人类可读）
         sessions = self.list_sessions(limit=500)
@@ -1317,49 +1342,100 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
 
         return {"saved": count, "size": total_size, "dir": str(backup_path)}
 
+    @staticmethod
+    def _validate_snapshot(conn):
+        if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("数据库完整性校验失败")
+        for table, columns in (("sessions", "id, persona_id, title, updated_at"),
+                               ("messages", "id, session_id, role, content, timestamp"),
+                               ("memories", "id, persona_id, user_msg, ai_msg")):
+            conn.execute(f"SELECT {columns} FROM {table} LIMIT 0")
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("数据库存在无效关联")
+
+    @classmethod
+    def _verified_snapshot(cls, source, destination):
+        with TemporaryDirectory(dir=destination.parent) as staging:
+            snapshot = Path(staging) / "snapshot.db"
+            with closing(sqlite3.connect(snapshot)) as target:
+                source.backup(target)
+                target.execute("PRAGMA journal_mode=DELETE")
+                cls._validate_snapshot(target)
+            os.replace(snapshot, destination)
+
     def restore_from_backup(self, backup_dir: str = None) -> bool:
-        """从备份恢复数据库"""
-        import shutil
-        if backup_dir is None:
-            from ..utils.path_utils import data_root
-            backup_dir = str(data_root() / "backups")
-        db_backup = Path(backup_dir) / "chats.db"
-        if not db_backup.exists():
+        """先验证备份并保留含 WAL 的回退副本，再通过 SQLite 恢复活动库。"""
+        from ..utils.path_utils import data_root
+        source = Path(backup_dir or data_root() / "backups") / "chats.db"
+        if not source.is_file() or source.resolve() == self.db_path.resolve():
             return False
         try:
-            # 保留当前数据库的备份
-            if self.db_path.exists():
-                shutil.copy2(self.db_path, str(self.db_path) + ".before_restore")
-            shutil.copy2(db_backup, self.db_path)
+            with closing(sqlite3.connect(self.db_path)) as db:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("ATTACH DATABASE ? AS snapshot", (str(source),))
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("PRAGMA defer_foreign_keys=ON")
+                schema_sql = ("SELECT type,name,sql FROM {}.sqlite_master "
+                              "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+                if (db.execute(schema_sql.format("main")).fetchall() !=
+                        db.execute(schema_sql.format("snapshot")).fetchall() or
+                        db.execute("PRAGMA main.user_version").fetchone() !=
+                        db.execute("PRAGMA snapshot.user_version").fetchone()):
+                    raise ValueError("快照结构与当前版本不同")
+                if db.execute("PRAGMA snapshot.quick_check").fetchone()[0] != "ok":
+                    raise ValueError("快照完整性校验失败")
+                if db.execute("PRAGMA snapshot.foreign_key_check").fetchone():
+                    raise ValueError("快照存在无效关联")
+                # 写锁覆盖回退快照和导入。其他连接只能看到完整的前态或后态。
+                with closing(sqlite3.connect(self.db_path)) as reader:
+                    self._verified_snapshot(reader, Path(str(self.db_path) + ".before_restore"))
+                tables = [r[1] for r in db.execute("PRAGMA main.table_list")
+                          if r[2] == "table" and not r[1].startswith("sqlite_")]
+                for name in tables:
+                    table = '"' + name.replace('"', '""') + '"'
+                    db.execute(f"DELETE FROM main.{table}")
+                for name in tables:
+                    table = '"' + name.replace('"', '""') + '"'
+                    db.execute(f"INSERT INTO main.{table} SELECT * FROM snapshot.{table}")
+                db.execute("DELETE FROM main.sqlite_sequence")
+                db.execute("INSERT INTO main.sqlite_sequence SELECT * FROM snapshot.sqlite_sequence")
+                if db.execute("PRAGMA main.foreign_key_check").fetchone():
+                    raise ValueError("恢复数据关联校验失败")
+                db.commit()
             return True
-        except Exception:
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            logger.warning(f"恢复备份失败: {exc}")
             return False
 
-    def get_all_messages_for_learning(self, persona_id: str, limit: int = 500) -> list:
-        """获取完整对话历史供 AI 学习——返回按时间排序的对话对"""
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT m.role, m.content, m.timestamp
-                    FROM messages m
-                    JOIN sessions s ON m.session_id = s.id
-                    WHERE s.persona_id = ?
-                    ORDER BY m.timestamp ASC
-                    LIMIT ?
-                """, (persona_id, limit * 2))
-                rows = cursor.fetchall()
-                exchanges = []
-                current_user = None
-                for role, content, ts in rows:
-                    if role == "user":
-                        current_user = {"user": content, "time": ts}
-                    elif role == "assistant" and current_user:
-                        exchanges.append({**current_user, "ai": content})
-                        current_user = None
-                return exchanges
-        except Exception:
-            return []
+    def get_all_messages_for_learning(self, persona_id: str, limit: int = 500,
+                                      contact_id: str = None) -> list:
+        """最近的完整问答，同一联系人、同一会话内配对，按时间正序返回。"""
+        contact = contact_id or f"owner:{persona_id}"
+        with self._get_connection() as conn:
+            rows = conn.execute("""
+                WITH turns AS (
+                    SELECT m.id, m.timestamp, m.role, m.content, m.metadata,
+                           LAG(m.metadata) OVER w AS prev_metadata,
+                           LAG(m.role) OVER w AS prev_role, LAG(m.content) OVER w AS user,
+                           LAG(m.timestamp) OVER w AS time
+                    FROM messages m JOIN sessions s ON m.session_id=s.id
+                    WHERE s.persona_id=:persona AND json_valid(COALESCE(s.metadata, '{}'))
+                      AND COALESCE(json_extract(s.metadata, '$.contact_id'), :owner)=:contact
+                    WINDOW w AS (PARTITION BY s.id ORDER BY m.timestamp, m.id)
+                ) SELECT user, content AS ai, time FROM turns
+                WHERE role='assistant' AND prev_role='user' AND trim(content) NOT IN ('','[已读不回]')
+                  AND CASE WHEN json_valid(prev_metadata) THEN
+                        COALESCE(json_extract(prev_metadata,'$.contact_id'), :contact) = :contact ELSE prev_metadata IS NULL END
+                  AND CASE WHEN json_valid(metadata) THEN
+                        COALESCE(json_extract(metadata,'$.contact_id'), :contact) = :contact ELSE metadata IS NULL END
+                  AND CASE WHEN json_valid(metadata) THEN
+                        NOT (COALESCE(json_extract(metadata,'$.is_error'),0)
+                          OR COALESCE(json_extract(metadata,'$.proactive'),0)
+                          OR COALESCE(json_extract(metadata,'$.silence'),0)) ELSE 1 END
+                ORDER BY timestamp DESC, id DESC LIMIT :limit
+            """, {"persona": persona_id, "owner": f"owner:{persona_id}", "contact": contact,
+                  "limit": max(0, limit)})
+            return list(reversed([dict(row) for row in rows]))
 
     # ── 数据库健康维护 ──
 
@@ -1414,56 +1490,4 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
                 return True
         except Exception as e:
             logger.warning(f"VACUUM 失败: {e}")
-            return False
-
-    def repair_if_corrupt(self) -> bool:
-        """尝试修复损坏的数据库
-
-        策略：
-        1. 先尝试 integrity_check
-        2. 如果失败，尝试 dump + 重建
-        """
-        check = self.check_integrity()
-        if check["ok"]:
-            return True  # 没有损坏
-
-        logger.warning(f"数据库可能损坏: {check['issues']}")
-
-        try:
-            # 尝试 dump 到 SQL 然后重建
-            import shutil
-            backup_path = self.db_path.with_suffix(".db.corrupt")
-            shutil.copy2(self.db_path, backup_path)
-
-            # 用 sqlite3 dump 工具重建
-            import subprocess
-            dump_path = self.db_path.with_suffix(".sql")
-            with open(dump_path, "w", encoding="utf-8") as f:
-                subprocess.run(
-                    ["sqlite3", str(self.db_path), ".dump"],
-                    stdout=f, stderr=subprocess.DEVNULL,
-                    timeout=30
-                )
-
-            # 重建数据库
-            if dump_path.exists() and dump_path.stat().st_size > 0:
-                self.db_path.unlink()
-                subprocess.run(
-                    ["sqlite3", str(self.db_path)],
-                    stdin=open(dump_path, "r"),
-                    timeout=30
-                )
-                dump_path.unlink()
-
-                # 重新检查
-                new_check = self.check_integrity()
-                if new_check["ok"]:
-                    logger.info("数据库修复成功")
-                    return True
-
-            logger.warning("数据库修复失败，使用备份")
-            return False
-
-        except Exception as e:
-            logger.warning(f"数据库修复失败: {e}")
             return False

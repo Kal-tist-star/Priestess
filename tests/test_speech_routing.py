@@ -16,8 +16,10 @@ class FakePlayer:
     def __init__(self):
         self.played = []
 
-    def play_file(self, path, blocking=True):
+    def play_file(self, path, blocking=True, *, on_started=None):
         self.played.append(path)
+        if on_started is not None:
+            on_started()
         return True
 
     def reset_stop(self):
@@ -53,6 +55,7 @@ class FakeEngine:
 
 class Harness(QObject, SpeechSynthesisMixin):
     speaking_status = pyqtSignal(bool)
+    preview_finished = pyqtSignal(str)
 
     def __init__(self, tmp_dir):
         super().__init__()
@@ -145,3 +148,61 @@ def test_gpt_service_defaults():
     s = GptSovitsService()
     assert s.supports("银狼") is True
     assert s.supports("流萤") is False
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_gpt_setting_skips_backend_in_both_modes(harness, tmp_path, stream):
+    gpt = FakeEngine(str(tmp_path))
+    gpt.is_ready = lambda: pytest.fail("关闭后仍然探测 GPT-SoVITS")
+    cosy = FakeEngine(str(tmp_path))
+    harness.set_gpt_sovits_service(gpt)
+    harness.set_cosyvoice_service(cosy)
+    harness.set_gpt_sovits_enabled(False)
+    if stream:
+        import queue
+        harness._stream_persona = "银狼"
+        harness._stream_q = queue.Queue()
+        harness.speak_stream_sentence("试听。")
+        harness.speak_stream_end()
+        harness._stream_worker()
+    else:
+        harness._speak_sync("试听。", "银狼")
+    assert gpt.calls == []
+    assert cosy.calls == ["试听。"]
+
+
+@pytest.mark.parametrize("persona", ["银狼", "大肥鱼"])
+@pytest.mark.parametrize("available", [False, True])
+def test_preview_reports_actual_engine_and_fallback(harness, tmp_path, persona, available):
+    gpt = FakeEngine(str(tmp_path))
+    gpt.is_ready = lambda: available
+    cosy = FakeEngine(str(tmp_path))
+    harness.set_gpt_sovits_service(gpt)
+    harness.set_gpt_sovits_enabled(True)
+    harness.set_cosyvoice_service(cosy)
+    reports = []
+    harness.preview_finished.connect(reports.append)
+    harness._speak_sync("试听。", persona, preview=True)
+    assert len(harness._player.played) == 1
+    assert len(reports) == 1
+    assert reports[0] == ("试听引擎：GPT-SoVITS" if available
+                          else "试听引擎：CosyVoice。GPT-SoVITS 服务不可达")
+
+
+def test_preview_does_not_report_success_when_no_audio_plays(harness):
+    reports = []
+    harness.preview_finished.connect(reports.append)
+    harness._speak_sync("试听。", "银狼", preview=True)
+    assert reports[0].startswith("试听失败，未播放语音")
+
+def test_gpt_first_audio_logged_when_player_starts(harness, tmp_path, monkeypatch):
+    from src.services import speech_synthesis
+
+    harness.set_gpt_sovits_service(FakeEngine(tmp_path))
+    messages = []
+    monkeypatch.setattr(speech_synthesis.logger, "info", lambda msg, *args: messages.append(msg % args))
+    shared_timer = harness._first_audio_timer("大肥鱼")
+    harness._speak_routed("今天过得怎么样？", "大肥鱼", on_started=shared_timer)
+    harness._speak_routed("要不要说说看。", "大肥鱼", on_started=shared_timer)
+    assert len(harness._player.played) == 2
+    assert len(messages) == 1 and "首次提交音频设备：角色=大肥鱼" in messages[0]

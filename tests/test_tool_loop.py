@@ -307,7 +307,11 @@ def test_c2_core_host_attaches_sync_to_chat_manager():
         "core 没把真 bridge 挂到 ChatManager"
     assert "chat_manager.qq_profile_sync = stack.profile_sync" in src, \
         "core 没把真 profile_sync 挂到 ChatManager"
-    assert "attach_profile_sync" in src, \
+    # 2026-11-03：单桥装配抽进了 `_wire_one_bridge`（角色卡上的「接上 QQ」要在
+    # 运行期给新桥配同一套东西，不能两份逻辑）。断言跟着搬过去 —— 钉的仍是
+    # "同步器要递给 QQ 侧那个独立 ChatManager"，不是"哪一行写在哪个函数里"。
+    wire = inspect.getsource(ch._wire_one_bridge)
+    assert "attach_profile_sync" in wire, \
         "core 没把同步器带给 QQ 侧独立 ChatManager"
 
 
@@ -462,13 +466,14 @@ def test_with_system_does_not_mutate_caller_list():
     assert msgs == [{"role": "user", "content": "在吗"}]
 
 
-def test_with_system_replaces_stray_system_message():
-    """历史里若已有一条 system（早报那种），只保留人设这一条在首位。"""
+def test_with_system_preserves_additional_system_context():
+    """人设在首位，历史摘要和早报必须一并送入工具回路。"""
     msgs = [{"role": "system", "content": "[每日早报]"}, {"role": "user", "content": "早"}]
     out = _with_system(_persona(), msgs)
-    assert [m["role"] for m in out] == ["system", "user"]
+    assert [m["role"] for m in out] == ["system", "system", "user"]
     assert out[0]["content"] == "你是普瑞塞斯。"
-    assert out[1]["content"] == "早"
+    assert out[1]["content"] == "[每日早报]"
+    assert out[2]["content"] == "早"
 
 
 def test_with_system_without_prompt_keeps_messages():

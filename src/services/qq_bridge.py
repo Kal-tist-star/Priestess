@@ -58,6 +58,10 @@ MAX_TEXT_LEN = 4000          # 单条入站文本上限，超出截断（防一�
 BRIDGE_STATE_SAVE_S = 30.0   # 状态落盘节流，不是每条消息都写盘
 
 
+class QqActionUnconfirmed(RuntimeError):
+    """已尝试向 NapCat 写入，但无法确认它是否执行了这次请求。"""
+
+
 @dataclass
 class QqBridgeSettings:
     """`config/settings.json` 的 `qq_bridge` 段。
@@ -67,6 +71,10 @@ class QqBridgeSettings:
     """
 
     enabled: bool = False
+    # 桥标识（2026-11-03 多开）：一个桥管一个 QQ 号。「银狼那个号」与
+    # 「大肥鱼那个号」是两个桥，各自端口、各自 token、各自 persona。
+    # 单桥时代这个字段是空串，日志里就显示 persona，行为不变。
+    bridge_id: str = ""
     listen_host: str = "127.0.0.1"
     listen_port: int = 6700
     token: str = ""
@@ -126,8 +134,197 @@ class QqBridgeSettings:
             raise ValueError(f"qq_bridge.listen_port 越界: {self.listen_port}")
 
 
-# ── 事件归一化 ──────────────────────────────────────────────────
+def bridge_settings_list(config_manager) -> List[QqBridgeSettings]:
+    """解析出**所有**要起的桥。2026-11-03 多开。
 
+    两条路，二选一，绝不混用 —— 「两份配置各说各的」比「只有一份」难排查
+    一百倍：
+
+    - **多桥**：settings 里有 `qq_bridges`（数组），逐条解析。每条只写自己
+      与众不同的字段即可，缺的从 `qq_bridge`（老的那块）继承 —— 主人只有
+      一个号，`owner_uin` 没必要写两遍。
+    - **单桥**：没有 `qq_bridges`，读 `qq_bridge`（一个对象）。这条路与
+      2026-11-02 之前**逐字节相同**，包括 `validate()` 抛异常的行为 ——
+      门禁 G-31 钉的就是它。
+
+    多桥模式下**坏一条不拖死全部**：端口写错/缺 token 的那条跳过并告警，
+    其余的照常起。单桥模式下照旧抛 ValueError（配置错了就该起不来，
+    免得"以为开着"静默空转）。
+    """
+    raw_root: Dict[str, Any] = {}
+    if config_manager is not None:
+        try:
+            for key in ("qq_bridge", "qq_bridges"):
+                got = config_manager.get(key, {})
+                if isinstance(got, (dict, list)):
+                    raw_root[key] = got
+        except Exception:
+            raw_root = {}
+
+    items = raw_root.get("qq_bridges")
+    if not isinstance(items, list) or not items:
+        return [QqBridgeSettings.from_dict(raw_root.get("qq_bridge") or {})]
+
+    base_raw = raw_root.get("qq_bridge")
+    base_raw = dict(base_raw) if isinstance(base_raw, dict) else {}
+    out: List[QqBridgeSettings] = []
+    seen: set = set()
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            logger.warning("qq_bridges[%d] 不是对象，跳过", idx)
+            continue
+        merged = {**base_raw, **item}
+        st = QqBridgeSettings.from_dict(merged)
+        st.bridge_id = (st.bridge_id or st.persona or f"bridge{idx}").strip()
+        try:
+            st.validate()
+        except ValueError as exc:
+            logger.warning("qq_bridges[%d]（%s）配置不合法，跳过: %s",
+                           idx, st.bridge_id, exc)
+            continue
+        if not st.enabled:
+            continue
+        if st.bridge_id in seen:
+            logger.warning("qq_bridges[%d] 的 bridge_id=%r 重复，跳过"
+                           "（同一个 id 只能挂一个号）", idx, st.bridge_id)
+            continue
+        # 端口撞车在 Windows 上表现为 Errno 10048，日志里只有一行
+        # "address in use"，根本看不出是哪两个桥打架 —— 启动前先挡掉。
+        clash = next((b for b in out if b.listen_port == st.listen_port), None)
+        if clash is not None and st.listen_port != 0:
+            logger.warning(
+                "qq_bridges[%d]（%s）端口 %d 与 %s 撞车，跳过",
+                idx, st.bridge_id, st.listen_port, clash.bridge_id)
+            continue
+        seen.add(st.bridge_id)
+        out.append(st)
+    return out
+
+
+def raw_settings_for_persona(config_manager, persona: str) -> Dict[str, Any]:
+    """取「这个角色绑的是哪个 QQ 号」那一份配置（原始 dict，继承已补齐）。
+
+    多开时同一份 settings.json 里躺着好几个号的配置，而权限判断
+    （`contact_view` 的 L1/L2 放权）和发送链路都只想要「我现在这个角色」
+    那一条。没有 `qq_bridges` 时就是老的 `qq_bridge`，逐字节不变。
+
+    找不到匹配就回落 `qq_bridge`（主桥那份）—— **不要回落空 dict**：
+    空 dict 读出来的 `mode` 是 L0，等于悄悄把这个号降成"条条都要人工审"，
+    表现是"她突然不回话了"，而日志里一行错都没有。
+    """
+    raw_root: Dict[str, Any] = {}
+    if config_manager is not None:
+        for key in ("qq_bridge", "qq_bridges"):
+            try:
+                got = config_manager.get(key, None)
+            except Exception:  # noqa: BLE001
+                got = None
+            if isinstance(got, (dict, list)):
+                raw_root[key] = got
+
+    base = raw_root.get("qq_bridge")
+    base = dict(base) if isinstance(base, dict) else {}
+    items = raw_root.get("qq_bridges")
+    if not isinstance(items, list) or not items or not persona:
+        return base
+    want = str(persona).strip()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("bridge_id") or "").strip()
+        pname = str(item.get("persona") or "").strip()
+        if want and want in (pid, pname):
+            return {**base, **item}
+    return base
+
+
+def strict_settings_for(config_manager, persona: str):
+    """多开列表里**精确**取这个角色那条；取不到返回 (None, 原因)。
+
+    与 `raw_settings_for_persona` 的区别是**绝不回落 `qq_bridge`**：
+    - 读放权配置时该回落（缺了就按主桥的来，她还能说话）；
+    - 建桥时不能回落 —— 回落意味着拿银狼的 token / uin / 端口去给大肥鱼
+      建一条桥，界面上写着"接上了"，实际是两个人的号串在一起。
+
+    返回值第二项是给人看的一句话（`QqBridgeSettings` 校验失败时把原因带出来，
+    角色卡上的按钮要能说清"为什么没连上"）。
+    """
+    persona = str(persona or "").strip()
+    if not persona:
+        return None, "没说是哪个角色"
+    base: Dict[str, Any] = {}
+    items = None
+    if config_manager is not None:
+        try:
+            got_base = config_manager.get("qq_bridge", None)
+            base = dict(got_base) if isinstance(got_base, dict) else {}
+        except Exception:  # noqa: BLE001
+            base = {}
+        try:
+            items = config_manager.get("qq_bridges", None)
+        except Exception:  # noqa: BLE001
+            items = None
+    if not isinstance(items, list) or not items:
+        return None, "还没配过多开的号（只有一块老配置）"
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("bridge_id") or "").strip()
+        pname = str(item.get("persona") or "").strip()
+        if persona not in (pid, pname):
+            continue
+        merged = {**base, **item}
+        # 按钮点的是"接上"，配置里写着 enabled=false 也照接 —— 否则用户得
+        # 先改文件再点按钮，等于按钮没用。
+        merged["enabled"] = True
+        try:
+            st = QqBridgeSettings.from_dict(merged)
+        except Exception as exc:  # noqa: BLE001
+            return None, f"配置读不出来: {exc}"
+        st.bridge_id = (st.bridge_id or st.persona or f"bridge{idx}").strip()
+        try:
+            st.validate()
+        except ValueError as exc:
+            return None, f"配置不合法: {exc}"
+        return st, ""
+    return None, "这个角色还没配 QQ 号"
+
+
+def select_bridge(bridges, persona: str):
+    """从桥列表里挑「这个角色那个号」。
+
+    挑不到就给第一个（主桥）—— 宁可让她用主号说话，也不要因为找不到
+    路由就整个不吭声。单桥时永远命中第一个，行为与多开之前一致。
+    """
+    items = [b for b in (bridges or []) if b is not None]
+    if not items:
+        return None
+    want = str(persona or "").strip()
+    if want:
+        for b in items:
+            st = getattr(b, "settings", None)
+            if st is None:
+                continue
+            if want in (str(getattr(st, "persona", "") or "").strip(),
+                        str(getattr(st, "bridge_id", "") or "").strip()):
+                return b
+    return items[0]
+
+
+def select_sync(syncs, bridges, persona: str):
+    """与 `select_bridge` 同一个下标取同步器 —— 两个列表必须一一对应。"""
+    bridge = select_bridge(bridges, persona)
+    items = list(syncs or [])
+    if bridge is None or not items:
+        return None
+    try:
+        idx = list(bridges or []).index(bridge)
+    except ValueError:
+        return items[0] if items else None
+    return items[idx] if idx < len(items) else None
+
+
+# ── 事件归一化 ──────────────────────────────────────────────────
 
 def _segments_text(message: Any, self_uin: str = "",
                    quote_text: str = "", forward_text: str = "") -> tuple:
@@ -875,12 +1072,12 @@ class QqBridge:
             await self._conn.send(json.dumps(payload, ensure_ascii=False))
             self.stats["actions"] += 1
             raw = await asyncio.wait_for(future, timeout=timeout)
-        except (asyncio.TimeoutError, RuntimeError, Exception) as exc:  # noqa: BLE001
+        except Exception as exc:
             self._pending_actions.pop(echo, None)
             self.stats["action_errors"] += 1
-            raise RuntimeError(f"QQ action {action} 失败: {exc}") from exc
+            raise QqActionUnconfirmed(f"QQ action {action} 失败: {exc}") from exc
         if not isinstance(raw, dict):
-            raise RuntimeError(f"QQ action {action} 返回非对象: {raw!r}"[:200])
+            raise QqActionUnconfirmed(f"QQ action {action} 返回非对象: {raw!r}"[:200])
         if str(raw.get("status") or "ok") not in ("ok", "async"):
             raise RuntimeError(
                 f"QQ action {action} 返回错误: {raw.get('message') or raw.get('wording') or raw}"
@@ -940,23 +1137,16 @@ class QqBridge:
 # ── 与桌面端接线 ────────────────────────────────────────────────
 
 
-def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
-    """按配置造桥。**关着就返回 None，一个套接字都不建、一个文件都不写。**
+def _build_one_bridge(settings: QqBridgeSettings,
+                      chat_manager) -> QqBridge:
+    """把一个**已经校验过**的 settings 接成一个桥。
 
-    这是 G-31 的实现点：`enabled=false` 时调用方拿到 None，后续全链路
-    自然短路 —— 用"没东西可调"保证零副作用，比在每个分支里判断开关可靠。
+    2026-11-03 多开：从这里开始只认 `settings`，不再回头看 config_manager ——
+    一个桥一个号，配置在 `build_bridges` 那层就拆好了，这里不该再知道
+    "总共有几个桥"。
     """
     from .qq_responder import build_responder
     from .write_gate import WriteGate
-
-    try:
-        raw = config_manager.get("qq_bridge", {}) if config_manager else {}
-    except Exception:
-        raw = {}
-    settings = QqBridgeSettings.from_dict(raw)
-    settings.validate()
-    if not settings.enabled:
-        return None
 
     responder = build_responder(settings, chat_manager=None)
 
@@ -1013,6 +1203,77 @@ def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
     bridge = QqBridge(settings, gate, on_incoming=_on_incoming)
     bridge.responder = responder  # 供统计与测试取用
     return bridge
+
+
+def _has_multi_list(config_manager) -> bool:
+    """配置里有没有非空的 `qq_bridges` 数组（= 走多开那条路）。"""
+    if config_manager is None:
+        return False
+    try:
+        got = config_manager.get("qq_bridges", None)
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(got, list) and bool(got)
+
+
+def build_bridges(config_manager, chat_manager) -> List[QqBridge]:
+    """按配置造**所有**桥。一个都没启用就返回空列表。
+
+    2026-11-03 多开：主人要「以后还有很多角色的创建需要」，所以这里不是
+    "两个号的 if"，而是"几个号都行"：配置里有几条启用、就起几个桥，
+    每个桥各自端口、各自 token、各自 persona，互不串味。
+
+    单桥模式下**原样走 `build_bridge`**（异常照抛、路径逐字节相同）——
+    只有真的写了 `qq_bridges` 数组，才进下面的容错分支。
+    """
+    if not _has_multi_list(config_manager):
+        one = build_bridge(config_manager, chat_manager)
+        return [one] if one is not None else []
+
+    out: List[QqBridge] = []
+    try:
+        settings_list = bridge_settings_list(config_manager)
+    except Exception as exc:  # noqa: BLE001 —— 多开模式下也留一道底
+        logger.warning("QQ 多开配置解析失败，一个都没起: %s", exc)
+        return out
+    for st in settings_list:
+        if not st.enabled:
+            continue
+        try:
+            out.append(_build_one_bridge(st, chat_manager))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("QQ 桥 %s 构建失败，跳过: %s",
+                           st.bridge_id or st.persona, exc)
+    if len(out) > 1:
+        logger.info("QQ 多开：起了 %d 个桥 —— %s", len(out), ", ".join(
+            f"{getattr(b.settings, 'persona', '?')}"
+            f"@{getattr(b.settings, 'listen_port', '?')}" for b in out))
+    return out
+
+
+def build_bridge(config_manager, chat_manager) -> Optional[QqBridge]:
+    """单桥兼容壳。**关着就返回 None，一个套接字都不建、一个文件都不写。**
+
+    这是 G-31 的实现点：`enabled=false` 时调用方拿到 None，后续全链路
+    自然短路 —— 用"没东西可调"保证零副作用，比在每个分支里判断开关可靠。
+
+    **它不认识 `qq_bridges`（多开配置）**，只读老的 `qq_bridge` 那块，
+    并且配置写错时照旧抛 `ValueError`（G-31b/c 钉的就是这个"配错了就该
+    起不来"）。要多个号的人走 `build_bridges` —— 那条路对单个号的错误
+    是宽容的（跳过坏的、留下好的），两种语义不能混。
+    """
+    raw = {}
+    if config_manager is not None:
+        try:
+            got = config_manager.get("qq_bridge", {})
+            raw = got if isinstance(got, dict) else {}
+        except Exception:
+            raw = {}
+    settings = QqBridgeSettings.from_dict(raw)
+    settings.validate()
+    if not settings.enabled:
+        return None
+    return _build_one_bridge(settings, chat_manager)
 
 
 def env_enabled() -> bool:

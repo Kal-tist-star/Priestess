@@ -1,4 +1,5 @@
 import ast
+import pytest
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,8 +27,7 @@ def test_add_user_message():
     cm.current_session = ChatSession(id="test-1", title="测试", persona_id="银狼")
     cm.is_game_mode = False
     cm.storage = SimpleNamespace(
-        add_message=lambda *a, **k: True,
-        save_session=lambda *a, **k: True,
+        commit_user_message=lambda session, message, submission_id: (message, True),
     )
 
     msg = cm.add_user_message("你好")
@@ -369,8 +369,7 @@ def _busy_manager(tmp_path, sim, mood):
     cm.current_session = ChatSession(id="p4-1", title="测试", persona_id="银狼")
     cm.is_game_mode = False
     cm.storage = SimpleNamespace(
-        add_message=lambda *a, **k: True,
-        save_session=lambda *a, **k: True,
+        commit_user_message=lambda session, message, submission_id: (message, True),
     )
     cm._get_life_sim = lambda name: sim
     cm._get_mood_engine = lambda name: mood
@@ -478,22 +477,30 @@ def test_fit_context_counts_system_prompt():
     assert fat[-1] == big[-1]
 
 
-def test_fit_context_is_wired_into_both_reply_paths():
-    """AST 门禁: 两条回复路径都必须在调 API 之前过闸。
-
-    变异: 注释掉任一处 `api_messages = self._fit_context(...)`, 本条变红。
-    """
-    tree = ast.parse(Path(_CM_PATH).read_text(encoding="utf-8"), _CM_PATH)
-    wired = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for call in ast.walk(node):
-            if (isinstance(call, ast.Call)
-                    and isinstance(call.func, ast.Attribute)
-                    and call.func.attr == "_fit_context"):
-                wired.setdefault(node.name, []).append(call.lineno)
-    for name in ("get_ai_response", "get_ai_response_stream"):
-        assert wired.get(name), (
-            f"{name} 没有过 `_fit_context` —— 上下文水位闸在这条路径上是空的")
-
+@pytest.mark.parametrize("streaming", [False, True])
+def test_fit_context_is_wired_into_both_reply_paths(tmp_path, monkeypatch, streaming):
+    """两种入口发送给模型的消息都必须经过唯一水位闸。"""
+    import asyncio
+    from test_reply_scope import make_manager
+    cm = make_manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(cm, "_run_post_reply_fanout", lambda **kwargs: None)
+    fitted, sent = [], []
+    def fit(messages, *args):
+        fitted.append(True)
+        return [{"role": "system", "content": "水位闸已处理"}] + messages
+    monkeypatch.setattr(cm, "_fit_context", fit)
+    async def chat(messages, **kwargs):
+        sent.append(messages)
+        return "回复。"
+    async def stream(**kwargs):
+        yield await chat(**kwargs)
+    cm.api_client.chat = chat
+    cm.api_client.chat_stream = stream
+    async def run():
+        if streaming:
+            return [part async for part in cm.get_ai_response_stream()]
+        return await cm.get_ai_response()
+    asyncio.run(run())
+    assert fitted == [True]
+    assert len(sent) == 1
+    assert sent[0][0]["content"] == "水位闸已处理"

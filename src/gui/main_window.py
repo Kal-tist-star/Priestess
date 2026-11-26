@@ -1,17 +1,13 @@
-"""主窗口 V4 — 深度赛博朋克银狼风格
-
-布局：侧边栏导航 + 聊天区 + 浮动设置面板
-特效：粒子背景 + 霓虹呼吸边框 + 六边形底纹
-"""
+"""主窗口：导航、聊天区域、设置及扩展入口的装配。"""
 
 import os
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QApplication,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QSystemTrayIcon, QMenu, QMessageBox, QFrame, QGraphicsOpacityEffect,
-    QScrollArea,
+    QScrollArea, QSizePolicy,
 )
 from PyQt6.QtCore import (
-    Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QEvent,
+    Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize, QEvent, QCoreApplication,
 )
 from PyQt6.QtGui import (
     QIcon, QPixmap, QPalette, QColor, QShortcut, QKeySequence,
@@ -24,7 +20,7 @@ from .styles import (
     resolved_tokens,
 )
 from .layout_breakpoints import RAIL_WIDTH
-from .sw_decor import NeonDivider, StatusDot, ParticleSystem, NeonBadge
+from .sw_decor import StatusDot, NeonBadge
 from .icons import IconProvider
 from .dpi import scale_pixmap, circular_pixmap
 from .toast import Toast
@@ -32,6 +28,7 @@ from .chat_view import ChatView, CallState
 # graph_cabin → graph_canvas → QtWebEngineWidgets: WebEngine"先于 QApplication"
 # 的导入序挂这条链上（main.py:202 import → :206 建 app）
 from .graph_cabin import GraphCabinMixin
+from .memory_page_host import MemoryPageHostMixin
 from .settings_panel import SettingsPanel
 from ..models.config import ConfigManager
 from ..models.persona import PersonaManager
@@ -41,10 +38,12 @@ from ..services.notification_service import NotificationService
 from ..utils.path_utils import project_root
 from .history_panel import HistoryPanelMixin
 from .background_wiring import BackgroundWiringMixin
+from .persona_qq_card import PersonaQqCardMixin
 from .qq_panel import QqPanelMixin
 from .message_flow import MessageFlowMixin
 from .drawer_host import DrawerHostMixin
 from .health_panel_host import HealthPanelMixin
+from .desktop_session_ui import prepare_navigation, switch_persona, finish_exit, exit_from_tray
 
 # 图标栏图标的原生绘制尺寸。必须与按钮的 setIconSize 同源 —— P3A-3 质量审查实测:
 # _reset_nav_except 曾硬写 instance(24) 而按钮是 20, 于是首次点任意导航键, 三个
@@ -79,11 +78,10 @@ def _resolve_persona_accent(persona_name: str, mode: str) -> str:
     return resolve(persona_name, mode)["primary"]
 
 
-class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, MessageFlowMixin, DrawerHostMixin, HealthPanelMixin, GraphCabinMixin, QMainWindow):
+class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, PersonaQqCardMixin, MessageFlowMixin, DrawerHostMixin, HealthPanelMixin, GraphCabinMixin, MemoryPageHostMixin, QMainWindow):
     """主窗口 — 侧边栏 + 聊天区 + 浮动面板 + 粒子背景 + 霓虹呼吸边框"""
 
     theme_changed = pyqtSignal(str)
-    _wechat_status_signal = pyqtSignal(str, str)
 
     def __init__(self, hardware_info=None):
         super().__init__()
@@ -113,10 +111,14 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self.voice_service.set_cosyvoice_service(self.cosyvoice_service)
         self.cosyvoice_service.error_occurred.connect(self._on_voice_error)
 
-        # GPT-SoVITS few-shot 服务（银狼专用，音色情感定稿引擎；未启动时回退 CosyVoice）
+        # GPT-SoVITS 本地克隆语音（服务未就绪时回退 CosyVoice）
         from ..services.gpt_sovits_service import GptSovitsService
-        self.gpt_sovits_service = GptSovitsService()
+        from ..services.gpt_sovits_runtime import GptSovitsRuntime
+        self.gpt_sovits_service = GptSovitsService(self)
+        self._gpt_runtime = GptSovitsRuntime(self)
+        QCoreApplication.instance().aboutToQuit.connect(self._gpt_runtime.shutdown)
         self.voice_service.set_gpt_sovits_service(self.gpt_sovits_service)
+        self.voice_service.set_gpt_sovits_enabled(self.config_manager.config.gpt_sovits_enabled)
         self.gpt_sovits_service.error_occurred.connect(self._on_voice_error)
 
         self.init_ui()
@@ -131,10 +133,6 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # 那段: 此刻的令牌层还停在 light, 谁在这时被拨过谁就会把浅色样式带进 show。
         self.chat_view._relayout_tools(self._layout_mode)
 
-        # 微信控制器（依赖 init_ui 创建的 _wechat_status 标签）
-        from .wechat_controller import WeChatController
-        self._wechat_ctrl = WeChatController(self, self._wechat_status, self._wechat_status_signal)
-
         self.set_window_icon()
         self.init_tray()
         self.connect_signals()
@@ -147,7 +145,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # 加载会话
         self.chat_manager.ensure_initial_session()
         self.chat_view.load_messages()
-        QTimer.singleShot(100, self.chat_view._scroll_bottom)
+        QTimer.singleShot(0, self._configure_gpt_runtime)
 
         # 数据库健康检查（延迟执行，不阻塞启动）
         QTimer.singleShot(3000, self._db_health_check)
@@ -187,9 +185,6 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # API 健康检查（延迟执行，不阻塞 UI）
         QTimer.singleShot(2000, self._check_api_health)
 
-        # 自动连接微信（延迟 3 秒，不阻塞启动）
-        QTimer.singleShot(3000, self._auto_start_wechat)
-
         # QQ 桥接（B2）。配置里 enabled=false 时 build_bridge 返回 None，
         # 一个套接字都不建、一个文件都不写 —— 零副作用靠"没东西可调"保证。
         QTimer.singleShot(3500, self._auto_start_qq_bridge)
@@ -210,19 +205,14 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         central = QWidget()
         central.setObjectName("centralWidget")
         self.setCentralWidget(central)
+        # v3「台面」: 边距归零 —— 窗口就是一整块面, 装饰线不再参与盒模型。
         main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(2, 0, 2, 2)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
         # 自定义标题栏
         self._titlebar = self._create_titlebar()
         main_layout.addWidget(self._titlebar)
-
-        # 角色色分隔线(条的下沿)。**必须留住引用**(P5-A): 它是自绘件且**没有定时器**,
-        # 只在 resize/曝光时重画 —— 匿名件(原先的 addWidget(NeonDivider()))在切主题/
-        # 切角色时想刷都刷不到, 那正是它"跟主题、不跟角色"的另一半原因。
-        self._neon_divider = NeonDivider()
-        main_layout.addWidget(self._neon_divider)
 
         # 角色装饰头部（切换人设时更新）
         self._persona_header = self._create_persona_header()
@@ -233,6 +223,8 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         content = QWidget()
         content.setObjectName("mwContent")
         content.setStyleSheet("#mwContent { background: transparent; }")
+        # 记忆星图页要挂在这上面（整页翻页，见 _ensure_memory_page）
+        self._mw_content = content
 
         # 侧边栏(图标栏) —— 右缘分隔线已由 #GlassRail 的 border-right 提供,
         # 再插一条 QFrame 就是双线(且那条还取色自旧 Theme)
@@ -244,16 +236,15 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
 
         main_layout.addWidget(content, 1)  # stretch=1 让内容区占满
 
-        # 粒子背景（覆盖整个窗口）
-        self._particles = ParticleSystem(central, count=45)
-        self._particles.setGeometry(0, 0, 2000, 2000)
-        self._particles.lower()  # 放到最底层
+        # v3: 不再有粒子背景层。窗口底由 _apply_window_base() 铺一个实色。
 
         # 浮动设置面板
         self.settings_panel = SettingsPanel(self)
         self.settings_panel.close_requested.connect(self._hide_settings)
         self.settings_panel.theme_changed.connect(self._on_theme_switch)
         self.settings_panel.config_changed.connect(self._on_config_changed)
+        self.settings_panel.voice_preview_requested.connect(self._preview_voice)
+        self.voice_service.preview_finished.connect(self.settings_panel.show_voice_preview_result)
         self.settings_panel.load_from_config(self.config_manager)
 
         # 状态定时器
@@ -266,9 +257,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._proactive_timer.timeout.connect(self._check_proactive)
         self._proactive_timer.start(300000)
 
-        # 微信消息同步定时器（每10秒检查一次）
+        # 跨进程消息同步定时器（每10秒检查一次）
         self._sync_timer = QTimer(self)
-        self._sync_timer.timeout.connect(self._check_wechat_sync)
+        self._sync_timer.timeout.connect(self._check_external_messages)
         self._sync_timer.start(1500)  # 1.5秒同步一次（实时性提升）
 
         # 生活时钟（60 秒问一次"到点没到"）。**不复用 _proactive_timer**：
@@ -342,71 +333,52 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._esc_shortcut = QShortcut(Qt.Key.Key_Escape, self, self._on_esc)
 
     def _create_titlebar(self):
-        # 本函数**不再读旧 `Theme`**(P4-3 收口后条内色值的唯一出口是
-        # get_titlebar_style()); 条底那处旧取色在 styles.py 里, 属 P5。
+        # v3：一条 44px 的静默栏。品牌、角色、状态、窗口键，四件事一行放下；
+        # 分隔靠 1px 底线，不靠装饰。
         bar = QWidget()
-        bar.setFixedHeight(42)
+        bar.setFixedHeight(44)
         bar.setObjectName("titleBar")
         bar.setStyleSheet(get_titlebar_style())
 
         layout = QHBoxLayout(bar)
-        layout.setContentsMargins(16, 0, 8, 0)
+        layout.setContentsMargins(18, 0, 10, 0)
         layout.setSpacing(10)
 
-        # Logo — 霓虹发光菱形
-        # P4-3: 色由 get_titlebar_style() 的 #titleBarLogo 下发(角色色), 这里**不许**
-        # 再挂内联表 —— 它离控件更近, 会压过条上那份(就近级联覆盖)。
-        logo = QLabel("◆")
+        # Logo — 品牌标记（自绘：开环 + 核心 + 一颗亮子）
+        from .icons import BrandMark
+        logo = BrandMark()
         logo.setObjectName("titleBarLogo")
-        apply_px_font(logo, 13, "brand", bold=True)   # v2: 品牌字 Rajdhani
         layout.addWidget(logo)
 
         # 标题
-        # P4-3: 色与字距由 get_titlebar_style() 的 #titleBarTitle 下发;
-        # **字重 2026-09-15 已挪到下面这行登记**(原先契约自己写 font-weight: 700,
-        # 与本件登记的字号抢同一个 QFont —— 详见 get_titlebar_style 的 docstring)
         title = QLabel("PURESIS")
         title.setObjectName("titleBarTitle")
-        apply_px_font(title, 12, "brand", bold=True)   # v2: 同上(PURESIS 词标)
+        apply_px_font(title, 12, "brand", bold=True)
         layout.addWidget(title)
 
-        # 版本标签 —— 角色色徽记(P4-3 同 P4-2 的头部标签: 色走令牌层,
-        # 且切角色/切主题都要重下发 —— set_color() 烘进控件**自己**的样式表,
-        # 不落在 get_titlebar_style() 的覆盖范围里。重发在 _refresh_titlebar)
-        self._titlebar_version_badge = NeonBadge("v4", resolved_tokens()["primary"])
+        # 版本标签 —— v3 起是一个静默的角色色小字（NeonBadge 已扁平化，无胶囊）。
+        self._titlebar_version_badge = NeonBadge("v5", resolved_tokens()["primary"])
+        self._titlebar_version_badge.setObjectName("titleBarVersion")
         layout.addWidget(self._titlebar_version_badge)
 
-        # 角色指示
-        # P4-3: 色与 margin-left 由 get_titlebar_style() 的 #titleBarPersona 下发
+        # 角色指示 —— v3 起**留空隐藏**：角色名与状态已经在正下方的角色头部，
+        # 标题条再写一遍 "// 银狼" 只是把同一句话说两次（同屏两个同权重的锚）。
+        # 控件保留：_update_persona_ui 仍在按名找它，只是不再占版面。
         self._persona_label = QLabel("")
         self._persona_label.setObjectName("titleBarPersona")
-        apply_px_font(self._persona_label, 9, "mono")
-        layout.addWidget(self._persona_label)
+        apply_px_font(self._persona_label, 11, "mono")
+        self._persona_label.hide()
 
         # 模型状态指示灯（标题栏内）
         self.status_dot = StatusDot()
         self.status_dot.setToolTip("模型状态：等待加载...")
         layout.addWidget(self.status_dot)
 
-        # 微信连接状态
-        # 色由条下发(get_titlebar_style() 的 [wxState="..."] 那组规则), 运行期
-        # WeChatController 只改 **wxState 属性**、不再写样式表 —— 所以它**全程**
-        # 跟条走, 切主题/切角色都自动跟上。(改前是 9 处硬编码色覆写本控件,
-        # 那份已在 P4 微信批次收口, 见 wechat_controller.py 模块 docstring。)
-        self._wechat_status = QLabel("")
-        self._wechat_status.setObjectName("titleBarWechat")
-        apply_px_font(self._wechat_status, 9, "mono")
-        layout.addWidget(self._wechat_status)
+
 
         layout.addStretch()
 
-        # 标题栏按钮 —— 基色与各 hover 色都在 get_titlebar_style() 里按 objectName
-        # 分发(P4-3)。原先三只共用一段内联表、只有 hover 色不同, 于是只能靠循环变量
-        # 传色; 现在名字就是取色键。
-        # ⚠️ 别给单只挂回内联表 —— 它落在**更近**的一层, 会压过条上下发的同名属性
-        # (就近级联覆盖, 见 CLAUDE.md「UI 口径」)。注意别把这条理由写成"裸类型选择器
-        # 会漏到条外": 实测**不会** —— 控件自己的表只命中它自己, 条自己的表也只往下
-        # 命中子树, 不向上、不向兄弟。真正会扫到整棵子树的是**把裸类型选择器挂在条上**。
+        # 窗口键 —— 40×32 热区，底透明，hover 才出块。
         for obj_name, text, slot in [
             ("titleBarSettings", "⚙", self._toggle_settings),
             ("titleBarMin", "─", self.showMinimized),
@@ -414,8 +386,8 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         ]:
             btn = QPushButton(text)
             btn.setObjectName(obj_name)
-            btn.setFixedSize(38, 30)
-            apply_px_font(btn, 11, "mono", bold=True)   # 字重原由契约给, 见上
+            btn.setFixedSize(40, 32)
+            apply_px_font(btn, 12, "mono")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(slot)
             layout.addWidget(btn)
@@ -423,7 +395,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         return bar
 
     def _create_sidebar(self):
-        """图标栏(Rail) — 46px, spec §4.1: 角色(头像)/历史/记忆/设置 + ⋯ 溢出"""
+        """图标栏（Rail）— 56px 通高。角色/星图/历史/记忆/QQ/设置 + ⋯"""
         from .chat_widgets import AvatarLabel
 
         sidebar = QWidget()
@@ -432,21 +404,25 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(5, 10, 5, 8)
-        layout.setSpacing(2)
+        layout.setContentsMargins(0, 14, 0, 12)
+        layout.setSpacing(6)
 
         icons = IconProvider.instance(RAIL_ICON_PX)
 
         # 角色头像位 —— 显示当前角色, 点击开角色抽屉
-        # 头像环用角色专属色(令牌层), 不用旧主题的 neon_cyan
-        self._rail_avatar = AvatarLabel("", resolved_tokens()["primary"], 30)
+        self._rail_avatar = AvatarLabel("", resolved_tokens()["primary"], 34)
         self._rail_avatar.setObjectName("GlassRailItem")
         self._rail_avatar.setCursor(Qt.CursorShape.PointingHandCursor)
         self._rail_avatar.setToolTip("角色")
         self._rail_avatar.mousePressEvent = lambda e: self._on_nav_persona(None)
         layout.addWidget(self._rail_avatar, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(10)
 
-        nav_items = [("starmap", "星图"), ("history", "历史"), ("memory", "记忆"),
+        # v3: 原来这里还有一档 ("starmap", "星图") —— 它与「记忆」是同一个东西的
+        # 两种皮（同一份 knowledge_graph，同一个 GraphCanvas），一个开独立窗、
+        # 一个铺主区，用户看到的是两个入口通向同一张图。合并成「记忆」一档：
+        # 点开就是主区整页星图，抽屉退到 ⋯ 菜单里做快速查看。
+        nav_items = [("history", "历史"), ("memory", "记忆 · 星图"),
                      ("qq", "QQ 待审"), ("settings", "设置")]
 
         self._nav_buttons = {}
@@ -460,9 +436,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
             btn.setObjectName("GlassRailItem")
             btn.setIconSize(QSize(RAIL_ICON_PX, RAIL_ICON_PX))
             btn.setIcon(getattr(icons, key)(active=False))
-            if key == "starmap":
-                btn.clicked.connect(lambda checked, b=btn: self._open_starmap(b))
-            elif key == "history":
+            if key == "history":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_history(b))
             elif key == "memory":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_memory(b))
@@ -475,23 +449,16 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
 
         layout.addStretch()
 
-        # ⋯ 溢出: 数据仪表盘 + 新建会话(spec §4.1「⋯ 收纳低频入口」)
+        # ⋯ 溢出: 数据仪表盘 + 新建会话
         self._rail_more = QPushButton("⋯")
         self._rail_more.setFixedSize(36, 36)
         self._rail_more.setCursor(Qt.CursorShape.PointingHandCursor)
         self._rail_more.setToolTip("更多")
         self._rail_more.setObjectName("GlassRailItem")
-        apply_px_font(self._rail_more, 14, "sans")
-        # 可勾选: 数据抽屉没有自己的按钮(在 ⋯ 菜单里), 不勾就没人提示"抽屉开着"
-        # —— _reset_nav_except("data") 会勾上它。挂了 QMenu 的按钮点击不翻转
-        # checked, 状态完全由 _reset_nav_except 决定。
+        apply_px_font(self._rail_more, 15, "sans")
         self._rail_more.setCheckable(True)
         more_menu = QMenu(self._rail_more)
-        # 其他菜单都会下发样式(chat_view / history_panel / tray), 不发的这个在
-        # 浅色模式下会脱离配色
         more_menu.setStyleSheet(get_menu_style())
-        # 菜单成员在 health_panel_host.py 的 _fill_more_menu 里 —— 见那边的注释:
-        # 这一块是"登记表"性质, 留在 2000 行文件的中段最容易漏改。
         self._fill_more_menu(more_menu)
         self._rail_more.setMenu(more_menu)
         layout.addWidget(self._rail_more, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -521,14 +488,17 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         text_styles = get_persona_header_text_styles()
         header = QWidget()
         header.setObjectName("personaHeader")
-        header.setFixedHeight(78)
+        header.setFixedHeight(64)
         # 单出口 styles.get_persona_header_style()(P3C-1e): 原先与
         # _refresh_theme_surfaces 里各写一份字面量, 改色漏改一份就是漂移
         header.setStyleSheet(get_persona_header_style())
 
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(20, 10, 16, 10)
+        layout.setContentsMargins(20, 10, 20, 10)
         layout.setSpacing(12)
+        # v3: 状态条（现在/心情/主动/屏幕）挂在头部右缘 —— 由 GraphCabinMixin
+        # 的 _attach_status_strip() 追加，所以这里必须把布局本身留住。
+        self._header_layout = layout
 
         # 左：头像 + 文字（单行紧凑布局）
         from .chat_widgets import AvatarLabel
@@ -536,55 +506,65 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         # **无立绘**时可见 —— AvatarLabel.paintEvent 里 `_bg_color` 就是那支圆盘填充
         # 与光晕(有 _pixmap 时光晕走令牌 primary)。真实值由 _update_persona_header
         # 按当前角色下发。
-        self._header_avatar = AvatarLabel("", resolved_tokens()["primary"], 36)
+        self._header_avatar = AvatarLabel("", resolved_tokens()["primary"], 38)
         layout.addWidget(self._header_avatar)
 
-        # 文字区
+        # 文字区：名字一行、身份一行。v3 把原来并排的 desc + tagline 收成
+        # 一行副标题 —— 两个 Ignored 标签 + 一个 stretch 并排时，stretch 会把
+        # 它们都压成 0 宽（实测：头部第二行整行是空的）。
         text_layout = QVBoxLayout()
         text_layout.setSpacing(1)
+        text_layout.setContentsMargins(0, 0, 0, 0)
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
+        name_row.setContentsMargins(0, 0, 0, 0)
         self._header_name = QLabel("")
         # 字重走登记(F3 2026-09-16): 原先由 PERSONA_HEADER_TEXT 第三格的
         # `font-weight: 700;` 下发 —— 宿主已登记 ⇒ 两个写入者且 QSS 赢。700(=87)
         # 与 bold(=75)在 Cascadia Code(只有 Regular/Bold)上是同一张字面, 零变化。
-        apply_px_font(self._header_name, 13, "mono", bold=True)
+        apply_px_font(self._header_name, 17, "mono", bold=True)
         self._header_name.setStyleSheet(text_styles["name"])
         name_row.addWidget(self._header_name)
-        # P4-2: 构造期缺省色也取令牌层(旧串 t.neon_cyan 是两套色板并存的残留)。
-        # 真实颜色由 _update_persona_header 按当前角色下发; 主题切换时由
-        # _refresh_theme_surfaces 重下发(模式折叠后深浅两档的色不同)。
+        # P4-2: 构造期缺省色也取令牌层。
+        # v3(2026-11-02): NeonBadge 的 _update_style() 用 `#objectName` 作选择器
+        # （v2 是用裸类型选择器，会污染全局）。这里**必须先 setObjectName 再 set_color**
+        # —— 缺了它，选择器退化成 `#NeonBadge` 匹配不到自己，标签渲染成 #000000
+        # （深色头部上等于不可见）。tests/test_smoke_glass.py 有门禁钉住上屏色。
         self._header_style_badge = NeonBadge("", resolved_tokens()["primary"])
+        self._header_style_badge.setObjectName("personaHeaderBadge")
+        self._header_style_badge.set_color(resolved_tokens()["primary"])
         name_row.addWidget(self._header_style_badge)
         name_row.addStretch()
         text_layout.addLayout(name_row)
 
         desc_row = QHBoxLayout()
         desc_row.setSpacing(8)
+        desc_row.setContentsMargins(0, 0, 0, 0)
         self._header_desc = QLabel("")
-        apply_px_font(self._header_desc, 10, "mono")
+        apply_px_font(self._header_desc, 12, "sans")
         self._header_desc.setStyleSheet(text_styles["desc"])
-        desc_row.addWidget(self._header_desc)
+        self._header_desc.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._header_desc.setMinimumWidth(0)
+        desc_row.addWidget(self._header_desc, 1)
+        # tagline 是角色台词（「怎么样？别当真……」）。v3 头部只留"这是谁"，
+        # 台词归她开口的时候说 —— 控件保留（主题切换门禁按名取它），不再上屏。
         self._header_tagline = QLabel("")
-        apply_px_font(self._header_tagline, 9, "mono")
+        apply_px_font(self._header_tagline, 12, "sans")
         self._header_tagline.setStyleSheet(text_styles["tagline"])
-        desc_row.addWidget(self._header_tagline)
-        desc_row.addStretch()
+        self._header_tagline.hide()
         self._header_active_dot = StatusDot()
         desc_row.addWidget(self._header_active_dot)
         text_layout.addLayout(desc_row)
 
         layout.addLayout(text_layout, 1)
 
-        self._build_graph_mode_switch(layout)   # 三档主角切换器（定调 11）
-
-        # 右：装饰全身边缘图
-        self._header_deco = QLabel()
-        self._header_deco.setFixedSize(100, 64)
-        self._header_deco.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-        self._header_deco.setObjectName("personaHeaderDeco")
-        self._header_deco.setStyleSheet("#personaHeaderDeco { background: transparent; border: none; }")
-        layout.addWidget(self._header_deco)
+        # v3: 三档主角切换器（星图主/均衡/聊天主）退场 —— 星图不再是背景，布局
+        # 也不再按"星图占多少高"分配；装饰全身边缘图同理，留一个不可见替身，
+        # 让 _update_persona_header 与主题重下发不必分支。
+        self._header_deco = QLabel(header)
+        self._header_deco.setFixedSize(0, 0)
+        self._header_deco.hide()
 
         header.hide()
         return header
@@ -627,24 +607,21 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._header_avatar._bg_color = accent
         tagline = info.get("tagline", "")
         self._header_style_badge.setText(role if role else "")
+        # v3：没 role 的角色的 badge 是一个 18px 高的空块 —— 名字右边多出一个
+        # 说不出来是什么的方块。空就不显示。
+        self._header_style_badge.setVisible(bool(role))
         self._header_style_badge.set_color(accent)
         self._header_tagline.setText(tagline)
 
-        # 全身边缘装饰图（缩放到新的 100x64）
-        deco_path = self._get_decoration_path(persona_name)
-        if deco_path:
-            deco_px = QPixmap(deco_path)
-            if not deco_px.isNull():
-                scaled = scale_pixmap(deco_px, 100, 64)
-                self._header_deco.setPixmap(scaled)
-                self._header_deco.show()
-            else:
-                self._header_deco.hide()
-        else:
-            self._header_deco.hide()
+        # v3: 头部不再放全身边缘装饰图（100×64 的一块半身像压在名字旁边，
+        # 视觉重量比名字还大）。替身保持隐藏。
+        self._header_deco.hide()
 
         # 更新 chibi（桌宠组件）
         self.chat_view.chibi_label.set_persona(persona_name)
+        # ChibiPet.set_persona 内部会 self.show() —— 紧凑档（「星图主」柱 352）
+        # 刚让它让位腾出的 56px 会被它抢回去, 输入框又窄一截。切完角色重收一次。
+        self.chat_view._sync_tool_visibility()
 
         self._persona_header.show()
         self._persona_header.update()
@@ -660,7 +637,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._hide_settings()
         self._hide_other_drawers(None)
         self.chat_view.show()
-        self.chat_view.sync_if_needed()  # 同步微信端新消息
+        self.chat_view.sync_if_needed()  # 同步其他渠道新消息
         self.chat_view.input_field.setFocus()
 
     def _on_esc(self):
@@ -739,7 +716,12 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._reset_nav_except("memory")
         self._hide_settings()
         self._hide_other_drawers("_memory_drawer")
+        # 抽屉照旧打开（MemoryView 是这一页的数据源，抽屉契约也挂在它身上，
+        # ⋯ 菜单里的「记忆管理…」复用同一份），但**展示面**是整页星图：
+        # 星图画布是 WebEngine 原生窗口，会盖住抽屉，所以用户实际看到的是页面，
+        # 抽屉只在内存里活着（is_open=True）。
         self._show_memory_drawer()
+        self._show_memory_page()
 
     def _on_nav_qq(self, btn):
         """导航到 QQ 待审 —— 只看不改: 这一页的每个动作都要主人自己点"""
@@ -781,14 +763,16 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
                 btn.setIcon(icon_method(active=is_active))
         self._rail_more.setChecked(active_key == "data")
         self._rail_avatar.set_active(active_key == "persona")
+        # 翻走记忆页：它的画布是 WebEngine（原生窗口，不吃 z-order），留在屏上
+        # 会把抽屉、聊天柱全盖住。任何"离开 memory"的导航都走这里收口。
+        if active_key != "memory":
+            self._hide_memory_page()
 
     # ── 窗口拖拽（性能优化：拖拽时暂停动画）─────────
 
     def _set_dragging(self, dragging: bool):
-        """拖拽时暂停粒子系统(霓虹呼吸定时器已随 2026-09-21 清理移除)"""
+        """记录窗口拖拽态（v3 没有粒子层/呼吸层要暂停，只留状态位）"""
         self._is_dragging = dragging
-        # 暂停/恢复粒子系统
-        self._particles.set_paused(dragging)
 
     def resizeEvent(self, event):
         """窗口尺寸变化: 重排打开的抽屉 + 应用断点(spec §4.2)"""
@@ -846,7 +830,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         super().mouseReleaseEvent(event)
 
     def changeEvent(self, event):
-        """窗口激活时同步微信端新消息"""
+        """窗口激活时同步其他渠道新消息"""
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             if hasattr(self, 'chat_view'):
@@ -1052,6 +1036,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
             text.addWidget(tl)
 
         card_layout.addLayout(text, 1)
+        # 每个角色一个「接上 QQ」按钮（2026-11-03）：一个号一个角色，
+        # 点下去只写一条请求，由 core 进程执行 —— 换角色不影响已连的号。
+        self._attach_qq_button(card, card_layout, persona_name)
         outer_layout.addWidget(card, 1)
         return outer
 
@@ -1100,9 +1087,8 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         if self.chat_manager.current_session and self.chat_manager.current_session.persona_id == persona_name:
             return
 
-        # 保存当前会话
-        if self.chat_manager.current_session:
-            self.chat_manager.storage.save_session(self.chat_manager.current_session)
+        if not prepare_navigation(self):
+            return
 
         # 淡出动画 → 切换 → 淡入动画
         self._animate_persona_transition(persona_name)
@@ -1170,12 +1156,14 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._persona_fade_in = fade_in
 
         def on_faded_out():
-            session = self.chat_manager.switch_persona(persona_name)
+            session = switch_persona(self, persona_name)
+            if session is None:
+                self._persona_header.setGraphicsEffect(None)
+                return
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
             self.chat_view.load_messages()
             self._update_persona_ui(persona_name)
-            QTimer.singleShot(50, self.chat_view._scroll_bottom)
             fade_in.start()
 
         def on_fade_in_done():
@@ -1249,8 +1237,19 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         outfits[self.pet_overlay.persona()] = key
         self.config_manager.set("ui.pet_outfits", outfits)
 
+    def _configure_gpt_runtime(self):
+        cfg = self.config_manager.config
+        session = self.chat_manager.current_session
+        self._gpt_runtime.configure(cfg.tts_enabled and cfg.gpt_sovits_enabled,
+                                    use_gpu=not self.chat_manager.is_game_mode,
+                                    persona=session.persona_id if session else None)
+
     def _on_config_changed(self, key_path: str, value):
         """配置变更处理"""
+        if key_path == "voice.gpt_sovits_enabled":
+            self.voice_service.set_gpt_sovits_enabled(bool(value))
+        if key_path in ("voice.gpt_sovits_enabled", "voice.tts_enabled"):
+            self._configure_gpt_runtime()
         if key_path.startswith("api."):
             # 模型名 / 端点 / key 一改就得重建 SDK 客户端：它们是在
             # APIClient.__init__ 里按当时的配置快照构造的，不重建则改了设置
@@ -1573,8 +1572,6 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self.chat_view.voice_toggled.connect(self._handle_voice_toggle)
         self.chat_view.pet_toggled.connect(self._handle_pet_toggle)
         self.chat_view.speak_stop_requested.connect(self.voice_service.stop_speaking)
-        self.chat_view.wechat_toggled.connect(self._handle_wechat_toggle)
-        self.chat_view.wechat_revoke_requested.connect(self._handle_wechat_revoke)
         self.theme_changed.connect(self._propagate_theme)
 
     def _refresh_titlebar(self):
@@ -1595,16 +1592,12 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
             再喊一声(与 _refresh_theme_surfaces 里头部风格标签那段同理);
           · StatusDot —— 自绘, 色是 sw_decor 里的类常量(状态语义色), 本轮不动。
 
-        (微信状态原先是第三件"运行期不跟条走"的 —— P4 微信批次已收口: 它现在
-        只认条的 [wxState="..."] 规则, 归到"跟条走"那半边, 这里不再单列。)
-
         条**下沿**那道 3px 分隔线是**第四件**(P5-A 收口): 它取的是同一份角色色, 但
         压根不是条的子控件(main_layout 里另占一行)。同样归这里 —— 它自绘且**没有
         定时器**, 不会自己重画, 不踢这一脚就留着上一个角色/上一档主题的色。
         """
         self._titlebar.setStyleSheet(get_titlebar_style())
         self._titlebar_version_badge.set_color(resolved_tokens()["primary"])
-        self._neon_divider.update()
 
     def _refresh_theme_surfaces(self):
         """重下发**构造期烘死**的那几面: 标题栏 + 角色头部(P3C-1c)
@@ -1721,27 +1714,17 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
                 return
             state = self.pet_engine.update()
             if state.get("behavior") == "talk":
-                Toast.info(self, state.get("desc", ""))
+                text = state.get("desc", "")
+                # 碎碎念走桌宠头顶的气泡，不再弹主窗角落的 Toast —— dsh-pet 就是
+                # 贴着脸说一句十秒，弹到整个窗口的另一头就不像"她"了。桌宠没显示
+                # 时才退回 Toast（不然话说给空气听）。
+                overlay = getattr(self, 'pet_overlay', None)
+                if overlay is not None and overlay.isVisible():
+                    overlay.say(text, 10_000)
+                else:
+                    Toast.info(self, text)
         except Exception:
             pass
-
-    # ── 微信桥接（委托给 WeChatController）──
-
-    def _handle_wechat_toggle(self):
-        if self.chat_view.wechat_btn.isChecked():
-            persona_name = "银狼"
-            if self.chat_manager.current_session:
-                persona_name = self.chat_manager.current_session.persona_id
-            self._wechat_ctrl.start(persona_name)
-        else:
-            self._wechat_ctrl.stop()
-
-    def _handle_wechat_revoke(self):
-        """退出微信登录——清除 token，下次需要重新扫码"""
-        if self._wechat_ctrl.is_running:
-            self.chat_view.wechat_btn.setChecked(False)
-        self._wechat_ctrl.revoke()
-        Toast.info(self, "微信已退出登录")
 
     def _refresh_rail_avatar(self, persona_name: str):
         """Rail 头像位接上人设图(原先只是个空圆, 注释写着"显示当前角色")"""
@@ -1824,14 +1807,10 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
 
     def _update_status(self):
         try:
-            from ..core.local_llm_queue import LocalLLMQueue
-            q = LocalLLMQueue.get_instance_sync()
-            if q and q.is_loaded():
-                self.status_dot.set_status("ready")
-                self.status_dot.setToolTip("模型状态：已就绪 ✓")
-            else:
-                self.status_dot.set_status("error")
-                self.status_dot.setToolTip("模型状态：未加载 ✗")
+            from .runtime_status import backend_status
+            status, tip = backend_status(self.api_client)
+            self.status_dot.set_status(status)
+            self.status_dot.setToolTip(tip)
         except Exception:
             self.status_dot.set_status("error")
             self.status_dot.setToolTip("模型状态：检测失败 ✗")
@@ -1839,6 +1818,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
 
     def _check_api_health(self):
         """启动时检查 API 连通性（后台线程，不阻塞 UI）"""
+        if self.config_manager.config.default_provider == "local":
+            self._update_status()
+            return
         import threading
         from ..utils.logger import get_logger
         logger = get_logger(__name__)
@@ -1891,7 +1873,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         menu.setStyleSheet(get_menu_style())
         menu.addAction("显示", self.show_and_raise)
         menu.addSeparator()
-        menu.addAction("退出", QApplication.quit)
+        menu.addAction("退出", lambda: exit_from_tray(self))
         self.tray_icon.setContextMenu(menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
@@ -1906,7 +1888,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self.activateWindow()
 
     def closeEvent(self, event):
-        """关闭时保存会话、停止微信桥接并弹出确认对话框
+        """关闭时保存会话并弹出确认对话框
 
         P5-B1: 确认框迁令牌层 —— 它是 P3A-6 漏掉的**第四处**(另三处在
         `history_panel` 的 删会话/新建/清空)。旧写法 `t = theme()` 逐字取旧 `Theme`
@@ -1914,28 +1896,6 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         (#00e5ff, **与角色无关** —— 切角色纹丝不动)；现在取 `resolved_tokens()`，
         hover 取**角色色** `primary`。
         """
-        # 保存当前会话和状态
-        if self.chat_manager.current_session:
-            self.chat_manager.storage.save_session(self.chat_manager.current_session)
-            self.config_manager.set("state.last_persona", self.chat_manager.current_session.persona_id)
-            self.config_manager.set("state.last_session_id", self.chat_manager.current_session.id)
-        if hasattr(self, '_wechat_ctrl'):
-            self._wechat_ctrl.stop()
-        # QQ 桥接：先停监听再退。不 await —— 退出路径上等 IO 只会让窗口卡住，
-        # 而 inbox 里的 pending 本来就是为了"进程随时可以死"设计的。
-        _qq = getattr(self, "_qq_bridge", None)
-        # 退出前把内稳态落一次盘（tick 只标脏，5 分钟才 flush）
-        try:
-            self._flush_homeostasis()
-        except Exception:
-            pass
-        if _qq is not None:
-            try:
-                import asyncio
-                asyncio.ensure_future(_qq.stop())
-            except Exception:
-                pass
-            self._qq_bridge = None
         t = resolved_tokens()
         dialog = QMessageBox(self)
         dialog.setWindowTitle("退出确认")
@@ -1990,7 +1950,10 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
             self.hide()
             event.ignore()
         elif clicked == exit_btn:
-            event.accept()
+            if finish_exit(self):
+                event.accept()
+            else:
+                event.ignore()
         else:
             event.ignore()
 
@@ -2058,6 +2021,5 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Message
         self._refresh_theme_surfaces()
         if hasattr(self, 'chat_view'):
             self.chat_view.refresh_theme()
-            self.chat_view._messages_loaded = False
-            self.chat_view.clear_messages()
+            self.chat_view.refresh_message_theme()
             self.chat_view.load_messages()

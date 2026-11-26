@@ -281,8 +281,9 @@ class HealthPanel(QDialog):
                 if storage is None:
                     return False, "存储服务未接入，无法备份"
                 result = storage.auto_backup_all()
-                written = [k for k, v in (result or {}).items() if v]
-                return True, f"已备份：{'、'.join(written) or '无'}"
+                if not result or not result.get("size"):
+                    return False, "未生成数据库备份"
+                return True, f"数据库已备份，另导出 {result['saved']} 个会话。位置 {result['dir']}"
             if fix == "requeue":
                 box = getattr(self._service, "outbox", None)
                 if box is None:
@@ -290,9 +291,9 @@ class HealthPanel(QDialog):
                 import getpass
                 import socket
                 who = f"{socket.gethostname()}:{getpass.getuser()}"
-                rows = box.list_many(["failed", "stale"], limit=200)
-                done = sum(1 for r in rows if box.requeue(int(r["id"]), who))
-                return True, f"已重新排队 {done} 条" if done else "没有可重排的"
+                rows = box.list_many(["failed"], limit=200)
+                done = sum(1 for r in rows if box.requeue(int(r["id"]), who, bulk=True))
+                return True, f"已重新排队 {done} 条" if done else "没有可自动重试的消息。过期或送达未知的消息请逐条核对。"
             if fix == "open_settings":
                 parent = self.parent()
                 opener = getattr(parent, "_on_nav_settings", None)
@@ -301,7 +302,7 @@ class HealthPanel(QDialog):
                     return True, "已切到设置页"
                 return False, "找不到设置入口，请手动打开设置"
             if fix == "db_repair":
-                return False, "数据库修复需要二次确认，请到设置页手动执行"
+                return False, "请先退出程序并保留数据目录，使用已验证的数据库备份恢复"
         except Exception as exc:  # noqa: BLE001
             return False, f"处理失败：{type(exc).__name__}: {exc}"
         return False, "这一项没有自动处理方式"

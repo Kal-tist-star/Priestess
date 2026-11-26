@@ -108,6 +108,45 @@ class ServiceGettersMixin:
 
 
 
+    def _get_homeostasis(self, persona: str):
+
+        if persona not in self._homeostases:
+
+            from ...services.homeostasis import Homeostasis
+            from ...services.behavior_profile import register_provider
+
+            self._homeostases[persona] = Homeostasis(persona)
+
+            # 惰性注册：谁第一次取这个人的内稳态，就把她的行为档案接进 API 调用链。
+            # 放在这里而不是 __init__，是因为 __init__ 执行时 persona_manager 里的
+            # 人设表可能还没建全；而"取内稳态"这件事必然发生在第一次聊天之前。
+            register_provider(
+                persona,
+                lambda base, _p=persona: self._get_behavior_profile(_p, base),
+            )
+
+        return self._homeostases[persona]
+
+
+
+    def _get_behavior_profile(self, persona: str, base_max_tokens: int = 0):
+        """这一轮该怎么调 API —— 心情 + 驱力 + 内稳态三路合成的结果。
+
+        `base_max_tokens=0` 时只用来取值展示（面板/调试），不参与封顶。
+        """
+        from ...services.behavior_profile import build_profile
+
+        mood_mods = self._get_mood_engine(persona).get_modifiers()
+        try:
+            drive_mods = self._get_personality_core(persona).get_behavior_modifiers()
+        except Exception:
+            drive_mods = None
+        homeo = self._get_homeostasis(persona).state()
+        return build_profile(base_max_tokens or 4096, mood_mods=mood_mods,
+                             drive_mods=drive_mods, homeo=homeo)
+
+
+
     def _get_relationship(self, persona: str, contact_id: str = None):
 
         """关系阶段实例 —— B1 P1 起按「人设 × 联系人」两级键隔离

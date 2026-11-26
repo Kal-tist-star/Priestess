@@ -83,7 +83,57 @@ _INTENT_RULES = [
     }),
 ]
 
-# 闲聊是兜底，不设关键词
+# 明确说出的交谈方式优先于词频。「别给建议」里同样有「建议」。
+# 用分句开头限定主语，减少把别人说过的话当成对她的要求的机会。
+_CLAUSES = re.compile(r"[，,。.!！?？；;\n]+")
+_PREFACE = re.compile(r"^(?:但是|不过|可是|算了|那|还是|现在|其实|这次|今天|就)\s*")
+_LISTEN = re.compile(
+    r"我?(?:就|只|只是|就是)?想(?:跟你|和你)?(?:吐(?:个|一下)?槽|发(?:个|一下)?牢骚|说(?:两句|会儿|一会儿)|说说$)"
+    r"|(?:你?先?(?:别|不用|不要|不需要)|我不(?:想让|需要))(?:你)?(?:再|急着)?"
+    r"(?:给(?:我)?(?:什么|任何|一点)?建议|提(?:什么|任何)?建议|支招|分析|出主意|教我|帮我想办法)"
+    r"|你?(?:就|只要)?先?听我(?:说|讲|吐槽)"
+    r"|我?(?:不是(?:想|要|让)|没(?:有)?(?:想|让))你(?:来)?(?:帮我|给建议|出主意)"
+)
+_HELP = re.compile(
+    r"你?(?:能不能|可不可以|可以|能|请|来)?(?:帮我|给我|替我)(?:看|想|挑|选|改|写|分析|找|拿|出|整理|推荐|讲|说说|提)"
+    r"|我?(?:想|需要)(?:听听)?你(?:帮我|给(?:点|个|我)?建议|出主意)"
+    r"|(?:有(?:没有|什么)|给(?:点|个))建议|怎么办(?:才好)?|我(?:该|应该)怎么"
+)
+_CORRECTION = re.compile(
+    r"(?:^|[，,。；;\n])\s*(?:说错了|记错了|你(?:听|记|弄|搞)错了|(?:我|你)说的是)"
+    r"|(?:^|[，,。；;\n])\s*(?:我说的)?不是[^，,。！？!?\n]{1,24}[，,、 ]+\s*(?:而?是|应该是)"
+    r"|(?:[零〇一二两三四五六七八九十\d]+[点号日月]|(?:周|星期)[一二三四五六日天])[^，,。\n]{0,8}[，,]\s*不是"
+)
+_ACK = re.compile(r"(?:嗯+|好(?:的|啊|呀|吧|嘞)?|可以(?:啊)?|行(?:啊|吧)?|对(?:啊|的)?|是(?:的|啊)?|没错|明白(?:了)?|知道了|收到|ok)[。！!~～\s]*", re.I)
+_CLOSING = re.compile(r"(?:你先忙(?:你的)?|那(?:就)?先这样|先聊到这(?:儿|里)?|(?:回头|下次|改天|明天)再聊|晚安|回头见|明天见|下次见)[吧啦呀哦哈啊了。！!~～\s]*$")
+_OFFER = re.compile(
+    r"(?:要不(?:要)?我|用不用我|需要我|要我)(?:先)?(?:来|帮|替|陪|给|带).{0,32}$"
+    r"|我(?:来|可以|帮你|陪你|给你)[^。！？!?\n]{0,32}(?:吗|么|嘛|怎么样|好不好|要不要|[？?])[？?。！!\s]*$"
+)
+_REFERENCE = re.compile(r"^(?:刚(?:才|刚)(?:的|说的)?)?(?:那个(?:事|时间|安排)?|那件事|这件事)(?:啊|呀)?[，, ]*(?:又|已经|后来|现在)?(?:改|推迟|取消|提前|定|换到)")
+
+
+def _explicit_turn(text: str, previous: str):
+    """只让明确的接话关系决定本轮是否开口；一般闲聊沿用原先的意愿判断。"""
+    # 取最后一个明确要求，允许在一条消息内自我修正。
+    for clause in reversed(_CLAUSES.split(text)):
+        clause = _PREFACE.sub("", clause.strip(), count=1)
+        if _LISTEN.match(clause):
+            return _make_result("vent", 1.0, reply=True)
+        if _HELP.match(clause):
+            return _make_result("ask", 1.0, reply=True)
+    if _CORRECTION.search(text):
+        return _make_result("correct", 1.0, reply=True)
+    if previous and _ACK.fullmatch(text):
+        if _CLOSING.search(previous.rstrip("？?")):
+            return _make_result("goodbye", 1.0, reply=False)
+        if "还是" not in previous and _OFFER.search(previous):
+            return _make_result("accept", 1.0, reply=True)
+        if previous.endswith(("?", "？", "吗", "么", "嘛")):
+            return _make_result("answer", 1.0, reply=True)
+    if previous and _REFERENCE.search(text):
+        return _make_result("reference", 1.0, reply=True)
+    return None
 
 
 def detect_intent(text: str, history: list = None) -> Dict:
@@ -105,6 +155,15 @@ def detect_intent(text: str, history: list = None) -> Dict:
         return _make_result("chat", 0.5)
 
     text = text.strip()
+    prior = history or []
+    if prior and prior[-1].get("role") == "user" and prior[-1]["content"].strip() == text:
+        prior = prior[:-1]
+    previous = ""
+    if prior and prior[-1].get("role") == "assistant":
+        previous = prior[-1]["content"].strip()
+    explicit = _explicit_turn(text, previous)
+    if explicit:
+        return explicit
     scores = {}
 
     for intent, rules in _INTENT_RULES:
@@ -142,23 +201,28 @@ def detect_intent(text: str, history: list = None) -> Dict:
     return _make_result(primary[0], confidence, secondary)
 
 
-def _make_result(intent: str, confidence: float, sub_intents: list = None) -> Dict:
+def _make_result(intent: str, confidence: float, sub_intents: list = None, *, reply=None) -> Dict:
     """构建意图结果"""
     strategies = {
         "chat":    "正常聊天，轻松随意，可以主动延续话题",
-        "vent":    "认真倾听，不要急着给建议，先认同他的感受，共情为主",
-        "ask":     "给出具体建议或方案，实在不确定就说不知道",
-        "share":   "积极回应，追问细节，表现出兴趣",
+        "vent":    "听对方把这件事说下去。提了具体遭遇，可以就其中一点说句贴切的话。只说想吐槽，就给对方留出开口的空间。如果刚才已经表示在听，就顺着对方新说的内容接。把建议留到对方想听的时候。",
+        "ask":     "着手帮对方处理这次明确提出的事，用上已经给过的材料。",
+        "share":   "接住对方最在意的一个细节，按你们的交情回应。",
         "tease":   "接梗回怼，不要认真，保持幽默感",
         "goodbye": "自然告别，不要太啰嗦，留个尾巴下次接",
-        "comfort": "温柔安慰，不要说教，让他感受到关心",
+        "comfort": "回应对方此刻在意的事，给他继续说话的空间。",
         "curious": "认真回答，表达自己的看法，可以反问",
+        "accept":  "对方答应了你上一句的提议。现在接着做你提出的事。",
+        "answer":  "这是对你刚才问题的回应。沿着那个问题继续。",
+        "correct": "对方补正了刚才的人、时间或事情。按更正后的说法接下去。",
+        "reference": "沿着最近谈及的事情接话。只有两个指代都说得通时，才简短确认对方指哪件事。",
     }
     return {
         "intent": intent,
         "confidence": confidence,
         "strategy": strategies.get(intent, "正常聊天"),
         "sub_intents": sub_intents or [],
+        "reply": reply,
     }
 
 
@@ -190,16 +254,7 @@ def intent_to_prompt_hint(result: Dict) -> str:
     if result["intent"] == "chat":
         return ""  # 闲聊不需要特殊提示
 
-    hints = {
-        "vent": "用户在发泄情绪。先共情，说'确实''我懂'之类的话。不要急着给建议。",
-        "ask": "用户在求助。如果知道答案就给具体建议，不知道就说不知道。",
-        "share": "用户在分享经历。追问细节，表现出兴趣，比如'然后呢''真的吗'。",
-        "tease": "用户在调侃/玩梗。接梗回怼，保持轻松幽默。",
-        "goodbye": "用户在告别。简短自然地告别，比如'嗯''拜'。",
-        "comfort": "用户需要安慰。温柔关心，不要说教，比如'抱抱''心疼'。",
-        "curious": "用户在问问题。认真回答，表达自己的看法。",
-    }
-    hint = hints.get(result["intent"], "")
+    hint = result.get("strategy", "")
     if hint and result["confidence"] > 0.4:
         return f"\n[意图提示: {hint}]"
     return ""

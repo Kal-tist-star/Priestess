@@ -1,6 +1,6 @@
 """主窗口 — 后台接线 mixin（从 main_window 拆分）
 
-QQ 桥接 / 发信器 / 自我形象同步、微信自动连接、生活时钟 —— 这四件都是
+QQ 桥接 / 发信器 / 自我形象同步、生活时钟 —— 这四件都是
 「窗口起来之后自己跑起来」的接线。共同约定: **失败一律吞掉并写日志**,
 起不来不该影响桌面端正常聊天。
 
@@ -11,32 +11,7 @@ QQ 桥接 / 发信器 / 自我形象同步、微信自动连接、生活时钟 �
 
 
 class BackgroundWiringMixin:
-    """启动后的后台接线：微信 / QQ 桥接 / 生活时钟"""
-
-    def _auto_start_wechat(self):
-        """启动时按配置连接微信 —— **默认不连**（`ui.wechat_auto_start`）
-
-        从「无条件自启」改成开关，起因是 2026-10-29 的实机反馈：没有有效
-        token 时必然走扫码，而扫码窗每 4 分钟弹一次、还是模态的，开机就
-        拦一道。要连微信：点聊天区的微信按钮 / 径向菜单「微信连接」——
-        手动入口不受这个开关影响。
-
-        保留方法本体（而不是删掉 __init__ 里那行 singleShot）：三份沙箱
-        都按「启动期延迟回调清单」逐字比对源码里的 QTimer.singleShot，
-        删一处会让三份清单同时失配（见 test_sandbox_patches_every_delayed_callback）。
-        """
-        try:
-            if self._wechat_ctrl.is_running:
-                return
-            _cfg = getattr(self, "config_manager", None)
-            if not bool(getattr(getattr(_cfg, "config", None),
-                                "wechat_auto_start", False)):
-                return
-            # setChecked(True) 会触发 toggled 信号 → _handle_wechat_toggle → start()
-            # 不需要再直接调用 start()，否则会启动两次
-            self.chat_view.wechat_btn.setChecked(True)
-        except Exception:
-            pass
+    """启动后的后台接线：QQ 桥接 / 生活时钟"""
 
     def _auto_start_qq_bridge(self):
         """启动 QQ 桥接（NapCat 反向 WS）。B2.0 只收不发。
@@ -81,14 +56,22 @@ class BackgroundWiringMixin:
             pass  # 探测失败不挡旧路径 —— 但下面会照常走 GUI 内桥接
         try:
             import asyncio
-            from ..services.qq_bridge import build_bridge
-            bridge = build_bridge(self.config_manager, self.chat_manager)
-            if bridge is None:
+            from ..services.qq_bridge import build_bridges
+            bridges = build_bridges(self.config_manager, self.chat_manager)
+            if not bridges:
                 return
+            # 2026-11-03 多开：`_qq_bridge` 仍是**主桥**（第一个），审核面板
+            # / 旧 drain 全从它取，语义不动；全部桥放 `_qq_bridges`。
+            bridge = bridges[0]
+            self._qq_bridges = list(bridges)
             self._qq_bridge = bridge
             # 工具改完本地 PersonaSelf 后要能立刻推 QQ（2026-10-27）：
             # `tool_reply` 从 ChatManager 上取桥与同步器塞进 ToolContext。
             self.chat_manager.qq_bridge = bridge
+            try:
+                self.chat_manager.qq_bridges = list(bridges)
+            except Exception:
+                pass
             self._qq_last_connections = 0
             # B2.2: 收藏表情同步器。它把本地表情包推进 QQ 收藏（手机 QQ 里
             # 也能选），并给收藏里那些她发得出去的图写上描述。**发送链路
@@ -102,14 +85,31 @@ class BackgroundWiringMixin:
                 self._qq_sticker_sync = None
             # B2.1: 发送器跟着桥一起建 —— 它要 outbox 与 settings, 单例挂窗口上,
             # 审核面板批准后由 _drain_qq_outbox 驱动它把话送出去
+            #
+            # 2026-11-03 多开：**每个号一个发送器**，`_qq_sender` 仍指主桥那个
+            # （老调用方零改动），全部放 `_qq_senders`。共用一张 outbox，
+            # 靠 `QqSender._accepts` 按 payload 里的 `_bridge` 认领。
             try:
                 from ..services.outbox import Outbox
                 from ..services.qq_sender import QqSender
-                self._qq_sender = QqSender(
-                    bridge, Outbox(self.chat_manager.storage), bridge.settings)
+                self._qq_senders = []
+                for _i, _br in enumerate(bridges):
+                    try:
+                        self._qq_senders.append(QqSender(
+                            _br, Outbox(self.chat_manager.storage),
+                            _br.settings, primary=(_i == 0),
+                            proactive_for=self.chat_manager._get_proactive))
+                    except Exception:
+                        self._qq_senders.append(None)
+                self._qq_sender = (self._qq_senders[0]
+                                   if self._qq_senders else None)
             except Exception:
+                self._qq_senders = []
                 self._qq_sender = None
-            asyncio.ensure_future(bridge.start())
+            # 每个桥都要 start —— 漏掉哪个，哪个号的 WebSocket 端口就永远
+            # 不打开，NapCat 那边只会显示"连不上"（2026-11-03）。
+            for _br in bridges:
+                asyncio.ensure_future(_br.start())
             # B2.3: 同步器跟着桥一起建。桥没起来时它不启动（下面那一行
             # 才会 start 定时器），所以断线期不会有任何空转的网络动作。
             try:
@@ -241,6 +241,87 @@ class BackgroundWiringMixin:
             except Exception:
                 pass
 
+    # ── 认知心跳（2026-10-30）──
+    #
+    # 驱动"不依赖消息事件"的那部分状态：内稳态随时间衰减、心情重算。
+    # 刻意**不并进** `_life_timer` —— 那个 60 秒一次，里面会调 LLM
+    # （`LifeClock.catch_up`），降到 20 秒等于把生活模拟的调用量翻三倍。
+    # 两个时钟职责不同：生活时钟管"她今天干了什么"，认知心跳管"她现在累不累"。
+    #
+    # 不落盘也刻意分开：tick 只标脏，每 15 拍（=5 分钟）flush 一次。
+    # 20 秒写一次 json 是纯 IO 浪费，而丢几分钟的衰减没人看得出来。
+
+    _COGNITIVE_TICK_MS = 20000
+    _COGNITIVE_FLUSH_EVERY = 15
+
+    def _start_cognitive_loop(self):
+        """起认知心跳。失败一律吞掉 —— 心跳起不来只是"她不会累"，不是故障。"""
+        from PyQt6.QtCore import QTimer
+        try:
+            self._cognitive_ticks = 0
+            self._cognitive_timer = QTimer(self)
+            self._cognitive_timer.timeout.connect(self._tick_cognitive)
+            self._cognitive_timer.start(self._COGNITIVE_TICK_MS)
+        except Exception as exc:
+            try:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("认知心跳启动失败: %s", exc)
+            except Exception:
+                pass
+
+    def _cognitive_personas(self):
+        """要 tick 的人设名 —— 与生活时钟同一条取法。"""
+        try:
+            names = [p.name for p in self.persona_manager.get_all_personas()]
+        except Exception:
+            names = []
+        if not names:
+            pid = getattr(self.chat_manager.current_session, "persona_id", None)
+            if pid:
+                names = [pid]
+        return names
+
+    def _tick_cognitive(self):
+        names = self._cognitive_personas()
+        for name in names:
+            try:
+                self.chat_manager._get_homeostasis(name).tick()
+            except Exception:
+                pass
+        self._cognitive_ticks = getattr(self, "_cognitive_ticks", 0) + 1
+        if self._cognitive_ticks % self._COGNITIVE_FLUSH_EVERY == 0:
+            self._flush_homeostasis(names)
+
+    def _flush_homeostasis(self, names=None):
+        """把积攒的内稳态落盘。退出时也调一次。"""
+        for name in (names if names is not None else self._cognitive_personas()):
+            try:
+                self.chat_manager._get_homeostasis(name).flush()
+            except Exception:
+                pass
+
+    def _wire_pet_homeostasis(self):
+        """把桌宠的"自己玩/自己歇"接到内稳态上。
+
+        没有这条线，内稳态是个只出不进的池子：聊天扣能量、时间扣新鲜感，
+        而恢复只有"深夜睡着"一条窄路，跑一天下来她永远是累的 —— 那情绪就
+        不再是"她此刻的状态"，只是"装了多少小时"。
+        """
+        overlay = getattr(self, "pet_overlay", None)
+        if overlay is None or not hasattr(overlay, "set_activity_hook"):
+            return
+        cm = getattr(self, "chat_manager", None)
+        if cm is None:
+            return
+
+        def _hook(kind):
+            name = getattr(overlay, "persona", lambda: None)()
+            if not name:
+                return
+            cm._get_homeostasis(name).satisfy(kind)
+
+        overlay.set_activity_hook(_hook)
+
     def _start_life_clock(self):
         """起生活时钟：先补算离线空白，再开 60 秒轮询。
 
@@ -259,6 +340,18 @@ class BackgroundWiringMixin:
         """
         self._start_reminders()
         self._start_future_tasks()
+        # 认知心跳跟着生活时钟一起起（2026-10-30）。它**不调 LLM**，也**不在这里
+        # 立刻 tick** —— 第一次 tick 要等 20 秒，那时下面的 catch_up 早跑完了，
+        # 所以顺序不影响结果。放这一行而不是 main_window 里再挂一个
+        # QTimer.singleShot，是为了守住"MainWindow 延迟回调数量不许再涨"那条红线。
+        try:
+            self._start_cognitive_loop()
+        except Exception:
+            pass
+        try:
+            self._wire_pet_homeostasis()
+        except Exception:
+            pass
         try:
             if self._core_host_enabled():
                 self._life_clocks = []
@@ -322,15 +415,23 @@ class BackgroundWiringMixin:
     # ── B4 发说说 ──
 
     def _start_qzone_publishers(self):
-        """B4 发说说：每个人设一个发说说器，5 分钟问一次。
+        """B4 发说说：**一个号一个**发说说器，5 分钟问一次。
 
         **bridge 没起来就什么都不建** —— 发送链路只有 `bridge.call_action`
         一条，没桥等于只会白调 LLM。桥晚到时不补建：用户让 QQ 桥起来的那
         一次会重启整个后台装配，这里宁可少发一条也不留没有出口的定时器。
+
+        主人定的规矩（2026-11-03）：「不同的人有不同账号，而且只能用自己的
+        账号发信息」。所以按桥遍历、每个号建自己的发说说器；共用主桥就会
+        让大肥鱼的说说发到银狼的空间。
         """
-        bridge = getattr(self, "_qq_bridge", None)
+        bridges = [b for b in (getattr(self, "_qq_bridges", None) or [])
+                   if b is not None]
+        if not bridges:
+            one = getattr(self, "_qq_bridge", None)
+            bridges = [one] if one is not None else []
         self._qzone_publishers = []
-        if bridge is None:
+        if not bridges:
             return
         try:
             from ..services.qzone_publisher import QzonePublisher, qzone_options
@@ -345,26 +446,30 @@ class BackgroundWiringMixin:
                 cfg = self.config_manager.get("qzone", {}) or {}
             except Exception:
                 cfg = {}
-            # 说说是发到**同一个 QQ 号**的空间：人设取 bridge.settings.persona，
+            # 说说是发到**那个 QQ 号**的空间：人设取 bridge.settings.persona，
             # 不是桌面当前会话人设（桌面可能在跟普瑞塞斯聊天，QQ 号是银狼）。
-            names = []
-            try:
-                cur = getattr(getattr(bridge, "settings", None), "persona", "")
-                if cur:
-                    names = [cur]
-            except Exception:
-                names = []
-            if not names:
-                try:
-                    cur = getattr(self.chat_manager.current_session, "persona_id", None)
-                    names = [cur] if cur else ["银狼"]
-                except Exception:
-                    names = ["银狼"]
             opts = qzone_options(cfg)
-            self._qzone_publishers = [
-                QzonePublisher(self.chat_manager, n, bridge, **opts)
-                for n in names
-            ]
+            pubs = []
+            for bridge in bridges:
+                name = ""
+                try:
+                    name = str(getattr(getattr(bridge, "settings", None),
+                                       "persona", "") or "")
+                except Exception:
+                    name = ""
+                if not name:
+                    try:
+                        name = str(getattr(self.chat_manager.current_session,
+                                           "persona_id", "") or "")
+                    except Exception:
+                        name = ""
+                if not name:
+                    continue          # 不知道是谁的号：不发，别冒名
+                pubs.append(QzonePublisher(self.chat_manager, name, bridge,
+                                           **opts))
+            self._qzone_publishers = pubs
+            if not pubs:
+                return
             self._qzone_timer.start(300000)
             from PyQt6.QtCore import QTimer as _QT
             _QT.singleShot(3000, self._check_qzone_publishers)

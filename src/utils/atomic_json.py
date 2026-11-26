@@ -17,10 +17,23 @@ JSON 状态文件（mood / episodes / proactive / memory）原本是直接
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Union
 
 __all__ = ["save_json_atomic", "load_json_or"]
+
+
+def _replace_with_retry(source, destination):
+    """Windows 扫描器等短暂占用文件时有限重试，最终失败仍抛出。"""
+    for attempt in range(5):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 4:
+                raise
+            time.sleep(.01 * (2 ** attempt))
 
 
 def save_json_atomic(
@@ -46,7 +59,7 @@ def save_json_atomic(
             # fsync 保证内核缓冲落盘；少了它，"断电"场景下 tmp 仍可能是空的，
             # 而 os.replace 只保证改名原子，不保证内容已持久化。
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path)
     except BaseException:
         try:
             if tmp.exists():

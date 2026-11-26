@@ -253,8 +253,11 @@ def test_toast_sits_on_an_opaque_overlay_base(qapp):
     from src.gui.toast import ToastWidget
 
     tok = styles.resolved_tokens()
-    assert _rgba(tok["bg_card"])[3] < 255, \
-        f"前提失效: bg_card 在这档不是纱({tok['bg_card']!r}) —— 本用例没区分度了"
+    # v3「台面」: 卡片面从"白纱"翻成实色 —— 前提断言跟着翻。
+    # 留这条不是为了好看: 它同时挡住"有人把 bg_card 改回 rgba 半透明"的倒退,
+    # 那种改法会让 Toast 底下透出桌面(顶层窗口下面没有可透的层)。
+    assert _rgba(tok["bg_card"])[3] == 255, \
+        f"v3 的卡片面必须是实色({tok['bg_card']!r}) —— 纱面已随 v2 退场"
     assert _rgba(tok["overlay_bg"])[3] == 255, \
         f"overlay_bg 不是不透明色: {tok['overlay_bg']!r} —— 顶层弹窗要的就是不透明底"
 
@@ -309,9 +312,9 @@ def test_toast_corner_radius_comes_from_the_radius_catalog(qapp, monkeypatch):
 
     tok = styles.resolved_tokens()
     card = tok["radius"]["card"]
-    assert card == 16, f"前提: 视觉语言 v2(2026-11-01)的卡片档是 16, 目录里是 {card}"
+    assert card == 10, f"前提: 视觉语言 v3(2026-11-02)的卡片档是 10, 目录里是 {card}"
 
-    def corner_alpha(radius_card, x=3, y=3):
+    def corner_alpha(radius_card, x=2, y=2):
         fake = dict(tok, radius=dict(tok["radius"], card=radius_card))
         monkeypatch.setattr(toast_mod, "resolved_tokens", lambda: fake)
         # 无父 ⇒ 不定位; grab() 只走 paintEvent, 与定位无关
@@ -328,14 +331,19 @@ def test_toast_corner_radius_comes_from_the_radius_catalog(qapp, monkeypatch):
             _dispose(t, qapp)
 
     a4, a12, a24 = corner_alpha(4), corner_alpha(card), corner_alpha(24)
-    assert a4 >= 250, (
-        f"radius.card=4 时角上该是**实心**(实测 255), 现在 {a4} —— "
-        f"小半径都圆不起来, 说明圆角压根没在画")
-    assert a12 <= 200, (
-        f"角上 (3,3) 的 alpha={a12} —— 这还是写死 10 的实心角(实测 255); "
-        f"卡片档 {card}px 的角实测该是 132")
+    # 采样点 (2,2) 的实测阶梯（2026-11-02 v3 复核，卡面 300×66）：
+    #   radius 4 → 255（实心）、6 → 90、10 → 0、16 → 0、24 → 0
+    # 采样点必须**避开**"r 与采样半径巧合相切"的位置：(3,3) 在 r=10 时恰好压
+    # 在圆角弧线内侧（实测 alpha=1，v2 的 16 档则远在弧外），那种巧合会让门禁
+    # 随档位漂。改用 (2,2) 后，阶梯是单调的，阈值也就稳了。
+    assert a4 >= 200, (
+        f"radius.card=4 时角上该是**实心**（实测 255），现在 {a4} —— "
+        f"小半径都圆不起来，说明圆角压根没在画")
+    assert a12 <= 60, (
+        f"角上 (2,2) 的 alpha={a12} —— 卡片档 {card}px 实测该是 0（几乎完全空掉）；"
+        f"拿 255 说明圆角没跟上令牌")
     assert a24 <= 40, (
-        f"radius.card=24 时角上该**空掉**(实测 0), 现在 {a24} —— "
+        f"radius.card=24 时角上该**空掉**（实测 0），现在 {a24} —— "
         f"拨大半径不跟 ⇒ 圆角不是从令牌目录来的")
 
 

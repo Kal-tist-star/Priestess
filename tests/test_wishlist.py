@@ -151,6 +151,15 @@ class _Proactive:
     def check(self):
         return self._topic
 
+    def reserve(self, topic):
+        return True
+
+    def queue_delivery(self, topic):
+        return True
+
+    def release(self, topic):
+        pass
+
 
 class _Session:
     persona_id = "大肥鱼"
@@ -165,7 +174,8 @@ class _Sink:
     def __init__(self):
         self.sent = []
 
-    def submit_reply(self, contact_id, text):
+    def submit_reply(self, contact_id, text, *, proactive=None):
+        self.ticket = proactive
         self.sent.append((contact_id, text))
         return 1
 
@@ -181,16 +191,22 @@ class _CM:
     def _get_proactive(self, persona):
         return self._proactive
 
-    def switch_persona(self, persona, contact_id=None):
-        pass
+    @property
+    def persona_manager(self):
+        return self
 
-    def add_user_message(self, content, contact_id=None, trust_tier=None):
-        self.added.append(content)
+    def get_persona(self, name):
+        return name
 
-    async def get_ai_response(self):
-        return _R(self._reply_text)
+    @property
+    def api_client(self):
+        return self
 
-    def get_qq_reply_sink(self):
+    async def chat(self, messages, character):
+        self.added.append(messages[0]["content"])
+        return self._reply_text
+
+    def get_qq_reply_sink(self, persona):
         return self._sink
 
 
@@ -249,11 +265,12 @@ def test_gw3b_wish_enters_context_as_fact_when_allowed(store_dir):
 def test_gw3c_asked_at_set_only_after_actually_spoken(store_dir):
     """她真的开口了才记 asked_at —— 判定窗口跟着"我说过话"走。"""
     _seed_wish(store_dir)
-    wishes = _Wishes({"id": "w-test"})
-    cm = _CM("主人，我看到个东西…", topic={"content": "想分享点东西"})
+    wishes = _Wishes({"id": "w-test", "item": "蓝鲸玩偶"})
+    cm = _CM("主人，我看到个蓝鲸玩偶…", topic={"content": "想分享点东西"})
     pq = ProactiveQq(_Settings(), cm, wishes=wishes)
     _run(pq.fire())
-    assert wishes.asked == ["w-test"]
+    assert not wishes.asked
+    assert cm._sink.ticket["wish_id"] == "w-test"
 
 
 def test_gw3d_flip_only_runs_inside_asked_window(store_dir):

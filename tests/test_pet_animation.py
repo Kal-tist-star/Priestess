@@ -43,6 +43,23 @@ def _clear_scaled_cache():
     pet_animation._SCALED.clear()
 
 
+@pytest.fixture(autouse=True)
+def _restore_persona_accent():
+    """建桌宠会 `apply_theme()` 把**全局**人设色改成这只的角色。
+
+    那是生产行为（切角色就该上对面的色），但在这里会漏给同进程的其它测试：
+    `test_design_tokens.py::test_styles_api_persona_and_mode` 头一句断言
+    "此刻还没人选过色"，只要本文件先跑过就得红 —— 而它本身一行没错。
+    谁污染谁收拾：进来记一笔，出去还回去。
+    """
+    from src.gui import styles
+    persona = styles.get_persona_accent()
+    mode = styles.get_theme_mode()
+    yield
+    styles.set_persona_accent(persona)
+    styles.set_theme_mode(mode)
+
+
 # ── 造帧 ────────────────────────────────────────────────────────────────
 
 RED, GREEN, BLUE = "#ff0000", "#00ff00", "#0000ff"
@@ -387,6 +404,10 @@ OUTFIT_EXEMPT = {
 }
 
 
+# 老 manifest 没有 family 字段 ⇒ 归这一族(render.js 出的方舟 Spine 坐标系)
+DEFAULT_OUTFIT_FAMILY = "ark-spine"
+
+
 def _manifests(root):
     """{动画名: manifest 字典}；缺文件直接断言失败"""
     out = {}
@@ -501,7 +522,7 @@ def test_real_frames_share_one_scale_and_batch_offsets():
 
 
 def test_every_rendered_outfit_shares_one_scale():
-    """**换装不跳大小**: 所有外观的 scale 必须是**同一个数**(跨套也是)
+    """**换装不跳大小**: 同一渲染家族内所有外观的 scale 必须是**同一个数**
 
     这一条是"缩放全域统一"往上抬了一层。上面那条管的是**一套之内**各批一致; 各套
     是**分开跑的 render.js**, 每次自己算一遍 common 的最小值 ⇒ 不传 `--scale` 的话
@@ -510,18 +531,26 @@ def test_every_rendered_outfit_shares_one_scale():
 
     比的是**浮点原值**, 不是四舍五入后的: manifest 存的是全精度, 拿 0.5438 去比会
     在第 4 位小数上判不等 —— 而那就是"少渲一点"与"多渲一点"的差别, 肉眼看得出。
+
+    ⚠️ **按 `manifest.family` 分组比, 不是全局一个数**(2026-10-30)。判据的本意是
+    "同一个角色的两套衣服不许一大一小" —— 跨**角色**根本不成立: scale 是"素材源
+    坐标 → 帧像素"的比, 方舟 Spine 的源坐标和大肥鱼那套 webm 抽帧的源坐标是两个
+    坐标系, 强行拉平只会把一个角色撑出画布。所以家族内必须全等、家族间各管各的。
+    老 manifest 没有 `family` 字段 ⇒ 缺省归 `ark-spine`(它们本来就都是 render.js
+    出的同一坐标系), 判据对那三套的强度**一点没降**。
     """
     roots = _real_outfit_roots()
     if len(roots) < 2:
         pytest.skip("本机渲染好的外观不足两套, 比不出'跨套共享'")
-    scales = {}
+    fam_scales = {}
     for pair, anims in sorted(roots.items()):
         for name, m in _manifests(anims).items():
-            scales[f"{pair[1]}/{name}"] = m["scale"]
-    uniq = set(scales.values())
-    assert len(uniq) == 1, (
-        "各套外观的缩放不一致, 换装会跳大小: %s\n  %s"
-        % (sorted(uniq), json.dumps(scales, ensure_ascii=False, indent=2)))
+            fam = m.get("family", DEFAULT_OUTFIT_FAMILY)
+            fam_scales.setdefault(fam, {})[f"{pair[1]}/{name}"] = m["scale"]
+    bad = {fam: s for fam, s in fam_scales.items() if len(set(s.values())) != 1}
+    assert not bad, (
+        "同一渲染家族内各套外观的缩放不一致, 换装会跳大小:\n  %s"
+        % json.dumps(bad, ensure_ascii=False, indent=2))
 
 
 def _ink_union(frames):
@@ -1289,15 +1318,17 @@ def test_outfit_menu_lists_only_available_outfits_and_ticks_by_key(qapp, tmp_pat
 def test_outfit_submenu_is_absent_when_there_is_nothing_to_choose(qapp, tmp_path):
     """可用外观 < 2 ⇒ **连子菜单带分隔线一起不加**
 
-    这是全新 clone 的契约: assets/ 不进版本库 ⇒ 凯尔希一档都没有 ⇒ 右键菜单必须
-    与加这个功能**之前逐字相同**(3 个 action / 2 条分隔线)。一档的子菜单不是选择,
-    零档的是谎话。
+    这是全新 clone 的契约: assets/ 不进版本库 ⇒ 凯尔希一档都没有 ⇒ 右键菜单里
+    **不该多出换装子菜单**。一档的子菜单不是选择, 零档的是谎话。
+    (2026-11-04: 「喂一口」「说句话」两项在无素材时也在 —— 它们不是子菜单,
+    不依赖外观表; 喂食自己会因没动作直接返回 False, 说句话走内置文案池。)
     """
     with outfit_env(tmp_path):
         pet = make_pet(qapp, tmp_path)                      # 一帧都没有
         assert pet._outfit_menu is None, "一档都没有却摆了子菜单"
         shape = [(a.text(), a.isSeparator()) for a in pet._menu.actions()]
-        assert shape == [("💬 打开聊天", False), ("", True), ("➖ 最小化", False),
+        assert shape == [("💬 打开聊天", False), ("🍚 喂一口", False),
+                         ("🗣 说句话", False), ("", True), ("➖ 最小化", False),
                          ("", True), ("❌ 隐藏", False)], "菜单形状变了: %r" % (shape,)
 
     make_frames(tmp_path, "pet/A", "Relax", [RED])           # 只有一档有帧
@@ -1563,3 +1594,172 @@ def test_config_changed_pushes_the_outfit_into_the_overlay(tmp_path):
     # 拿它去复位, 用户会看见画面自己换了, 而设置里没人改过这一格。
     _mw()._on_config_changed(ns, "ui.pet_outfits", {"银狼": "default"})
     assert ns.pet_overlay.pushed == ["kalts2"], "缺本角色那一格也当成了'回默认档'"
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  ⑥ 手动点名（右键「表演个动作」，定调 12 的第 4 口 —— 2026-10-31 D-4）
+# ══════════════════════════════════════════════════════════════════════
+
+def _make_action_lib(root):
+    """造一套带动作库的素材：系统姿势 + 前缀组样本 + 散动作
+
+    "东张西望" 是 _has_egg_lib 的判据动画（EGG_POOL[0]），缺它整库视为没有。
+    """
+    make_frames(root, "pet/003_kalts", "Relax", [RED])
+    make_frames(root, "pet/003_kalts", "Interact", [BLUE])
+    make_frames(root, "pet/003_kalts", "东张西望", [GREEN, RED])
+    make_frames(root, "pet/003_kalts", "点击回应-傲娇生气", [GREEN])
+    make_frames(root, "pet/003_kalts", "点击回应-元气挥手", [BLUE])
+    make_frames(root, "pet/003_kalts", "碎碎念-发呆碎碎念", [RED])
+    make_frames(root, "pet/003_kalts", "写代码", [GREEN, BLUE])
+    make_frames(root, "pet/003_kalts", "撸猫", [RED, GREEN])
+
+
+def test_perform_action_plays_the_named_action(qapp, tmp_path):
+    """点名 → 播的就是那个动作（非循环单发）"""
+    _make_action_lib(tmp_path)
+    pet = make_pet(qapp, tmp_path)
+    try:
+        assert pet._has_egg_lib()
+        assert pet.perform_action("写代码") is True
+        assert pet._player.name == "写代码"
+        assert pet._player.name not in pet.ANIM_LOOPING, "单发动作不能进循环档"
+    finally:
+        pet.deleteLater()
+
+
+def test_perform_action_preempts_then_returns_to_idle(qapp, tmp_path):
+    """点名是**用户指名**：正在演的让台；播完 finished 回闲置档
+
+    与彩蛋的"不在待机档就不演"刻意相反 —— 彩蛋是她起兴不许抢戏，点名是
+    用户点名的。这条钉住的就是这个差异。
+    """
+    _make_action_lib(tmp_path)
+    pet = make_pet(qapp, tmp_path)
+    try:
+        assert pet.perform_action("撸猫") is True
+        # 正在演"撸猫"时再点名"写代码"：必须让台，不能被"不在待机档"挡回去
+        assert pet.perform_action("写代码") is True
+        assert pet._player.name == "写代码"
+        # 把帧走完 → finished → 回闲置档
+        for _ in range(4):
+            pet._player._tick()
+        assert pet._player.name == pet.ANIM_IDLE
+        assert pet._current_emotion == "idle"
+    finally:
+        pet.deleteLater()
+
+
+def test_perform_action_refuses_without_lib_or_while_dragged(qapp, tmp_path):
+    """两条照旧的硬闸：没动作库不演、被拖在手里不演"""
+    make_frames(tmp_path, "pet/003_kalts", "Relax", [RED])
+    pet = make_pet(qapp, tmp_path)
+    try:
+        assert not pet._has_egg_lib()
+        assert pet.perform_action("撸猫") is False
+    finally:
+        pet.deleteLater()
+
+    _make_action_lib(tmp_path)
+    pet2 = make_pet(qapp, tmp_path)
+    try:
+        pet2._dragging = True
+        assert pet2.perform_action("撸猫") is False
+        assert pet2._player.name == pet2.ANIM_IDLE, "被拖时不许换动作"
+    finally:
+        pet2.deleteLater()
+
+
+def test_perform_action_reports_novelty(qapp, tmp_path):
+    """她表演了一场 = 新鲜感有进项（activity hook 收到 'novelty'）"""
+    _make_action_lib(tmp_path)
+    pet = make_pet(qapp, tmp_path)
+    try:
+        got = []
+        pet.set_activity_hook(got.append)
+        assert pet.perform_action("写代码") is True
+        assert "novelty" in got
+    finally:
+        pet.deleteLater()
+
+
+def test_action_menu_groups_prefixes_and_chunks_the_rest(qapp, tmp_path):
+    """菜单结构：前缀组按表序、其余按排序切块（标题=首项…末项）、无系统姿势"""
+    _make_action_lib(tmp_path)
+    pet = make_pet(qapp, tmp_path)
+    try:
+        menu = pet._action_menu
+        assert menu is not None, "有动作库就该有「表演个动作」子菜单"
+        assert menu.title() == "🎭 表演个动作"
+        texts = [a.text() for a in menu.actions()]
+        assert "🎲 随机来一个" in texts
+        subs = [a.menu() for a in menu.actions() if a.menu() is not None]
+        titles = [m.title() for m in subs]
+        # "东张西望"既非前缀组也非系统姿势 ⇒ 落进切块, 且排序在"写代码"前
+        assert titles == ["点击回应", "碎碎念", "东张西望 … 撸猫"], (
+            f"分组/切块与定稿不符: {titles}")
+        # 系统姿势不许出现在任何一层 —— 它们是闲置状态机的骨架档
+        all_names = [a.text() for m in subs for a in m.actions()]
+        assert not ({"Relax", "Sit", "Sleep", "Move", "Interact"} & set(all_names))
+        # 点菜单里的一条 = 真的演那条
+        subs[0].actions()[0].trigger()
+        assert pet._player.name == "点击回应-傲娇生气"
+    finally:
+        pet.deleteLater()
+
+
+def test_action_menu_follows_persona_and_lib(qapp, tmp_path, monkeypatch):
+    """没动作库 ⇒ 子菜单整个摘掉；换回有库的角色 ⇒ 再挂回来
+
+    "没有"必须是**连菜单都不出现**，而不是点开是空的 —— 后者是谎话。
+    ⚠️ 素材根要**整个用例**都钉在 tmp_path 上：set_persona 的重装发生在
+    构造之后, make_pet 只在构造期重定向 —— 不钉的话重装读到的是真 assets。
+    """
+    make_frames(tmp_path, "pet/003_kalts", "Relax", [RED])
+    monkeypatch.setattr("src.gui.desktop_overlay.DesktopOverlay.ASSETS_DIR",
+                        tmp_path)
+    pet = make_pet(qapp, tmp_path, persona="凯尔希")
+    try:
+        assert pet._action_menu is None
+        _make_action_lib(tmp_path)            # 素材"到货"后换角色重装
+        pet.set_persona("凯尔希")
+        assert pet._action_menu is not None
+        pet.set_persona("银狼")               # 银狼没登记动画源
+        assert pet._action_menu is None
+        assert "🎭 表演个动作" not in [a.text() for a in pet._menu.actions()]
+    finally:
+        pet.deleteLater()
+
+
+def test_real_dafeiyu_library_offers_every_action(qapp):
+    """真素材（没有就 skip）：大肥鱼那套 - 5 个系统姿势 = 全能点名
+
+    菜单分组/切块的**并集**必须盖满全集 —— "106 个动作全搬, 不是挑几个"
+    (定调 12), 哪怕漏一个都算没搬完。
+
+    基准取**她实际在用的模型目录**（`_animation_model()`），不是仓库里那份
+    `assets/pet/dafeiyu`：2026-11-04 起，完整抽帧（241 帧/动作，在
+    `PURESIS_FULL_FRAMES` 或 `D:\\AI\\pet_frames`）会被优先采用，仓库那 32 帧
+    只是回落档。写死 ASSETS_DIR 的话，装了完整版反而会判"没盖满"。
+    """
+    from src.gui.desktop_overlay import DesktopOverlay
+    from src.gui.pet_animation import find_animations
+
+    if not find_animations(DesktopOverlay.ASSETS_DIR / "pet/dafeiyu"):
+        pytest.skip("assets/ 不在盘上（全新 clone）")
+    pet = make_pet(qapp, DesktopOverlay.ASSETS_DIR, persona="大肥鱼")
+    try:
+        anims = find_animations(pet._animation_model())
+        assert anims, "登记了大肥鱼却没有可播动作"
+        avail = pet._performable_actions()
+        assert len(avail) == len(anims) - 5, (
+            f"可点名 {len(avail)} != 目录 {len(anims)} - 5 系统姿势")
+        menu = pet._action_menu
+        assert menu is not None
+        listed = []
+        for act in menu.actions():
+            if act.menu() is not None:
+                listed += [a.text() for a in act.menu().actions()]
+        assert sorted(listed) == sorted(avail), "菜单并集没盖满全集"
+    finally:
+        pet.deleteLater()

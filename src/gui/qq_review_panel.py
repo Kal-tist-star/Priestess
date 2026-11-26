@@ -19,7 +19,8 @@ from typing import List
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from ..services.contact_registry import ContactRegistry
@@ -156,6 +157,7 @@ class QqReviewPanel(QWidget):
         body = QLabel(text)
         body.setObjectName("qqReviewBody")
         body.setWordWrap(True)
+        body.setMinimumWidth(1)
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         body.setStyleSheet(
             f"#qqReviewBody {{ color:{tokens['text_primary']};background:transparent; }}")
@@ -163,7 +165,7 @@ class QqReviewPanel(QWidget):
         box.addWidget(body)
 
         # 失败原因：这行文字是主人判断"该不该重试"的唯一依据
-        reason = str(row.get("error_text") or "").strip()
+        reason = str(row.get("error") or row.get("error_text") or "").strip()
         if reason:
             why = QLabel(f"原因：{reason[:200]}")
             why.setObjectName("qqStuckWhy")
@@ -187,7 +189,11 @@ class QqReviewPanel(QWidget):
         for label, slot in (("丢掉", self._drop), ("重试", self._requeue)):
             btn = QPushButton(label)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setObjectName("GlassButton")
+            # v3: 契约里没有 "GlassButton" 这个名 —— 认领一个不存在的 objectName
+            # 等于没穿衣服，按钮回落到 Qt 原生灰块（padding 还是系统默认，两个
+            # 按钮并排就撑破 380px 的抽屉，右边那只被裁一半）。
+            # 「丢掉」是破坏性动作走次按钮，「重试」是主操作走主按钮。
+            btn.setObjectName("GlassSecondaryBtn" if label == "丢掉" else "GlassPrimaryBtn")
             apply_px_font(btn, 12, "sans")
             btn.clicked.connect(lambda _=False, i=outbox_id, f=slot: f(i))
             bar.addWidget(btn)
@@ -237,8 +243,18 @@ class QqReviewPanel(QWidget):
         contact = row.get("contact_id") or "?"
         info = self._registry.get(contact) or {}
         name = info.get("display_name") or contact
-        head = QLabel(f"{name} · {contact} · {row.get('ts', '')}")
+        # 三段拼「名字 · qq号 · ISO 时间」在 380px 抽屉里必然超宽；名字回落到
+        # 显示名时常常与 contact 相同，就只留一份，时间也把 T 换成空格。
+        who = contact if (not name or name == contact) else f"{name} · {contact}"
+        stamp = str(row.get("ts", "")).replace("T", " ")[:16]
+        head = QLabel(f"{who} · {stamp}")
         head.setObjectName("qqReviewHead")
+        # 这行已经是「qq号 · 时间」两段，11px 下约 200px，380px 抽屉放得下；
+        # 但仍要 Ignored 宽度策略 —— QLabel 默认按 minimumSizeHint 谈判宽度，
+        # 遇上不可断的长 token（QQ 号）会把卡片撑出视口，横向滚动条又是关的。
+        head.setWordWrap(False)
+        head.setMinimumWidth(1)
+        head.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         head.setStyleSheet(
             f"#qqReviewHead {{ color:{tokens['text_secondary']};background:transparent; }}")
         apply_px_font(head, 11, "sans")
@@ -248,10 +264,13 @@ class QqReviewPanel(QWidget):
         body = QLabel(text)
         body.setObjectName("qqReviewBody")
         body.setWordWrap(True)
+        body.setMinimumWidth(1)
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         body.setStyleSheet(
             f"#qqReviewBody {{ color:{tokens['text_primary']};background:transparent; }}")
-        apply_px_font(body, 13, "sans")
+        # v3: 正文档从 13 提到 body(15) —— 11 与 15 之间隔了 1.36×，
+        # 层级才分得开；13 只比 11 大 1.18×，一串 QQ 号会把两者糊成一片。
+        apply_px_font(body, 15, "sans")
         box.addWidget(body)
 
         hits = row.get("scrub_hits") or []
@@ -294,6 +313,13 @@ class QqReviewPanel(QWidget):
         签名用 `_operator()`（同 approve）：重试也要有人认账，半夜自动补发
         没有意义，是主人看了原因之后决定再试。
         """
+        from PyQt6.QtWidgets import QMessageBox
+        row = self._box.get(outbox_id) or {}
+        preview = str((row.get("payload") or {}).get("text") or "")[:200]
+        if QMessageBox.question(self, "确认重新发送", f"{preview}\n\n请先核对收件方是否已经收到。仍要重试？",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
         self._box.requeue(outbox_id, _operator())
         self._after_change()
 

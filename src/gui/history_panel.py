@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QFrame,
 )
-from PyQt6.QtCore import Qt, QTimer, QSize
+from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QPalette, QColor
 # P3A-6: 本文件已全部改走令牌层, 不再 import 旧 Theme(theme) —— 全文件
 # 唯一的取色入口是 resolved_tokens(), 免得新代码顺手又摸回旧色板。
@@ -14,6 +14,7 @@ from .styles import (apply_px_font, chat_font_px, color_alpha,
                      get_menu_style, resolved_tokens)
 from .icons import IconProvider
 from .toast import Toast
+from .desktop_session_ui import prepare_navigation, create_session, allow_history_mutation
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -186,15 +187,17 @@ class HistoryPanelMixin:
             return
         session = self.chat_manager.storage.load_session(session_id)
         if session:
-            # 保存当前会话
-            if self.chat_manager.current_session:
-                self.chat_manager.storage.save_session(self.chat_manager.current_session)
-            self.chat_manager.current_session = session
+            if not prepare_navigation(self):
+                return
+            try:
+                self.chat_manager.select_desktop_session(session)
+            except Exception:
+                Toast.error(self, "会话切换失败，已保留当前会话")
+                return
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
             self.chat_view.load_messages()
             self._update_persona_ui(session.persona_id)
-            QTimer.singleShot(50, self.chat_view._scroll_bottom)
             self._hide_history()
 
     def _on_history_context_menu(self, pos):
@@ -225,6 +228,8 @@ class HistoryPanelMixin:
         """
         t = resolved_tokens()
         if not session_id:
+            return
+        if not allow_history_mutation(self, session_id):
             return
         dialog = QMessageBox(self)
         dialog.setWindowTitle("确认删除")
@@ -276,10 +281,22 @@ class HistoryPanelMixin:
         """)
         reply = dialog.exec()
         if reply == QMessageBox.StandardButton.Yes:
-            self.chat_manager.storage.delete_session(session_id)
-            # 如果删除的是当前会话，创建新会话
+            if not allow_history_mutation(self, session_id):
+                return
+            if not prepare_navigation(self):
+                return
+            if not self.chat_manager.storage.delete_session(session_id):
+                Toast.error(self, "会话删除失败，记录仍保留")
+                return
+            self.chat_view.forget_session_input(session_id, deleted=True)
+            # 已删除的会话不能再被 new_session 的保存旧会话步骤写回。
             if self.chat_manager.current_session and self.chat_manager.current_session.id == session_id:
-                self.chat_manager.new_session_for_current_persona()
+                persona = self.chat_manager.current_session.persona_id
+                self.chat_manager.current_session = None
+                try:
+                    self.chat_manager.switch_desktop_persona(persona)
+                except Exception:
+                    Toast.error(self, "会话已删除，打开替代会话失败，请重试")
                 self.chat_view._messages_loaded = False
                 self.chat_view.clear_messages()
                 self.chat_view.load_messages()
@@ -375,7 +392,9 @@ class HistoryPanelMixin:
         """从历史面板创建新会话（带确认）"""
         if not self._confirm_new_session():
             return
-        session = self.chat_manager.new_session_for_current_persona()
+        session = create_session(self)
+        if session is None:
+            return
         self.chat_view._messages_loaded = False
         self.chat_view.clear_messages()
         self.chat_view.load_messages()
@@ -396,8 +415,10 @@ class HistoryPanelMixin:
         """
         if not self._confirm_new_session():
             return
+        session = create_session(self)
+        if session is None:
+            return
         self._on_nav_chat(None)
-        session = self.chat_manager.new_session_for_current_persona()
         self.chat_view._messages_loaded = False
         self.chat_view.clear_messages()
         self.chat_view.load_messages()
@@ -414,7 +435,11 @@ class HistoryPanelMixin:
             Toast.warning(self, "没有活跃的会话")
             return
 
-        msg_count = len(self.chat_manager.current_session.messages)
+        session = self.chat_manager.current_session
+        if not allow_history_mutation(self, session.id):
+            return
+
+        msg_count = len(session.messages)
 
         dialog = QMessageBox(self)
         dialog.setWindowTitle("清空聊天记录")
@@ -467,10 +492,20 @@ class HistoryPanelMixin:
         if dialog.exec() != QMessageBox.StandardButton.Yes:
             return
 
-        # 清空消息
-        session = self.chat_manager.current_session
+        if self.chat_manager.current_session is not session:
+            Toast.warning(self, "当前会话已切换，请重新确认要清空的会话")
+            return
+        if not allow_history_mutation(self, session.id) or not prepare_navigation(self):
+            return
+        # 先确认数据库清空成功，再改变内存；增量保存不会删除历史记录。
+        from copy import copy
+        empty = copy(session)
+        empty.messages = []
+        if not self.chat_manager.storage.save_session(empty, incremental=False):
+            Toast.error(self, "聊天记录清空失败，原记录仍保留")
+            return
         session.messages.clear()
-        self.chat_manager.storage.save_session(session)
+        self.chat_view.forget_session_input(session.id)
         self.chat_view._messages_loaded = False
         self.chat_view.clear_messages()
         self.chat_view.load_messages()
@@ -518,5 +553,16 @@ class HistoryPanelMixin:
             "mood_range": "0-20%",
             "avatar_file": "puresis.png",
             "tagline": "「请相信...救赎...」",
+        },
+        # 大肥鱼（批次 5e 入库, 2026-10-25）：文案全部取自她的既有定稿 ——
+        # role/style 取 PERSONA_DETAILS 与 tags, voice 取 voice.tone + edge pitch,
+        # tagline 取定稿口癖（G-D2 要素）。没有 mood_range：四位姐姐的那行是
+        # 陈列数据且无后端来源, 不给她编一个数。
+        "大肥鱼": {
+            "role": "DeepSeek 本鱼",
+            "style": "贱萌鲸鱼娘 · 毒舌嘴硬",
+            "voice": "甜美萝莉、气鼓鼓 · +60Hz",
+            "avatar_file": "dafeiyu.png",
+            "tagline": "「才不是大肥鱼...哦。」",
         },
     }

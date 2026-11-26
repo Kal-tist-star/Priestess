@@ -14,7 +14,7 @@ import pytest
 # 会压图标栏右缘 2px、压角色头部 3px, 生产永远传实测锚点, 所以
 # drawer_geometry/GlassDrawer 的 left/top 已改为必填。本文件统一用实测值
 # 48/123; 几何规则(起止/钳位/动画)与锚点取值无关, 换任何值断言都成立。
-LEFT, TOP = 48, 123
+LEFT, TOP = 56, 123
 
 from src.gui.glass_drawer import (
     HEADER_TITLEBAR_H, PERSONA_HEADER_H, RAIL_WIDTH, drawer_geometry, drawer_top,
@@ -24,7 +24,7 @@ from src.gui.glass_drawer import (
 def test_drawer_top_clears_both_bars():
     """抽屉顶边必须在标题栏与角色头部之下 —— 三者都不能被盖住"""
     assert drawer_top() == HEADER_TITLEBAR_H + PERSONA_HEADER_H
-    assert drawer_top() == 42 + 78
+    assert drawer_top() == 38 + 62
 
 
 def test_drawer_geometry_starts_off_screen_ends_right_of_rail():
@@ -33,8 +33,9 @@ def test_drawer_geometry_starts_off_screen_ends_right_of_rail():
     assert (g.width, g.height) == (330, 750 - TOP)
     assert (g.start_x, g.start_y) == (LEFT - 330, TOP)
     assert (g.end_x, g.end_y) == (LEFT, TOP)
-    # 终点不能压住图标栏 —— 实测锚点(48)比图标栏宽(46)多出的 2px 是窗口左边距
-    assert g.end_x > RAIL_WIDTH
+    # 终点不能压住图标栏 —— 锚点必须落在 rail 右缘**或更右**（v3 的 rail 是 56px，
+    # 锚点跟着 RAIL_WIDTH 走；这里不比字面量，免得下次调 rail 宽度又假红）
+    assert g.end_x >= RAIL_WIDTH
     # 起点(抽屉右缘)必须落在锚点上: 再往右就露进可视区了
     assert g.start_x + g.width == LEFT
 
@@ -87,7 +88,7 @@ def test_three_panels_share_one_geometry_rule(qapp):
     for width in (330, 420, 340):        # persona / data / history 三个宽度
         g = drawer_geometry(1200, 750, width, LEFT, TOP)
         assert g.start_y == TOP == 123
-        assert g.end_x == LEFT == 48
+        assert g.end_x == LEFT == 56
         assert g.height == 750 - TOP
 
 
@@ -312,7 +313,7 @@ def test_rail_width_comes_from_layout_breakpoints():
     assigned = {n.targets[0].id for n in ast.walk(tree)
                 if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
     assert "RAIL_WIDTH" not in assigned, "glass_drawer 又自己写死了 RAIL_WIDTH"
-    assert gd.RAIL_WIDTH == lb.RAIL_WIDTH == 46
+    assert gd.RAIL_WIDTH == lb.RAIL_WIDTH == 56
 
 
 def test_backdrop_leaves_the_rail_clickable(qapp):
@@ -341,7 +342,7 @@ def test_drawer_geometry_clamps_width_to_available():
     右缘(而且终点恒为图标栏右缘, 越界部分永远收不回来)。
     """
     g = drawer_geometry(parent_w=200, parent_h=750, width=330, left=LEFT, top=TOP)
-    assert g.width == 200 - LEFT == 152
+    assert g.width == 200 - LEFT == 144
     assert g.start_x + g.width == LEFT           # 起点仍完全在可视区外
     assert g.end_x == LEFT
     g2 = drawer_geometry(parent_w=20, parent_h=750, width=330, left=LEFT, top=TOP)   # 比图标栏还窄

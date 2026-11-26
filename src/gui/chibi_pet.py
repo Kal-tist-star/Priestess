@@ -88,6 +88,10 @@ PERSONA_MAPS = {
     "流萤": (_FIREFLY_MAP, "chibi"),
     "凯尔希": ({"默认": "__avatar__"}, "avatars"),
     "普瑞赛斯": ({"默认": "__avatar__"}, "avatars"),
+    # 大肥鱼只有一套帧(assets/pet/dafeiyu/Relax)没有情绪差分 ⇒ 走贴纸那条路但表里
+    # 只有一个"默认"键: 所有情绪都落到同一张, 这是素材缺口的**如实**写法, 与凯尔希/
+    # 普瑞赛斯的头像模式同一个口径。拿到表情差分后往这张表里加键即可。
+    "大肥鱼": ({"默认": "frame_000.png"}, "pet/dafeiyu/Relax"),
 }
 
 _EMOTION_PATTERN = re.compile(r'[（(]([^）)]+)[）)]')

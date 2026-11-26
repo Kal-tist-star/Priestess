@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load(mod_name: str, rel: str):
-    """按路径加载 scripts/ 下的脚本 —— 它们不在包内，没有 __init__.py。
+    r"""按路径加载 scripts/ 下的脚本 —— 它们不在包内，没有 __init__.py。
 
     `PURESIS_SCRIPT_ROOT` 可以把查找根指到别处的 scripts 副本：变异自检
     （`D:\AI\mutate_check.py`）靠它把脚本改坏再跑，不用动工作区里的真文件。
@@ -287,14 +287,16 @@ def _wire_pull(sync_client, monkeypatch, tmp_path, payload: bytes):
     monkeypatch.setattr(sync_client, "CHATS_DB", local_db)
     monkeypatch.setattr(sync_client, "BACKUP_DIR", data / "backups")
     monkeypatch.setattr(sync_client.requests, "get",
-                        lambda url, timeout=30: _Resp(200, payload))
+                        lambda url, timeout=30: _Resp(404) if url.endswith("/memories") else _Resp(200, payload))
     return data, mem, local_db
 
 
 def test_pull_keeps_pre_pull_backup(sync_client, monkeypatch, tmp_path):
     """改前 :59 是无条件 tmp.replace()，注释说"备份 → 写入"但代码里没备份。"""
     fresh = tmp_path / "fresh.db"
-    _make_db(fresh, "new")
+    _make_db(fresh, "old")
+    with sqlite3.connect(fresh) as db:
+        db.execute("INSERT INTO messages VALUES('new')")
     payload = fresh.read_bytes()
 
     data, _mem, local_db = _wire_pull(sync_client, monkeypatch, tmp_path, payload)
@@ -305,7 +307,8 @@ def test_pull_keeps_pre_pull_backup(sync_client, monkeypatch, tmp_path):
     backups = list((data / "backups").glob("chats.db.pre-pull-*"))
     assert backups, "覆盖前没有留档 —— 覆盖就是不可逆的"
     assert _read_one(backups[0]) == "old", "留档里不是覆盖前的内容"
-    assert _read_one(local_db) == "new", "新数据没上去"
+    with sqlite3.connect(local_db) as db:
+        assert db.execute("SELECT x FROM messages ORDER BY rowid").fetchall() == [("old",), ("new",)]
 
 
 def test_pull_refuses_corrupt_remote(sync_client, monkeypatch, tmp_path):
@@ -337,3 +340,106 @@ def test_pull_skips_remote_404(sync_client, monkeypatch, tmp_path):
 
     assert sync_client.pull("127.0.0.1", 8765) is True
     assert _read_one(local_db) == "old"
+
+
+def test_pull_preserves_diverged_rows_and_remote_copy(sync_client, monkeypatch, tmp_path):
+    fresh = tmp_path / "remote.db"
+    _make_db(fresh, "remote")
+    _, _, live = _wire_pull(sync_client, monkeypatch, tmp_path, fresh.read_bytes())
+    _make_db(live, "local")
+    assert not sync_client.pull("127.0.0.1", 8765)
+    assert _read_one(live) == "local"
+    assert _read_one(next(sync_client.BACKUP_DIR.glob("chats.db.remote-*"))) == "remote"
+
+def test_real_session_fast_forward_and_stale_wal_are_distinguished(sync_client, monkeypatch, tmp_path):
+    from src.models.chat_message import ChatSession, ChatMessage
+    from src.services.storage_service import StorageService
+    remote = StorageService(str(tmp_path / "remote.db"))
+    remote.save_session(ChatSession(id="a", persona_id="P", title="a"))
+    remote.add_message("a", ChatMessage(role="user", content="共同记录"))
+    backup = tmp_path / "out"
+    remote.auto_backup_all(backup)
+    old = (backup / "chats.db").read_bytes()
+    _, _, local = _wire_pull(sync_client, monkeypatch, tmp_path, old)
+    assert sync_client.pull("localhost", 8765)
+    active = StorageService(str(local))
+    remote.add_message("a", ChatMessage(role="assistant", content="远端追加"))
+    remote.auto_backup_all(backup)
+    monkeypatch.setattr(sync_client.requests, "get", lambda url, **kw: _Resp(404) if url.endswith("/memories") else _Resp(200, (backup / "chats.db").read_bytes()))
+    assert sync_client.pull("localhost", 8765)
+    assert [m.content for m in active.load_session("a").messages] == ["共同记录", "远端追加"]
+    active.add_message("a", ChatMessage(role="user", content="本机追加"))
+    monkeypatch.setattr(sync_client.requests, "get", lambda url, **kw: _Resp(404) if url.endswith("/memories") else _Resp(200, old))
+    assert not sync_client.pull("localhost", 8765)
+    assert active.load_session("a").messages[-1].content == "本机追加"
+
+
+def test_sync_transfer_handles_wal_and_conflicting_uploads(tmp_path, sync_server, monkeypatch):
+    from contextlib import closing
+    from io import BytesIO
+    from types import SimpleNamespace
+    local = tmp_path / "chats.db"
+    monkeypatch.setattr(sync_server, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(sync_server, "CHATS_DB", local)
+    _make_db(local, "server")
+    def stream(path):
+        return path.read_bytes()
+    fake = SimpleNamespace(_stream_file=stream)
+    with closing(sqlite3.connect(local)) as active:
+        active.execute("PRAGMA journal_mode=WAL")
+        active.execute("INSERT INTO messages VALUES ('wal')")
+        active.commit()
+        payload = sync_server.SyncHandler._send_file(fake, local)
+        remote = tmp_path / "copy.db"
+        remote.write_bytes(payload)
+        with closing(sqlite3.connect(remote)) as snapshot:
+            assert snapshot.execute("SELECT x FROM messages").fetchall() == [("server",), ("wal",)]
+    fork = tmp_path / "fork.db"
+    _make_db(fork, "client-only")
+    statuses = []
+    for source, expected in ((remote, 200), (fork, 409)):
+        blob = source.read_bytes()
+        handler = SimpleNamespace(rfile=BytesIO(blob), headers={"Content-Length":str(len(blob))},
+                                  _ok=lambda body: statuses.append(200), _err=lambda code, msg: statuses.append(code))
+        sync_server.SyncHandler._recv_file(handler, local)
+        assert statuses[-1] == expected
+    assert _read_one(local) == "server"
+    assert _read_one(next((tmp_path / "backups").glob("chats.db.remote-*"))) == "client-only"
+
+
+def test_memory_sync_advances_common_version_and_keeps_both_forks(live_server, sync_client, monkeypatch, tmp_path):
+    _, remote_dir, port = live_server
+    local_dir = tmp_path / "desktop" / "memories"
+    local_dir.mkdir(parents=True)
+    monkeypatch.setattr(sync_client, "DATA_DIR", local_dir.parent)
+    monkeypatch.setattr(sync_client, "BACKUP_DIR", local_dir.parent / "backups")
+    local, remote = local_dir / "role.json", remote_dir / "role.json"
+    monkeypatch.setattr(sync_client, "MEMORIES_DIR", local_dir)
+    monkeypatch.setattr(sync_client, "CHATS_DB", local_dir.parent / "chats.db")
+    local.write_text("[1]", encoding="utf-8")
+    assert sync_client.push("127.0.0.1", port) and remote.read_text() == "[1]"
+    remote.write_text("[1,2]", encoding="utf-8")
+    assert sync_client.pull("127.0.0.1", port) and local.read_text() == "[1,2]"
+    local.write_text("[1,2,3]", encoding="utf-8")
+    assert sync_client.pull("127.0.0.1", port) and local.read_text() == "[1,2,3]"
+    assert sync_client.push("127.0.0.1", port) and remote.read_text() == "[1,2,3]"
+    local.write_text("[4]", encoding="utf-8")
+    remote.write_text("[5]", encoding="utf-8")
+    assert not sync_client.push("127.0.0.1", port)
+    assert not sync_client.pull("127.0.0.1", port)
+    assert local.read_text() == "[4]" and remote.read_text() == "[5]"
+
+
+def test_empty_desktop_discovers_remote_memory(live_server, sync_client, monkeypatch, tmp_path):
+    _, remote, port = live_server
+    desktop = tmp_path / "new-desktop"
+    memories = desktop / "memories"
+    monkeypatch.setattr(sync_client, "DATA_DIR", desktop)
+    monkeypatch.setattr(sync_client, "MEMORIES_DIR", memories)
+    monkeypatch.setattr(sync_client, "CHATS_DB", desktop / "chats.db")
+    monkeypatch.setattr(sync_client, "BACKUP_DIR", desktop / "backups")
+    assert sync_client.pull("127.0.0.1", port)
+    name = "练琴 #1.json"
+    (remote / name).write_text('["吉他"]', encoding="utf-8")
+    assert sync_client.pull("127.0.0.1", port)
+    assert (memories / name).read_text(encoding="utf-8") == '["吉他"]'

@@ -124,33 +124,104 @@ class Outbox:
             conn.commit()
             return cur.rowcount == 1
 
-    def claim_next(self) -> Optional[Dict[str, Any]]:
+    def claim_next(self, accept=None) -> Optional[Dict[str, Any]]:
         """取一条可发送的消息并原子地标成 `sending`。
 
         `WHERE status='approved'` 是唯一入口条件 —— `pending` 的行在 SQL
         层面就取不出来，所以"没审就发"在这层是做不到的，不是"要记得别做"。
+
+        `accept(contact_id, payload) -> bool`（2026-11-03 多开）：两个号
+        共用同一张 outbox，各自只该发自己产生的那些行 —— 否则两个桥会互相
+        抢，A 号的回复从 B 号的号里发出去。谓词在**认领之前**判断，不匹配
+        就跳过继续找下一条；认领之后再回退在并发下不可靠，而发错号的代价
+        比晚发几分钟高得多。
         """
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT id FROM outbox WHERE status = ? ORDER BY id LIMIT 1",
-                        (STATUS_APPROVED,))
-            row = cur.fetchone()
-            if not row:
-                return None
-            outbox_id = int(row[0])
             cur.execute(
-                "UPDATE outbox SET status = ? WHERE id = ? AND status = ?",
-                (STATUS_SENDING, outbox_id, STATUS_APPROVED),
-            )
-            if cur.rowcount != 1:
-                conn.rollback()
-                return None
-            conn.commit()
-        return self.get(outbox_id)
+                "SELECT id, contact_id, payload FROM outbox "
+                "WHERE status = ? ORDER BY id",
+                (STATUS_APPROVED,))
+            rows = cur.fetchall()
+        for raw_id, raw_contact, raw_payload in rows:
+            if accept is not None:
+                try:
+                    payload = json.loads(raw_payload or "{}")
+                except Exception:  # noqa: BLE001 —— 坏 payload 不阻断别的行
+                    payload = {}
+                try:
+                    if not accept(str(raw_contact or ""),
+                                  payload if isinstance(payload, dict) else {}):
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+            outbox_id = int(raw_id)
+            with self._conn() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE outbox SET status = ? WHERE id = ? AND status = ?",
+                    (STATUS_SENDING, outbox_id, STATUS_APPROVED),
+                )
+                if cur.rowcount != 1:
+                    # 另一个桥/另一轮已经认领了，看下一条。
+                    conn.rollback()
+                    continue
+                conn.commit()
+            return self.get(outbox_id)
+        return None
 
     def mark_sent(self, outbox_id: int) -> bool:
         return self._transition(outbox_id, from_status=STATUS_SENDING,
                                 to_status=STATUS_SENT, extra={"sent_at": _now()})
+
+    def mark_proactive_sent(self, item, persona, *, group):
+        """在同一事务记录渠道确认和聊天历史；重试同一行不会追加第二个气泡。"""
+        from uuid import uuid4
+
+        payload = item["payload"]
+        at = datetime.now().isoformat()
+        contact = item["contact_id"] if group else f"owner:{persona}"
+        with self._conn() as conn:
+            changed = conn.execute(
+                "UPDATE outbox SET status=?, sent_at=? WHERE id=? AND status=?",
+                (STATUS_SENT, at, item["id"], STATUS_SENDING)).rowcount
+            if not changed:
+                return False
+            # 联系人与入站会话使用同一查找顺序。
+            row = conn.execute("""
+                SELECT s.id FROM sessions s LEFT JOIN messages m ON m.session_id=s.id
+                WHERE s.persona_id=? AND json_extract(s.metadata, '$.contact_id')=?
+                GROUP BY s.id ORDER BY COUNT(m.id) DESC, s.updated_at DESC LIMIT 1
+            """, (persona, contact)).fetchone()
+            session_id = row[0] if row else str(uuid4())
+            if not row:
+                conn.execute("INSERT INTO sessions(id,title,persona_id,created_at,updated_at,metadata) "
+                             "VALUES(?,?,?,?,?,?)", (session_id, f"与{persona}的对话", persona,
+                                                    at, at, json.dumps({"contact_id": contact})))
+            text = payload.get("text") or payload.get("tag") or ""
+            meta = {"proactive": True, "delivery_id": payload["_proactive"]["delivery_id"],
+                    "outbox_id": item["id"]}
+            conn.execute("INSERT INTO messages(session_id,role,content,timestamp,metadata) "
+                         "VALUES(?,'assistant',?,?,?)", (session_id, text, at, json.dumps(meta)))
+            conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (at, session_id))
+            conn.commit()
+        return True
+
+    def pending_proactive_receipts(self, persona):
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT * FROM outbox WHERE status=? AND json_valid(payload)
+                AND json_extract(payload,'$._bridge')=?
+                AND json_extract(payload,'$._proactive') IS NOT NULL
+                AND json_extract(payload,'$._ack') IS NULL ORDER BY id
+            """, (STATUS_SENT, persona)).fetchall()
+        return [self._row(row) for row in rows]
+
+    def confirm_proactive_receipt(self, row_id):
+        with self._conn() as conn:
+            conn.execute("UPDATE outbox SET payload=json_set(payload,'$._ack',1) "
+                         "WHERE id=? AND status=?", (row_id, STATUS_SENT))
+            conn.commit()
 
     def mark_failed(self, outbox_id: int, error: str, retry: bool = True) -> bool:
         """发送失败。重试次数用完就留在 `failed`，不自己起来。"""
@@ -169,7 +240,7 @@ class Outbox:
             conn.commit()
             return True
 
-    def requeue(self, outbox_id: int, approved_by: str = "owner") -> bool:
+    def requeue(self, outbox_id: int, approved_by: str = "owner", *, bulk: bool = False) -> bool:
         """把 `failed` / `stale` 重新排进待发队列（人工重试）。
 
         为什么不让它自己起来：`mark_failed` 的 `retry=True` 只在 `MAX_RETRY`
@@ -185,9 +256,12 @@ class Outbox:
             cur = conn.execute(
                 "UPDATE outbox SET status = ?, approved_by = ?, approved_at = ?, "
                 "error = ?, retry_count = 0 "
-                "WHERE id = ? AND status IN (?, ?)",
+                "WHERE id = ? AND status IN (?, ?) AND (?=0 OR "
+                "(status='failed' AND COALESCE(error,'') NOT LIKE '%未知%' "
+                "AND COALESCE(error,'') NOT LIKE '%QQ action%' "
+                "AND json_extract(payload,'$._proactive') IS NULL))",
                 (STATUS_APPROVED, who, _now(), "", int(outbox_id),
-                 STATUS_FAILED, STATUS_STALE),
+                 STATUS_FAILED, STATUS_STALE, int(bulk)),
             )
             conn.commit()
             return cur.rowcount == 1

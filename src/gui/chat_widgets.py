@@ -60,6 +60,9 @@ class AvatarLabel(QLabel):
         "银狼": "silver_wolf.png",
         "凯尔希": "kelsier.png",
         "流萤": "flare.png",
+        # 大肥鱼（批次 5e 入库后补的第五张; 2026-10-31 D-5）—— 头部/气泡/情绪
+        # 面板都经 get_avatar_path 走这张表, 缺她就是主色圆盘兜底。
+        "大肥鱼": "dafeiyu.png",
     }
 
     # ── 类级共享定时器 ──

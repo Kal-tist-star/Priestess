@@ -4,8 +4,9 @@ import json
 import os
 import sys
 import base64
-from typing import Dict, Any
+from typing import Dict, Any, List
 from dataclasses import dataclass, field
+from copy import deepcopy
 
 # API 密钥加密（Windows 用 DPAPI，绑定当前用户账户，无明文密钥文件）
 ENABLE_ENCRYPTION = True
@@ -178,6 +179,18 @@ else:
         raise OSError("DPAPI 仅支持 Windows")
 
 
+def _as_bridge_rows(value: Any) -> Any:
+    """原样保留 `qq_bridges` 的每一项（只把 dict 复制一份）。
+
+    刻意**不按类型过滤**：`to_dict → from_dict` 必须逐项保真，否则"配置里
+    有一条读不认识的东西"会在下一次 `set()` 任何别的键时被静默抹掉 ——
+    这正是 `test_config_roundtrip_covers_every_field` 守着的那件事。
+    """
+    if not isinstance(value, list):
+        return value
+    return [dict(item) if isinstance(item, dict) else item for item in value]
+
+
 @dataclass
 class AppConfig:
     """应用配置"""
@@ -233,17 +246,16 @@ class AppConfig:
     #    本仓"名字和人物对不上"那一族的又一扇门。
     pet_outfits: Dict[str, str] = field(default_factory=dict)
 
-    # 微信桥接：启动时**自动**连接（默认关）。
-    # 从「无条件自启」改成开关，起因是 2026-10-29 的实机反馈：没有有效 token
-    # 时 WechatBot 会走扫码，而扫码窗口每 4 分钟弹一次，开机就怼上来。
-    # 关掉不影响手动入口 —— 聊天区的微信按钮 / 径向菜单「微信连接」一直在。
-    wechat_auto_start: bool = False
-
     # 桌宠（桌面浮层）：启动时是否显示（默认显示）。
     # 输入行的宠物键能临时开合，但那个状态各进程内有效、不落盘 —— 关掉重启又
     # 出现在桌面上。2026-10-29 实机反馈要的是「记住的选择」：设置页与宠物键都
     # 写这一格，启动时按它决定要不要 show()。
     pet_enabled: bool = True
+
+    # 三档主角（2026-10-31 D-3，定调 11）：对话舱宽度档 map/even/chat。
+    # 落盘走这里而不是 ConfigManager.set 的自由路径 —— 自由键会被 from_dict
+    # 丢掉（本次实测：set 后重读回到缺省值）。缺省"均衡"。
+    graph_mode: str = "even"
 
     # 语音配置
     tts_enabled: bool = True
@@ -272,6 +284,11 @@ class AppConfig:
     # 生成整份文件，不在这里登记的顶层键会在任何一次"改设置并保存"时被静默
     # 抹掉 —— 症状是重开程序后 token 变空、桥接再也起不来。
     qq_bridge: Dict[str, Any] = field(default_factory=dict)
+    # 多开（2026-11-03）：一个号一个角色，每条只写差异字段，其余从上面那块
+    # 继承。**必须声明在这里**，否则 `to_dict/from_dict` 会把它丢掉 ——
+    # 文件里明明写着，`get("qq_bridges")` 却返回 None，表现为"多开配了没效果"
+    # 而且日志里一切正常（退回单桥，只有主号在听）。
+    qq_bridges: List[Dict[str, Any]] = field(default_factory=list)
 
     # QQ 空间发说说（B4）。同样必须进 dataclass：save_config() 整份重写，
     # 不登记的顶层键会被下一次"改设置并保存"静默抹掉。
@@ -328,8 +345,8 @@ class AppConfig:
                 # dict(...) 不是装饰：不加的话递出去的是**活着的那个字典**，
                 # ConfigManager.set 会改到它 = 绕过 save_config 的"改了没存"。
                 "pet_outfits": dict(self.pet_outfits),
-                "wechat_auto_start": self.wechat_auto_start,
                 "pet_enabled": self.pet_enabled,
+                "graph_mode": self.graph_mode,
             },
             "voice": {
                 "tts_enabled": self.tts_enabled,
@@ -355,6 +372,7 @@ class AppConfig:
                 "last_session_id": self.last_session_id
             },
             "qq_bridge": dict(self.qq_bridge),
+            "qq_bridges": _as_bridge_rows(self.qq_bridges),
             "qzone": dict(self.qzone),
             "tools": dict(self.tools),
             "proactive": dict(self.proactive),
@@ -409,7 +427,10 @@ class AppConfig:
             window_height=ui.get("window_height", 800),
             language=ui.get("language", "zh-CN"),
             pet_outfits=_str_map(ui.get("pet_outfits")),
-            wechat_auto_start=bool(ui.get("wechat_auto_start", False)),
+            # ⚠️ 这里**不做**取值校验 —— 字段级往返门禁(test_config 的
+            # roundtrip_covers_every_field)要求任意探针值都能活着走完往返；
+            # 非法档位的归一化归应用层(main_window._apply_graph_mode 已做)。
+            graph_mode=str(ui.get("graph_mode", "even") or "even"),
             pet_enabled=bool(ui.get("pet_enabled", True)),
 
             # 语音配置
@@ -437,6 +458,7 @@ class AppConfig:
 
             # QQ 桥接（原样透传，校验在 services/qq_bridge.QqBridgeSettings）
             qq_bridge=dict(data.get("qq_bridge") or {}),
+            qq_bridges=_as_bridge_rows(data.get("qq_bridges")),
             # QQ 空间说说（原样透传，消费方 services/qzone_publisher）
             qzone=dict(data.get("qzone") or {}),
             # 工具权限 / 主动行为（原样透传，消费方 services/permissions、
@@ -448,6 +470,21 @@ class AppConfig:
         )
 
 
+def _merge_edits(latest, previous, current):
+    """把当前实例确实修改过的字段合并到最新磁盘版本。"""
+    for key in previous.keys() - current.keys():
+        latest.pop(key, None)
+    for key, value in current.items():
+        if key in previous and previous[key] == value:
+            continue
+        if isinstance(value, dict) and isinstance(previous.get(key), dict):
+            if not isinstance(latest.get(key), dict):
+                latest[key] = {}
+            _merge_edits(latest[key], previous[key], value)
+        else:
+            latest[key] = value
+
+
 class ConfigManager:
     """配置管理器"""
 
@@ -456,6 +493,7 @@ class ConfigManager:
             config_path = self._resolve_config_path()
         self.config_path = config_path
         self.config = self._load_config()
+        self._saved_state = deepcopy(self.config.to_dict())
 
     @staticmethod
     def _resolve_config_path() -> str:
@@ -498,6 +536,7 @@ class ConfigManager:
             try:
                 with open(self.config_path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
+                    self._saved_state = deepcopy(AppConfig.from_dict(data).to_dict())
                     data, changed = _migrate_retired_models(data)
                     cfg = AppConfig.from_dict(data)
                     if changed:
@@ -537,27 +576,22 @@ class ConfigManager:
 
     def save_config(self):
         """保存配置（加密敏感信息）"""
-        # 创建配置字典
-        config_dict = self.config.to_dict()
-
-        # 加密API密钥——先解密再加密，防止双重加密
-        for key_name in ("claude_api_key", "openai_api_key", "deepseek_api_key"):
-            val = config_dict["api"][key_name]
-            if val:
-                # 尝试解密（如果已经是密文），得到明文后再加密
-                try:
-                    plaintext = self._decrypt(val)
-                    if plaintext and plaintext != val:
-                        val = plaintext  # 原值是密文，用解密后的明文
-                except Exception:
-                    pass  # 原值就是明文，直接加密
-                config_dict["api"][key_name] = self._encrypt(val)
-
-        # 写入可写路径（bundler 模式下 bundler 目录只读）
-        save_path = self._writeable_config_path
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        with open(save_path, 'w', encoding='utf-8') as f:
-            json.dump(config_dict, f, ensure_ascii=False, indent=2)
+        from ..utils.atomic_json import save_json_atomic
+        from ..utils.state_lock import state_lock
+        from pathlib import Path
+        target = Path(self._writeable_config_path)
+        with state_lock(target):
+            current = self.config.to_dict()
+            existing = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+            merged = AppConfig.from_dict(existing).to_dict()
+            _merge_edits(merged, getattr(self, "_saved_state", {}) if target.exists() else {}, current)
+            for key in ("claude_api_key", "openai_api_key", "deepseek_api_key"):
+                value = merged["api"].get(key)
+                if value:
+                    merged["api"][key] = self._encrypt(self._decrypt(value))
+            save_json_atomic(target, {**existing, **merged})
+            self.config = AppConfig.from_dict(merged)
+            self._saved_state = deepcopy(self.config.to_dict())
 
     def get_api_key(self, provider: str) -> str:
         """获取API密钥（环境变量优先，其次读取配置并解密）"""
@@ -640,3 +674,4 @@ class ConfigManager:
     def reload(self):
         """重新加载配置"""
         self.config = self._load_config()
+        self._saved_state = deepcopy(self.config.to_dict())

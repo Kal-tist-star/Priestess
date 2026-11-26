@@ -263,8 +263,8 @@ def test_style_tail_mentions_persona_by_name():
 @pytest.mark.parametrize("phrase", [
     "客服腔",        # tone 维扣分的主因
     "emoji 默认一个都不加",   # 实测每轮都带
-    "10~30 个字",    # 平均句长 48 字
-    "不用任何 markdown 记号",       # 报告腔
+    "每条气泡单独一行",        # 文本与 QQ 气泡之间的协议
+    "沿用对方需要的格式",      # 帮忙改文字或写步骤时能交付完整内容
 ])
 def test_style_tail_keeps_the_specific_rules(phrase):
     assert phrase in build_style_tail(_STYLE_PERSONA)
@@ -291,4 +291,48 @@ def test_audit_records_style_tail():
     audit = {}
     PromptBuilder.build(base_prompt="你是银狼。", persona_name=_STYLE_PERSONA, audit=audit)
     assert audit.get("style_tail") is True
+
+
+def test_shared_tail_leaves_persona_and_turn_examples_to_language_skill():
+    tail = build_style_tail("普瑞赛斯")
+    assert "我户口本一页写满了" not in tail
+    assert "干脆怼回去" not in tail
+    assert "10~30 个字" not in tail
+    assert "25 个字" not in tail
+
+
+# ── 动代码的纪律（2026-11-03，主人授权她改这台机器）──────────────
+#
+# `config/settings.json` 的 tools.groups 已经含 computer、allow_destructive
+# 为 true，她的 computer_fs / computer_shell 没有写范围限制，子进程继承的是
+# 正常用户令牌（项目目录 DACL 里 Authenticated Users:(M)）——她是真的能改到
+# 自己正在跑的源码。能力给了，规矩必须一起在场，否则"改坏了"不是理论风险。
+
+@pytest.mark.parametrize("phrase", [
+    "改之前先留退路",        # 先备份 .bak
+    ".bak",
+    "改完必须验",            # 跑相关测试并把结果说出来
+    "一次只改一件事",         # 别一口气改八个文件
+    "改完的代码当场不生效",    # 必须主动说"重启才生效"
+    "重启",
+])
+def test_tool_discipline_reaches_the_prompt(phrase):
+    prompt = PromptBuilder.build(base_prompt="你是银狼。", persona_name=_STYLE_PERSONA)
+    assert phrase in prompt, f"动代码的纪律漏了：{phrase}"
+
+
+def test_tool_discipline_is_p0_and_never_trimmed(monkeypatch):
+    """P2 全被裁光时它仍然在 —— 它是 p0，跟人设同等不可裁。"""
+    monkeypatch.setattr(PromptBuilder, "MAX_TOKENS", 10)
+    monkeypatch.setattr(PromptBuilder, "P2_ROOM", 1)
+    prompt = PromptBuilder.build(base_prompt="你是银狼。", persona_name=_STYLE_PERSONA)
+    assert "改之前先留退路" in prompt
+    assert "改完的代码当场不生效" in prompt
+
+
+def test_tool_discipline_is_recorded_in_audit():
+    audit = {}
+    PromptBuilder.build(base_prompt="你是银狼。", persona_name=_STYLE_PERSONA, audit=audit)
+    names = [s[1] for s in (audit.get("sections") or [])]
+    assert "tool_discipline" in names, "漏进 sections 就没法在日志里看出它被裁了"
 

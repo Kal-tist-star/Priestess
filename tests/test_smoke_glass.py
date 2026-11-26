@@ -47,6 +47,35 @@ def _pixel(widget, x, y):
     return QColor(widget.grab().toImage().pixel(x, y)).name()
 
 
+def _same_color(a, b):
+    """两个色号是否同色 —— **大小写不敏感**
+
+    Qt 从像素/调色板读出来的 hex 一律小写(`QColor.name()`), 而令牌层写的是大写
+    (`#16181C`)。拿它们直接 `==` 等于在比"谁写的大小写": 令牌换个写法, 门禁就假红
+    (v3「台面」重做时 8 条门禁因此一起变红, 而渲染一个像素都没错)。色号是**颜色**
+    不是字符串, 判据取不区分大小写的相等; 非字符串照旧严格比, 不吞掉 None。
+    """
+    if isinstance(a, str) and isinstance(b, str):
+        return a.lower() == b.lower()
+    return a == b
+
+
+def _brand_ink(widget):
+    """BrandMark 的主色 —— 它自绘，没有 QPalette 可读，只能从像素里捞。
+
+    取"不透明像素里出现最多的那个颜色"：中心节点和环上亮子都是满色 primary，
+    环是 45% alpha（被 alpha 门槛筛掉），所以众数就是主色。
+    """
+    img = widget.grab().toImage()
+    counts = {}
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = img.pixelColor(x, y)
+            if c.alpha() > 200:
+                counts[c.name()] = counts.get(c.name(), 0) + 1
+    return max(counts, key=counts.get) if counts else ""
+
+
 # 像素差的门槛: 单通道差 > 24 才算"不一样"
 #
 # Qt6 下 `setMenu()` / 重新 polish 会让抗锯齿边缘抖 1~7 级色差, 用 `!=` 严格比
@@ -103,6 +132,26 @@ def _stroke_color(icon, size=24):
     return ink.name()
 
 
+def test_voice_preview_button_shows_progress_and_result(panel, qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    panel._nav.setCurrentRow(2)
+    panel.show()
+    qapp.processEvents()
+    requested = []
+    panel.voice_preview_requested.connect(lambda: requested.append(True))
+    button = panel._voice_preview_btn
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert requested == [True]
+    assert not button.isEnabled()
+    assert panel._voice_preview_result.isVisible()
+    assert panel._voice_preview_result.text() == "正在准备试听…"
+    panel.show_voice_preview_result("试听引擎：CosyVoice。GPT-SoVITS 服务不可达")
+    assert button.isEnabled()
+    assert "CosyVoice" in panel._voice_preview_result.text()
+
+
 def test_panel_claims_every_contract(panel):
     """面板认领的 objectName 必须合法, 且该有的契约一个不少
 
@@ -127,8 +176,12 @@ def test_panel_claims_every_contract(panel):
     # 容器契约与 OBJECT_NAMES 同理是**全 App 注册表**(P3C-3 起 inputContainer
     # 归聊天区的输入行) —— 所以这里按名字钉面板自己那两只, 而不是 `| set(...)`
     # 一把梭: 后者会让"别处新增一只容器契约"变成面板测试的红灯(走错门)。
+    # v3: 面板右上角的 ✕ 从 GlassSecondaryBtn 换成 GlassIconBtn —— ghost 键零
+    # padding, 28px 宽的键扣掉旧契约的 7px 16px 后内容区是负的(✕ 被挤成空方块)。
+    # GlassSecondaryBtn 仍在 OBJECT_NAMES 注册表里(别处可能用), 但面板已零生产者,
+    # 不再是"面板必须认领"的那一只。
     must = {"GlassSurface", "GlassNav", "GlassCard", "GlassInput",
-            "GlassSectionTitle", "GlassSecondaryBtn",
+            "GlassSectionTitle", "GlassIconBtn",
             "settingsPanel", "panelHeader"}
     assert must <= claimed, f"面板缺少认领: {must - claimed}"
 
@@ -302,8 +355,11 @@ _UNSCOPED_INLINE_SHEETS = {
 }
 
 # 三个叶子像素件的豁免**不是免检**: 处数照样钉住(spec §6.2 的老约定, 见用例 docstring)。
+# 2026-11-02 v3「台面」: `NeonBadge` 的内联表已改成 `#objectName` 限定(不再是裸类型),
+# 于是这张表**清空** —— 一个豁免件都不剩。豁免清空是好事: 裸选择器在本控件子树里
+# 等价于 `*{...}`, 连子孙一起匹配。留空表而不是删掉它, 是为了让"又冒出一处裸类型"
+# 时立刻变红, 而不是悄悄滑过。
 _EXEMPT_LEAF_SITES = {
-    ("src/gui/sw_decor.py", "NeonBadge._update_style", "裸类型"): 1,
 }
 
 # 盲区: 实参不是字面量 ⇒ 本判据**看不见它写了什么**, 只能按站点计数。
@@ -352,7 +408,12 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 100  # 2026-10-24 健康自检面板 + outbox 重试卡 (81 → 88: #HealthPanel/#HealthHeadline/#HealthHint/#HealthTable + #qqStuckTitle/#qqStuckHead/#qqStuckWhy); 88 → 90 (2026-10-31 D-3: #GraphModeBtn/#GraphModeSwitch, 布局 D 三档切换器); 90 → 93 (2026-10-31 D 贴面: #StatusStrip/#StripCap/#StripVal 底部状态条)
+_ANCHOR_INVENTORY_READING = 101  # 2026-11-02 v3「台面」: 103 → 100 —— 星图档位切换器
+# (#GraphModeBtn/#GraphModeSwitch) 随"三档高度动画"一起退场, 另有一处装饰锚随
+# NeonDivider/ParticleSystem 删除。**变少 = 命名面收口**, 不是丢了功能: v3 的聊天区
+# 不再有"档位"这个概念, 星图退成独立页。以后再减要说明是哪一件。
+# 100 → 101（同日）：`#systemNote` 系统回执 —— 她自动发到 QQ 的话要在消息流里
+# 留一行说明（用户报障"她要是 qq 发布了信息为什么不和我说"），锚名 +1。
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -363,7 +424,7 @@ _ANCHOR_INVENTORY_READING = 100  # 2026-10-24 健康自检面板 + outbox 重试
 # (「断取值来源」口径的另一面: 拨 radius 目录即可整体变, 这里只钉散落的字面量)。
 # 双向: 站点半径值变/新增站点 ⇒ 红; 收口(删掉半径)不销账 ⇒ 也红。
 _BUTTON_RADIUS_SITES = {
-    ("src/gui/chat_view.py", "QPushButton#loadMoreBtn"): ["14"],
+    ("src/gui/chat_message_theme.py", "QPushButton#loadMoreBtn"): ["14"],
     ("src/gui/history_panel.py", "QPushButton#histClearBtn"): ["7"],
     ("src/gui/history_panel.py", "QPushButton#histCloseBtn"): ["8"],
     ("src/gui/history_panel.py", "QPushButton#histNewBtn"): ["7"],
@@ -881,7 +942,7 @@ _UNPRODUCED_CONTRACTS = {
 # 一起算是 17/29。数字变了先看方向 —— 变多=契约面变窄(有人删了消费者)**或新增契约自带
 # 唯一生产点**, 变少=变宽 —— 再更新这里与用例 docstring。(2026-09-12 首测 13/25;
 # 2026-09-17 #8 前半立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 两个数各 +1)
-_SINGLE_PRODUCER_READING = 13
+_SINGLE_PRODUCER_READING = 12  # A2a: 草稿重试复用 GlassSecondaryBtn，生产点从1增至2
 
 
 def _app_source_files():
@@ -958,13 +1019,14 @@ def test_every_contract_has_a_reachable_producer():
         唯一生产点在零导入的死文件里。它们对后来者是**误导**(看着像有消费者),
         所以必须逐条登记、计数钉住: 新增缺口会红, 缺口被填上(生产者加回来)也会红,
         逼着人来删登记(口径同 test_chat_glass 的 _PANEL_GHOSTS)。
-      · **单生产者 → 只报读数**: 13/26(见 _SINGLE_PRODUCER_READING)。它是 M1
+      · **单生产者 → 只报读数**: 12/26(见 _SINGLE_PRODUCER_READING)。它是 M1
         「`apply_glass(self)` 的 10KB 契约在当前这一支只有一条可达」的量化读数;
         数值变了要有人确认方向后更新, 但**不**把"有人加了消费者"判成红。
         (2026-09-17 #8 前半: 立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 13/25 → 14/26;
         方向已确认 = 契约面**变宽**, 不是消费者被删)
         (2026-10-27 权限页: `GlassInput` 多了一个 QCheckBox 消费者 ⇒ 14 → 13;
         方向同样是契约面变宽, 不是删消费者)
+        (A2a 草稿重试: `GlassSecondaryBtn` 增加一个消费者 ⇒ 13 → 12)
       · **死文件与预览沙箱不算生产者**, 且"死"由本用例自己核(见下) —— 登记表里
         写"零导入"却其实有人导入, 比不登记更糟。
     """
@@ -1031,8 +1093,18 @@ _ENTRY_MODULES = {
     # 注册表出现两组同义工具(模型随机挑一个)。文件里的 docstring 就是警告
     # 「做形象工具去改 builtin_qq」。留壳不删是原作者决定, 欠账记在这。
     "src/tools/builtin_self.py": "故意空壳占位: 防重造 builtin_qq 已有的形象工具",
+    # 2026-11-02 v3「台面」: 氛围画布本体退役 —— `graph_cabin` 不再铺一层全幅
+    # QPainter 背景, 改为 `_NullCanvas` 替身(0×0、隐藏, 只为 `memory_page_host`
+    # 按名 hide/show 时 attribute 不炸)。文件本机 ACL 下删不掉(子进程对项目目录只读),
+    # 于是登记为欠账:**下一轮能删时直接删掉, 并把这条一起带上**。
+    "src/gui/ambient_canvas.py": "v3 停用氛围底后的孤儿模块(当前零导入); 待删",
+    # 2026-11-02 v3「台面」: 星图独立窗退役 —— rail 的「星图」键并入「记忆」
+    # (同一份 knowledge_graph、同一个 GraphCanvas, 两个入口通向同一张图)。
+    # `graph_cabin` 不再 import 它, 改为直接预加载 QtWebEngineWidgets(WebEngine
+    # 必须在 QApplication 之前初始化)。文件零导入, 同样待删。
+    "src/gui/starmap_window.py": "v3 星图并入记忆页, 独立窗退役; 待删",
 }
-_ENTRY_MODULE_COUNT = 1
+_ENTRY_MODULE_COUNT = 3
 
 
 def _script_source_files():
@@ -1113,7 +1185,7 @@ def test_drawer_paints_its_own_opaque_background(panel, mode):
 
     for pt in ((5, 300), (40, 640)):
         got = _pixel(panel, *pt)
-        assert got == t["overlay_bg"], \
+        assert _same_color(got, t["overlay_bg"]), \
             f"{mode} 抽屉底未绘制: {pt} 取到 {got}, 期望 {t['overlay_bg']}"
 
 
@@ -1163,7 +1235,7 @@ def test_theme_switch_reaches_the_panel(panel):
 
     try:
         assert dark_px != light_px, f"切浅色后抽屉底没变: 都是 {dark_px}"
-        assert light_px == dt.LIGHT_BASE.overlay_bg
+        assert _same_color(light_px, dt.LIGHT_BASE.overlay_bg)
         assert dark_qss != light_qss, "切主题后样式表没重新生成"
     finally:
         styles.set_theme("night")
@@ -1210,21 +1282,35 @@ def test_container_widgets_are_styled_background_aware(panel):
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
 def test_header_is_themed(panel, mode):
-    """抽屉标题条必须真的画出底色(bg_hover)
+    """抽屉标题条必须画出**自己的**底色, 且下缘留一条 1px 分隔线
 
-    y=20 是标题行内的空白处(避开文字与关闭键), y=60 在标题行下方(内容区)。
+    v3「台面」把标题条与角色头部统一成 bg_container —— 它不再像 v2 那样"比内容区
+    亮一层", 于是旧判据 `hdr != below` 会把**正确实现**判红。现在守两件事:
+      ① 标题条底色 == 令牌 bg_container(不是调色板兜底色, 也不是旧 bg_hover);
+      ② 下缘有一条取 border_soft 的 1px 线 —— 同色之后"这里是标题条"全靠这条线,
+         它没了标题条与内容区就糊成一片(v3 的分层只靠线, 不靠明度)。
+    y=20 是标题行内的空白处(避开文字与关闭键)。
     """
+    from PyQt6.QtWidgets import QWidget
     from src.gui import styles
     styles.set_theme_mode(mode)
     panel.apply_theme()
     panel.grab()  # 触发布局
+    t = styles.resolved_tokens()
 
     hdr_px = _pixel(panel, 300, 20)
-    below_px = _pixel(panel, 300, 60)
-    assert hdr_px != below_px, f"{mode} 标题条未绘制(与内容区同为 {hdr_px})"
-    if mode == "light":
-        # 浅色 bg_hover 不透明, 可直接钉住取值; 深色是半透明白纱需合成, 只查差异
-        assert hdr_px == styles.resolved_tokens()["bg_hover"]
+    assert _same_color(hdr_px, t["bg_container"]), \
+        f"{mode} 标题条底 {hdr_px} != 令牌 bg_container {t['bg_container']}"
+
+    hdr = panel.findChild(QWidget, "panelHeader")
+    assert hdr is not None, "面板里没有 #panelHeader"
+    top, h = hdr.mapTo(panel, hdr.rect().topLeft()).y(), hdr.height()
+    # 1px 线的落点由样式引擎算: 取最后一行与它外面一行, 任一命中即可 ——
+    # 钉死"必须是第 37 行"会把边框盒模型的一次变化读成缺陷。
+    edge_hits = [_pixel(panel, 300, top + h - 1), _pixel(panel, 300, top + h)]
+    assert any(_same_color(p, t["border_soft"]) for p in edge_hits), \
+        f"{mode} 标题条下缘没有 1px 分隔线({edge_hits} 都不等于 " \
+        f"border_soft {t['border_soft']}) —— 同色档里它是唯一的层级信号"
 
 
 def test_drawer_border_separates_panel_from_content(panel):
@@ -1299,7 +1385,7 @@ def main_window(qapp, tmp_path, monkeypatch):
     # _db_health_check 必须挡: 它经 project_root() 拼 <项目根>/data/cache/db_state.json
     # —— 不在 tmp 沙箱内; 且该文件超过 7 天时会起真实线程去重写它(日期相关的沙箱逃逸,
     # 实测它确实在会话里跑过: 日志"数据库健康: 0.0MB, 9表")。
-    for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
+    for name in ("_auto_start_qq_bridge", "_check_api_health",
                  "_update_realtime_info", "_db_health_check", "_start_life_clock"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
@@ -1454,10 +1540,13 @@ def test_sandbox_patches_every_delayed_callback():
             f"漏 {sorted(real - patched)} / 多 {sorted(patched - real)}")
 
 
-def test_rail_is_46px_and_claims_contract(main_window):
-    """图标栏 = 46px + #GlassRail/#GlassRailItem 契约 + 头像位 + 三个导航键
+def test_rail_is_56px_and_claims_contract(main_window):
+    """图标栏 = 56px + #GlassRail/#GlassRailItem 契约 + 头像位 + 五个导航键
 
     P3A-3 前后: 底栏 72px/裸 QPushButton/旧主题内联样式 → 46px/契约认领。
+    v3(2026-11-01)「台面」把 46 放宽到 **56**: 40px 热区 + 两侧各 8px 呼吸 ——
+    46 时代图标栏贴窗边太紧, 圆角选中块会顶到窗口圆角上。宽度是布局常量,
+    这里钉"常量 + 实测宽度"两处, 单改一处必红。
     键集里没有 "chat": Rail 不再有聊天按钮(回聊天走遮罩/Esc, P3A-4 接线),
     "persona" 也不再是按钮 —— 角色入口是头像, 所以这里同时钉住键集。
     """
@@ -1465,7 +1554,7 @@ def test_rail_is_46px_and_claims_contract(main_window):
     from src.gui.layout_breakpoints import RAIL_WIDTH
     from src.gui.main_window import RAIL_ICON_PX
 
-    assert RAIL_WIDTH == 46
+    assert RAIL_WIDTH == 56, "v3 的 rail 宽度是 56(40px 热区 + 8px 呼吸 ×2)"
     assert main_window._sidebar.objectName() == "GlassRail"
     assert main_window._sidebar.width() == RAIL_WIDTH
 
@@ -1479,7 +1568,9 @@ def test_rail_is_46px_and_claims_contract(main_window):
     assert _CONSTRUCT_TOKEN_PRIMARIES, "构造期没有记录到 resolved_tokens() 调用"
     assert main_window._rail_avatar._bg_color == _CONSTRUCT_TOKEN_PRIMARIES[0]
 
-    assert set(main_window._nav_buttons) == {"starmap", "history", "memory", "qq", "settings"}
+    # v3: rail 上的「星图」键已并入「记忆」—— 两个入口通向同一张图（同一份
+    # knowledge_graph、同一个 GraphCanvas），一个弹独立窗、一个铺主区。
+    assert set(main_window._nav_buttons) == {"history", "memory", "qq", "settings"}
     for key, btn in main_window._nav_buttons.items():
         assert btn.objectName() == "GlassRailItem", key
         assert btn.width() == 36 and btn.height() == 36, key
@@ -1691,26 +1782,41 @@ def test_each_icon_key_draws_its_own_glyph():
 
 
 def test_icon_ink_comes_from_the_token_layer():
-    """12 个图标的两态墨色必须取令牌层 —— 新旧色板混用会在同一栏里显形
+    """12 个图标的两态墨色必须**从令牌层派生** —— 新旧色板混用会在同一栏里显形
 
     规格审查实测(深色): memory 是令牌层的 #8b949e, 而 history/settings 还是旧
     Theme 的 #4a3870 —— 同一个 Rail 里两种墨色。浅色下旧色板更不搭(它没有浅色档)。
-    所以这里把"每个 key × 深浅两模式 × 两态"都钉死, 顺带封住 B 那条变异。
+
+    v2(2026-11-01): 非激活态不再是纯 text_hint, 而是 text_hint 掺 IDLE_TINT
+    的主色 —— 整条 rail 纯灰看着像系统自带控件, 掺一点角色色后切角色会跟着
+    换气质。判据随之改成"必须等于这两个令牌的固定混合", 仍然钉死:
+    IDLE_TINT 改了、或者哪个 key 偷偷用回旧 Theme 色, 这条都会红。
     """
+    from PyQt6.QtGui import QColor
+
     from src.gui import styles
-    from src.gui.icons import IconProvider
+    from src.gui.icons import IDLE_TINT, IconProvider
+
+    def _idle_ink(t):
+        base, prim = QColor(t["text_hint"]), QColor(t["primary"])
+        k = IDLE_TINT
+        return QColor(int(base.red() * (1 - k) + prim.red() * k),
+                      int(base.green() * (1 - k) + prim.green() * k),
+                      int(base.blue() * (1 - k) + prim.blue() * k))
 
     try:
         for mode in ("dark", "light"):
             styles.set_theme_mode(mode)
             t = styles.resolved_tokens()
+            expect_idle = _idle_ink(t).name()
             # 用新实例而不是 instance(): 单例缓存只按 key/active/size 索引, 不含
             # 模式 —— 切模式后拿到的还是上一模式画好的位图, 断言会假过/假败
             icons = IconProvider(24)
             for key in ("chat", "history", "persona", "data", "memory", "settings"):
-                assert _stroke_color(getattr(icons, key)()) == t["text_hint"], \
-                    f"{mode}/{key} 非激活墨色不是令牌层的 text_hint"
-                assert _stroke_color(getattr(icons, key)(active=True)) == t["primary"], \
+                assert _same_color(_stroke_color(getattr(icons, key)()), expect_idle), \
+                    f"{mode}/{key} 非激活墨色不是 text_hint×IDLE_TINT 的混合"
+                assert _same_color(_stroke_color(getattr(icons, key)(active=True)),
+                                   t["primary"]), \
                     f"{mode}/{key} 激活墨色不是令牌层的 primary"
     finally:
         styles.set_theme_mode("dark")
@@ -1805,22 +1911,38 @@ def test_three_drawers_use_the_shared_geometry_rule(main_window, qapp):
 
 
 def test_drawer_anchors_on_real_widgets(main_window, qapp):
-    """抽屉必须贴住角色头部下缘与图标栏右缘 —— 锚点取真实控件位置, 不写死魔数
+    """抽屉必须贴住角色头部下缘与图标栏右缘, 且内容区真是 v3 的 QHBoxLayout
 
-    常量锚点(42+78 / RAIL_WIDTH)漏了两处真实像素:
-      ① 标题栏与角色头部之间那道 NeonDivider(3px) → 抽屉压住角色头部最后 3px;
-      ② main_layout 左右各 2px 的边距 → 抽屉盖掉图标栏右缘 2px。
-    期望值用 mapTo 现算(写死 123/48 只是把魔数换个地方), 并反向钉住"不能露缝"。
+    旧前置是"实测锚点必须大于常量"(因为 v2 手写几何在标题栏与角色头部之间多留了
+    一条 NeonDivider、左右各多 2px 边距)。v3「台面」把 NeonDivider 与手动几何一起
+    删掉, 锚点与常量**恰好相等** —— 旧前置于是变成"说明实现错了", 判据作废。
+    现在改为钉 v3 的锚定形态本身(结构 + 几何), 抽屉几何仍用 mapTo 现算:
+      · content 挂 QHBoxLayout, 直接子项就是 rail 与 ChatCabin(v3 用标准布局);
+      · ChatCabin 从 RAIL_WIDTH 起、两块都铺满 content 高(rail 不再浮在画布上);
+      · 每只抽屉的顶边/左缘贴着角色头部下缘与 rail 右缘, 一像素都不许露缝/压盖。
     """
-    from src.gui.glass_drawer import drawer_top
     from src.gui.layout_breakpoints import RAIL_WIDTH
 
     _realize(main_window, qapp)
     hdr, rail = main_window._persona_header, main_window._sidebar
+    content = rail.parentWidget()
+    lay = content.layout()
+    assert lay is not None, "v3 的 content 必须挂 QHBoxLayout(手动几何已退场)"
+    assert lay.count() == 2, f"content 布局应只有 rail + cabin 两项, 实测 {lay.count()}"
+    assert lay.itemAt(0).widget() is rail, "布局第一项不是 rail —— 左缘不再贴窗"
+    cabin = lay.itemAt(1).widget()
+    assert cabin is main_window._chat_cabin, \
+        "布局第二项不是 _chat_cabin —— 聊天舱没挂在标准布局里"
+    assert cabin.x() == RAIL_WIDTH, \
+        f"聊天舱起点 {cabin.x()} != RAIL_WIDTH {RAIL_WIDTH}"
+    assert rail.height() == content.height() and cabin.height() == content.height(), \
+        f"rail/cabin 没铺满 content 高({rail.height()}/{cabin.height()} != " \
+        f"{content.height()})"
+
     want_top = hdr.mapTo(main_window, hdr.rect().bottomLeft()).y() + 1
     want_left = rail.mapTo(main_window, rail.rect().topRight()).x() + 1
-    assert want_top > drawer_top() and want_left > RAIL_WIDTH, \
-        "前置: 常量锚点与实测一致(说明 NeonDivider 或左右边距没了), 本测试失去意义"
+    assert want_left == RAIL_WIDTH, \
+        f"rail 右缘锚点 {want_left} != RAIL_WIDTH {RAIL_WIDTH} —— 中间多出了边距"
 
     for attr, opener, _w in _DRAWERS:
         getattr(main_window, opener)(None)
@@ -1896,18 +2018,28 @@ def test_rail_refresh_follows_theme_and_persona(main_window):
     浅色用户会一直看着深色墨画的位图。切角色同理: #GlassRailItem:checked 会一直用旧色。
     """
     from src.gui import styles
+    from src.gui.icons import IDLE_TINT
     from src.gui.main_window import RAIL_ICON_PX
+
+    def _idle_ink():
+        from PyQt6.QtGui import QColor
+        t = styles.resolved_tokens()
+        base, prim = QColor(t["text_hint"]), QColor(t["primary"])
+        k = IDLE_TINT
+        return QColor(int(base.red() * (1 - k) + prim.red() * k),
+                      int(base.green() * (1 - k) + prim.green() * k),
+                      int(base.blue() * (1 - k) + prim.blue() * k)).name()
 
     main_window._on_theme_switch("night")        # 起点固定为深色
     dark_qss = main_window._sidebar.styleSheet()
     dark_ink = _stroke_color(main_window._nav_buttons["history"].icon(), RAIL_ICON_PX)
-    assert dark_ink == styles.resolved_tokens()["text_hint"]
+    assert dark_ink == _idle_ink()
 
     try:
         main_window._on_theme_switch("day")      # Ctrl+T 的真实路径
         assert styles.get_theme_mode() == "light"
         light_ink = _stroke_color(main_window._nav_buttons["history"].icon(), RAIL_ICON_PX)
-        assert light_ink == styles.resolved_tokens()["text_hint"] != dark_ink, \
+        assert light_ink == _idle_ink() != dark_ink, \
             "切浅色后图标没重画(还是启动时那份深色墨画的位图)"
         assert main_window._sidebar.styleSheet() != dark_qss, "切主题后 Rail 样式没重新生成"
 
@@ -3005,7 +3137,7 @@ def test_settings_persona_cards_follow_the_theme(main_window, qapp):
         want = styles.resolved_tokens()["bg_card"]
         assert _color_distance(dark, light) > _LIT, \
             f"切浅色档后卡片底没变({dark.name()} → {light.name()}) —— 卡片没重灌"
-        assert light.name() == want, \
+        assert _same_color(light.name(), want), \
             f"浅色档的卡片底 {light.name()} != 该档的卡片色 {want}"
     finally:
         main_window._on_theme_switch("night")
@@ -3236,25 +3368,37 @@ def test_rail_has_one_divider_and_a_styled_more_menu(main_window):
     border-right 叠成双线。⋯ 菜单也必须下发样式, 否则浅色模式下脱离配色
     (chat_view / history_panel / tray 三处的菜单都会 setStyleSheet(get_menu_style()))。
 
-    2026-10-31 改判据（布局 D / 定调 10）：Rail 右邻从 chat_view 换成
-    _graph_canvas（星图舱）—— 这条门禁守的是"不许插 QFrame 分隔线"，不是
-    "右邻必须是聊天区"。所以判据改为：右邻**不是 QFrame**（分隔线的类），
-    且是星图画布本体。
+    v3(2026-11-01)「台面」再改判据: NeonDivider 与手动几何一起退场, content 现在
+    挂标准 QHBoxLayout、rail 是它的第一个直接子项 —— 旧判据"content 不许挂布局"
+    是把 v2 的实现细节当成了规格。现在守三件事:
+      ① rail 右缘**真有**一条 1px 线, 且取令牌 border_soft(像素口径: 契约没下发
+        就整条消失, 同色的 bg_container 与 cabin 之间没有别的东西替你分层);
+      ② content 的直接子件里没有 QFrame(旧分隔线的类) —— 双线回来立刻红;
+      ③ ⋯ 菜单仍下发样式。
     """
-    from src.gui.styles import get_menu_style
-    from PyQt6.QtWidgets import QFrame
+    from PyQt6.QtWidgets import QFrame, QHBoxLayout
 
-    # 2026-11-01 再改判据（视觉语言 v2 氛围底）：content 不再吃 QHBoxLayout，
-    # "右邻"从布局序改成**几何层序** —— 画布全幅压底（覆盖 rail 所在区域），
-    # rail 是浮在画布上的左缘玻璃条；守的不变式依旧是"不许插 QFrame 分隔线"。
+    from src.gui import styles
+    from src.gui.styles import get_menu_style
+
     content = main_window._sidebar.parentWidget()
-    assert content.layout() is None,         "氛围底下 content 不该再挂布局 —— 几何归 GraphCabinMixin 手动管"
-    canvas = main_window._graph_canvas
-    rail_geo = main_window._sidebar.geometry()
-    assert canvas.geometry().contains(rail_geo),         "星图画布没有全幅压底(rail 区域不在画布内) —— 氛围底骨架被谁动了?"
+    lay = content.layout()
+    assert isinstance(lay, QHBoxLayout), \
+        f"v3 的 content 必须挂 QHBoxLayout(标准布局), 实测 {lay!r}"
+    assert lay.itemAt(0).widget() is main_window._sidebar, \
+        "rail 不是 content 布局的第一项 —— 左缘不再贴窗"
     for w in content.children():
         if isinstance(w, QFrame):
             raise AssertionError("内容区出现了 QFrame —— 双分隔线回来了")
+
+    tok = styles.resolved_tokens()
+    rail = main_window._sidebar
+    img = rail.grab().toImage()
+    edge = img.pixelColor(rail.width() - 1, img.height() // 2).name()
+    assert _same_color(edge, tok["border_soft"]), \
+        f"rail 右缘分隔线没画出来(取到 {edge}, 期望 border_soft {tok['border_soft']}) —— " \
+        f"#GlassRail 的 border-right 被谁压掉了"
+
     assert main_window._rail_more.menu().styleSheet() == get_menu_style(), \
         "⋯ 菜单没有下发样式(浅色模式下会脱离配色)"
 
@@ -3463,7 +3607,7 @@ def test_drawer_viewport_paints_the_contract_not_the_palette_base(main_window, q
                     # 对它只钉"不露调色板 Base"。
                     if scroll.objectName() != "GlassScroll":
                         problems.append(f"{attr}/{mode} 滚动区没认领 #GlassScroll(内联旧主题底)")
-                    elif got != t["overlay_bg"]:
+                    elif not _same_color(got, t["overlay_bg"]):
                         problems.append(
                             f"{attr}/{mode} 视口底 {got} != 契约 overlay_bg({t['overlay_bg']})")
                     elif contrast_ratio(t["text_primary"], got) < 3.0:
@@ -3617,35 +3761,52 @@ def test_history_header_icons_are_drawn_at_their_display_size(main_window, qapp)
             f"显示 {b.iconSize()} —— 位图被缩放, 描边会糊"
 
 
-def test_open_drawers_follow_the_persona_accent(main_window, qapp):
-    """切角色后, **开着**的抽屉标题色必须跟着走 —— 否则同一只抽屉里新旧两套色
+def test_open_drawers_follow_the_theme(main_window, qapp):
+    """抽屉标题色必须**随主题**重下发 —— v3 里它取 text_primary, 不再吃角色色
 
-    P3A-6 终审实测: 切到流萤后 Rail 已换色, 但角色/数据/历史三只抽屉的标题恒为旧
-    主题的 #00e5ff(t.neon_cyan, 与角色无关), 只有记忆抽屉跟随(它用令牌 primary)。
-    修法两件一起: chrome 改认领 #GlassDrawerTitle 契约(色 = 令牌 primary) +
-    切角色重开还开着的抽屉(内容是按角色烘出来的, 不重开就跟不上)。
+    v2 的判据是"切角色后标题色 == 新角色 primary"(抽屉标题当时染角色色)。v3
+    「台面」把抽屉标题收回 text_primary, 取舍是明确的:
+      · 抽屉是**中性容器**; 同一屏里 rail 选中态、数据卡左色条、输入行已经在承担
+        角色色, 标题再染一次, 一只抽屉里会出现三处同色高饱和块;
+      · 标题是"栏目名"(角色/数据/记忆), 它该跟**主题**变, 不该跟"现在聊谁"变。
+    判据换成 v3 的真相, 同时仍守住旧病(色是构造期烘死的, 不重下发就停在旧档):
+      ① 四只抽屉都认领 #GlassDrawerTitle(口径一致, 不靠各自内联表);
+      ② 该档标题色 == 该档 text_primary;
+      ③ 两档必须不同(dark != light), 否则"重下发"这件事根本没被守住。
+    角色色跟随由 test_data_drawer_cards_use_the_token_accent 与 rail 选中态守。
     """
     from PyQt6.QtGui import QPalette
     from PyQt6.QtWidgets import QLabel
+
     from src.gui import styles
 
     _realize(main_window, qapp)
+    seen = {}
     try:
-        for attr, opener, _w in _DRAWERS:
-            getattr(main_window, opener)(None)
-            _pump(qapp, 400)
-            assert getattr(main_window, attr).is_open, f"前置: {attr} 没开"
-            main_window._update_persona_ui("流萤")
-            _pump(qapp, 400)
-            lbl = getattr(main_window, attr).content.findChild(QLabel, "GlassDrawerTitle")
-            assert lbl is not None, \
-                f"{attr} 里没有 #GlassDrawerTitle 标题 —— 四只抽屉的口径不一致"
-            want = styles.resolved_tokens()["primary"]
-            got = _label_ink(lbl, QPalette.ColorRole.WindowText)
-            assert got == want, \
-                f"{attr} 切角色后标题色 {got} != 新角色 primary {want}(还留着旧角色的色)"
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            t = styles.resolved_tokens()
+            for attr, opener, _w in _DRAWERS:
+                getattr(main_window, opener)(None)
+                _pump(qapp, 400)
+                assert getattr(main_window, attr).is_open, f"前置: {attr} 没开"
+                lbl = getattr(main_window, attr).content.findChild(
+                    QLabel, "GlassDrawerTitle")
+                assert lbl is not None, \
+                    f"{attr} 里没有 #GlassDrawerTitle 标题 —— 四只抽屉的口径不一致"
+                got = _label_ink(lbl, QPalette.ColorRole.WindowText)
+                assert _same_color(got, t["text_primary"]), \
+                    f"{attr}/{mode} 标题色 {got} != 令牌 text_primary {t['text_primary']}"
+                seen.setdefault(attr, {})[mode] = got
+        for attr, pair in seen.items():
+            assert not _same_color(pair["dark"], pair["light"]), \
+                f"{attr} 两档标题同色({pair['dark']}) —— 切主题没重下发(构造期烘死的色)"
     finally:
-        styles.set_persona_accent("silver_wolf")
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)
 
 
 def test_new_session_from_sidebar_hides_every_drawer(main_window, qapp, monkeypatch):
@@ -4096,7 +4257,7 @@ def test_midlayer_stylesheet_is_near_cascade_not_truncation(qapp):
             try:
                 want = _CASCADE_MID if who == "中间层" else contract
                 got = tgt.palette().color(QPalette.ColorRole.WindowText).name()
-                assert got == want, (
+                assert _same_color(got, want), (
                     f"{name}: 墨色 {got}, 期望{who}的 {want} —— 判据变了, 先复核 "
                     f"qstylesheetstyle 的合并规则")
             finally:
@@ -4155,7 +4316,7 @@ def test_persona_card_accent_is_the_token_accent(main_window, qapp, persona_name
             got = QColor(img.pixel(1, img.height() // 2))       # 左色条(4px 宽实心)
             want = resolve(persona_name, mode)["primary"]
             card.deleteLater()
-            assert got.name() == want, (
+            assert _same_color(got.name(), want), (
                 f"{mode} 档 {persona_name} 卡左色条 {got.name()} != 令牌层主色 {want} "
                 f"—— 卡片还在用旧霓虹串?")
     finally:
@@ -4242,9 +4403,47 @@ def test_persona_header_badge_follows_the_token_accent(main_window, qapp, person
     P4-2 之前这里是 `info.get("color", theme().neon_cyan)`: 银狼标签恒为霓虹青
     #00e5ff, 而紧挨着它的气泡/发送键是电光蓝紫 #6f7bff —— 同一个角色在同一个界面
     里两个颜色, 且浅色档也不变(旧串与模式无关)。
-    判据取控件的**最终下发值**(QSS 的 `color` 会被 QStyleSheetStyle 写进调色板,
-    见 _label_ink), 而不是字形像素 —— 本机 ff 平台字形受抗锯齿影响, 纯墨像素太少。
+    判据在 v3(2026-11-01)换了一层: NeonBadge 被重写成"透明底 + 只有彩色文字"的
+    叶子像素件(18px 高、10px mono), 像素取样会落在透明区取到 #000000 —— 那不是
+    "色错了", 是"它根本没有底"。所以这里断它**存着**的色(`_color`, set_color 的
+    唯一真源)与它下发的那条内联表(`color: <accent>`), 并断"没有不透明底色"
+    (v3 口径: 头部不出现底色块)。"这个色到底上没上屏"由下面那条渲染门禁守。
     变异: 把 accent 改回 info["color"] → 本条红。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import resolve
+
+    _realize(main_window, qapp)
+    badge = main_window._header_style_badge
+    try:
+        for mode, switch in (("dark", "night"), ("light", "day")):
+            main_window._on_theme_switch(switch)
+            qapp.processEvents()
+            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
+            main_window._update_persona_ui(persona_name)
+            qapp.processEvents()
+            want = resolve(persona_name, mode)["primary"]
+            assert _same_color(badge._color, want), (
+                f"{mode} 档 {persona_name} 头部标签色 {badge._color} != 令牌层主色 {want} "
+                f"—— 标签还在用旧霓虹串?")
+            sheet = badge.styleSheet().lower()
+            assert want.lower() in sheet, \
+                f"{mode} 档标签的内联表里没有 {want}: {badge.styleSheet()!r}"
+            assert "background: transparent" in sheet, \
+                f"v3 的 NeonBadge 是透明底(不再有底色块): {badge.styleSheet()!r}"
+    finally:
+        main_window._on_theme_switch("night")
+        styles.set_theme_mode("dark")
+        _restore_persona(main_window, qapp)
+
+
+def test_persona_header_badge_ink_reaches_the_widget(main_window, qapp):
+    """渲染门禁: 标签的色必须真的落进调色板(内联表的选择器得匹配到自己)
+
+    v3 把 badge 改成"透明底 + 彩色文字"之后, 色只走**控件自己的**内联表一条路
+    —— 表里的选择器写的是 `#{objectName}`, 于是"有没有 objectName"直接决定这个
+    色是否生效。没有它时 Qt 用不上这条规则, WindowText 落回默认黑, 而"色对了"的
+    字符串/存储值断言全绿 —— 这正是本条存在的理由(它断的是**上屏值**)。
     """
     from PyQt6.QtGui import QPalette
 
@@ -4253,17 +4452,14 @@ def test_persona_header_badge_follows_the_token_accent(main_window, qapp, person
 
     _realize(main_window, qapp)
     try:
-        for mode, switch in (("dark", "night"), ("light", "day")):
-            main_window._on_theme_switch(switch)
-            qapp.processEvents()
-            assert styles.get_theme_mode() == mode, "前置: 模式没切过去"
-            main_window._update_persona_ui(persona_name)
-            qapp.processEvents()
-            got = _label_ink(main_window._header_style_badge, QPalette.ColorRole.WindowText)
-            want = resolve(persona_name, mode)["primary"]
-            assert got == want, (
-                f"{mode} 档 {persona_name} 头部标签 {got} != 令牌层主色 {want} "
-                f"—— 标签还在用旧霓虹串?")
+        main_window._on_theme_switch("night")
+        main_window._update_persona_ui("银狼")
+        qapp.processEvents()
+        want = resolve("银狼", "dark")["primary"]
+        got = _label_ink(main_window._header_style_badge, QPalette.ColorRole.WindowText)
+        assert _same_color(got, want), (
+            f"头部标签的上屏墨色 {got} != 令牌主色 {want} —— 它的内联表没生效"
+            f"(选择器匹配不到自己, 见 main_window.py:535)")
     finally:
         main_window._on_theme_switch("night")
         styles.set_theme_mode("dark")
@@ -4290,12 +4486,13 @@ def test_persona_header_badge_follows_a_theme_switch(main_window, qapp, persona_
     标签色是 set_color() 烘进控件**自己**样式表的, 不落在 _refresh_theme_surfaces
     那几条 QSS 的覆盖范围里; 而 P4-2 之前它又是模式无关的旧霓虹串, 所以"切主题不刷"
     一直看不出来。改成令牌层后不补这个钩子, 浅色档会留着深色档的色。
+    v3 起判据读 `_color` 存储值(不是 palette): NeonBadge 现在是透明底叶子件,
+    palette 是否被那条内联表写中取决于它的 objectName(那条路径另有渲染门禁守着),
+    而"切主题有没有重下发"这件事的真源就是 set_color 存进去的值。
     参数化的第二个角色是必须的: 只测一个角色时, 钩子里把角色名写死成那一个也全绿
     (质量审查实测的盲区)。
     变异: 删掉 _refresh_theme_surfaces 里那段 set_color → 本条红。
     """
-    from PyQt6.QtGui import QPalette
-
     from src.gui import styles
     from src.gui.design_tokens import resolve
 
@@ -4305,17 +4502,17 @@ def test_persona_header_badge_follows_a_theme_switch(main_window, qapp, persona_
         main_window._update_persona_ui(persona_name)
         qapp.processEvents()
         badge = main_window._header_style_badge
-        dark = _label_ink(badge, QPalette.ColorRole.WindowText)
+        dark = badge._color
 
         main_window._on_theme_switch("day")            # 只动主题, 不重下发角色
         qapp.processEvents()
-        light = _label_ink(badge, QPalette.ColorRole.WindowText)
+        light = badge._color
 
         want_dark = resolve(persona_name, "dark")["primary"]
         want_light = resolve(persona_name, "light")["primary"]
         assert want_dark != want_light, "前置: 该角色两档同色, 本条无区分度"
-        assert dark == want_dark, f"深色档标签 {dark} != {want_dark}"
-        assert light == want_light, (
+        assert _same_color(dark, want_dark), f"深色档标签 {dark} != {want_dark}"
+        assert _same_color(light, want_light), (
             f"切浅色后标签 {light} 没跟到 {want_light} —— 切主题没重下发角色色")
     finally:
         main_window._on_theme_switch("night")
@@ -4357,7 +4554,7 @@ def test_persona_header_avatar_fallback_uses_the_token_accent(main_window, qapp,
             finally:
                 avatar._pixmap = saved
             want = resolve(persona_name, mode)["primary"]
-            assert got == want, (
+            assert _same_color(got, want), (
                 f"{mode} 档 {persona_name} 无立绘头像圆盘 {got} != 令牌层主色 {want} "
                 f"—— 还是构造期的旧霓虹青?")
     finally:
@@ -4435,7 +4632,7 @@ def test_data_drawer_cards_use_the_token_accent(main_window, qapp):
             img = cards[0].grab().toImage()
             got = QColor(img.pixel(1, img.height() // 2)).name()
             want = resolve(persona_name, mode)["primary"]
-            assert got == want, (
+            assert _same_color(got, want), (
                 f"{mode} 档数据卡左色条 {got} != 令牌层主色 {want} —— 还在用旧霓虹串?")
     finally:
         main_window._on_theme_switch("night")
@@ -4507,7 +4704,7 @@ def test_titlebar_accented_widgets_have_no_inline_sheet(main_window, qapp):
     变异: 给 logo 挂回内联 `color: #00e5ff` → 本条红; ✕ 的 hover 改回
     theme().neon_pink → 本条红。
     """
-    from PyQt6.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QLabel, QWidget
 
     from src.gui import styles
 
@@ -4515,10 +4712,11 @@ def test_titlebar_accented_widgets_have_no_inline_sheet(main_window, qapp):
     bar_qss = main_window._titlebar.styleSheet()
     tok = styles.resolved_tokens()
 
-    logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
-    assert logo is not None, "◆ logo 没认领 #titleBarLogo"
+    # v3(2026-11-01): logo 从 QLabel("◆") 换成自绘的 BrandMark —— 按 QWidget 找
+    logo = main_window._titlebar.findChild(QWidget, "titleBarLogo")
+    assert logo is not None, "品牌标记没认领 #titleBarLogo"
     assert logo.styleSheet() == "", \
-        f"◆ logo 自带内联表, 会压过条上那份: {logo.styleSheet()!r}"
+        f"品牌标记自带内联表, 会压过条上那份: {logo.styleSheet()!r}"
     assert "#titleBarLogo" in bar_qss, "条上没有 #titleBarLogo 这条规则"
 
     # 名字 ↔ 字形 的对应(复核补)。上面所有判据都是"按名字找控件 → 比这个名字应得的
@@ -4535,26 +4733,50 @@ def test_titlebar_accented_widgets_have_no_inline_sheet(main_window, qapp):
         # (`f"#{name}" in bar_qss`)连 `#titleBarClose2` 都判真, 毫无区分度(实测)。
         assert re.search(rf"#{name}\s*[,{{]", bar_qss), f"条上没有 #{name} 这条规则"
 
-    # 三件纯文字同理认领(复核补: 收口前它们各挂内联旧 `text_*`, 见上面那条用例)
-    for name in ("titleBarTitle", "titleBarPersona", "titleBarWechat"):
+    # v3(2026-11-01): 标题条**不再显示角色名** —— 与下方 #personaHeader 重复。
+    # 控件保留(objectName 仍是 titleBarPersona: _update_persona_ui 按名找它改文字),
+    # 但已 hide() 且**不在布局里**: 不占位、不参与最小宽度、也不上屏。
+    # 旧判据"条上必须有这个控件 + 它零内联表 + 达对比度"因此全部作废 —— 不是它错了,
+    # 是 v3 把这一件从"上屏元素"降级成"隐藏的状态载体"。
+    persona = main_window._persona_label
+    assert persona is not None, "v3 仍保留 _persona_label(只是隐藏)"
+    assert persona.objectName() == "titleBarPersona"
+    assert persona.isHidden(), "v3 标题条不放角色名 —— 它必须保持隐藏"
+    assert main_window._titlebar.layout().indexOf(persona) == -1, \
+        "角色名不该在标题条布局里(隐藏了也仍会占位/参与最小宽度计算)"
+    assert re.search(r"#titleBarPersona\s*[,{]", bar_qss), \
+        "条上仍应保留 #titleBarPersona 规则(控件是隐藏态, 不是删掉)"
+
+    # 现役的两件纯文字
+    for name in ("titleBarTitle",):
         lbl = main_window._titlebar.findChild(QLabel, name)
         assert lbl is not None, f"条上没有认领 #{name}"
         assert lbl.styleSheet() == "", f"{name} 自带内联表: {lbl.styleSheet()!r}"
         assert re.search(rf"#{name}\s*[,{{]", bar_qss), f"条上没有 #{name} 这条规则"
 
-    # hover 色: 齿轮 = 角色色, 关闭 = 令牌 error(语义是"关闭/破坏性", 且按模式折叠)
-    hover_gear = _qss_rule(bar_qss, "QPushButton#titleBarSettings:hover")
-    hover_close = _qss_rule(bar_qss, "QPushButton#titleBarClose:hover")
-    assert tok["primary"] in hover_gear, f"⚙ 的 hover 没取角色色: {hover_gear!r}"
-    assert tok["error"] in hover_close, f"✕ 的 hover 没取令牌 error: {hover_close!r}"
+    # v5 徽记是 NeonBadge: **叶子像素件**, 按 CLAUDE.md 的豁免自带一条内联表
+    # (色在构造参数/ set_color 里给)。所以这里断"色对不对 + 有没有不透明底",
+    # 而不是"有没有表" —— 拿契约件的规矩去要求它会把 v3 的正确实现判红。
+    badge = main_window._titlebar_version_badge
+    assert _same_color(badge._color, tok["primary"]), \
+        f"v5 徽记的色 {badge._color} != 令牌 primary {tok['primary']}"
+    assert "background: transparent" in badge.styleSheet().lower(), \
+        f"v3 徽记是透明底(不再有底色块): {badge.styleSheet()!r}"
+    assert re.search(r"#titleBarVersion\s*[,{]", bar_qss), "条上没有 #titleBarVersion 规则"
 
-    # ─ 的 hover **墨色**(复核补): 它此前是条上唯一一条取色路径**连字符串门禁都没断**
-    # 的 —— 像素门禁只看**填充**, 把墨色单独换成 error 时 7 条门禁全绿(实测)。
-    # 而离屏三只键矩形内 Enter 前后**一个字形像素都没有**(调色板 ButtonText 也逐字节
-    # 相同) ⇒ hover 墨色**只能**断字符串。既然只能断字符串, 就必须断全: ⚙/✕ 断了, ─ 漏了。
+    # hover(声明面): v3 三键统一"提亮成 text_primary + 16% 白底", 唯一例外是 ✕ ——
+    # 它是破坏性动作, hover 整块压成令牌 error 底 + 白字。v2 的分工(⚙ = 角色色、
+    # ✕ = error 墨色)已作废, 拿旧口径写会把 v3 的正确实现判红。
+    hover_gear = _qss_rule(bar_qss, "QPushButton#titleBarSettings:hover")
     hover_min = _qss_rule(bar_qss, "QPushButton#titleBarMin:hover")
-    assert tok["text_secondary"] in hover_min, \
-        f"─ 的 hover 没取令牌 text_secondary: {hover_min!r}"
+    hover_close = _qss_rule(bar_qss, "QPushButton#titleBarClose:hover")
+    for glyph, rule in (("⚙", hover_gear), ("─", hover_min)):
+        assert tok["text_primary"].lower() in rule.lower(), \
+            f"{glyph} 的 hover 墨色没取令牌 text_primary: {rule!r}"
+    assert tok["error"].lower() in hover_close.lower(), \
+        f"✕ 的 hover 没取令牌 error 底: {hover_close!r}"
+    assert "#ffffff" in hover_close.lower(), \
+        f"✕ 的 hover 是 error 实色块, 字必须转白: {hover_close!r}"
 
 
 def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
@@ -4602,18 +4824,19 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
             # Theme.text_primary ⇒ 浅色档启动时墨色停在深色档的 #f0e8ff、对条底
             # #ede4ff 只有 **1.03:1**(字形照画, 等于看不见)。旧门禁只断三只键,
             # 量不到它。
+            # v3(2026-11-01): titleBarPersona 不再上屏(角色名与下方角色头部重复),
+            # 它已 hide() 且不在布局里 —— 从本表移除; 它的"必须隐藏"由
+            # test_titlebar_accented_widgets_have_no_inline_sheet 钉住。
             for name, key in (("titleBarSettings", "text_hint"),
                               ("titleBarMin", "text_hint"),
                               ("titleBarClose", "text_hint"),
-                              ("titleBarTitle", "text_primary"),
-                              ("titleBarPersona", "text_hint"),
-                              ("titleBarWechat", "text_hint")):
+                              ("titleBarTitle", "text_primary")):
                 w = main_window._titlebar.findChild(QLabel, name) or \
                     _titlebar_button(main_window, name)
                 role = (QPalette.ColorRole.ButtonText if w.inherits("QPushButton")
                         else QPalette.ColorRole.WindowText)
                 ink = _label_ink(w, role)
-                if ink != tok[key]:
+                if not _same_color(ink, tok[key]):
                     bad.append(f"{mode}: {name} 墨色 {ink} != 令牌 {key} "
                                f"{tok[key]}")
                 got = _contrast_ratio(ink, bar_bg)
@@ -4642,7 +4865,7 @@ def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name)
     在徽记那半变红; 条上 #titleBarLogo 的色写死 #00e5ff → 也在本条变红。
     """
     from PyQt6.QtGui import QPalette
-    from PyQt6.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui import styles
     from src.gui.design_tokens import resolve
@@ -4655,21 +4878,24 @@ def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name)
         main_window._on_theme_switch("night")
         main_window._update_persona_ui(persona_name)
         qapp.processEvents()
-        logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
-        got_logo_dark = _label_ink(logo, QPalette.ColorRole.WindowText)
+        logo = main_window._titlebar.findChild(QWidget, "titleBarLogo")
+        got_logo_dark = _brand_ink(logo)
         got_badge_dark = _label_ink(main_window._titlebar_version_badge, QPalette.ColorRole.WindowText)
 
         main_window._on_theme_switch("day")      # 只动主题, 不重下发角色
         qapp.processEvents()
-        got_logo_light = _label_ink(logo, QPalette.ColorRole.WindowText)
+        got_logo_light = _brand_ink(logo)
         got_badge_light = _label_ink(main_window._titlebar_version_badge, QPalette.ColorRole.WindowText)
 
-        assert got_logo_dark == want_dark, f"深色档 ◆ {got_logo_dark} != {want_dark}"
-        assert got_logo_light == want_light, (
-            f"切浅色后 ◆ {got_logo_light} 没跟到 {want_light} —— 没人重发条上那份 QSS?")
-        assert got_badge_dark == want_dark, f"深色档 v4 徽记 {got_badge_dark} != {want_dark}"
-        assert got_badge_light == want_light, (
-            f"切浅色后 v4 徽记 {got_badge_light} 没跟到 {want_light} —— 徽记的色是"
+        assert _same_color(got_logo_dark, want_dark), \
+            f"深色档 品牌标记 {got_logo_dark} != {want_dark}"
+        assert _same_color(got_logo_light, want_light), (
+            f"切浅色后 品牌标记 {got_logo_light} 没跟到 {want_light} —— "
+            f"它在自己 paintEvent 里现取令牌, 没 update() 就还是旧色")
+        assert _same_color(got_badge_dark, want_dark), \
+            f"深色档 v5 徽记 {got_badge_dark} != {want_dark}"
+        assert _same_color(got_badge_light, want_light), (
+            f"切浅色后 v5 徽记 {got_badge_light} 没跟到 {want_light} —— 徽记的色是"
             f"烘进自己样式表的, 不单独重发就不动")
     finally:
         main_window._on_theme_switch("night")
@@ -4685,7 +4911,7 @@ def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
     变异: 删掉 _update_persona_ui 里的 self._refresh_titlebar() → 本条红。
     """
     from PyQt6.QtGui import QPalette
-    from PyQt6.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QWidget
 
     from src.gui import styles
     from src.gui.design_tokens import ACCENTS, resolve
@@ -4705,15 +4931,18 @@ def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
     try:
         main_window._update_persona_ui(here_name)
         qapp.processEvents()
-        logo = main_window._titlebar.findChild(QLabel, "titleBarLogo")
+        logo = main_window._titlebar.findChild(QWidget, "titleBarLogo")
         badge = main_window._titlebar_version_badge
-        assert _label_ink(logo, QPalette.ColorRole.WindowText) == want_here, "前置: 起点就不是当前角色色"
+        assert _same_color(_brand_ink(logo), want_here), \
+            "前置: 起点就不是当前角色色"
 
         main_window._update_persona_ui(other)
         qapp.processEvents()
-        got_logo = _label_ink(logo, QPalette.ColorRole.WindowText)
+        got_logo = _brand_ink(logo)
         got_badge = _label_ink(badge, QPalette.ColorRole.WindowText)
-        assert got_logo == want_other, f"切角色后 ◆ 仍是 {got_logo}, 应为 {want_other}"
-        assert got_badge == want_other, f"切角色后 v4 徽记仍是 {got_badge}, 应为 {want_other}"
+        assert _same_color(got_logo, want_other), \
+            f"切角色后 品牌标记 仍是 {got_logo}, 应为 {want_other}"
+        assert _same_color(got_badge, want_other), \
+            f"切角色后 v5 徽记仍是 {got_badge}, 应为 {want_other}"
     finally:
         _restore_persona(main_window, qapp)

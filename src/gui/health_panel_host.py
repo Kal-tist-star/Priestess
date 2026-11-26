@@ -38,9 +38,29 @@ class HealthPanelMixin:
         整个进程。且删掉 Rail 的数据按钮后，这里是数据仪表盘唯一入口。
         """
         more_menu.addAction("数据仪表盘", lambda: self._on_nav_data(None))
+        more_menu.addAction("情绪状态", self._open_emotion_panel)
         more_menu.addAction("新建会话", self._new_session_from_sidebar)
         # 放 ⋯ 而不是 Rail: Rail 只摆高频四个，"怀疑不对劲时"才点的东西不该占位。
         more_menu.addAction("健康自检", self._open_health_panel)
+
+    def _open_emotion_panel(self):
+        """打开情绪与身体状态面板（非模态、懒建、复用同一只）。
+
+        与 `_open_health_panel` 同一个理由：状态是活的，每次点开都要重新取一遍，
+        而不是拿上次打开时的快照。关掉不销毁，再点开直接 `refresh()`。
+        """
+        from .emotion_panel import EmotionPanel
+
+        panel = getattr(self, "_emotion_panel", None)
+        if panel is None:
+            panel = EmotionPanel(self)
+            self._emotion_panel = panel
+        else:
+            panel.refresh()
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+        return panel
 
     def _open_health_panel(self):
         """打开健康自检（非模态、懒建、复用同一只）。

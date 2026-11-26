@@ -137,3 +137,15 @@ def test_pet_enabled_survives_roundtrip():
     c.pet_enabled = False
     assert c.to_dict()["ui"]["pet_enabled"] is False
     assert AppConfig.from_dict(c.to_dict()).pet_enabled is False
+
+
+def test_two_open_settings_instances_merge_different_edits(tmp_path):
+    from src.models.config import ConfigManager
+    path = str(tmp_path / "settings.json")
+    first, second = ConfigManager(path), ConfigManager(path)
+    first.set("ui.theme", "light")
+    second.config.deepseek_model = "synthetic-model"
+    second.save_config()
+    loaded = ConfigManager(path)
+    assert loaded.config.theme == "light"
+    assert loaded.config.deepseek_model == "synthetic-model"

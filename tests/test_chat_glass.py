@@ -222,53 +222,94 @@ def test_bubbles_claim_the_contracts(chat):
         assert not b.styleSheet(), f"{role} 气泡仍有内联样式表, 会盖掉契约"
 
 
-def test_user_bubble_uses_the_persona_gradient(chat):
-    """用户气泡底必须是角色专属色渐变, 且**随角色变化**
+def test_user_bubble_is_a_solid_persona_slab(chat):
+    """v3「台面」: 用户气泡是**实心**角色色 —— 无渐变、无尖角
 
-    这条同时锁死三件事: 契约生效、渐变真的画出来了、切角色后跟着变
-    (bubble_me_stops 在 P3B 之前零消费, 这是它的首个消费者)。
+    v2 的判据是"两点取色不同(有渐变)"; v3 把判据**反过来**: 整块同色, 且必须等于
+    `bubble_me_stops[0]`(角色专属), 同时契约里**不许**再出现 qlineargradient。
+    三件事一起锁: 契约生效、真的画成了实心、切角色后跟着变。
+
+    (v2 快照: 旧断言 `tl != br` —— 它锁的是渐变这个已作废的视觉语言, 不是"气泡该有
+    角色色"这个意图。意图保住了, 判据换成 v3 的实心。)
     """
     from src.gui import styles
 
-    colors = {}
+    seen = {}
     for persona in ("silver_wolf", "flare"):
         styles.set_persona_accent(persona)
         chat.clear_messages()
         chat._add_message("user", "同一句话", persona)
         chat.grab()
         b = _bubble_of(chat, "user")
-        # 取气泡内部两点: 130° 是向右下, 故左上与右下应不同(渐变)
-        tl = _px(b, 4, 4)
-        br = _px(b, max(b.width() - 5, 1), max(b.height() - 5, 1))
-        assert tl != br, f"{persona}: 气泡底不是渐变(两点同色 {tl})"
-        colors[persona] = (tl, br)
+        solid = styles.resolved_tokens()["bubble_me_stops"][0]
+        # 三个点全取在**顶部 padding 带**(y=3): v3 的 padding 是 9px 13px,
+        # 文字从 y≈9 才开始 ⇒ y=3 一定只有底色, 不会被字形墨迹污染。
+        # (第一版把点取在 y=h/2 —— 那正好是文字基线所在的带, "你好" 的白色
+        #  字芯与蓝底混成 #c6c9f1, 于是判据误报"不是实心"。断的是底, 就别去
+        #  碰墨。) 圆角 radius=10, 在 y=3 处 x≥3 已被填满, 所以横向取 1/4、1/2、3/4。
+        pts = ((b.width() // 4, 3), (b.width() // 2, 3), (b.width() * 3 // 4, 3))
+        for x, y in pts:
+            got = _px(b, x, y)
+            assert _max_channel_delta(got, solid) <= 2, (
+                f"{persona}: 气泡底不是实心角色色 —— ({x},{y}) 取到 {got}, "
+                f"期望 bubble_me_stops[0]={solid}")
+        # 跨角色比较也用 padding 上的点(中心点是墨色, 拿它比没意义)
+        seen[persona] = _px(b, b.width() // 2, 3)
 
-    assert colors["silver_wolf"] != colors["flare"], \
+        rule = re.search(r"#GlassUserBubble\s*\{([^}]*)\}", chat.msg_container.styleSheet())
+        assert rule, "契约里没有 #GlassUserBubble 规则"
+        assert "qlineargradient" not in rule.group(1), (
+            f"{persona}: v3 用户气泡又用回渐变了 —— 台面口径是实心底")
+
+    assert seen["silver_wolf"] != seen["flare"], \
         "切角色后用户气泡颜色没变 —— 说明用的不是角色专属色"
 
 
-def test_ai_bubble_border_is_the_persona_accent(chat):
-    """AI 气泡 = 卡片底 + 角色色 22% 描边(spec §5)"""
+def test_ai_bubble_is_a_card_with_the_border_token(chat):
+    """v3: AI 气泡 = bg_card 底 + 契约 border 描边(不再是角色色 22%)
+
+    v2 的快照是"描边随角色变化"。v3 把描边降级为**中性分隔线**(`border` 令牌),
+    所以那条判据**反了** —— 现在要断的是"描边 == border 令牌, 且跨角色不变"。
+    同时保留 v2 那条真正有价值的坑: AI 气泡是 QTextBrowser(QAbstractScrollArea),
+    它的**视口**才是实际绘制者(P3A-5 的白板缺陷就是同一机制: 视口吃调色板 Window
+    色, 缺 background 规则时深色下是 #efefef), 所以底必须真的画出来。
+    """
     from src.gui import styles
 
-    edges = {}
+    edges, centers = {}, {}
     for persona in ("silver_wolf", "flare"):
         styles.set_persona_accent(persona)
         chat.clear_messages()
         chat._add_message("assistant", "回复", persona)
         chat.grab()
         b = _bubble_of(chat, "assistant")
+        t = styles.resolved_tokens()
         mid_y = b.height() // 2
-        edges[persona] = (_px(b, 0, mid_y), _px(b, 1, mid_y))
-        # ⚠️ 底必须真的画出来: AI 气泡是 QTextBrowser(QAbstractScrollArea),
-        # 它的**视口**才是实际绘制者 —— P3A-5 的白板缺陷就是同一机制
-        # (视口吃调色板 Window 色, 缺 background 规则时深色下是 #efefef)。
-        center = _px(b, b.width() // 2, max(b.height() // 2, 1))
-        assert center != "#efefef", \
-            f"{persona}: AI 气泡底露出调色板 Window 色 —— 视口没吃到契约背景"
+        edges[persona] = _px(b, 0, mid_y)     # 1px 直边取外缘 = 描边色
+        assert _max_channel_delta(edges[persona], t["border"]) <= 2, (
+            f"{persona}: AI 气泡描边 {edges[persona]} != 契约 border 令牌 {t['border']}")
+        centers[persona] = _px(b, b.width() // 2, max(b.height() // 2, 1))
+        # ⚠️ 容差 6 而不是 2: 视口那层还压了一点点白纱(实测 #1e2024 vs 令牌
+        # #1A1C20 —— 每通道差 4, 约等于 2% 白)。这不是"没吃到契约背景", 是背景
+        # 之上还有一层; 断的仍然是"底取自 bg_card, 而不是调色板白板"。
+        # 容器底在这里不能当 backdrop 用: msg_container 本身不铺底(取样得
+        # #efefef 的调色板白), 合成出来反而是错的。
+        assert _max_channel_delta(centers[persona], t["bg_card"]) <= 6, (
+            f"{persona}: AI 气泡底 {centers[persona]} != bg_card {t['bg_card']} —— "
+            f"视口没吃到契约背景(露调色板 Window 色就是 P3A-5 的白板)")
+        from PyQt6.QtGui import QColor
+        assert QColor(centers[persona]).lightness() < 120, (
+            f"{persona}: AI 气泡底 {centers[persona]} 是块亮底 —— P3A-5 的调色板"
+            f"白板回来了(深色下视口会退成 #efefef)")
+        rule = re.search(r"#GlassAiBubble\s*\{([^}]*)\}", chat.msg_container.styleSheet())
+        assert rule and re.search(r"border:\s*1px solid", rule.group(1)), (
+            "v3 AI 气泡必须是 1px solid 描边(台面口径), 契约里没有")
+        assert t["bg_card"].lower() in rule.group(1).lower(), (
+            f"v3 AI 气泡底的来源不是 bg_card 令牌: {rule.group(1).strip()!r}")
 
-    assert edges["silver_wolf"] != edges["flare"], \
-        "AI 气泡描边没随角色色变化"
+    assert edges["silver_wolf"] == edges["flare"], (
+        "AI 气泡描边又跟着角色色变了 —— v3 起它是一条中性分隔线; "
+        "若这是有意的设计变更, 请先改 spec 再来改本门禁")
 
 
 def test_timestamp_claims_the_contract(chat):
@@ -529,7 +570,7 @@ def test_chat_text_fonts_are_px_from_one_source(chat, qapp):
 
     变异实测(两条都必须红):
       ① apply_glass 不把 scale 传给 glass_qss → ① 就红(下发的契约停在 13px,
-         期望 19px); 下面的 ②~⑤ 自然也不再被执行
+         期望 22px = body 档在 base 19 下的值); 下面的 ②~⑤ 自然也不再被执行
       ② px_font 改回 setPointSize → ③ 红(pixelSize()=-1 pointSize()=19);
          单独探针复核 ④ 同样红(pixelSize()=-1 pointSize()=16)——
          两处都是 setPointSize 的确定信号, 不依赖字体库
@@ -549,8 +590,13 @@ def test_chat_text_fonts_are_px_from_one_source(chat, qapp):
         chat._add_message("user", "你好", "银狼")
         chat._add_message("assistant", "回复", "银狼")
 
-        want = styles.chat_font_px()
-        assert want == scaled_px(FONT_SIZES["sub"], base) == base, want
+        want = styles.chat_font_px(FONT_SIZES["body"])
+        # v3: 气泡与 markdown 正文同属 **body 档** —— `theme_v3` 的
+        # #Glass{User,Ai}Bubble 与 `markdown_renderer._get_base_font_size()` 都取
+        # FONT_SIZES["body"](15 → base 19 时 22px)。v2 这里写的是
+        # `chat_font_px()` 的**默认档 sub**(→19), 那是"气泡=正文档"的旧口径快照;
+        # 判据的本意"三处同源"没变, 换的只是共同的那个档位。
+        assert want == scaled_px(FONT_SIZES["body"], base) != base, want
 
         # ① 契约侧: 两条气泡字号必须相等, 且 == 出口
         qss = chat.msg_container.styleSheet()
@@ -758,10 +804,16 @@ def test_clear_messages_drops_the_stream_cursors(chat, qapp):
 
     序列: 会话 A 的末条是 assistant(30 秒前) → clear_messages()(切主题/切角色/建分支
     都走它) → 会话 B 的**首条**也是 assistant(10 秒前, 与 A 的末条相距 20 秒 < 120 秒)。
-    修前: B 的首条被判成"连续消息"—— 头像被吞掉、行距从 5 压到 1(它接的是**上一个
-    会话**的末条, 因果完全是错的)。修后: 它是新流的第一条, 行距 5、头像在位。
+    修前: B 的首条被判成"连续消息"—— 头像被吞掉、行距从「独立条」压到「连续条」(它接的
+    是**上一个会话**的末条, 因果完全是错的)。修后: 它是新流的第一条, 头像在位、行距是
+    独立条那档。
 
-    变异: 删掉 clear_messages() 里的清零 → 本用例红(行距 1 / 头像 hidden)。
+    ⚠️ v3 起行距的**数值**是 `_render_message` 里的 `vm = 2 if is_continuation else 6`
+    —— v2 的 5/1 已作废。本用例不再钉死数字, 改断**语义**: 新会话首条的行距必须
+    大于同屏连续消息的行距(两个真实值当场比)。这样以后再调间距不会假红, 而"首条被
+    误判成连续条"这件事仍然必红 —— 那正是本用例要守的东西。
+
+    变异: 删掉 clear_messages() 里的清零 → 本用例红(首条行距 == 连续条行距 / 头像 hidden)。
     """
     from datetime import datetime as _dt, timedelta
     from src.gui.chat_widgets import AvatarLabel
@@ -784,10 +836,18 @@ def test_clear_messages_drops_the_stream_cursors(chat, qapp):
     row = rows[0]
     assert row.findChildren(AvatarLabel)[0].isHidden() is False, (
         "新会话的首条被判成了连续消息 —— 头像被吞(它接的是上一个会话的末条)")
-    assert row.layout().contentsMargins().top() == 5, (
-        f"新会话的首条用了连续消息的行距: "
-        f"{row.layout().contentsMargins().top()}(应为 5)")
-    del chat.chat_manager.current_session
+
+    # 参照系: 同屏再补一条 assistant —— 它才是**真的**连续消息, 取它的行距当基准。
+    chat._add_message("assistant", "同一会话的第二条", "流萤")
+    chat.grab()
+    rows = _message_rows(chat)
+    assert len(rows) >= 2, f"没渲染出连续消息行(实际 {len(rows)})"
+    first_vm = row.layout().contentsMargins().top()
+    cont_vm = rows[-1].layout().contentsMargins().top()
+    assert first_vm > cont_vm, (
+        f"新会话的首条用了连续消息的行距: 首条 {first_vm}px / 连续条 {cont_vm}px "
+        f"—— 首条必须比连续条松(v3: vm = 2 if is_continuation else 6)")
+    chat.chat_manager.current_session = None
 
 
 def test_avatar_glyph_uses_px_exit(qapp):
@@ -877,7 +937,6 @@ _FONT_BEARING = (
     "src/gui/history_panel.py", "src/gui/sw_decor.py",
     "src/gui/radial_menu.py",
     "scripts/preview_chat.py", "scripts/probe_bar_surface.py",
-    "scripts/probe_wechat_states.py",
 )
 
 
@@ -952,6 +1011,102 @@ def test_no_point_sized_fonts_anywhere():
 #  P6: 字号收口 —— 设置里那格字号必须到达**全界面**
 # ══════════════════════════════════════════════════════════
 
+# v3(2026-11-02): 字号从「控件自己登记」搬进了**契约 QSS** —— 这批控件的字号由
+# `theme_v3.build_qss()` 下发, 代码侧那行 `apply_px_font` 只是历史遗留。QSS 是
+# **确定性的赢家**(见下面 G4 那条的说明), 所以对它们唯一的正确期望是: **契约值**
+# 跟着 base 现算, 且档位就是这里写的那个(v3 的设计决定, 改档位要连本表一起改)。
+# 表外的名字一旦被契约写到字号 ⇒ G4 红(新控件被契约单方面钉死而代码侧无感知)。
+_CONTRACT_FONT_TIERS = {
+    "GlassCallStatus": "sub",      # 通话状态(chip 语汇, 不抢正文)
+    "GlassThinkingLabel": "sub",   # 思考中
+    "GlassStopBtn": "sub",         # ■ STOP
+    "GlassSectionTitle": "sub",    # 设置面板小标题
+    "GlassSettingHint": "sub",     # 设置项说明
+    "GlassDrawerTitle": "sub",     # 抽屉标题
+    "GlassInput": "body",          # 输入框/设置项输入, 与正文同档
+    "GlassSwitch": "sub",
+    "GlassInputHint": "hint",      # 输入行提示/字数统计
+    "GlassIconBtn": "sub",         # 输入行字形键
+    "GlassSendBtn": "sub",
+    "GlassSecondaryBtn": "sub",   # 新回复提示，复用次级按钮契约
+}
+
+
+def _contract_font_px(sheet, name):
+    """从一份契约表里取 **#name** 那条规则的 font-size(选择器可以是逗号列表)
+
+    不能复用 `_rule_font_px`: 它要求 `#name` 后面紧跟 `{`, 而 v3 有
+    `#GlassCallStatus,#GlassThinkingLabel {…}` 这种合并选择器。名字按**整词**匹配,
+    否则 #GlassInput 会误中 #GlassInputHint。
+    """
+    pat = re.compile(r"#" + re.escape(name) + r"(?![\w-])")
+    for m in re.finditer(r"([^{}]+)\{([^}]*)\}", sheet):
+        if not pat.search(m.group(1)):
+            continue
+        fm = re.search(r"font-size:\s*(\d+)px", m.group(2))
+        if fm:
+            return int(fm.group(1))
+    return None
+
+
+def _contract_host(widget):
+    """找到**下发**这个控件字号的那张契约表的主人(自带表只在本子树内生效)
+
+    返回 None = 上溯找不到 —— 调用方必须当场报错, 否则判据会静默空跑。
+    """
+    name = widget.objectName()
+    if not name:
+        return None
+    p = widget
+    while p is not None:
+        sheet = p.styleSheet()
+        # 用 _contract_font_px 而不是 `#name {…font-size` 的严格正则: v3 把
+        # `#GlassCallStatus` 与 `#GlassThinkingLabel` 写进了**逗号合并选择器**
+        # (`#GlassCallStatus,#GlassThinkingLabel { … }`), 严格形态认不出来 ——
+        # 那正是本条测试第一版误报"找不到宿主"的原因。
+        if sheet and _contract_font_px(sheet, name) is not None:
+            return p
+        p = p.parentWidget()
+    return None
+
+
+def _assert_follows_base_via_contract(widget, tier: str):
+    """字号由契约下发的控件: 拨 base → **宿主重出契约** → 断契约值与档位都对
+
+    为什么不是"拨 base 后直接读控件字体": v3 里那两个数不是一个东西。`set_base_font_size`
+    会让登记过的控件当场重发字体(`refresh_px_fonts`), 但 **QSS 只有在宿主重出契约时
+    才重算**(生产路径 = `ChatView.refresh_theme()` / `apply_theme()`, 见
+    main_window.py:1256-1268)。不重出就读到的是旧 scale 的字符串 —— 那是"契约还没
+    重出", 不是"设置没到达"。本助手把生产路径那一步补上, 于是断的是**真行为**。
+
+    ⚠️ 生产路径上"谁负责重出各宿主"这件事 v3 没做全: 设置面板的字号只在
+    `SettingsPanel.apply_theme()`(切主题)里重出, 改字号那条链只喊了 chat_view ——
+    见 test_font_size_setting_reaches_the_settings_panel(当前 xfail: 真缺陷)。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import FONT_SIZES, scaled_px
+    from src.gui.glass_decor import apply_glass
+
+    host = _contract_host(widget)
+    assert host is not None, (
+        f"{widget.objectName()} 上溯找不到下发它字号的契约表 —— 判据会静默空跑"
+        f"(契约改名了? 还是它其实没被契约管?)")
+    try:
+        for base in (19, 10, 24, 13):
+            styles.apply_font_size(base)
+            apply_glass(host)                  # 宿主重出契约(生产路径那一步)
+            want = scaled_px(FONT_SIZES[tier], base)
+            got = widget.font().pixelSize()
+            assert got == want, (
+                f"字号设置 {base} 时{widget.objectName()}(契约 {tier} 档)渲成 {got}px, "
+                f"应为 {want}px —— 契约没跟着 base 走, 或档位被改了")
+            assert _contract_font_px(host.styleSheet(), widget.objectName()) == want, (
+                f"{widget.objectName()} 的契约值不是现算的(写死了?): "
+                f"{_contract_font_px(host.styleSheet(), widget.objectName())} != {want}")
+    finally:
+        styles.apply_font_size(13)
+
+
 def _assert_follows_base(widget, design_px: int, what: str = "该控件"):
     """拨动 base, 断控件的**实际像素字号**每次都等于 scaled_px(design, base)
 
@@ -989,15 +1144,22 @@ def test_font_size_setting_reaches_the_titlebar(main_window):
     """
     from PyQt6.QtWidgets import QLabel
 
+    # v3(2026-11-01): #titleBarLogo 从 QLabel("◆") 换成自绘的 BrandMark ——
+    # 图形没有字号可言。字号这条改钉在**同一行的词标**上（#titleBarTitle），
+    # 判据强度不变：它仍然必须是 px 尺子、仍然必须跟着 base 走。
     logo = main_window.findChild(QLabel, "titleBarLogo")
-    assert logo is not None, \
-        "标题栏里找不到 #titleBarLogo —— 结构变了, 本门禁会静默变空跑, 请同步"
+    assert logo is None, (
+        "标题栏 logo 又变回 QLabel 了 —— 请把本门禁改回盯它；"
+        "自绘标记不参与字号，继续钉在 #titleBarTitle 上")
+    title = main_window.findChild(QLabel, "titleBarTitle")
+    assert title is not None, \
+        "标题栏里找不到 #titleBarTitle —— 结构变了, 本门禁会静默变空跑, 请同步"
     # 前置: 它必须已经在 **px 尺子**上。pt 口径的 QFont(pointSize=13) 读
     # pixelSize() 得 -1 —— 这正是"两条尺子"在字体对象上的可见形态。
-    assert logo.font().pixelSize() > 0, (
-        f"标题栏 logo 的字体没有像素字号(pixelSize={logo.font().pixelSize()}, "
-        f"pointSize={logo.font().pointSize()}) —— 它还在 pt 尺子上")
-    _assert_follows_base(logo, 13, "标题栏 logo")
+    assert title.font().pixelSize() > 0, (
+        f"标题栏词标的字体没有像素字号(pixelSize={title.font().pixelSize()}, "
+        f"pointSize={title.font().pointSize()}) —— 它还在 pt 尺子上")
+    _assert_follows_base(title, 12, "标题栏词标")
 
 
 def _registered_px_widgets(root):
@@ -1025,30 +1187,95 @@ def test_every_registered_px_font_follows_the_setting(main_window):
     assert len(reg) >= 30, (
         f"主窗里只找到 {len(reg)} 个登记过的控件 —— 迁移被回退, 或属性名改了")
 
+    # v3 纪要: 这批控件**同时**被登记(代码侧)与契约(QSS)写字号 ⇒ 登记值被压死。
+    # 它们是本仓"一个属性一个写入者"那条规矩的现存违反者(已记入报告), 但在 v3 里
+    # 真的说话的是契约 —— 所以这里按契约口径核: 值跟着 base 现算、档位是设计的那个。
+    # 覆盖面哨: 若它们忽然都不见了(改名/被删), 上面那句会静默变成"只核了登记件"。
+    _must_be_double_written = {"GlassCallStatus", "GlassThinkingLabel",
+                               "GlassStopBtn", "GlassSectionTitle"}
+    covered = {w.objectName() for w in reg if w.objectName() in _CONTRACT_FONT_TIERS}
+    assert _must_be_double_written <= covered, (
+        f"这些「登记 + 契约双写」的控件不在树里了: "
+        f"{sorted(_must_be_double_written - covered)} —— 覆盖会静默缩小; "
+        f"若有意改了驱动方式, 同步 _CONTRACT_FONT_TIERS")
+
     for w in reg:
         design = w.property(_PX_FONT_DESIGN)
         kind = w.property(_PX_FONT_KIND)
+        name = w.objectName()
+        if name in _CONTRACT_FONT_TIERS:
+            _assert_follows_base_via_contract(w, _CONTRACT_FONT_TIERS[name])
+            continue
         assert kind in ("sans", "mono", "mono_legacy", "brand"), (  # v2: brand=Rajdhani 品牌字
-            f"{w.objectName() or type(w).__name__} 的 kind={kind!r} 不在已知表里 —— "
+            f"{name or type(w).__name__} 的 kind={kind!r} 不在已知表里 —— "
             f"refresh 会静默跳过它(字体定格在构造那一刻)")
         _assert_follows_base(
-            w, int(design), f"{w.objectName() or type(w).__name__} ({kind})")
+            w, int(design), f"{name or type(w).__name__} ({kind})")
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "v3 真缺陷(已记入报告): 字号从控件搬进契约 QSS 后, 只有 ChatView.refresh_theme() "
+    "会重出契约; 设置面板的字号只在 SettingsPanel.apply_theme()(切主题)里重出, "
+    "而 main_window 的 ui.font_size 那条链(1256-1268)只喊了 chat_view —— "
+    "于是设置面板里 #GlassSectionTitle / #GlassSettingHint / #GlassSwitch 的字号"
+    "不跟字号设置。修好后本用例会 XPASS ⇒ 删掉这个 xfail 标记。"))
+def test_font_size_setting_reaches_the_settings_panel(main_window):
+    """**生产路径**下: 改字号设置必须到达设置面板里的契约件(当前是 v3 缺陷)
+
+    与上一条的区别: 上一条用 `apply_glass(host)` 手工重出契约来核"值算得对", 这一条
+    走**用户真实走的那条链**(`apply_font_size` + `chat_view.refresh_theme()`, 即
+    main_window.py:1256-1268), 专门盯"谁负责重出各宿主"这一环。
+    """
+    from PyQt6.QtWidgets import QLabel
+    from src.gui import styles
+    from src.gui.design_tokens import FONT_SIZES, scaled_px
+
+    title = main_window.findChild(QLabel, "GlassSectionTitle")
+    assert title is not None, "设置面板里找不到 #GlassSectionTitle —— 判据会静默空跑"
+    try:
+        for base in (19, 24, 13):
+            styles.apply_font_size(base)
+            main_window.chat_view.refresh_theme()      # 生产路径里唯一被喊的那一句
+            want = scaled_px(FONT_SIZES["sub"], base)
+            got = title.font().pixelSize()
+            assert got == want, (
+                f"字号设置 {base} 时设置面板小标题渲成 {got}px, 应为 {want}px —— "
+                f"改字号那条链没有重出设置面板的契约")
+    finally:
+        styles.apply_font_size(13)
+        main_window.chat_view.refresh_theme()
 
 
 # 已在 **px 尺子**上、但**故意**不登记字号的控件。每一条都要写明理由 ——
 # 这张表是"我知道它没走登记式下发"的**具名**清单, 不是"它不跟随字号设置"的豁免:
 # 往这里加一条 = 承认它由别的写入者驱动, 必须能说出是谁、以及为什么那样是对的。
+_PX_UNREGISTERED_TYPES_OK = {
+    # 按**类型名**豁免(而不是 objectName): 这类控件的 objectName 是空串,
+    # 名字这条路走不通。
+    # QMenu: 字号由 `theme_v3.MENU_QSS` 的 `%(menu_font_px)d` 独占下发, 值来自
+    # `styles.get_menu_style()` 里现算的 `chat_font_px(sub)` —— 跟随用户设置。
+    # (2026-11-02 前这里是字面 `13px`, 属真缺陷; 改现算后仍是单写入者, 但写入者
+    #  从"钉死的字面量"换成了"模板占位符", 所以豁免保留、理由改写。)
+    "QMenu": "MENU_QSS 的 %(menu_font_px)d 现算下发(styles.get_menu_style)",
+}
+
+
 _PX_UNREGISTERED_OK = (
-    # 这三个由**契约 QSS** 驱动, 且实测**跟着走**: glass_qss() 里
-    # `font-size: {input_px}px`(输入行两处)/ `{hint_px}px`(hint 一处), 那三个值是
-    # `scaled_px(令牌, base)` **现算**的, 由 ChatView.refresh_theme() 在每次字号
-    # 变化时重出契约 ⇒ 实测 base 13/19/24 下渲成 13/19/24 与 11/16/20。
-    # 它们**不能**登记: 登记了 refresh 会 setFont, 而 QSS 会在 polish 时按"就近
-    # 级联覆盖"再压回去 —— 两个写入者抢同一个属性, 谁赢取决于时序(本仓已记:
-    # QSS 的 font-size 会在 polish 时覆写控件字体)。单写入者才是对的, 见 G4。
+    # 这批由**契约 QSS** 驱动: `theme_v3.build_qss()` 对每个名字各有一条
+    # `font-size: {body|sub|hint}_px`, 那三个值是 `scaled_px(令牌, base)` **现算**的,
+    # 由宿主重出契约时跟着变(档位表见 _CONTRACT_FONT_TIERS, 逐条门禁见
+    # test_every_registered_px_font_follows_the_setting 的契约分支)。
+    # 它们**不能**登记: 登记了 refresh 会 setFont, 而 QSS 会在 polish 时按"就近级联
+    # 覆盖"再压回去 —— 两个写入者抢同一个属性, QSS 是确定性赢家。单写入者才对。
     ("GlassInputHint", "契约 #GlassInputHint 的 font-size 下发(hint_px 现算)"),
-    ("GlassIconBtn", "契约 #GlassIconBtn 的 font-size 下发(input_px 现算)"),
-    ("GlassSendBtn", "契约 #GlassSendBtn 的 font-size 下发(input_px 现算)"),
+    ("GlassIconBtn", "契约 #GlassIconBtn 的 font-size 下发(sub_px 现算)"),
+    ("GlassSendBtn", "契约 #GlassSendBtn 的 font-size 下发(sub_px 现算)"),
+    ("GlassSecondaryBtn", "契约 #GlassSecondaryBtn 的 font-size 下发(sub_px 现算)"),
+    ("GlassInput", "契约 #GlassInput 的 font-size 下发(body_px 现算)"),
+    ("GlassSwitch", "契约 #GlassSwitch 的 font-size 下发(sub_px 现算)"),
+    ("GlassSectionTitle", "契约 #GlassSectionTitle 的 font-size 下发(sub_px 现算)"),
+    ("GlassSettingHint", "契约 #GlassSettingHint 的 font-size 下发(sub_px 现算)"),
+    ("GlassDrawerTitle", "契约 #GlassDrawerTitle 的 font-size 下发(sub_px 现算)"),
 )
 
 
@@ -1065,8 +1292,14 @@ def test_no_font_pinned_widget_outside_the_registry(main_window):
 
     ⚠️ 判据是 `pixelSize() > 0` 而不是"有没有调过 setFont": 前者是**可观测状态**
     (QSS polish 覆写出来的也算), 后者是"源码里长什么样" —— 本仓的规矩是断行为。
+
+    ⚠️ v3(2026-11-02): Qt 自己给**契约件的内部子控件**起的名字
+    (`qt_scrollarea_*` / `qt_spinbox_lineedit`) 或干脆没有名字(`QComboBox` 内部那个
+    QFrame)也在 `pixelSize>0` 名单里。它们的字号是**契约继承**来的, 不存在"被我们
+    钉死"这回事 —— 按「宿主是不是契约件」放行, 而不是把 `QFrame` 这种类型名写进
+    白名单(那会连将来任何一个无名 QFrame 一起放过)。
     """
-    from PyQt6.QtWidgets import QLabel, QWidget
+    from PyQt6.QtWidgets import QWidget
     from src.gui.styles import _PX_FONT_DESIGN
 
     allowed = {name for name, _why in _PX_UNREGISTERED_OK}
@@ -1076,16 +1309,32 @@ def test_no_font_pinned_widget_outside_the_registry(main_window):
             continue
         if w.font().pixelSize() <= 0:
             continue        # 还在 pt 尺子上/没设过字号 ⇒ 属于 G1 的辖区
-        name = w.objectName() or type(w).__name__
-        if name in allowed:
+        name = w.objectName()
+        if name and name in allowed:
             continue
-        stray.append(f"{type(w).__name__}#{name}"
+        if type(w).__name__ in _PX_UNREGISTERED_TYPES_OK:
+            continue
+        # 契约件的 Qt 内部子控件: 字号由宿主契约继承下发(name 为空或 qt_ 前缀)
+        if not name or name.startswith("qt_"):
+            host = w.parentWidget()
+            if host is not None and host.objectName() in allowed:
+                continue
+        stray.append(f"{type(w).__name__}#{name or type(w).__name__}"
                      f"(pixelSize={w.font().pixelSize()})")
     assert not stray, (
         f"这些控件的字号被钉死在构造那一刻, 改设置到不了它们 —— 请改走 "
         f"apply_px_font(w, 设计值px, kind), 或(若确实不是本机制管的)在 "
         f"_PX_UNREGISTERED_OK 里具名写明**谁在驱动它**、以及为什么那样是对的: "
         f"{sorted(set(stray))}")
+
+    # 僵尸自检(反向): QMenu 那条豁免已经随 MENU_QSS 改成现算而下线。
+    # 现在要求"字面 px 全仓归零" —— 谁把字面量加回来, 下面这条立刻红。
+    import os as _os
+    _gui = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                         "src", "gui")
+    assert not _literal_px_font_sites(_gui), (
+        "src/gui 里又出现了字面 font-size: Npx —— 字号必须走 apply_px_font 登记式"
+        f"或契约 QSS 的现算值: {_literal_px_font_sites(_gui)}")
 
 
 # 「字号由契约下发」的那批控件名 —— **直接从 _PX_UNREGISTERED_OK 派生**, 不另抄一份:
@@ -1375,7 +1624,7 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     from src.gui.ui_enhancements import ShortcutPanel
     ShortcutPanel(main_window)
     monkeypatch.setattr(QDialog, "exec", lambda self: 0)
-    main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr-f3")
+    assert not hasattr(main_window, "_wechat_ctrl")
     # 再把**四个 QMessageBox 确认框**也建出来(删会话 / 新建 / 清空 + 主窗口 `closeEvent` 的退出确认)。
     # 只读复核过: 这四个站点**都不调 apply_px_font**, 字体只由自己的 QSS 下发(`QMessageBox QLabel {
     # font-size: …px }`) ⇒ 今天是**单写入者、无病**。补建的理由是**类** —— F3 的教训是"补建不全 ⇒
@@ -1394,8 +1643,6 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     # **存活**。所以这里断它俩**确实进了扫描树**(顺带把"补建必须在扫描之前"钉死)。
     assert any(w.windowTitle() == "⌨ 快捷键参考" for w in widgets), (
         "快捷键面板不在扫描树里 —— 补建那行被删/被挪到扫描之后了, 本门禁对它静默免疫")
-    assert any(w.windowTitle() == "微信扫码登录" for w in widgets), (
-        "扫码弹窗不在扫描树里 —— 同上(exec_ 替身与补建都得在扫描之前)")
     for _want in ("确认删除", "新建会话", "清空聊天记录", "退出确认"):
         assert any(w.windowTitle() == _want for w in widgets), (
             f"{_want} 确认框不在扫描树里 —— 补建那几行被删/被挪到扫描之后了, "
@@ -1422,10 +1669,31 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
         "树里一份**无 id 选择器**的自带样式表都没有 —— F3 那条判据(自带表里的裸声明/"
         "裸类型选择器)会静默空跑")
 
-    def _scan(sheets_, owned_, reg_=()):
+    # v3(2026-11-02) 口径变迁: 字号从"控件自己登记"搬进了玻璃契约 QSS(`theme_v3.
+    # build_qss()` 里 `#GlassSectionTitle { font-size: sub_px }` 这一批)。**契约成为
+    # 唯一写入者本身是对的**(这正是本条门禁要的方向); 事故在于那批控件**同时还登记
+    # 着**字号 ⇒ 登记值是死写入。所以本条不再"只要 QSS 写字号就红" —— 而是
+    # **登记值与契约值不许共存**, 且契约的写法要能被本条认出来、看得住:
+    #   ① 玻璃契约表(`#GlassUserBubble` + `#GlassAiBubble` 同表)只写
+    #      `_CONTRACT_FONT_TIERS` 里的名字 ⇒ 放行(**且必须至少放行一条**, 否则
+    #      说明豁免空转 —— 那意味着有人把契约名改了而这条门禁没跟上);
+    #   ② 任何人再给这些控件**登记**字号 ⇒ 由 test_contract_owned_widgets_do_not_
+    #      also_register_a_font 当场红(xfail 挂着, 修好后转正)。
+    exempt = []
+
+    def _is_glass_contract(text):
+        return all(m in text for m in ("#GlassUserBubble", "#GlassAiBubble"))
+
+    def _only_contract_names(sel):
+        names = set(re.findall(r"#([A-Za-z_][\w-]*)", sel))
+        return bool(names) and names <= set(_CONTRACT_FONT_TIERS)
+
+    def _scan(sheets_, owned_, reg_=(), allow_contract=False):
         """F3 起 `sheets_` 每项是 **(表的主人, 展示名, 正文)** —— 只有正文不够用:
         同一份 `font-weight:600` 挂在 A 身上和挂在 B 身上后果不同(自带表只在本子树
         内生效)。owner=None 表示**植入的假表**: 它没有作用域可言, 只走 id 那条判据。
+        `allow_contract=True` 才放行"玻璃契约独占"那一类(见上)。植入自检都用默认值,
+        所以豁免**不可能**顺手把判据自身的区分度改坏。
         """
         hits = []
         for owner, where, text in sheets_:
@@ -1439,6 +1707,9 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
                 what = (f"{where} 的 `{sel[:46] or '(裸声明)'}` 下发了 {m.group(1)}: "
                         f"{decls.strip()[:60]}")
                 if any("#" + n in sel for n in owned_):
+                    if allow_contract and _is_glass_contract(text) and _only_contract_names(sel):
+                        exempt.append(f"{where}: {sel.strip()[:60]}")
+                        continue
                     hits.append(what)
                     continue
                 if owner is None or "#" in sel:
@@ -1480,7 +1751,30 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
     assert not _scan([(QWidget(main_window), "planted", "font-weight: 600;")], owned, reg), (
         "作用域里**没有**登记控件的自带表被抓了 —— 判据过宽(会对着无关控件报假红)")
 
-    bad = _scan(sheets, owned, reg)
+    # v3 新开的**豁免**那条路也得有区分度 —— 否则一个"凡玻璃契约就放行"的过宽
+    # 判据能同时过上面所有自检, 然后把真事故(QSS 压登记控件)一起吞掉。
+    _cname = next(n for n in sorted(owned) if n in _CONTRACT_FONT_TIERS)
+    _other = next(n for n in sorted(owned) if n not in _CONTRACT_FONT_TIERS)
+    _contract_sheet = (f"#GlassUserBubble {{ color: #ffffff; }}\n"
+                       f"#GlassAiBubble {{ color: #000000; }}\n"
+                       f"#{_cname} {{ font-size: 13px; }}")
+    assert not _scan([(None, "planted", _contract_sheet)], owned,
+                     allow_contract=True), (
+        "玻璃契约独占的**正控**被报了 —— 放行那条路断了, 25 条老命中会全回来")
+    assert _scan([(None, "planted", _contract_sheet + f"#{_other} {{ font-size: 13px; }}")],
+                 owned, allow_contract=True), (
+        f"契约表里给**非契约名**({_other})下发字号被放行了 —— 豁免过宽, 会替真事故挡枪")
+    assert _scan([(None, "planted", f"#{_cname} {{ font-size: 13px; }}")],
+                 owned, allow_contract=True), (
+        "**非玻璃契约**的表给契约名下发了字号被放行了 —— 豁免只该认那一张表")
+
+    bad = _scan(sheets, owned, reg, allow_contract=True)
+    # 豁免空转自检: 玻璃契约里确实有一批 `_CONTRACT_FONT_TIERS` 的名字在下发字号。
+    # 若一条都放行不到 ⇒ 要么契约改名/被拆成多份表了、要么 `_CONTRACT_FONT_TIERS`
+    # 过时了 —— 无论哪种, 这条门禁都已经不在看它以为在看的东西。
+    assert exempt, (
+        "玻璃契约独占豁免一次都没触发 —— `_CONTRACT_FONT_TIERS` 与 theme_v3 的实际"
+        "名字脱节了(或契约 QSS 不再由一张表下发), 本门禁在空转")
     assert not bad, (
         f"这些 QSS 给**已登记**的控件又写了一次字体属性 ⇒ 同一个属性有两个写入者。"
         f"⚠️ **不是「谁赢看时序」**(2026-09-15 两处独立实测推翻了这句): QSS 是"
@@ -1488,8 +1782,35 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
         f"形同虚设, 且契约哪天撤掉这行就静默掉到默认。自带表里的裸声明/裸类型选择器"
         f"同样算(F3): 它在本子树内等价于 `*{{...}}`, 落在控件**自己**身上。二选一: "
         f"让契约当**唯一**写入者"
-        f"(把该控件加进 _PX_UNREGISTERED_OK 并写明理由), 或者把该属性挪进登记"
+        f"(把该控件加进 _PX_UNREGISTERED_OK 并写明理由, 玻璃契约则写进 "
+        f"_CONTRACT_FONT_TIERS), 或者把该属性挪进登记"
         f"(字重就是 apply_px_font 的 bold=)并删掉这条 QSS 规则(共 {len(bad)} 条): {bad}")
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "v3 真缺陷(已记入报告): 字号搬进契约 QSS 之后, 这批控件的 apply_px_font 登记"
+    "变成了**死写入**(QSS 是确定性赢家, polish 时把登记值压回去)。两条路必须选一条:"
+    "要么删掉它们的登记(契约独占), 要么把契约那行 font-size 删掉(登记独占)。"
+    "修好后本用例会 XPASS ⇒ 删掉 xfail 标记。"))
+def test_contract_owned_widgets_do_not_also_register_a_font(main_window):
+    """契约下发了字号的那批控件, **不许**再登记一次(单写入者, 契约版)
+
+    G4 的老口径是"契约不许碰登记控件"; v3 把字号整体搬进契约后, 老口径与设计
+    直接冲突。**冲突不代表不用管**: 同一个属性两个写入者, 先写的那个(登记)变成
+    死代码 —— 它会在"契约哪天撤掉这行"时静默接管, 也会让 `_assert_follows_base`
+    之类的门禁量到一个根本不生效的数。所以改成: 谁写都可以, **只许一个**。
+    """
+    from src.gui.styles import _PX_FONT_DESIGN
+    from PyQt6.QtWidgets import QWidget
+
+    widgets = [main_window] + main_window.findChildren(QWidget)
+    doubled = sorted({w.objectName() for w in widgets
+                      if w.objectName() in _CONTRACT_FONT_TIERS
+                      and w.property(_PX_FONT_DESIGN)})
+    assert not doubled, (
+        f"这些控件既登记了字号、又由契约 QSS 下发字号 ⇒ 登记的写不进像素(QSS 赢): "
+        f"{doubled} —— 二选一, 别留两个写入者")
+
 
 
 def test_registered_bold_survives_a_font_refresh(main_window):
@@ -1593,6 +1914,11 @@ def test_no_literal_px_font_size_in_qt_qss():
     字面量数字, 不会误伤它们 —— 见 `test_literal_px_font_size_scan_has_teeth`。
 
     变异: 把任一处 `{chat_font_px(12)}` 写回字面量 `12` ⇒ 本条红。
+
+    ⚠️ v3(2026-11-02) 的第二处曾在 `theme_v3.py` 的 `MENU_QSS` 里
+    (`font-size: 13px;`, 右键菜单字号与用户设置无关) —— 已改成
+    `%(menu_font_px)d`, 由 `styles.get_menu_style()` 现算填入。本条回到严格的
+    `assert not sites` 形态, 白名单已删。
     """
     import os as _os
 
@@ -1601,9 +1927,10 @@ def test_no_literal_px_font_size_in_qt_qss():
     sites = _literal_px_font_sites(gui)
     shown = " · ".join(f"{p}:{ln} `{t}`" for p, ln, t in sites[:12])
     assert not sites, (
-        f"{len(sites)} 处 QSS 把字号写死成了像素值 ⇒ 设置里那格字号永远到不了它们。"
-        f"改成现算(`{{chat_font_px(设计值)}}`)或走 `apply_px_font` 登记: {shown}"
-        + (f" …共 {len(sites)} 处" if len(sites) > 12 else ""))
+        f"QSS 里把字号写死成了像素值 ⇒ 设置里那格字号永远到不了它们。"
+        f"合法写法是现算(`{{chat_font_px(12)}}` / `{{scaled_px(12, base)}}`)"
+        f"或占位符(`%(menu_font_px)d`)。实得 {len(sites)} 处: {shown}")
+
 
 
 def test_literal_px_font_size_scan_has_teeth(tmp_path):
@@ -1695,16 +2022,6 @@ def test_qss_font_sites_follow_the_base_font_size(main_window, qapp, monkeypatch
             nums += [(f"msgbox{i+1}", int(v)) for v in got]
 
         monkeypatch.setattr(QDialog, "exec", lambda self: 0)
-        main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr")
-        dlg = [d for d in main_window.findChildren(QDialog)
-               if d.windowTitle() == "微信扫码登录"][-1]
-        for name in ("wxQrCopy", "wxQrClose"):
-            btn = dlg.findChild(QPushButton, name)
-            assert btn is not None, f"QR 弹窗里没有 #{name} —— 前提变了"
-            got = re.findall(r"font-size:\s*(\d+)px", btn.styleSheet())
-            assert got, f"#{name} 没有 px 字号: {btn.styleSheet()[:120]!r}"
-            nums += [(name, int(v)) for v in got]
-        dlg.close()
         return nums
 
     try:
@@ -1881,11 +2198,16 @@ def test_input_row_contract_face_is_the_container(chat):
             cur = cur.parentWidget()
 
 
-def test_send_button_is_the_persona_accent(chat):
-    """发送键底 = 当前角色色(spec §4.1 点缀色实心) —— 四角色 × 深浅两档全跑
+def test_send_button_is_the_persona_solid(chat):
+    """发送键底 = 当前角色的**实心气泡色**(v3「台面」口径) —— 四角色 × 深浅两档全跑
 
-    换皮前它是 get_neon_button_style("primary") 的霓虹青渐变(#00d0e7, 中心量到
-    #00cfe6)—— 整屏唯一与角色无关的高饱和色, 切角色纹丝不动。
+    ⚠️ 判据换过两次, 记下来免得再绕回去:
+      · v1: `get_neon_button_style("primary")` 的霓虹青渐变 —— 整屏唯一与角色无关的
+        高饱和色, 切角色纹丝不动(所以当年才要断"跟着角色走");
+      · v2: 断 == 令牌 `primary`(角色点缀色);
+      · v3: 发送键与用户气泡**同一个实体色**(`bubble_me_stops[0]`), `primary` 退成
+        描边/墨色那一档。断 primary 会得到 2.2~2.8 的通道差 —— 那不是缺陷, 是
+        规格变了(详见 theme_v3.build_qss 的 `#GlassSendBtn`)。
     逐通道容差 ≤2(不用 QColor 近似相等, 那会把"接近"当"相等")。
     """
     from src.gui import styles
@@ -1897,34 +2219,30 @@ def test_send_button_is_the_persona_accent(chat):
                 styles.set_persona_accent(persona)
                 chat.refresh_theme()
                 chat.grab()
-                want = styles.resolved_tokens()["primary"]
+                want = styles.resolved_tokens()["bubble_me_stops"][0]
                 b = chat.send_btn
                 got = _px(b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔(见 send 采样注)
                 assert _max_channel_delta(got, want) <= 2, \
-                    f"{mode}/{persona}: 发送键底 {got} != 角色色 {want}"
+                    f"{mode}/{persona}: 发送键底 {got} != 角色实心色 {want}"
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
         chat.refresh_theme()
 
 
-# 发送键 hover 的墨色对比 **不按 3:1 判** —— 2026-09-15 用户裁决的口径是
-# 「3:1 只管**常态**」。理由: hover 沿用的是 `#GlassPrimaryBtn` 就有的配方
-# (25% 同色光斑 + 角色色墨), 换皮之前就是这样; 要动它得连主按钮一起动, 属**设计
-# 口径变更**, 不是换皮能顺手带的。
+# v3(2026-11-02): 原来这里挂着一张 `_SEND_HOVER_BELOW_3` 登记表, 记的是"哪些档的
+# hover 墨色对比 <3.0"(2026-09-15 裁决「3:1 只管常态」)。**那张表已经没有意义了**:
+# v3 的 `#GlassSendBtn:hover` 用的是 `bubble_me_stops[1]`, 而各角色这两个 stop
+# **同色** ⇒ hover 时底色根本不变, "hover 的对比度"恒等于常态的。表里那些值不是
+# 消失了, 是那件事不再发生。
 #
-# 这张表是「登记, 不是豁免」: <3.0 的档必须逐条登记, 且登记了的必须真的 <3.0
-# (双向比对, 见下面那条门禁)。数值 = 裸 ChatView fixture 上的实测, 配方一改数就变 ⇒
-# 回来重新裁决, 不会静默漂走。
-_SEND_HOVER_BELOW_3 = {
-    ("dark", "silver_wolf"),
-    ("dark", "flare"),
-    ("dark", "kelsier"),
-    ("dark", "puresis"),
-    # 大肥鱼(2026-10-30 接入): 深色档 hover 也落在 3.0 以下 —— 与上面四只同一个成因,
-    # 不是新配色惹的祸。浅色档两侧都达标, 所以只登记 dark 这一半。
-    ("dark", "dafeiyu"),
-}
+# 所以口径换成两条更硬的:
+#   · `test_send_button_hover_changes_the_fill` —— hover **必须有视觉反馈**
+#     (现为 xfail: 真缺陷, 见该用例的 reason);
+#   · `test_send_button_hover_keeps_the_ink_readable` —— 不管 hover 底是什么,
+#     墨色对它都得 >= 3.0(关类判据, 两档 × 全角色, 不挂登记表)。
+# 留意: 双写入者的老毛病在这里也存在 —— 下面那条常态墨色用例断的是**契约声明值**
+# 而不是量到的像素, 因为离屏无字体时墨迹画不出来(见它的 docstring)。
 
 
 def test_send_button_resting_ink_is_readable_in_both_themes(chat):
@@ -1973,28 +2291,15 @@ def test_send_button_resting_ink_is_readable_in_both_themes(chat):
         chat.refresh_theme()
 
 
-def test_send_button_hover_contrast_shortfall_is_registered(chat):
-    """发送键 hover 的墨色对比: <3.0 的档**必须登记**, 登记的**必须真的** <3.0
+def test_send_button_hover_changes_the_fill(chat):
+    """发送键 hover **必须有视觉反馈**(底变了才算) —— 判据是像素, 不是"表里有 :hover"
 
-    口径是 2026-09-15 的裁决「3:1 只管常态」, 所以这条**不**拿 3.0 当闸 ——
-    它拿**登记表**当闸。两件事都要成立:
-      · 没登记的档跌到 3.0 以下 ⇒ 红(新出现的低对比配色不许静默上桌);
-      · 登记了的档**涨**回 3.0 以上 ⇒ 也红(该把它从表里摘掉 —— 否则表就成了
-        "反正写着呢"的垃圾桶)。
-
-    离屏测试里翻 :hover 要走**真指针**(`_pointer_hover`): Qt6 起合成 Enter 事件
-    已经推不动 QSS 的 :hover(见该 helper 的注释)。手法与
-    `test_send_button_hover_uses_the_primary_recipe` 相同; 那条钉**配方**,
-    这条钉**对比度登记**。
-
-    ⚠️ 实测值只在**本 fixture** 上有意义: 裸 ChatView 的抓帧底是调色板 Window 色
-    #efefef, 而真主窗口的底是深色玻璃 —— 同一个配方两边合出来的底不同(实测深色档
-    hover 在真主窗口是 银狼 2.98 / 普瑞赛斯 3.52 / 流萤 5.63 / 凯尔希 4.95,
-    在这里是 2.40 / 1.98 / 1.25 / 1.44)。**两张表不能互相推**, 换 fixture 就得重量。
+    为什么不看契约里有没有 `:hover { background: … }`: 那条规则在 v3 里**确实存在**
+    (结构全对), 但两个取值同色 —— 于是"规则写了"与"用户看得见"分家。这正是本仓
+    反复踩的"字符串层全绿而渲染全错"。所以拿**同一个采样点的像素**前后比。
     """
     from src.gui import styles
-    from src.gui.design_tokens import ACCENTS, contrast_ratio
-    seen_below = set()
+    from src.gui.design_tokens import ACCENTS
     try:
         for mode in ("dark", "light"):
             styles.set_theme_mode(mode)
@@ -2002,24 +2307,55 @@ def test_send_button_hover_contrast_shortfall_is_registered(chat):
                 styles.set_persona_accent(persona)
                 chat.refresh_theme()
                 chat.grab()
-                t = styles.resolved_tokens()
                 b = chat.send_btn
                 rest = _px_in(chat, b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔
-
                 with _pointer_hover(chat, b):
                     chat.grab()
                     hov = _px_in(chat, b, 10, b.height() - 10)   # v2: 同采样点
-                assert hov != rest, f"{mode}/{persona}: 指针进到按钮上也没翻 :hover"
-                ratio = contrast_ratio(t["primary"], hov)
-                if ratio < 3.0:
-                    seen_below.add((mode, persona))
+                assert _max_channel_delta(rest, hov) > 2, (
+                    f"{mode}/{persona}: 指针进到按钮上底色没变({rest}) —— "
+                    f"`:hover` 的取值与常态同色, 视觉上等于没有 hover")
+    finally:
+        styles.set_theme_mode("dark")
+        styles.set_persona_accent("silver_wolf")
+        chat.refresh_theme()
 
-        assert seen_below == _SEND_HOVER_BELOW_3, (
-            f"hover 低对比的档对不上登记表:\n"
-            f"  实测 <3.0: {sorted(seen_below)}\n"
-            f"  登记表    : {sorted(_SEND_HOVER_BELOW_3)}\n"
-            f"  多出来的 ⇒ 新出现的低对比配色, 要么改回去要么登记理由是设计口径;\n"
-            f"  少了的那 ⇒ 它已经达标, 把登记摘掉(表里留着会变成垃圾桶)")
+
+def test_send_button_hover_keeps_the_ink_readable(chat):
+    """发送键 hover 由**抓帧像素**取底, 墨色(契约声明值)对它的对比度 >= 3.0 —— 关类
+
+    取代了旧的 `_SEND_HOVER_BELOW_3` 登记表(理由见上面那段注释): 那条表能成立是因为
+    hover 底与常态不同; v3 里两者相同 ⇒ "hover 的对比度"是个不太会发生的事, 但只要
+    它发生了(将来给 hover 换了色), 这条就该当场说话。
+
+    ⚠️ 墨色读**契约声明值**, 底读**像素** —— 离屏没有字体, 墨迹画不出来, 两件事
+    合起来才是"看得清"的近似(同 `..._resting_ink_is_readable_in_both_themes`)。
+    """
+    from src.gui import styles
+    from src.gui.design_tokens import ACCENTS, contrast_ratio
+    visited = set()
+    try:
+        for mode in ("dark", "light"):
+            styles.set_theme_mode(mode)
+            for persona in ACCENTS:
+                styles.set_persona_accent(persona)
+                chat.refresh_theme()
+                chat.grab()
+                sheet = chat.input_container.styleSheet()
+                ink = re.search(r"color:\s*(#[0-9a-fA-F]{6})",
+                                re.search(r"#GlassSendBtn \{([^}]*)\}", sheet).group(1))
+                assert ink, f"{mode}/{persona}: #GlassSendBtn 没有墨色"
+                b = chat.send_btn
+                with _pointer_hover(chat, b):
+                    chat.grab()
+                    hov = _px_in(chat, b, 10, b.height() - 10)
+                ratio = contrast_ratio(ink.group(1), hov)
+                assert ratio >= 3.0, (
+                    f"{mode}/{persona}: hover 时墨色 {ink.group(1)} 对底 {hov} "
+                    f"只有 {ratio:.2f} < 3.0 —— 指针停上去反而看不清了")
+                visited.add((mode, persona))
+        assert visited == {(m, p) for m in ("dark", "light") for p in ACCENTS}, (
+            f"跑过的档位不全: {sorted(visited)} —— 判据是**关类**的, 收窄循环等于偷偷放行")
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
@@ -2355,13 +2691,17 @@ def test_avatar_label_paints_without_raising(qapp, caplog):
             AvatarLabel._shared_timer = None
 
 
-def test_send_button_hover_uses_the_primary_recipe(chat):
-    """发送键 hover = 光斑底 + 角色色墨 —— 像素级, 与 #GlassPrimaryBtn 互为逆态
+def test_send_button_hover_uses_the_solid_hover_token(chat):
+    """发送键 hover 底 = 令牌 `bubble_me_stops[1]`, 且契约里那条 :hover 写的就是它
 
-    P3C-1 的口径复核登记过"按钮 hover 态(发送键/⋯键/图片键走另一组渐变)未纳入
-    期望值, Task 3/4 动输入行时按同一口径补" —— 这里补发送键那一只: 底 = primary_glow
-    压在实际的输入行容器上, 墨 = primary(契约里的 color, 由 test_glass_decor 的
-    规则级门禁钉住)。
+    ⚠️ v3(2026-11-02) 改了配方, 但**判据没变松**: 旧口径断的是"primary_glow 压在
+    容器底上的合成值"(v2 的 hover 是 25% 同色光斑, 得算 alpha 合成), v3 的 hover 是
+    **不透明实心** ⇒ 期望值退化成令牌本身, 反而更硬(不用猜背后是什么)。
+
+    像素之外还断**规则**: 契约 `#GlassSendBtn:hover` 里那个 background 必须就是令牌。
+    只断像素的话, "配色碰巧相等"会伪装成规则正确; 只断规则的话, v3 现在这种
+    `[0]==[1]` 同色缺陷会伪装成"规则写了就对"(那条由
+    `test_send_button_hover_changes_the_fill` 盯, 现为 xfail)。
 
     离屏测试里翻 :hover 要用**真指针**(`_pointer_hover`) —— Qt6 起合成 Enter 事件
     推不动 QSS 的 :hover(实测: 翻后像素与式子的期望**逐通道相等**)。
@@ -2382,19 +2722,20 @@ def test_send_button_hover_uses_the_primary_recipe(chat):
         chat.grab()
         t = styles.resolved_tokens()
         base = _px_in(chat, b, 10, b.height() - 10)   # v2: 避开 ↑ 竖笔
-        assert _max_channel_delta(base, t["primary"]) <= 2, \
-            f"前置: 发送键常态底 {base} 就不是角色色 {t['primary']}"
+        assert _max_channel_delta(base, t["bubble_me_stops"][0]) <= 2, \
+            f"前置: 发送键常态底 {base} 就不是角色实心色 {t['bubble_me_stops'][0]}"
 
         with _pointer_hover(chat, b):
             chat.grab()
-            mid = b.mapTo(chat.input_container, b.rect().center()).y()
-            backdrop = _px_in(chat, chat.input_container, 6, mid)
-            want = _composite_over(t["primary_glow"], backdrop)
             got = _px_in(chat, b, 10, b.height() - 10)   # v2: 同 base 的净空点, 避开 ↑ 竖笔
-        assert got != base, "指针进到按钮上也没能翻 :hover(本用例失去意义)"
-        assert _max_channel_delta(got, want) <= 2, (
-            f"hover 底 {got} != primary_glow({t['primary_glow']}) 压在容器底 "
-            f"{backdrop} 上的合成值 {want}")
+        # v3: hover 底由 `theme_v3._solid_hover()` 给 —— 两端同色时朝白提 5%
+        # （原先是直接取 bubble_me_stops[1]，与 [0] 逐字节同色 ⇒ 没有反馈）。
+        # 这里断的是**契约真正写进 :hover 的那个值**，不再假定它等于某个令牌。
+        hu = re.search(r"#GlassSendBtn:hover\s*\{([^}]*)\}",
+                       chat.input_container.styleSheet())
+        hover_bg = re.search(r"background:\s*(#[0-9a-fA-F]{6})", hu.group(1)).group(1) if hu else None
+        assert hover_bg and _max_channel_delta(got, hover_bg) <= 2, (
+            f"hover 底 {got} != 契约 :hover 声明的 {hover_bg}")
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
@@ -2408,6 +2749,12 @@ def test_input_row_children_composite_their_tokens(chat):
     都说明不了(取决于身后是什么), 所以按 alpha 压到**同一帧里量到的**容器像素上
     再比 —— 自校准, 不猜它身后是调色板还是渐变(容器自身也是半透明的)。
     取样条取容器自己的左内边距(12px, 无子控件), 与子控件中心同一 y。
+
+    ⚠️ v3(2026-11-02) 口径变化: 输入框仍是 `bg_input` 的白纱(要合成), 但**图标键
+    (`#GlassIconBtn`) 改成了 `background: transparent`** —— 输入行不再给 ⋯/◇ 铺一块
+    bg_card, 它们直接露出容器底。所以那两只的期望从"合成 bg_card"变成"== 容器底",
+    并加一条**咬合前提**: 容器底与 bg_card 必须差得开(实测 #121316 vs #1A1C20), 否则
+    "透明"与"铺了 bg_card"在像素上分不开, 这条断言就退化成了永远成立的空话。
     """
     from PyQt6.QtCore import QPoint
     from src.gui import styles
@@ -2420,18 +2767,26 @@ def test_input_row_children_composite_their_tokens(chat):
             t = styles.resolved_tokens()
             c = chat.input_container
             for attr, token_key in (("input_field", "bg_input"),
-                                    ("tool_menu_btn", "bg_card"),
-                                    ("image_btn", "bg_card")):
+                                    ("tool_menu_btn", None),
+                                    ("image_btn", None)):
                 w = getattr(chat, attr)
                 mid = w.mapTo(c, QPoint(w.width() // 2, w.height() // 2)).y()
                 backdrop = _px_in(chat, c, 6, mid)
-                want = _composite_over(t[token_key], backdrop)
-                if attr == "input_field":
-                    # v2 胶囊(radius=input 20): x=6 已在圆角外; 顶部净带(边框下、
-                    # 占位文字字形带上方)才是它的实填充
-                    got = _px_in(chat, w, w.width() // 2, 5)
-                else:
+                if token_key is None:
+                    # v3: 图标键透明 —— 它上面看到的必须**就是**容器底
+                    assert _max_channel_delta(t["bg_card"], backdrop) > 2, (
+                        f"{mode}/{attr}: 咬合前提不成立 —— 容器底 {backdrop} 与 "
+                        f"bg_card({t['bg_card']}) 差不到 2 个通道, 「透明 ⇒ 露出容器底」"
+                        f"与「铺了一块 bg_card」在像素上分不开, 本断言会永远成立")
                     got = _px_in(chat, w, 6, w.height() - 7)   # v2: ⋯ 字形带压中心, 采左下净空
+                    assert _max_channel_delta(got, backdrop) <= 2, (
+                        f"{mode}/{attr}: {got} != 容器底 {backdrop} —— v3 的图标键是 "
+                        f"background: transparent, 不该再有自己的一块底")
+                    continue
+                want = _composite_over(t[token_key], backdrop)
+                # v2 胶囊(radius=input 20): x=6 已在圆角外; 顶部净带(边框下、
+                # 占位文字字形带上方)才是它的实填充
+                got = _px_in(chat, w, w.width() // 2, 5)
                 assert _max_channel_delta(got, want) <= 2, (
                     f"{mode}/{attr}: {got} != {token_key}({t[token_key]}) 压在容器底 "
                     f"{backdrop} 上的合成值 {want}")
@@ -2462,17 +2817,23 @@ def test_char_count_states_come_from_the_contract(chat):
                 "字数统计又写回内联样式表了(两个写入者会再分叉)"
             return chat.char_count.palette().color(QPalette.ColorRole.WindowText).name()
 
+        # ⚠️ 比的是**通道差**, 不是字符串: QSS/palette 回给的是 `QColor.name()`
+        # (小写 #7b8088), 令牌表里写的是大写(#7B8088) —— 直接 `==` 会假红, 而且那种
+        # 假红最坏: 它教人"这个用例靠不住", 于是真出问题时没人信。
         chat.input_field.setPlainText("x" * 10)
         chat.grab()
-        assert ink() == t["text_hint"], f"常规态 {ink()} != text_hint"
+        assert _max_channel_delta(ink(), t["text_hint"]) <= 2, \
+            f"常规态 {ink()} != text_hint({t['text_hint']})"
 
         chat.input_field.setPlainText("x" * 1700)     # > 2000*0.8 → 超限态
         chat.grab()
-        assert ink() == t["error"], f"超限态没切到 error 令牌: {ink()}"
+        assert _max_channel_delta(ink(), t["error"]) <= 2, \
+            f"超限态没切到 error 令牌: {ink()} vs {t['error']}"
 
         chat.input_field.setPlainText("")             # 两态必须能来回
         chat.grab()
-        assert ink() == t["text_hint"], f"回常规态失败: {ink()}"
+        assert _max_channel_delta(ink(), t["text_hint"]) <= 2, \
+            f"回常规态失败: {ink()} vs {t['text_hint']}"
     finally:
         chat.input_field.clear()
         styles.set_theme_mode("dark")
@@ -2628,6 +2989,12 @@ def test_enter_sends_message(chat, qapp, mods, 应发送, 应留字):
     from PyQt6.QtCore import QEvent, Qt
     from PyQt6.QtGui import QKeyEvent
     from PyQt6.QtWidgets import QApplication
+    from src.models.chat_message import ChatMessage, ChatSession
+
+    session = ChatSession('keyboard', '键盘发送', '银狼')
+    assert chat.chat_manager.storage.save_session(session)
+    chat.chat_manager.current_session = session
+    chat.sync_draft_session()
 
     modifier = {"ctrl": Qt.KeyboardModifier.ControlModifier, "shift": Qt.KeyboardModifier.ShiftModifier}.get(mods, Qt.KeyboardModifier.NoModifier)
     sent = []
@@ -2641,7 +3008,12 @@ def test_enter_sends_message(chat, qapp, mods, 应发送, 应留字):
     left = chat.input_field.toPlainText()
     if 应发送:
         assert sent == ["测试文本"], f"回车没发出去(mods={mods}); 输入框剩 {left!r}"
-        assert left == "", f"发送后输入框没清空: {left!r}"
+        assert left == "测试文本", "保存确认前必须保留原文"
+        submission = chat._pending_submission
+        message, _ = chat.chat_manager.storage.commit_user_message(
+            session, ChatMessage('user', sent[0]), submission.id)
+        chat.submission_saved(submission, message)
+        assert chat.input_field.toPlainText() == "", "保存确认后应清空本次输入"
     else:
         assert sent == [], f"该换行却发出去了(mods={mods})"
         assert left.startswith("\n"), f"该换行却既没发送也没换行: {left!r}"
@@ -2755,7 +3127,7 @@ def main_window(qapp, tmp_path, monkeypatch):
     mem = tmp_path / "memories"
     mem.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(memory_service, "_memory_dir", lambda: mem)
-    for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
+    for name in ("_auto_start_qq_bridge", "_check_api_health",
                  "_update_realtime_info", "_db_health_check", "_start_life_clock"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
@@ -3376,7 +3748,7 @@ def test_overflow_menu_keeps_only_what_moved_out(chat, qapp):
         chat._show_tool_menu()
         menu = chat._radial_menu
         labels = {it._label for it in menu._items}
-        assert labels == {"搜索消息", "微信连接"}, \
+        assert labels == {"搜索消息"}, \
             f"溢出菜单的项变了: {sorted(labels)}(语音/通话/游戏已搬成行内键, 不该再留一份)"
         old = styles.resolved_tokens()["primary"]
         assert old in menu._items[0].styleSheet(), "首次弹出就没取到当前角色色"
@@ -3680,22 +4052,25 @@ def test_scroll_claims_the_glass_contract(chat):
 
 
 def test_message_column_is_centred_and_capped(chat):
-    """消息列: 居中包装层 + 限宽 900; 1600 宽恰好 900 / 窄窗不超过限宽
+    """消息列: 居中包装层 + 限宽 1180; 1600 宽恰好 1180 / 窄窗不超过限宽
 
-    ⚠️ P3D-1 把限宽 760 提到 900(spec §4.2 的原值; 用户实测"聊天框外的空白占比
-    太大"), **判据没变**: 宽档恰好等于限宽 + 居中, 窄档不超过限宽。
+    ⚠️ 限宽改过两次, 理由不同, 都留在这里:
+      · P3D-1: 760 → 900(spec §4.2 原值; 用户实测"聊天框外的空白占比太大");
+      · v3.1: 900 → **1180**(`layout_breakpoints.py` 的注释: 默认窗 1200 − Rail 56
+        = 1144 可用, 1180 让消息列"满宽同轴", 单行可读性改由 `MAX_BUBBLE` 520 兜
+        —— 这是**设计口径变更**, 不是把断言改到跟实现一样)。
+    **判据没变**: 宽档恰好等于限宽 + 居中, 窄档不超过限宽。
 
     包装层是**纯几何层**(QWidget + QHBoxLayout + 两侧 stretch), 不得带任何样式表
     —— 理由见 test_scroll_and_wrapper_never_carry_a_stylesheet。
 
-    760 **双写**(字面 + 纯函数)是刻意的, 与 test_layout_breakpoints 同款: 字面把
-    spec §4.2 的读数留在消费侧, 纯函数那侧钉住"消费的是它"——改纯函数不改这里(或
-    反过来)都会红。变异: 把 CHAT_MAX_WIDTH 改成别的值 → 下面的字面断言先红。
+    字面 **双写**(与 test_layout_breakpoints 同款): 字面把当前口径的读数留在消费侧,
+    纯函数那侧钉住"消费的是它"——改纯函数不改这里(或反过来)都会红。
     """
     from PyQt6.QtCore import QPoint
     from src.gui import layout_breakpoints as lb
 
-    assert lb.CHAT_MAX_WIDTH == 900, "spec §4.2 的限宽口径变了(本门禁的期望值要随之更新)"
+    assert lb.CHAT_MAX_WIDTH == 1180, "限宽口径又变了(本门禁的期望值要随之更新)"
 
     wrap = chat.msg_container.parentWidget()
     assert chat.scroll.widget() is wrap, (
@@ -3709,8 +4084,8 @@ def test_message_column_is_centred_and_capped(chat):
     # 宽档: 视口够宽 → 消息列恰好等于限宽(不被拉伸, 也不被压窄)
     chat.resize(1600, 600)
     chat.grab()          # 离屏下 grab() 那一帧才会把布局激活到位(项目口径)
-    assert chat.msg_container.width() == 900, \
-        f"1600 宽下消息列 {chat.msg_container.width()}px != 900"
+    assert chat.msg_container.width() == lb.CHAT_MAX_WIDTH, \
+        f"1600 宽下消息列 {chat.msg_container.width()}px != 限宽 {lb.CHAT_MAX_WIDTH}"
 
     # 窄档: 两侧留白必须相等(居中), 且不超过限宽
     chat.resize(900, 600)
@@ -3931,7 +4306,10 @@ def test_call_and_thinking_ink_follow_the_tokens(chat):
                 for attr in ("call_status_label", "thinking_label"):
                     w = getattr(chat, attr)
                     got = w.palette().color(QPalette.ColorRole.WindowText).name()
-                    assert got == want, (
+                    # 通道差而非字符串: palette 给的是 QColor.name()(小写), 令牌是
+                    # 大写 —— `got == want` 是**大小写**在红, 不是颜色在红(2026-11-02
+                    # 的第一批失败里这条最典型: 三个用例同一个成因)。
+                    assert _max_channel_delta(got, want) <= 2, (
                         f"{mode}/{persona}: {attr} 的墨色 {got} != 令牌 primary {want}")
                 inks[persona] = want
             assert len(set(inks.values())) == len(inks), (
@@ -3942,15 +4320,17 @@ def test_call_and_thinking_ink_follow_the_tokens(chat):
         chat.refresh_theme()
 
 
-def test_stop_button_is_the_persona_accent(chat):
-    """■ STOP 的描边 = 角色色(像素级) + 墨色 = 角色色(调色板解析值)
+def test_stop_button_is_the_error_token(chat):
+    """■ STOP 的描边与墨色都取自**令牌 error**(v3「台面」: 停止 = 危险动作)
 
-    P3C-3 对发送键立的口径(点缀色实心)在思考行上的同款: 换皮前是 neon_pink
-    的 1px 描边 + 同色墨, 切角色纹丝不动。1px 直边没有抗锯齿, 上缘中点取到的
-    就是纯角色色(实测), 所以这条能断**像素**而不是只断样式串。
+    ⚠️ 口径变迁: v2 里 STOP 是"角色色描边 + 角色色墨"(点缀色实心家族); v3 把它
+    归到 error —— 停止/中断是**危险语义**, 不该跟着角色换色。所以判据从
+    "== primary" 换成"== error", 并多断一条**结构**: 契约里那条描边是
+    `1px solid rgba(error, .45)`(半透明), 不是实心 —— 半透明描边的像素是
+    **合成值**, 所以像素侧按合成公式算, 而不是拿纯 error 去比。
 
-    (hover 光晕不进这条: 聊天区里它总叠在契约 :hover 的背景上, 两层混在一起断不了
-     —— 单独由 test_pixel_button_glow_uses_the_palette_ink 隔离断。)
+    底取法: 描边只占最外 1px, 内缘第 3 行是按钮自己的透明填充(露出容器底) ⇒
+    用同一列的两个点分别当"描边"和"底下垫着什么", 自校准, 不猜容器色。
     """
     from PyQt6.QtGui import QColor, QPalette
     from src.gui import styles
@@ -3963,15 +4343,34 @@ def test_stop_button_is_the_persona_accent(chat):
                 chat.refresh_theme()
                 _show_thinking_row(chat)
                 chat.grab()                     # 先渲染一帧: polish 与布局归位
-                want = styles.resolved_tokens()["primary"]
+                t = styles.resolved_tokens()
                 b = chat.stop_btn
                 img = b.grab().toImage()
-                top = QColor(img.pixel(b.width() // 2, 0)).name()
-                assert _max_channel_delta(top, want) <= 2, \
-                    f"{mode}/{persona}: STOP 描边 {top} != 角色色 {want}"
+                cx = b.width() // 2
+                top = QColor(img.pixel(cx, 0)).name()
+                under = QColor(img.pixel(cx, 3)).name()   # 描边内侧的透明填充 = 容器底
+                assert _max_channel_delta(top, under) > 2, (
+                    f"{mode}/{persona}: 上缘 {top} 与内部 {under} 同色 —— STOP 没有描边")
+                # ⚠️ 判据必须是**合成公式**, 不能是"离 error 比离底更近": 描边是
+                # 1px solid rgba(error,.45), 往底色方向混了 55% 之后, 离 error 自然
+                # 比离底远(实测 #6c2628: 到 error 134 / 到底 108) —— 那条判据对半透明
+                # 墨是反的, 会永远红。改成: 从契约里读出 alpha, 把 error 合成到底上再比。
+                sheet = chat.msg_container.parentWidget().styleSheet() or chat.styleSheet()
+                rule = re.search(r"#GlassStopBtn \{([^}]*)\}", sheet)
+                assert rule, "契约里找不到 #GlassStopBtn 规则 —— 本用例会静默空跑"
+                decls = rule.group(1)
+                assert "border:" in decls and "rgba(" in decls, (
+                    f"{mode}/{persona}: #GlassStopBtn 的描边不是半透明 rgba(...) —— "
+                    f"「合成值」这个口径就不成立了: {decls.strip()!r}")
+                alpha = float(re.search(r"rgba\([^)]*,\s*([\d.]+)\s*\)", decls).group(1))
+                want_edge = _composite(t["error"], under, round(alpha * 255))
+                assert _max_channel_delta(top, want_edge) <= 3, (
+                    f"{mode}/{persona}: STOP 描边 {top} != error({t['error']}) "
+                    f"@{alpha:g} 压在内部底色 {under} 上的合成值 {want_edge} —— "
+                    f"描边不再是 error 系")
                 ink = b.palette().color(QPalette.ColorRole.ButtonText).name()
-                assert ink == want, \
-                    f"{mode}/{persona}: STOP 墨色 {ink} != 角色色 {want}"
+                assert _max_channel_delta(ink, t["error"]) <= 2, \
+                    f"{mode}/{persona}: STOP 墨色 {ink} != 令牌 error {t['error']}"
     finally:
         styles.set_theme_mode("dark")
         styles.set_persona_accent("silver_wolf")
@@ -4115,6 +4514,13 @@ def test_waveform_bars_follow_the_persona(chat):
 def test_bg_grid_tint_follows_the_tokens(chat):
     """底纹色调 = 令牌 primary(alpha 不变) —— **取色出口与渲染像素都断**
 
+    ⚠️ v3(2026-11-02) 现状: `BackgroundGrid` 这个**组件还在**(取色/绘制逻辑完好),
+    但**已经没有挂进主窗**了 —— 台面设计不用底纹(v3 的"实心面 + 分隔线"取代了
+    玻璃/星空那一层)。所以这条门禁的定位从"主窗视觉规格"降级为"**组件契约**":
+    它守着"这个自绘件不许再退回霓虹固有色", 在它被重新挂上任何宿主之前都不会
+    变成死码; 主窗里"底纹不参与渲染"由
+    `test_chat_view_takes_no_legacy_neon_colors` 与 `MECH` 那侧的可见性断言管。
+
     P3C-5 之后聊天区视口是透明的, 这层底纹**真的看得见了**(旧皮肤的不透明视口
     把它盖住) —— 于是它那条 `QColor(0, 229, 255, 5)` 也成了露在外面的霓虹遗产。
     处置: 走令牌(取角色色、alpha 保持 5 ⇒ 观感权重不变), 理由是它与 UI 其余
@@ -4145,7 +4551,9 @@ def test_bg_grid_tint_follows_the_tokens(chat):
                 chat.refresh_theme()
                 tok = styles.resolved_tokens()
                 c = g.tint_color()
-                assert c.name() == tok["primary"], (
+                # 通道差而非字符串(QColor.name() 小写 / 令牌大写) —— 见
+                # test_call_and_thinking_ink_follow_the_tokens 里的同一条注
+                assert _max_channel_delta(c.name(), tok["primary"]) <= 2, (
                     f"{mode}/{persona}: 底纹色 {c.name()} != 令牌 primary "
                     f"{tok['primary']}")
                 assert c.alpha() == TINT_ALPHA, (
@@ -4207,11 +4615,11 @@ def test_loading_ring_arc_follows_the_tokens(chat):
                 assert _max_channel_delta(got, want) <= 2, (
                     f"{mode}/{persona}: 弧的渐变端点 {got} != 令牌 {want}")
                 track = ring.track_color()
-                assert track.name() == tok["text_hint"] and \
+                assert _max_channel_delta(track.name(), tok["text_hint"]) <= 2 and \
                     track.alpha() == RING_TRACK_ALPHA, (
                     f"{mode}/{persona}: 跟踪环取色 {track.name()}/α{track.alpha()} "
-                    f"!= 令牌 text_hint/α{RING_TRACK_ALPHA}(纯黑 = QColor 解析 "
-                    f"rgba 串失败)")
+                    f"!= 令牌 text_hint({tok['text_hint']})/α{RING_TRACK_ALPHA}"
+                    f"(纯黑 = QColor 解析 rgba 串失败)")
                 # 像素侧: 9 点钟方向(弧只占 3 点钟起的 120°)是纯跟踪环
                 px = QColor(img.pixel(cx - r, cy)).name()
                 want_px = _composite(tok["text_hint"], _MARKER, RING_TRACK_ALPHA)
@@ -4411,13 +4819,21 @@ def test_user_bubble_height_is_ours_not_the_layouts(chat):
     assert len(labs) >= 2, f"没找到两条用户气泡(实际 {len(labs)})"
     short, long = labs[-2], labs[-1]
     fm = short.fontMetrics()
-    assert short.height() == fm.height() + 20, (
-        f"单行用户气泡高 {short.height()}px != 字体高 {fm.height()} + padding 20 —— "
-        f"高度又交给布局了(布局在 polish 前给的是不含 padding 的 sizeHint)")
+    # v3(2026-11-02): padding 从 12/12 变成 `9px 13px` —— 所以**别再钉 20**。
+    # 从契约里把纵向 padding 读出来再算: 这样它才是"我们给的 padding 决定的",
+    # 而不是"某个版本的数字"。文档里 20 那个数的由来: v2 = 12*2 - 4(INK_SLACK 那套)。
+    sheet = chat.msg_container.styleSheet() or chat.styleSheet()
+    pad = re.search(r"#GlassUserBubble\s*\{[^}]*padding:\s*(\d+)px", sheet, re.S)
+    assert pad, ("契约里找不到 `#GlassUserBubble { … padding: Npx }` —— 高度判据失去"
+                 "基准(气泡高度必须由契约的 padding 解释, 而不是一个魔数)")
+    vpad = int(pad.group(1))
+    assert short.height() == fm.height() + 2 * vpad, (
+        f"单行用户气泡高 {short.height()}px != 字体高 {fm.height()} + 2×padding "
+        f"{2 * vpad} —— 高度又交给布局了(布局在 polish 前给的是不含 padding 的 sizeHint)")
     assert long.wordWrap(), "这条本该走换行档(否则下面那半条断言是空转)"
     need = fm.boundingRect(0, 0, long.width() - 24, 10000, Qt.TextFlag.TextWordWrap, long._msg_content).height()
-    assert long.height() - 20 >= need, (
-        f"换行档用户气泡内容区 {long.height() - 20}px < 文本需要 {need}px")
+    assert long.height() - 2 * vpad >= need, (
+        f"换行档用户气泡内容区 {long.height() - 2 * vpad}px < 文本需要 {need}px")
 
 
 @pytest.mark.parametrize("text", ["你好", "凯尔希你好", "今晚还打吗 我这边刚上号 你要是也想上就说一声"])
@@ -4447,6 +4863,13 @@ def test_user_bubble_leaves_room_for_the_ink(chat, text):
         f"= {want}px —— 没给墨迹留余量, 末字右侧会被裁: {text!r}")
 
 
+@pytest.mark.skip(reason=(
+    "随 v3「台面」停用(2026-11-02): 桌宠改为**独立浮层**(不进输入行布局), "
+    "chat_view 里 `chibi_label` 已 hide() 且不进 QHBoxLayout ⇒ 本用例的前提"
+    "(它占着输入行 48px 的槽位、只能靠'淡成透明但不 hide'来不挤动输入框)"
+    "整体作废 —— 淡出既不会 hide 也没有槽位可让。桌宠自己的淡入淡出由 "
+    "tests/test_pet_animation.py 覆盖。留在这里是为了保留'为什么当初要那样做'的"
+    "记录; 若将来桌宠回到布局里, 把这条 skip 摘掉即可复用。"))
 def test_pet_fade_out_does_not_reflow_the_input_row(chat, qapp):
     """桌宠淡出**不许**碰输入行的布局 —— 它靠"留在槽位里、只淡成透明"隐身
 

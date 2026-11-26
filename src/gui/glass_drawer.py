@@ -23,9 +23,12 @@ from PyQt6.QtWidgets import QWidget
 # test_glass_drawer 的单一来源检查用, 生产路径不再消费它(锚点走实测)。
 from .layout_breakpoints import RAIL_WIDTH
 
-HEADER_TITLEBAR_H = 42     # QWidget#titleBar 固定高(main_window._create_titlebar)
-PERSONA_HEADER_H = 78      # QWidget#personaHeader 固定高(main_window._create_persona_header)
+HEADER_TITLEBAR_H = 38     # QWidget#titleBar 固定高(main_window._create_titlebar)
+PERSONA_HEADER_H = 62      # QWidget#personaHeader 固定高(main_window._create_persona_header)
                            # (原注释写的是行号 243/459, 早已漂到 314/495 —— 改指函数名)
+                           # 2026-11-02 v3「静默深空」: 42/78 → 38/62。门面两条横带
+                           # 原先吃掉 123px(16% 窗高), 而它们只承载"门牌"。改后
+                           # 实测锚点 103 = 38 + NeonDivider 3 + 62。
 
 SLIDE_IN_MS = 250          # spec §3.5: 位置滑入 ≤250ms
 SLIDE_OUT_MS = 200

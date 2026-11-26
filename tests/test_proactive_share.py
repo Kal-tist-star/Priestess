@@ -108,6 +108,7 @@ def test_g6b_ack_marks_shared_and_stops_repeat(memories_dir, tmp_path):
     pro = _quiet(ProactiveSystem("银狼", life_simulator=sim))
     first = pro.check()
     assert first["type"] == "分享"
+    assert pro.reserve(first)
     pro.ack_proactive(first)
 
     assert sim.data["events"][-1]["shared"] is True, "投递成功后必须落 shared 标记"
@@ -231,12 +232,16 @@ def test_g7c_daily_cap_when_ignored(memories_dir, tmp_path):
 
     pro._unanswered_streak = 5
     _seed_event(sim, say="第一件", hours_ago=0.1)
-    assert pro.check() is not None, "第 1 条该发"
+    result = pro.check()
+    assert result and pro.reserve(result), "第 1 条该发"
+    pro.ack_proactive(result)
 
     # 推开的是**两条**冷却：30 分钟发送间隔，以及没人理时 135 分钟的分享冷却
     pro._last_proactive = datetime.now() - timedelta(hours=3)
     _seed_event(sim, say="第二件", hours_ago=0.1)
-    assert pro.check() is not None, "第 2 条该发"
+    result = pro.check()
+    assert result and pro.reserve(result), "第 2 条该发"
+    pro.ack_proactive(result)
 
     pro._last_proactive = datetime.now() - timedelta(hours=3)
     _seed_event(sim, say="第三件", hours_ago=0.1)

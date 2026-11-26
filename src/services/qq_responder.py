@@ -269,7 +269,13 @@ class QqResponder:
         # 语音判定放在生成之前：sink 那一侧要靠 `request_voice` 把这一条
         # 文本"改签"成语音，`get_ai_response` 内部投递时才拦得住。
         # 替身 sink（测试/外部）没有这套方法时直接当"不发语音"处理。
-        sink = cm.get_qq_reply_sink()
+        # 显式传 persona（2026-11-04）：sink 盖的 `_bridge` 戳决定哪个号
+        # 的发送器认领这条回复。原来不传，sink 内部退回 `current_session`，
+        # 而这一行代码跑在下面 `switch_persona()` **之前** —— 那一刻会话
+        # 还是上一个角色（或 None → 兜底"银狼"），大肥鱼的回话被盖上银狼
+        # 戳，银狼的发送器认领后因 6700 没连 NapCat 而永远发不出去
+        # （outbox: status=approved / sent_at=null）。真机 13:27 就是这样。
+        sink = cm.get_qq_reply_sink(persona)
         want_voice = bool(
             sink is not None
             and hasattr(sink, "request_voice")
@@ -384,7 +390,19 @@ class QqResponder:
             return
         try:
             cm = self._ensure_cm()
-            sink = cm.get_qq_reply_sink() if cm is not None else None
+            # 人设从 `owner:<人设>` 里切 —— 这是当前桥唯一的真身标签。
+            # 不能只靠 `self._settings.persona`：多开时 `_settings` 是
+            # `config/settings.json` 那份扁平结构，顶层 `persona` 恒为
+            # 「银狼」（第 1 个号的字段），拿它盖章会让大肥鱼的回执被银狼的
+            # 发送器认领、而银狼号（6700）没连 NapCat → 永远 sent_at=null。
+            # 真机 2026-11-04 13:31:36 的 outbox#185 就是这样漏的。
+            _persona = ""
+            if str(contact_id).startswith("owner:"):
+                _persona = str(contact_id).split(":", 1)[1].strip()
+            if not _persona:
+                _persona = getattr(self._settings, "persona", "") or ""
+            sink = (cm.get_qq_reply_sink(_persona)
+                    if cm is not None else None)
             if sink is not None:
                 sink.submit_reply(f"qq:{uin}", content)
         except Exception:  # noqa: BLE001

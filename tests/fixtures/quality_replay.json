@@ -11,10 +11,8 @@
   "recall_queries": [
     {"query": "成都出差的事定了吗", "expect_contains": "成都"},
     {"query": "馒头最近还在抓沙发吗", "expect_contains": "馒头"},
-    {"query": "项目交付得怎么样了", "expect_contains": "交付"}
-  ],
-  "recall_known_gaps": [
-    {"query": "我吉他练得怎么样了", "expect_contains": "吉他", "reason": "extract_keywords 产出跨词粘连 n-gram（'我吉他'），FTS/LIKE 双 miss —— 已登记，批次 3a（关键词提取退役走结构化输出）解决"}
+    {"query": "项目交付得怎么样了", "expect_contains": "交付"},
+    {"query": "我吉他练得怎么样了", "expect_contains": "吉他"}
   ],
   "tone_samples": [
     {"text": "呵，又来了。说吧，这次是什么问题。", "must_keep": ["又来了", "什么问题"]},

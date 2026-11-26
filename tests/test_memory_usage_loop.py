@@ -40,6 +40,19 @@ from src.models.emotion_state import EmotionState
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _ts(days_ago: float = 0.0) -> str:
+    """相对现在的时间戳。
+
+    写死绝对日期会让用例随真实时间腐化：`maybe_recall` 的关联分里时间项占
+    10%，半衰期 14 天。本文件的 Episode 曾钉在 2026-10-26T10:00:00，到
+    2026-11-26 10:00 之后 days_ago 从 30 变 31，分数由 0.6003 掉到 0.5996，
+    正好跌破 `maybe_recall` 的 0.6 阈值 —— 同一份代码，晚一分钟跑就红。
+    """
+    from datetime import datetime, timedelta
+    return (datetime.now() - timedelta(days=days_ago)).replace(
+        microsecond=0).isoformat()
+
+
 def _emotion(intensity=0.2, discrete="中性", valence=0.0):
     return EmotionState(discrete=discrete, valence=valence, intensity=intensity)
 
@@ -167,7 +180,7 @@ def test_confirm_consumes_the_stash(storage):
 
 def _episodic_with_episode():
     em = EpisodicMemory("测试人设", contact_id="owner:测试人设")
-    ep = Episode(timestamp="2026-10-26T10:00:00",
+    ep = Episode(timestamp=_ts(1),
                  user_msg="我最近在学 Rust 卡在生命周期那儿",
                  ai_msg="加油", emotion_discrete="中性",
                  emotion_valence=0.0, emotion_intensity=0.2,
@@ -204,10 +217,10 @@ def test_prompt_order_privileges_used_memory():
     """旧的 recalled_count 语义下，年轻的未用记忆会压过年老的常用记忆；
     used_count 语义下反过来 —— 顺序翻转即红。"""
     em = EpisodicMemory("测试人设", contact_id="owner:测试人设")
-    old_used = Episode(timestamp="2026-09-15T10:00:00",
+    old_used = Episode(timestamp=_ts(40),
                        user_msg="说好一起去看英仙座流星雨", ai_msg="好",
                        significance=0.8, used_count=3, tags=[])
-    young_fresh = Episode(timestamp="2026-10-25T10:00:00",
+    young_fresh = Episode(timestamp=_ts(1),
                           user_msg="随手记一笔今天买了瓶水", ai_msg="哦",
                           significance=0.5, used_count=0, tags=[])
     em._episodes = [old_used, young_fresh]

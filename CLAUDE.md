@@ -9,7 +9,8 @@ PyQt6 桌面 AI 聊天伴侣。多角色人设 + 语音 + 屏幕感知 + 游戏�
 
 | 要什么 | 读哪 |
 |---|---|
-| 设计规格（令牌/布局/断点/玻璃语言） | `docs/superpowers/specs/2026-09-10-ui-redesign-design.md` |
+| **当前视觉语言（v3「台面」）** — 锚/令牌/布局/验收/踩坑 | `docs/superpowers/plans/2026-11-02-视觉语言v3-台面.md` |
+| 设计规格（v1/v2 历史，令牌层沿革与断点口径仍有效） | `docs/superpowers/specs/2026-09-10-ui-redesign-design.md` |
 | 阶段计划与**逐任务完成记录** | `docs/superpowers/plans/` |
 | 当前进度、已登记的坑、下一步 | memory: `ui-redesign-state.md`（+ `qt-*.md` 那几条 Qt 陷阱） |
 | 历史样例代码（**勿据此写码**，已过时） | `docs/superpowers/legacy/claude-md-samples.md` |
@@ -89,7 +90,10 @@ scripts/                 # preview_*.py（预览）/ probe_*.py（现场探针�
   `test_every_registered_px_font_follows_the_setting` /
   `test_no_font_pinned_widget_outside_the_registry` / `test_qss_never_writes_a_registered_px_font` /
   `test_contract_font_sized_widgets_only_get_a_family`。
-- **玻璃契约**：控件在 `glass_decor.py` 认领 `objectName`，样式由 `glass_qss()` 从**祖先**下发。
+- **视觉契约**（v3 起名字里的"玻璃"只是历史包袱，配方里没有玻璃）：控件在
+  `glass_decor.py` 认领 `objectName`，样式由 `glass_qss()` 从**祖先**下发；`glass_qss()`
+  本身只是转调 `theme_v3.build_qss(t, scale)` —— **QSS 只有一个配方源**
+  （`src/gui/theme_v3.py`），改视觉改那里，不要在各处内联表里打补丁。
   控件**不得**自带内联样式表：它落在更近的一层，声明的属性会以更高优先级压过契约
   （"就近级联覆盖"，不是"截断"）。
 - **自带内联表的控件**（非契约件，如自建弹窗）：契约件禁止内联表；非契约件的内联表必须

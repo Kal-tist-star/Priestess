@@ -625,8 +625,13 @@ def build_registry() -> ToolRegistry:
                builtin_web]
     groups = enabled_groups()
     if GROUP_COMPUTER in groups:
-        from . import computer
+        from . import builtin_comfy, builtin_dsh, computer
         modules.append(computer)
+        # dsh 归 computer 组而不单开一组：它同样"能真的动这台机器"，
+        # 分成两个开关只会让人以为关掉一个就等于关了手。
+        modules.append(builtin_dsh)
+        # ComfyUI 同理 —— 出图/出视频也是"动这台机器"（占的是显卡）。
+        modules.append(builtin_comfy)
     for module in modules:
         module.register_into(reg)
     return reg

@@ -1,18 +1,8 @@
 # -*- coding: utf-8 -*-
-"""主对话的生成口 —— 有工具就走工具循环，没有就走老路（2026-10-27）
+"""共享对话的生成入口：统一工具上下文与纯文本降级。
 
-**为什么单独一个模块**：这段逻辑要试错（工具不认识、参数坏了、provider 不支持）、
-要兜底（任何一步塌了都退回纯文本）、要落轨迹。塞进 `chat_manager.send_message`
-那条已经快一千五百行的主干里，只会让两边都更难读 —— 而且 chat_manager 上有
-LOC 棘轮（只许下降），往里加行本身就是在欠债。
-
-所以这里只做一件事：**给定一次对话的上下文，产出她要说的那句话**。
-所有"聊天之外"的决定（用哪个模型、要不要带工具、工具炸了怎么办）都收在这。
-
-失败语义是这一层最重要的约定
---------------------------
-**任何异常都退回纯文本。** 聊天的可用性不能押在工具层上：一个工具的 schema 写错、
-一个 provider 不支持 function calling、jsonschema 没装 —— 这些都不该让主人打不出字。
+工具配置或执行异常可降级；已进入纯文本传输后的失败交给共享流程处理，
+取消和中断不重新发起已经开始的文本请求。
 """
 
 from __future__ import annotations
@@ -81,8 +71,11 @@ def context_flags(cm) -> tuple:
     return False, False
 
 
-async def plain_reply(cm, persona_copy, api_messages) -> str:
+async def plain_reply(cm, persona_copy, api_messages, *, generation=None) -> str:
     """老路径，一字不改。工具层关掉时、以及任何异常兜底时都用它。"""
+    if generation is not None:
+        return await generation.chat(cm.api_client, api_messages, persona_copy,
+                                     is_game_mode=cm.is_game_mode)
     return await cm.api_client.chat(
         messages=api_messages,
         persona=persona_copy,
@@ -90,17 +83,18 @@ async def plain_reply(cm, persona_copy, api_messages) -> str:
     )
 
 
-async def reply_with_tools(cm, persona_copy, api_messages) -> str:
+async def reply_with_tools(cm, persona_copy, api_messages, *, generation=None) -> str:
     """主对话的生成口。返回她要说的话（永远非空，除非模型自己给了空串）。"""
     try:
         from ..tools import spec as tools_spec
     except Exception as exc:                  # noqa: BLE001 - 缺模块也要能聊
         logger.warning("工具层不可用，走纯文本: %s", exc)
-        return await plain_reply(cm, persona_copy, api_messages)
+        return await plain_reply(cm, persona_copy, api_messages, generation=generation)
 
     if not tools_spec.tools_enabled():
-        return await plain_reply(cm, persona_copy, api_messages)
+        return await plain_reply(cm, persona_copy, api_messages, generation=generation)
 
+    plain_started = False
     try:
         from .tool_loop import chat_with_tools, summarize_trace
         from ..services.persona_self import PersonaSelf
@@ -110,18 +104,31 @@ async def reply_with_tools(cm, persona_copy, api_messages) -> str:
         # 形象同步器跟桥一起挂在 ChatManager 上（core_host / background_wiring
         # 里挂的）。工具改完本地 PersonaSelf 后要能立刻推 QQ；没挂上时
         # builtin_qq 会如实说"同步器没接上"，本地改动仍由 30 秒 tick 兜底。
+        #
+        # 2026-11-03 多开：**按当前角色选号**。她说"我换个头像"，改的是
+        # `persona_copy.name` 那个角色的本地形象，推也应该推到**她自己
+        # 那个 QQ 号**。只挂主桥的话，大肥鱼换头像会推到银狼号上 ——
+        # 是那种"看着成功、其实推错了人"的故障，比报错难发现得多。
+        from ..services.qq_bridge import select_bridge, select_sync
+        _bridges = getattr(cm, "qq_bridges", None) or None
+        _bridge = (select_bridge(_bridges, persona_copy.name)
+                   if _bridges else getattr(cm, "qq_bridge", None))
+        _syncs = getattr(cm, "qq_profile_syncs", None) or None
+        _profile_sync = (select_sync(_syncs, _bridges, persona_copy.name)
+                         if (_syncs and _bridges)
+                         else getattr(cm, "qq_profile_sync", None))
         ctx = tools_spec.ToolContext(
             persona_name=persona_copy.name,
             contact_id=tool_contact_id(cm, persona_copy),
             session=getattr(cm, "current_session", None),
             chat_manager=cm,
-            bridge=getattr(cm, "qq_bridge", None),
+            bridge=_bridge,
             persona_self=PersonaSelf(persona_copy.name),
             is_owner=is_owner,
             is_group=is_group,
             extras={
                 "storage": getattr(cm, "storage", None),
-                "profile_sync": getattr(cm, "qq_profile_sync", None),
+                "profile_sync": _profile_sync,
                 # 只有桌面主窗会挂这个回调；QQ/core 没有，confirm 级任务
                 # 在那边创建会 fail closed。
                 "future_task_policy_confirm": getattr(
@@ -129,20 +136,33 @@ async def reply_with_tools(cm, persona_copy, api_messages) -> str:
             },
         )
         scene = "game" if cm.is_game_mode else "base"
+        if generation is not None and generation.is_call_mode:
+            scene = "call"
         # 入口：桌面主对话与 QQ 侧回复是两个不同的落点（QQ 侧没有 chat_view、
         # 也没有主人确认弹窗），工具表要能区分开。
         entry = "qq" if is_qq_view(cm) else "chat"
+        async def fallback(messages):
+            nonlocal plain_started
+            plain_started = True
+            return await plain_reply(cm, persona_copy, messages, generation=generation)
+
         text, trace = await chat_with_tools(
             cm.api_client, api_messages, persona_copy, registry, ctx,
             scene=scene, entry=entry,
+            plain_fallback=fallback,
         )
     except Exception as exc:                  # noqa: BLE001 - 工具层塌了不能拖累聊天
+        from .reply_generation import ReplyStreamInterrupted
+        from .reply_scope import check_reply_cancelled
+        check_reply_cancelled()
+        if isinstance(exc, ReplyStreamInterrupted) or plain_started:
+            raise
         logger.warning("工具循环失败，退回纯文本: %s", exc, exc_info=True)
-        return await plain_reply(cm, persona_copy, api_messages)
+        return await plain_reply(cm, persona_copy, api_messages, generation=generation)
 
     if trace:
         logger.info("本轮工具: %s", summarize_trace(trace))
 
     # 她只调了工具、一句正文都没给 —— 主人那边会是空白，这是不可接受的
     text = (text or "").strip()
-    return text if text else await plain_reply(cm, persona_copy, api_messages)
+    return text if text else await plain_reply(cm, persona_copy, api_messages, generation=generation)

@@ -26,8 +26,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 相对路径 → {名字: 理由}。**登记 ≠ 无罪**: 进了这张表只说明"这个 import 是给别人的",
 # 不说明它该活着。**本表起步为空** —— 全仓再出口检查(对 152 个候选逐一问"有别人
 # `from <本模块> import <这名字>` 吗")零命中, 所以今天一个都不需要豁免。
-_REEXPORTS = {}
-_REEXPORT_COUNT = 0
+_REEXPORTS = {
+    # chat_manager 把存储层抛的 UserMessageSaveError 再出口出去: GUI 输入链路
+    # 只 import 核心层, 不该为了一个异常类型去摸 services；test_input_persistence
+    # 也是从这个入口取的。删掉它测试立刻红, 所以是"给别的模块用的", 不是死码。
+    "src/core/chat_manager.py": {
+        "UserMessageSaveError": "GUI 输入链路与 test_input_persistence 从 chat_manager 取此错误类型",
+    },
+}
+_REEXPORT_COUNT = 1
 
 
 def _used_names(tree):

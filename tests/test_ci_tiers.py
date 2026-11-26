@@ -262,9 +262,41 @@ def test_fast_tier_stays_fast():
     `test_sim_judge` / `test_sim_matrix` / `test_sim_regress`, 共 57 用例 / 1.2s,
     纯标准库 + tmp_path) —— 标记协议、裁判机械层、场景矩阵、回归断言。
     `test_sim_driver.py` 仍留在 KNOWN_SLOW: 它要 import 整条 src 链路。
+    2026-11-02 调到 121: `test_tools_dsh.py`(21 用例 / 2.2s, 假进程 + tmp data
+    根, 不联网不起真进程) —— 守 dsh 外部 agent 工具的 owner_only / cwd 边界 /
+    状态机措辞。快档累计仍在 40s 量级。
+    2026-11-02 调到 122: `test_tools_comfy.py`(19 用例 / 2s, server_up 与
+    _post 全被 monkeypatch, state 落 tmp data 根) —— 守 UI 格式到 API 格式的
+    那一层: 控件对位(含 BDGROUP/COMFY_DYNAMICCOMBO_V3)、meta 节点丢弃、
+    timeline_data 里的提示词改写。快档累计仍在 40s 量级。
+    2026-11-03 调到 123: `test_persona_puresis_lang.py`(11 用例 / 1.9s, 纯字符串
+    断言, 不起窗口) —— 守 PR 语言层的三件事: 不拿数字安慰人、招牌台词与
+    default_personas 定稿同源、沉默是正式选项。它原来是全仓唯一没有门禁的
+    人设配置, 改坏了没人知道。快档累计仍在 40s 量级。
+    2026-11-03 再调到 124: `test_qq_multi_bridge.py`(23 用例 / 1.4s, 不起套接字,
+    桥都用 listen_port=0 且不 start) —— 守 QQ 多开的语义: 没有 qq_bridges
+    时单桥逐字节不变(含 build_bridge 配错抛 ValueError), 有多条时一台一个号、
+    坏一条不连坐、状态文件按 persona 隔离; 另外三处"各认各的号"也钉在这里
+    (`raw_settings_for_persona` 按角色取放权配置、`select_bridge` 选路由、
+    `claim_next(accept=)` 只认领自己那行 outbox)。最后四例钉归属:
+    发说说器一台一个、主动消息的身份跟号走不跟桌面会话走、`proactive_tick`
+    问遍每个号、**她的号没连上时发说说请求攒着而不是借主桥代发**。
+    快档累计仍在 40s 量级。
+
+    2026-11-03 再调到 125: `test_bridge_control.py`(15 用例 / 1.4s, 纯 sqlite +
+    假桥, 不起套接字) —— 角色卡上那个「接上 QQ」按钮: 点按钮只往 `bridge_requests`
+    落一条请求(界面里直接 start 会和 core 抢端口)、`strict_settings_for` 取不到
+    那个角色就报错**不回落主桥**(回落 = 拿银狼的 token/uin 冒充大肥鱼)、接上以后
+    四张并行列表等长补齐(否则 tick 里下标错位)、端口撞车要说清是谁占的、
+    主桥不许从界面断(老的 `stack.bridge/sender/settings` 都指着它)。
+
+    2026-11-04 同一个文件补到 17 用例: 这一拍取请求前必须 `config_manager.reload()`
+    —— 界面是另一个进程, 填的号只落在磁盘上, core 那份是启动时的快照; 不重读就
+    拿旧 token 建桥(实测连报三次「qq_bridge.token 必填」, 端口一次没监听起来)。
+    空拍不重读, 别为 5 秒一次的 tick 白读文件。
     """
-    assert len(ci.FAST) <= 120, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 120 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 125, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 125 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

@@ -1,4 +1,4 @@
-"""云端同步服务 — 内嵌到 wechat_bot.py 进程中
+"""云端同步服务
 
 提供 HTTP 接口让桌面端拉取/推送数据。
 只监听 127.0.0.1，通过 SSH 隧道安全访问。
@@ -6,13 +6,13 @@
 接口:
   GET  /health              → {"ok": true}
   GET  /chats.db            → 下载 SQLite 聊天数据库
-  POST /chats.db            → 上传覆盖（body = 文件内容）
+  POST /chats.db            → 上传兼容的新记录，冲突返回 409
+  GET  /memories            → 可同步的记忆文件名列表
   GET  /memories/<name>     → 下载记忆 JSON（<name> 必须是 memories/ 下的直属 *.json）
   POST /memories/<name>     → 上传记忆 JSON（同上）
 
 启动方式:
   python scripts/sync_server.py --port 8765
-  # 或在 wechat_bot.py 中调用 run_sync_server()
 
 ────────────────────────────────────────────────────────────────────────
 2026-10-28 安全修复（改前实测可利用，证据见 docs 里 05-可迁移到普瑞赛斯.md）
@@ -30,6 +30,11 @@
 
 import json
 import logging
+import os
+import sqlite3
+import sys
+import tempfile
+from uuid import uuid4
 from pathlib import Path
 from urllib.parse import unquote
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -37,7 +42,14 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 log = logging.getLogger("SyncServer")
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "data"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from src.services.sync_snapshot import (
+    append_snapshot, export_snapshot, install_memory_snapshot, install_new_snapshot, keep_conflict,
+)
+from src.utils.path_utils import data_root
+
+DATA_DIR = data_root()
 MEMORIES_DIR = DATA_DIR / "memories"
 CHATS_DB = DATA_DIR / "chats.db"
 
@@ -72,7 +84,7 @@ class SyncHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps(data or {"ok": True}).encode())
+        self.wfile.write(json.dumps({"ok": True} if data is None else data).encode())
 
     def _err(self, code, msg):
         self.send_response(code)
@@ -83,11 +95,19 @@ class SyncHandler(BaseHTTPRequestHandler):
     def _send_file(self, path: Path):
         if not path.exists():
             return self._err(404, f"文件不存在: {path.name}")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(path.stat().st_size))
-        self.end_headers()
+        if path == CHATS_DB:
+            with tempfile.TemporaryDirectory() as folder:
+                snapshot = Path(folder) / "snapshot.db"
+                export_snapshot(path, snapshot)
+                return self._stream_file(snapshot)
+        return self._stream_file(path)
+
+    def _stream_file(self, path):
         with open(path, "rb") as f:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.end_headers()
             while chunk := f.read(64 * 1024):
                 self.wfile.write(chunk)
 
@@ -96,16 +116,37 @@ class SyncHandler(BaseHTTPRequestHandler):
         if length == 0:
             return self._err(400, "空文件")
         # 先写临时文件，成功后再替换
-        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp = path.with_suffix(path.suffix + "." + uuid4().hex + ".tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(tmp, "wb") as f:
                 f.write(self.rfile.read(length))
-            tmp.replace(path)
+            if tmp.stat().st_size != length:
+                return self._err(400, "文件接收不完整")
+            if path == CHATS_DB:
+                from contextlib import closing
+                with closing(sqlite3.connect(tmp.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                    if (db.execute("PRAGMA quick_check").fetchone()[0] != "ok" or
+                            not db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()):
+                        return self._err(400, "数据库快照无效")
+            else:
+                json.loads(tmp.read_text(encoding="utf-8"))
+            if path != CHATS_DB:
+                if not install_memory_snapshot(path, tmp, DATA_DIR / "backups", self.headers.get("X-Sync-Base")):
+                    return self._err(409, "记忆文件有分歧，两份均已保留")
+            elif not path.exists():
+                install_new_snapshot(tmp, path)
+            elif path == CHATS_DB:
+                if not append_snapshot(path, tmp, DATA_DIR / "backups"):
+                    keep_conflict(tmp, path, DATA_DIR / "backups")
+                    return self._err(409, "双方数据有分歧，远端与本地副本均已保留")
             self._ok({"saved": path.name, "size": length})
-        except Exception as e:
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            self._err(400, str(exc))
+        except OSError as exc:
+            self._err(500, str(exc))
+        finally:
             tmp.unlink(missing_ok=True)
-            self._err(500, str(e))
 
     def _route(self) -> str:
         """取路径部分（忽略 query）并按 percent-encoding 解码。
@@ -124,6 +165,10 @@ class SyncHandler(BaseHTTPRequestHandler):
             return self._ok({"ok": True})
         if route == "/chats.db":
             return self._send_file(CHATS_DB)
+        if route == "/memories":
+            names = sorted(p.name for p in MEMORIES_DIR.glob("*.json")
+                           if p.is_file() and not p.is_symlink() and _safe_memory(p.name))
+            return self._ok(names)
         if route.startswith("/memories/"):
             target = _safe_memory(route.split("/memories/", 1)[1])
             # 非法名与不存在一律 404：不给攻击者"名字非法/文件不存在"的区分信号

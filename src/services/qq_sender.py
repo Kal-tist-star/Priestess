@@ -39,6 +39,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from .qq_bridge import QqActionUnconfirmed
 from .outbox import KIND_IMAGE, KIND_STICKER, KIND_TEXT, KIND_VOICE
 
 logger = logging.getLogger(__name__)
@@ -162,13 +163,41 @@ def merge_texts(texts: List[str]) -> List[str]:
 class QqSender:
     """把 outbox 的已批准行发出去。一个实例对应一个桥的当前连接。"""
 
-    def __init__(self, bridge, outbox, settings, owner_facts=None):
+    def __init__(self, bridge, outbox, settings, owner_facts=None,
+                 primary: bool = True, proactive_for=None):
         self._bridge = bridge
         self._outbox = outbox
         self._settings = settings
         self._owner_facts = owner_facts
         self._sent_window: Dict[str, List[datetime]] = {}
         self.last_error: Optional[str] = None
+        # 多开（2026-11-03）：这张 outbox 是两个号共用的，发送时必须只认
+        # 自己产的行 —— 否则 A 号写的话会从 B 号的号里发出去。
+        # `primary` 由调用方按"列表里的第一个桥"传，默认 True 保住老调用方。
+        self._primary = bool(primary)
+        self._proactive_for = proactive_for
+        self._recover_receipts = True
+        # 归属键用 **persona**：一个号一个角色，persona 天然唯一，而
+        # `bridge_id` 是可选字段（单桥时为空）。两边都按 persona 算，
+        # 落库的戳和发送器的判断才对得上。
+        self._bridge_id = str(
+            getattr(settings, "persona", "")
+            or getattr(settings, "bridge_id", "") or "").strip()
+
+    def _accepts(self, contact_id: str, payload: Dict[str, Any]) -> bool:
+        """这条行归不归我这个号发。
+
+        · 行上没写 `_bridge`（多开之前落库的历史、`submit_voice` 之类
+          不经过回复链的行）→ **只让主桥发**，副桥跳过。否则两个号同时
+          醒着时，先醒的那个会把不属于它的历史积压用错号送出去。
+        · 写了 → 必须跟自己的 id 对上。
+        """
+        marked = str(payload.get("_bridge") or "").strip()
+        if not marked:
+            return self._primary
+        if not self._bridge_id:
+            return self._primary
+        return marked == self._bridge_id
 
     # ── 节流 ──
 
@@ -185,6 +214,19 @@ class QqSender:
 
     def _note_sent(self, contact_id: str) -> None:
         self._sent_window.setdefault(contact_id, []).append(datetime.now())
+
+    def _submit(self, contact_id: str, kind: str, payload: Dict[str, Any],
+                scrub_hits=None) -> int:
+        """落库前盖上本桥的戳（多开时靠它认领）。
+
+        标记写在 payload 里而不是新开一列：payload 本来就是自由 JSON，
+        加一列要动表结构与迁移，而这一位的语义只是"这条归谁发"。
+        """
+        body = dict(payload or {})
+        if self._bridge_id:
+            body["_bridge"] = self._bridge_id
+        return self._outbox.submit(contact_id, kind, body,
+                                  scrub_hits=scrub_hits)
 
     # ── 发送 ──
 
@@ -227,7 +269,9 @@ class QqSender:
             }]
         else:
             raise ValueError(f"未知出站类型: {kind}")
-        await self._bridge.call_action(api, params)
+        receipt = await self._bridge.call_action(api, params)
+        if payload.get("_proactive") and not (isinstance(receipt, dict) and receipt.get("message_id")):
+            raise QqActionUnconfirmed("NapCat 未返回主动消息的 message_id，送达状态未知")
 
     async def send_approved(self, limit: int = 5) -> Dict[str, Any]:
         """把当前所有 `approved` 的行发出去。返回统计 dict。
@@ -235,9 +279,13 @@ class QqSender:
         每发一条之前重新查节流 —— 不是批量算一次，因为合并/重试都会改变计数。
         """
         stats = {"sent": 0, "failed": 0, "skipped_throttle": 0, "expired": 0}
+        if self._recover_receipts and self._proactive_for:
+            for row in self._outbox.pending_proactive_receipts(self._bridge_id):
+                self._ack_receipt(row)
+            self._recover_receipts = False
         stats["expired"] = self._outbox.expire_stale()
         for _ in range(int(limit)):
-            item = self._outbox.claim_next()
+            item = self._outbox.claim_next(accept=self._accepts)
             if item is None:
                 break
             contact_id = item["contact_id"]
@@ -255,19 +303,45 @@ class QqSender:
                 text = str(payload.get("text") or "")
                 if text:
                     await asyncio.sleep(delay_for(text, self._settings))
+                ticket = payload.get("_proactive")
+                tracker = None
+                if ticket:
+                    if self._proactive_for is None:
+                        raise RuntimeError("缺少主动消息投递确认接口")
+                    tracker = self._proactive_for(self._bridge_id)
+                    if not tracker.can_deliver(ticket):
+                        self._outbox._transition(item["id"], from_status="sending", to_status="stale",
+                                                 extra={"error": "话题或发送窗口已更新"})
+                        stats["expired"] += 1
+                        continue
                 await self._send_one(api, target, is_group, item)
             except Exception as exc:  # noqa: BLE001
                 self.last_error = str(exc)
                 logger.warning("QQ 发送失败 #%s: %s", item.get("id"), exc)
-                self._outbox.mark_failed(item["id"], str(exc))
+                uncertain = isinstance(exc, QqActionUnconfirmed)
+                reason = f"送达状态未知：{exc}" if uncertain else str(exc)
+                self._outbox.mark_failed(item["id"], reason, retry=not uncertain)
                 stats["failed"] += 1
                 # 一条真发不出去就停手：继续试只会把剩下的也送进重试队列，
                 # 看起来像"成功了几条"，实际是同一个故障在连累后面的消息。
                 break
-            self._outbox.mark_sent(item["id"])
+            if tracker:
+                self._recover_receipts = True
+                if self._outbox.mark_proactive_sent(item, self._bridge_id, group=is_group):
+                    self._ack_receipt(self._outbox.get(item["id"]))
+                self._recover_receipts = False
+            else:
+                self._outbox.mark_sent(item["id"])
             self._note_sent(contact_id)
             stats["sent"] += 1
         return stats
+
+    def _ack_receipt(self, row):
+        ticket = row["payload"]["_proactive"]
+        tracker = self._proactive_for(self._bridge_id)
+        tracker.ack_proactive(ticket, owner=not row["contact_id"].startswith("qq:group:"),
+                              sent_at=datetime.fromisoformat(row["sent_at"]))
+        self._outbox.confirm_proactive_receipt(row["id"])
 
 
 class QqReplySink:
@@ -306,6 +380,11 @@ class QqReplySink:
         self._outbox = outbox
         self._registry = contact_registry
         self._persona = persona
+        # 多开（2026-11-03）：这条回复是**哪个号**发出来的 —— 落库时盖进
+        # payload，发送器按它对号。缺了它，两个号同时在线时谁先醒谁就发。
+        # 用 persona 而不是 bridge_id：这是 sink 手上唯一稳定的身份，
+        # 而 bridge_id 是可选的（单桥时为空字符串）。
+        self._bridge_id = str(persona or "").strip()
         # None = L0；set = L1 白名单（显式 uin）。信任层判定另算，见
         # `_maybe_auto_approve`。统一转成字符串：`contact_id` 切出来的 uin
         # 永远是 str，配置里写成数字（JSON 反序列化常见）时用 int 比对会
@@ -364,14 +443,23 @@ class QqReplySink:
         cleaned, hits = scrub_outgoing(text, contact, owner_facts=owner_facts)
         if hits or cleaned != text:
             return 0
-        outbox_id = self._outbox.submit(
+        outbox_id = self._submit(
             contact_id, KIND_VOICE, {"text": text, "path": path},
             scrub_hits=hits)
         self._maybe_auto_approve(contact_id, outbox_id, contact)
         return outbox_id
 
+    def _submit(self, contact_id: str, kind: str, payload: Dict[str, Any],
+                scrub_hits=None) -> int:
+        """落库前盖上本桥的戳（多开时发送器靠它认领）。"""
+        body = dict(payload or {})
+        if self._bridge_id:
+            body["_bridge"] = self._bridge_id
+        return self._outbox.submit(contact_id, kind, body,
+                                   scrub_hits=scrub_hits)
+
     def submit_reply(self, contact_id: str, text: str,
-                     approved_by: str = "") -> int:
+                     approved_by: str = "", *, proactive=None) -> int:
         """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
 
         `approved_by` 非空 = 调用方已经替主人做过这道决定（目前只有
@@ -387,7 +475,7 @@ class QqReplySink:
             return 0
         # 语音请求：这一条被"改签"成语音，不落文本行。`take_voice_text`
         # 由调用方在合成成功/失败后取走 —— 失败时它会把同一段文字退回来。
-        if self._voice_request and self._voice_request == contact_id:
+        if not proactive and self._voice_request and self._voice_request == contact_id:
             self._voice_request = None
             # 心声=表情包（2026-10-26）后标记会高频出现，而 TTS 不能把
             # 「[表情包:bqb_ganfan]」当字念出来：语音文本剥掉标记，表情段
@@ -396,7 +484,7 @@ class QqReplySink:
             for kind, content in self._outbound_segments(text):
                 if kind == KIND_TEXT:
                     continue
-                outbox_id = self._outbox.submit(contact_id, kind, dict(content))
+                outbox_id = self._submit(contact_id, kind, dict(content))
                 self._approve(contact_id, outbox_id,
                               self._registry.get(contact_id) or {},
                               approved_by=approved_by)
@@ -421,7 +509,13 @@ class QqReplySink:
             else:
                 cleaned, hits = "", []
                 payload = dict(content)  # {"tag":..., "path":...}
-            outbox_id = self._outbox.submit(
+            if proactive:
+                payload["_proactive"] = {key: proactive[key] for key in (
+                    "delivery_id", "episode", "revision", "event_id", "game_event", "type", "created_at"
+                ) if key in proactive}
+                if proactive.get("wish_item") and proactive["wish_item"] in cleaned:
+                    payload["_proactive"]["wish_id"] = proactive["wish_id"]
+            outbox_id = self._submit(
                 contact_id, kind, payload, scrub_hits=hits)
             if not first_id:
                 first_id = outbox_id

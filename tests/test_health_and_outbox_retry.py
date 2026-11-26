@@ -267,7 +267,7 @@ def test_health_flags_stale_backup_by_age(tmp_path, storage, box):
     backup_dir = tmp_path / "data" / "backups"
     backup_dir.mkdir(parents=True)
     latest = backup_dir / "chats.db"
-    latest.write_bytes(b"x")
+    storage.auto_backup_all(backup_dir)
 
     service = HealthCheckService(storage=storage, outbox=box, root=tmp_path)
     assert _item(_report_of(service), "backup").status == OK
@@ -626,3 +626,12 @@ def test_health_qq_receive_silent_when_bridge_disabled(tmp_path, monkeypatch):
     assert items, "报告空了 —— 别的检查被误伤"
     assert all(i.key != "qq_receive" for i in items), (
         "桥没启用时占一行是噪音 —— _check_qq 那行已说明")
+
+
+def test_bulk_retry_skips_unknown_delivery(box):
+    item = box.submit("qq:7", "text", {"text": "合成消息"})
+    box.approve(item, "owner")
+    box.claim_next()
+    box.mark_failed(item, "送达状态未知：回执超时", retry=False)
+    assert not box.requeue(item, "owner", bulk=True)
+    assert box.get(item)["status"] == "failed"

@@ -327,17 +327,21 @@ def test_memory_nodes_are_dots_and_have_no_label():
 # ── ⑥ 定调 11 的数值即规格 + 落盘键（红线 10） ──────────────────────────
 
 def test_graph_mode_constants_match_the_spec():
-    """档位 = 对话舱宽度 352/560/830（定调 11 原文数值）。
+    """档位 = 对话柱**高度** 320/450/620（v5「星海」：柱从右侧竖条改成底部浮层，
+    三档动的是高度不是宽度；宽度由窗宽统一算）。
 
     批 N6 补记: 星图另有独立页(starmap_window), 但主窗氛围底与三档切换器
     **保留**——独立页是"专门看图"的入口, 不取代氛围底。"""
     from src.gui.main_window import MainWindow
     assert MainWindow.GRAPH_MODES == ("map", "even", "chat")
-    assert MainWindow.GRAPH_MODE_CABIN_W == {"map": 352, "even": 560, "chat": 830}
+    assert MainWindow.GRAPH_MODE_CABIN_H == {"map": 320, "even": 450, "chat": 620}
     assert set(MainWindow.GRAPH_MODE_LABELS) == {"map", "even", "chat"}
-    # 0.4s 缓动也是定调 11 的原文规格 —— 动它 = 动规格，先过用户。
-    from src.gui.graph_cabin import GRAPH_CABIN_ANIM_MS
-    assert GRAPH_CABIN_ANIM_MS == 400
+    # v3「台面」: 三档高度与 0.4s 缓动**一起退场** —— 对话柱不再是浮层，
+    # 星图退成独立页(starmap_window)。档位配置项保留只是为了老配置读得回来。
+    # 这里反过来钉"不许复活"：有人把动画常量加回来 = 旧设计回流，先过用户。
+    import src.gui.graph_cabin as _gc
+    for gone in ("GRAPH_CABIN_ANIM_MS", "GRAPH_MODE_CABIN_H"):
+        assert not hasattr(_gc, gone), f"v3 不该再有 {gone}（三档动画已退场）"
 
 
 def test_graph_mode_persists_across_config_roundtrip(tmp_path):

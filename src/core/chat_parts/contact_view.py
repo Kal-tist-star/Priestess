@@ -211,24 +211,37 @@ class ContactViewMixin:
 
     # ── 出站投递（B2.1）────────────────────────────────────────
 
-    def get_qq_reply_sink(self):
+    def get_qq_reply_sink(self, persona: str = None):
         """惰性建一个回复投递器（只往 outbox 写，不发）。
 
         **只有 QQ 会话才需要它**：桌面端的回复直接在本地气泡里显示，
         没有"发送"这一步。所以 sink 是按需创建的，而不是 `__init__` 里
         塞一个 —— 那会让桌面端也持有 outbox 依赖。
+
+        `persona` 参数（2026-11-04 修「她没回我」）：sink 身上盖的
+        `_bridge` 戳决定**哪个号的发送器认领这条回复**。不传就退回
+        "当前会话的人设"—— 但 QQ 侧 `qq_responder.handle()` 是先取 sink
+        再 `switch_persona()`，那一刻 current_session 还是上一个角色
+        （或 None → 兜底"银狼"）。真机上大肥鱼的回话就这样被盖成银狼戳：
+        `status=approved / sent_at=null`，银狼的发送器认领了它、而银狼号
+        （6700）根本没连 NapCat，于是永远发不出去。改成由调用方显式传入
+        人设后，戳与发送器才对得上。
         """
+        if persona is None:
+            # 人设必须从**当前会话**取: QQ 侧每条消息进来前都会
+            # `switch_persona(persona, contact_id)` 切会话, 这里跟着走就不会串。
+            session = getattr(self, "current_session", None)
+            persona = getattr(session, "persona_id", None) or "银狼"
+        else:
+            persona = str(persona).strip() or "银狼"
         sink = getattr(self, "_qq_reply_sink", None)
-        if sink is not None:
+        # 戳对了才复用 —— 缓存一个盖错戳的 sink 比不缓存更糟。
+        if sink is not None and getattr(sink, "_persona", None) == persona:
             return sink
         try:
             from ...services.contact_registry import ContactRegistry
             from ...services.outbox import Outbox
             from ...services.qq_sender import QqReplySink
-            # 人设必须从**当前会话**取: QQ 侧每条消息进来前都会
-            # `switch_persona(persona, contact_id)` 切会话, 这里跟着走就不会串。
-            session = getattr(self, "current_session", None)
-            persona = getattr(session, "persona_id", None) or "银狼"
             # L1 白名单 / L2 好友开关 / 群聊开关：配置在 qq_bridge 段。
             # mode==L1 传名单，mode==L2 传「只对好友全自动」开关，L0 全 None
             # （一个字节的行为都不变）。改配置后重启生效，与 validate 口径一致。
@@ -253,7 +266,11 @@ class ContactViewMixin:
                     cfg = None
                 if cfg is None:
                     cfg = getattr(self, "config_manager", None)
-                raw = (cfg.get("qq_bridge", {}) if cfg else {}) or {}
+                # 2026-11-03 多开：同一个 settings.json 里可能躺着好几个号的
+                # 配置，而这里要的是「**现在说话的这个角色**绑的那个号」——
+                # 拿错一条的后果是她的 L1/L2 放权跟着别人的设置走。
+                from ...services.qq_bridge import raw_settings_for_persona
+                raw = raw_settings_for_persona(cfg, persona)
                 mode = str(raw.get("mode") or "L0")
                 if mode == "L1":
                     auto_approve_uins = {
@@ -288,7 +305,7 @@ class ContactViewMixin:
         scope = self._current_contact_scope(persona)
         if not scope or not str(scope).startswith("qq:"):
             return
-        sink = self.get_qq_reply_sink()
+        sink = self.get_qq_reply_sink(persona)
         if sink is None:
             return
         try:

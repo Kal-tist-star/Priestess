@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
     QVBoxLayout, QWidget,
@@ -35,6 +36,7 @@ class StarmapWindow(QMainWindow):
         self._persona = persona
 
         central = QWidget()
+        central.setObjectName("StarmapCentral")
         self.setCentralWidget(central)
         lay = QVBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -48,7 +50,11 @@ class StarmapWindow(QMainWindow):
         bl.setContentsMargins(14, 6, 14, 6)
         bl.setSpacing(10)
         title = QLabel("◆ 记忆星图")
+        title.setObjectName("StarmapTitle")
         apply_px_font(title, 13, "brand", bold=True)
+        # 条是固定深空的，标题必须跟着亮；控件级 name-scoped 表优先级比条高，
+        # 条上那条 QLabel#StarmapTitle 会被它盖掉（实测 sha 完全不变）。
+        title.setStyleSheet("#StarmapTitle { color: #cfd8ea; }")
         bl.addWidget(title)
         self._combo = QComboBox()
         self._combo.setObjectName("StarmapCombo")
@@ -63,12 +69,12 @@ class StarmapWindow(QMainWindow):
         apply_px_font(self._count_label, 10, "mono")
         bl.addWidget(self._count_label)
         bl.addStretch(1)
-        refresh = QPushButton("重新布局")
-        refresh.setObjectName("StarmapRefresh")
-        refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        refresh.clicked.connect(lambda: self.canvas.refresh())
-        apply_px_font(refresh, 11, "sans")
-        bl.addWidget(refresh)
+        self._refresh_btn = QPushButton("重新布局")
+        self._refresh_btn.setObjectName("StarmapRefresh")
+        self._refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._refresh_btn.clicked.connect(lambda: self.canvas.refresh())
+        apply_px_font(self._refresh_btn, 11, "sans")
+        bl.addWidget(self._refresh_btn)
         self._style_bar()
         lay.addWidget(bar)
 
@@ -116,25 +122,41 @@ class StarmapWindow(QMainWindow):
         test_non_contract_inline_sheets_are_name_scoped 拦下）, 圆角走令牌目录。"""
         t = resolved_tokens()
         r = t["radius"]
+        # 这一页的底是固定深空（#0a0f1c），按钮/下拉不能再用"半透明白 + 令牌"
+        # —— 那套是给玻璃面板用的，压在深空上会算成一块浅灰白，比纸还亮。
+        # 所以这里用实色 + 只取令牌的圆角/主色。
+        # QSS 的 background 对 QComboBox / QPushButton 默认不落地(边框照画,
+        # 底色仍走 palette 的 Button 色 → 深空底上是一块浅灰白)。补上
+        # WA_StyledBackground, 让样式表接管背景自绘。
+        self._combo.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._combo.setStyleSheet(f"""
             QComboBox#StarmapCombo {{
-                background: {t['bg_input']}; color: {t['text_primary']};
-                border: 1px solid {t['border']}; border-radius: {r['button']}px;
-                padding: 3px 10px;
+                background-color: #141b2e; color: #cfd8ea;
+                border: 1px solid rgba(120, 140, 200, 0.28);
+                border-radius: {r['button']}px; padding: 3px 10px;
             }}
             QComboBox#StarmapCombo:hover {{ border-color: {t['primary']}; }}
             QComboBox#StarmapCombo QAbstractItemView {{
-                background: {t['overlay_bg']}; color: {t['text_primary']};
-                border: 1px solid {t['border']};
+                background-color: #141b2e; color: #cfd8ea;
+                border: 1px solid rgba(120, 140, 200, 0.28);
+                selection-background-color: rgba(111, 123, 255, 0.32);
             }}
         """)
-        refresh_btn = self.findChild(QPushButton, "StarmapRefresh")
+        refresh_btn = getattr(self, "_refresh_btn", None)
         if refresh_btn is not None:
+            # QSS 在这只按钮上死活不落地（WA_StyledBackground 也不管用，实测
+            # 条里仍是 palette 的浅灰 Button 色）—— 直接改调色板，绕开样式表。
+            refresh_btn.setFlat(True)   # 只留文字：默认那块浅灰 Button 底怎么设都不掉
+            refresh_btn.setAutoFillBackground(True)
+            _pal = refresh_btn.palette()
+            _pal.setColor(QPalette.ColorRole.Button, QColor("#1b2440"))
+            _pal.setColor(QPalette.ColorRole.ButtonText, QColor("#cfd8ea"))
+            refresh_btn.setPalette(_pal)
             refresh_btn.setStyleSheet(f"""
                 QPushButton#StarmapRefresh {{
-                    background: {t['bg_input']}; color: {t['text_secondary']};
-                    border: 1px solid {t['border']}; border-radius: {r['button']}px;
-                    padding: 3px 12px;
+                    background-color: #141b2e; color: #cfd8ea;
+                    border: 1px solid rgba(120, 140, 200, 0.28);
+                    border-radius: {r['button']}px; padding: 3px 12px;
                 }}
                 QPushButton#StarmapRefresh:hover {{
                     color: {t['primary']}; border-color: {t['primary']};
@@ -142,10 +164,16 @@ class StarmapWindow(QMainWindow):
             """)
         bar = self.findChild(QWidget, "StarmapBar")
         if bar is not None:
+            # 工具条跟**深空**走，不跟主题令牌走：这一页的画布是固定深空的星图
+            # （同 ambient_canvas 的先例），条要是白的，窗口就成"白框套黑图"。
             bar.setStyleSheet(f"""
-                QWidget#StarmapBar, QLabel#StarmapCount {{
-                    background: {t['bg_container']}; color: {t['text_secondary']};
+                QWidget#StarmapBar {{
+                    background: rgba(10, 15, 28, 0.92); color: {t['text_secondary']};
                 }}
-                QLabel#StarmapCount {{ background: transparent; }}
-                QFrame#StarmapBarLine {{ background: {t['border_soft']}; }}
+                QLabel#StarmapCount {{ background: transparent; color: {t['text_hint']}; }}
+                QLabel#StarmapTitle {{ background: transparent; color: #cfd8ea; }}
+                QFrame#StarmapBarLine {{ background: rgba(120, 140, 200, 0.16); }}
             """)
+        central = self.findChild(QWidget, "StarmapCentral")
+        if central is not None:
+            central.setStyleSheet("QWidget#StarmapCentral { background: #0a0f1c; }")

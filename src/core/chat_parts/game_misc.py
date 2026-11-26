@@ -193,10 +193,8 @@ class GameMiscMixin:
         self.is_game_mode = enabled
 
         # TTS device 场景联动（2026-09-22 用户拍板）: 游戏开 → CPU 让显存;
-        # 游戏关 → GPU 提速合成。后台线程, 不阻塞 toggle。
-        import threading as _th
-        _th.Thread(target=self._switch_tts_for_game_mode, args=(enabled,),
-                   daemon=True).start()
+        # 游戏关 → GPU 提速合成。这里只投递 Qt 信号，子进程切换异步进行。
+        self._switch_tts_for_game_mode(enabled)
 
     def _switch_tts_for_game_mode(self, game_on: bool):
         """游戏模式切换 → GPT-SoVITS device 重启(游戏 CPU / 聊天 GPU)"""

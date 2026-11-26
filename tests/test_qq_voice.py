@@ -75,7 +75,7 @@ class _FakeCM:
             self.sink.submit_reply(self._scope, self.reply)
         return SimpleNamespace(content=self.reply, metadata={})
 
-    def get_qq_reply_sink(self):
+    def get_qq_reply_sink(self, persona=None):
         return self.sink
 
     def _get_life_sim(self, persona):

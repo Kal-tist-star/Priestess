@@ -105,15 +105,18 @@ def backup_db(src: Path, dst: Path) -> int:
     返回备份出来的消息条数（拿不到 -1）。
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists():
-        dst.unlink()
-    with _connect(str(src)) as src_conn, _connect(str(dst)) as dst_conn:
-        src_conn.backup(dst_conn)
-    try:
-        with _connect(str(dst)) as conn:
-            return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-    except sqlite3.Error:
-        return -1
+    if src.resolve() == dst.resolve():
+        raise ValueError("备份不能写回源库")
+    with tempfile.TemporaryDirectory(dir=dst.parent) as folder:
+        snapshot = Path(folder) / "snapshot.db"
+        with _connect(src.resolve().as_uri() + "?mode=ro", uri=True) as origin, _connect(snapshot) as target:
+            origin.backup(target)
+            target.execute("PRAGMA journal_mode=DELETE")
+            if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("数据库完整性校验失败")
+            count = target.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        os.replace(snapshot, dst)
+    return count
 
 
 def _count_messages(db: Path) -> int:
@@ -133,7 +136,7 @@ def _scrub_secrets(node):
         for k, v in node.items():
             if isinstance(v, (dict, list)):
                 out[k] = _scrub_secrets(v)
-            elif any(h in str(k).lower() for h in _SECRET_HINTS):
+            elif str(k) != "game_mode_hotkey" and any(h in str(k).lower() for h in _SECRET_HINTS):
                 out[k] = ""
             else:
                 out[k] = v
@@ -232,19 +235,20 @@ def make_staging(roots: dict) -> dict:
     # 2) 脱敏 settings.json
     cfg_src = ROOT / "config" / "settings.json"
     cfg_dst = STAGING / "settings.json"
+    from src.models.config import AppConfig
+    data = AppConfig().to_dict()
     if cfg_src.exists():
-        data = json.loads(cfg_src.read_text(encoding="utf-8"))
-        # state.* 记的是"上次用的是哪个会话/人设"——对买家没用，还泄露本机路径
-        if isinstance(data.get("state"), dict):
-            data["state"].pop("last_session_id", None)
-        data = _scrub_secrets(data)
-        data = _scrub_identity(data)
-        data = _scrub_tools(data)
-        cfg_dst.write_text(json.dumps(data, ensure_ascii=False, indent=2),
-                           encoding="utf-8")
-        roots["settings_scrubbed"] = True
-    else:
-        roots["settings_scrubbed"] = False
+        prefs = json.loads(cfg_src.read_text(encoding="utf-8")).get("ui", {})
+        if prefs.get("theme") in ("light", "dark", "auto"):
+            data["ui"]["theme"] = prefs["theme"]
+        if type(prefs.get("font_size")) is int:
+            data["ui"]["font_size"] = prefs["font_size"]
+    data["qq_bridge"] = dict(enabled=False, self_uin="", owner_uin="", token="")
+    data["qq_bridges"] = []
+    data.pop("state", None)
+    data = _scrub_tools(_scrub_identity(_scrub_secrets(data)))
+    cfg_dst.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    roots["settings_scrubbed"] = True
 
     # 3) personas.json —— 用户自定义角色。默认**不带**（那是用户资产），
     #    只有显式 --with-user-data 时才用原件。这里留一个空对象占位。
@@ -398,7 +402,7 @@ def _leaked_secrets(node, prefix="") -> list:
             path = f"{prefix}.{k}" if prefix else str(k)
             if isinstance(v, (dict, list)):
                 out.extend(_leaked_secrets(v, path))
-            elif any(h in str(k).lower() for h in _SECRET_HINTS) and str(v):
+            elif str(k) != "game_mode_hotkey" and any(h in str(k).lower() for h in _SECRET_HINTS) and str(v):
                 out.append(path)
     elif isinstance(node, list):
         for i, v in enumerate(node):
@@ -421,6 +425,8 @@ def _leaked_identity(data) -> list:
             out.extend(_leaked_identity(value))
         elif any(h in str(key).lower() for h in _IDENTITY_HINTS) and str(value):
             out.append(str(key))
+    if data.get("qq_bridges"):
+        out.append("qq_bridges")
     bridge = data.get("qq_bridge")
     if isinstance(bridge, dict) and bridge.get("enabled"):
         out.append("qq_bridge.enabled")

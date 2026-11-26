@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
 
 """
-普瑞赛斯 V2 - 主程序入口（本地模型驱动）
+普瑞赛斯主程序入口：先校验单实例，再创建界面与启用可选能力
 """
 
 # === 解决 Intel OpenMP 多副本冲突（ctranslate2 ↔ numpy）导致 segfault ===
 import os as _os_env
 _os_env.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
 
-# === 在所有 import 之前预加载 PyTorch DLL（开发模式，EXE 中 torch 被排除无需此步） ===
-import os as _os0, sys as _sys0
-if not getattr(_sys0, 'frozen', False):
-    import ctypes as _ct
-    for _sp in _sys0.path:
-        _l = _os0.path.join(_sp, 'torch', 'lib')
-        if _os0.path.isdir(_l):
-            _os0.add_dll_directory(_l)
-            for _dll in ['c10.dll', 'torch_cpu.dll', 'torch.dll']:
-                _p = _os0.path.join(_l, _dll)
-                if _os0.path.exists(_p):
-                    try: _ct.CDLL(_p)
-                    except Exception: pass
-            break
-
 import sys
 import os
+
+# —— pyarrow 必须挡在门口（2026-11-04 定案）——
+# 现场: GUI 启动到 main_window.init_ui → graph_cabin 状态条 → screen_service
+#   → import pytesseract → pytesseract.py:42 `import pandas` → pandas/compat/pyarrow.py:8
+#   → pyarrow/__init__.py:71 create_module → **arrow.dll c0000005 @ 0xbc5431**。
+# 根因(最小复现): 同进程先 `import torch`(2.5.1+cu124), 再 `import pandas` 必崩;
+#   不 import torch 就没事 —— torch 的 MKL/OpenMP 与 pyarrow 24.0.0 的运行时打架。
+# 本项目源码从不 import pyarrow(tests/test_packaging_launch.py 里明确要求打包时排除它),
+# 这里把它标成不可导入: pandas 的 `try: import pyarrow as pa / except ImportError` 会
+#   走无 pyarrow 分支, pytesseract 也只剩 numpy 依赖, GUI 启动不再踩崩溃。
+# 想恢复 pyarrow(其它工具要用)时删掉这一行即可, 属于本进程级隔离。
+sys.modules.setdefault("pyarrow", None)
+
 import asyncio
+import time
+import threading
 from pathlib import Path
 
 # 必须在**任何**三方 import 之前：没有可写临时目录的机器上，
@@ -48,13 +48,6 @@ _ensure_usable_temp()
 # 在 PyQt5 尚未被 import 的启动时序里可能抓到 PyQt5, 两套绑定共存会崩。
 # 打包侧同一问题见 Puresis.spec 的 excludes(PyInstaller 见 hook-PyQt5 会直接中止构建)。
 os.environ.setdefault("QT_API", "pyqt6")
-
-from PyQt6.QtWidgets import QApplication
-import qasync
-
-from src.services.hardware_profile import detect as detect_hardware
-from src.services.model_downloader import ModelDownloader
-from src.core.local_llm_queue import LocalLLMQueue
 
 
 def _app_root():
@@ -139,6 +132,41 @@ def setup_environment():
         sys.__excepthook__(exc_type, exc_value, exc_tb)
     sys.excepthook = excepthook
 
+    # —— 退出 / 硬崩留痕（2026-11-04 加）——
+    # 起因: 13:12:27 那次 GUI 与 core 同时无声消失 —— crash.log 无 traceback、
+    # WER 无 Event 1000、无 OOM 记录，三种死法分不开：
+    #   ① 正常退出(QApplication 退出 / 点关闭) → atexit 触发, 写 "正常退出"
+    #   ② 被 TerminateProcess(任务管理器 / 杀软 / 反作弊) → atexit **不**触发,
+    #      lifecycle.log 只有启动行、没有退出行, 且下一个启动行带 "上次未留退出记录"
+    #   ③ C 层访问冲突(段错误 / arrow.dll c0000005) → faulthandler 落调用栈
+    try:
+        import faulthandler as _fh
+        _fault_fp = open(os.path.join(_app_dir, "logs", "fault.log"), "a", encoding="utf-8", buffering=1)
+        _fh.enable(file=_fault_fp, all_threads=True)
+        _fh.write("=== faulthandler 已武装 pid=%d %s ===\n" % (os.getpid(), time.strftime("%Y-%m-%d %H:%M:%S")))
+    except Exception:
+        pass
+
+    def _lifecycle(tag):
+        try:
+            with open(os.path.join(_app_dir, "logs", "lifecycle.log"), "a", encoding="utf-8") as _fp:
+                _fp.write("[%s] %s pid=%d thread=%s\n" % (
+                    time.strftime("%Y-%m-%d %H:%M:%S"), tag, os.getpid(),
+                    threading.current_thread().name))
+        except Exception:
+            pass
+
+    _lifecycle("GUI 启动")
+    try:
+        import atexit as _atexit2
+
+        def _on_exit():
+            _lifecycle("GUI 正常退出")
+
+        _atexit2.register(_on_exit)
+    except Exception:
+        pass
+
     if _app_dir not in sys.path:
         sys.path.insert(0, _app_dir)
 
@@ -166,53 +194,6 @@ async def main_async(dlog=None):
     """异步主函数"""
     if dlog:
         dlog("main_async: entering")
-
-    # 检测硬件
-    if dlog:
-        dlog("main_async: detecting hardware...")
-    hw = detect_hardware()
-    if dlog:
-        dlog(f"main_async: GPU={hw.gpu_brand}/{hw.gpu_name}, VRAM={hw.vram_total_gb}GB, CPU cores={hw.cpu_physical_cores}")
-
-    # 检查并加载本地模型
-    downloader = ModelDownloader()
-    model_path = downloader.get_latest_model_path()
-    if model_path:
-        if dlog:
-            dlog(f"main_async: loading model from {model_path}")
-        try:
-            queue = await LocalLLMQueue.get_instance()
-            queue.load_model(
-                model_path=model_path,
-                n_gpu_layers=hw.n_gpu_layers,
-                n_ctx=hw.n_ctx,
-                n_threads=hw.n_threads,
-            )
-            if dlog:
-                dlog("main_async: model loaded, warming up...")
-            queue.warmup()
-            if dlog:
-                dlog("main_async: model ready")
-        except Exception as e:
-            if dlog:
-                dlog(f"main_async: model load failed: {e}")
-
-    if dlog:
-        dlog("main_async: importing MainWindow...")
-    from src.gui.main_window import MainWindow
-    if dlog:
-        dlog("main_async: MainWindow imported OK")
-
-    app = QApplication(sys.argv)
-    app.setApplicationName("普瑞赛斯")
-    app.setApplicationDisplayName("普瑞赛斯")
-    app.setOrganizationName("普瑞赛斯")
-
-    # 视觉语言 v2(2026-11-01): 随包字体注册（文楷/rajdhani/jetbrains mono,
-    # 见 src/gui/fonts.py）—— 必须赶在任何 QSS/控件构建之前: 家族解析
-    # (styles._get_families)有缓存, 晚注册就是"真机有文楷、界面没文楷"。
-    from src.gui.fonts import register_bundled_fonts
-    register_bundled_fonts()
 
     # 单实例限制
     #
@@ -247,14 +228,35 @@ async def main_async(dlog=None):
         elif _lock.degraded:
             dlog("main_async: no lock is usable, running without single-instance guard")
 
+    # 获得单实例资格后才导入 Qt、界面与可选能力。
+    import qasync
+    from PyQt6.QtWidgets import QApplication
+    if dlog:
+        dlog("main_async: importing MainWindow...")
+    from src.gui.main_window import MainWindow
+    if dlog:
+        dlog("main_async: MainWindow imported OK")
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("普瑞赛斯")
+    app.setApplicationDisplayName("普瑞赛斯")
+    app.setOrganizationName("普瑞赛斯")
+
+    # 视觉语言 v2(2026-11-01): 随包字体注册（文楷/rajdhani/jetbrains mono,
+    # 见 src/gui/fonts.py）—— 必须赶在任何 QSS/控件构建之前: 家族解析
+    # (styles._get_families)有缓存, 晚注册就是"真机有文楷、界面没文楷"。
+    from src.gui.fonts import register_bundled_fonts
+    register_bundled_fonts()
+
+
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
 
     if dlog:
         dlog("main_async: creating MainWindow instance...")
-    window = MainWindow(hardware_info=hw)
+    window = MainWindow()
     if dlog:
-        dlog(f"main_async: MainWindow created OK")
+        dlog("main_async: MainWindow created OK")
 
     if dlog:
         dlog("main_async: calling window.show()...")
@@ -282,19 +284,17 @@ async def main_async(dlog=None):
     except Exception:
         pass
 
-    # 后台同步
-    def _sync_pull_background():
+    # 直接复用拉取逻辑，冻结版的 sys.executable 也是桌面程序。
+    def sync_in_background():
+        from src.utils.logger import get_logger
         try:
-            import subprocess
-            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "sync_client.py")
-            subprocess.run(
-                [sys.executable, script, "pull", "--host", "127.0.0.1", "--port", "8765"],
-                capture_output=True, timeout=30,
-            )
-        except Exception:
-            pass
+            from scripts.sync_client import pull
+            pull("127.0.0.1", 8765)
+        except Exception as exc:
+            get_logger(__name__).warning(f"启动同步未完成: {exc}")
+
     import threading
-    threading.Thread(target=_sync_pull_background, daemon=True).start()
+    threading.Thread(target=sync_in_background, daemon=True, name="startup-sync").start()
 
     if dlog:
         dlog("main_async: entering event loop...")

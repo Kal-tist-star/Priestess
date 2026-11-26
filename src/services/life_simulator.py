@@ -296,6 +296,9 @@ def _trim_events(events: list) -> list:
     return keep
 
 
+from ..utils.state_lock import locked_state
+
+
 class LifeSimulator:
     """per-persona 生活事件管理器: 装载/落盘/注入文本/冷却判定/在忙判定"""
 
@@ -331,7 +334,7 @@ class LifeSimulator:
     def persona(self) -> str:
         return self._persona
 
-    def _refresh(self) -> None:
+    def _refresh(self, force=False) -> None:
         """采纳磁盘上别的实例写过的事件（人设级状态，多实例共用）。
 
         桌面端和 QQ 侧各持一个 LifeSimulator。没有这一步，两边都在"读旧 +
@@ -343,6 +346,9 @@ class LifeSimulator:
         """
         path = getattr(self, "_path", None)
         if path is None:
+            return
+        if force:
+            self._load()
             return
         try:
             sig = path.stat().st_mtime_ns
@@ -366,6 +372,7 @@ class LifeSimulator:
         evs = self._data.get("events")
         return evs if isinstance(evs, list) else []
 
+    @locked_state
     def append_event(self, event, now: datetime = None) -> bool:
         """落盘一条事件（唯一写入口）: 先刷新 → 追加 → 裁剪 → 原子覆盖。
 
@@ -382,7 +389,7 @@ class LifeSimulator:
             return False
         now = now or _parse_ts(ev.get("ts")) or datetime.now()
         # 先采纳别人的写入再追加，否则整份覆盖会把对方刚写的那条盖掉
-        self._refresh()
+        self._refresh(force=True)
         events = list(self._events())
         events.append(ev)
         events = _trim_events(events)
@@ -396,6 +403,26 @@ class LifeSimulator:
             "events": events,
         }
         return self._write(data)
+
+    @locked_state
+    def delete_entry(self, index: int) -> str:
+        """删除真实事件，同时重建兼容 recent，避免已删除内容再次被召回。"""
+        self._refresh(force=True)
+        events = list(self._events())
+        if not 0 <= index < len(events):
+            raise IndexError("索引越界")
+        removed = events.pop(index)
+        data = dict(self._data)
+        data["events"] = events
+        data["recent"] = [event["text"] for event in events][-_RECENT_CAP:]
+        if not self._write(data):
+            raise OSError("生活片段保存失败")
+        return removed["text"]
+
+    @locked_state
+    def clear(self) -> None:
+        if not self._write(self._empty_data()):
+            raise OSError("生活片段保存失败")
 
     def apply(self, fragment: str, activity: str, now: datetime = None) -> bool:
         """老入口（对话触发的懒模拟）—— 转成一条事件, 语义不再是"整份覆盖"。
@@ -420,9 +447,10 @@ class LifeSimulator:
         )
         return self.append_event(ev, now=now)
 
+    @locked_state
     def mark_shared(self, event_id: str, now: datetime = None) -> bool:
         """标记一条事件已被分享（一次性, 防复读）"""
-        self._refresh()
+        self._refresh(force=True)
         now = now or datetime.now()
         hit = False
         events = []
@@ -440,13 +468,14 @@ class LifeSimulator:
         data["events"] = events
         return self._write(data)
 
+    @locked_state
     def mark_interrupted(self, event_id: str = None, now: datetime = None) -> bool:
         """她被"打断"了（你连着发了几条, 她放下手里的事）—— 打标记, 不改调度。
 
         `event_id` 缺省取最近一条。不改 `duration_min`：被打断是事实,
         抹掉反而让"她刚才在忙什么"无从追溯。
         """
-        self._refresh()
+        self._refresh(force=True)
         events = self._events()
         if not events:
             return False
@@ -618,6 +647,7 @@ class LifeSimulator:
 
     # ── 持久化 ──
 
+    @locked_state
     def _write(self, data: dict) -> bool:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -632,6 +662,7 @@ class LifeSimulator:
         except Exception:
             return False
 
+    @locked_state
     def _load(self):
         try:
             if not self._path.exists():

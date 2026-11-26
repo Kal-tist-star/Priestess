@@ -25,7 +25,6 @@
 """
 import copy
 import json
-import os
 
 from .fact_extractor import fingerprint
 
@@ -185,6 +184,9 @@ def get_blocks_text(blocks: dict) -> str:
     return "\n".join(out)
 
 
+from ..utils.state_lock import locked_state
+
+
 class CoreMemoryBlocks:
     """per-persona 认知块管理器: 装载/保存/注入文本"""
 
@@ -205,12 +207,15 @@ class CoreMemoryBlocks:
     def path(self):
         return self._path
 
-    def _refresh(self) -> None:
+    def _refresh(self, force=False) -> None:
         """采纳磁盘上别的实例写过的认知块（人设级状态，多实例共用）。
 
         没有这一步：桌面端在她自己编辑认知之后读到的还是开局那份，而
         `apply_and_save()` 会把对方新写的行整份盖掉 —— 认知是真的丢。
         """
+        if force:
+            self._load()
+            return
         try:
             sig = self._path.stat().st_mtime_ns
         except OSError:
@@ -222,27 +227,49 @@ class CoreMemoryBlocks:
         self._refresh()
         return get_blocks_text(self._blocks)
 
+    @locked_state
     def apply_and_save(self, ops: list) -> tuple:
         """执行 ops 并落盘(原子覆盖写) → (applied, audit_lines)"""
         # 先采纳别人的写入再执行 ops，否则整份覆盖会把对方刚写的那行盖掉
-        self._refresh()
+        self._refresh(force=True)
         new_blocks, applied, audit = apply_ops(self._blocks, ops)
-        if applied and self.save(new_blocks):
+        if applied:
+            if not self.save(new_blocks):
+                raise OSError("认知块保存失败")
             self._blocks = new_blocks
         return applied, audit
 
+    @locked_state
+    def delete_line(self, block: str, index: int) -> str:
+        self._refresh(force=True)
+        rows = list(self._blocks.get(block) or [])
+        if not 0 <= index < len(rows):
+            raise IndexError("索引越界")
+        removed = rows.pop(index)
+        blocks = {name: list(lines) for name, lines in self._blocks.items()}
+        blocks[block] = rows
+        if not self.save(blocks):
+            raise OSError("认知块保存失败")
+        self._blocks = blocks
+        return removed
+
+    @locked_state
+    def clear(self) -> None:
+        blocks = {name: [] for name in BLOCKS}
+        if not self.save(blocks):
+            raise OSError("认知块保存失败")
+        self._blocks = blocks
+
+    @locked_state
     def save(self, blocks: dict) -> bool:
         """原子覆盖写: tmp → os.replace。异常返回 False(调用方决定是否吞)。"""
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = str(self._path) + ".tmp"
             data = {
                 "persona": self._persona,
                 "blocks": {b: list(blocks.get(b) or []) for b in BLOCKS},
             }
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._path)
+            from ..utils.atomic_json import save_json_atomic
+            save_json_atomic(self._path, data)
             try:
                 self._file_sig = self._path.stat().st_mtime_ns
             except OSError:
@@ -251,6 +278,7 @@ class CoreMemoryBlocks:
         except Exception:
             return False
 
+    @locked_state
     def _load(self):
         try:
             if not self._path.exists():

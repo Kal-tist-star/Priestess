@@ -375,3 +375,37 @@ def test_rb6_state_save_throttle_is_locked():
     from src.services import qq_bridge as qb
     assert qb.BRIDGE_STATE_SAVE_S == 30.0
     assert qb.BRIDGE_STATE_SAVE_S * 2 <= 120, "面板陈旧上限承诺不能超过 2 分钟"
+
+
+# ── 黑话从「词典」变成「嘴边的话」（2026-11-02）──────────────────
+#
+# 原实现只问释义，落进记忆的是「X 的意思是 Y」—— 她于是「知道」这个词，
+# 说出口的仍是通用表达。要的是能直接搬进句子的用法，所以判定同时产出一句
+# 她自己的话。变异：把例句要求删掉 / 落记忆时不带 sample ⇒ 下面两条必须红。
+
+def test_sl4_verdict_carries_a_usable_sample(tmp_path, monkeypatch):
+    st = _sl_ctx(tmp_path, monkeypatch)
+    _seed_group(st, "qq:group:123", ["这波操作有点抽象"] * 6)
+    api = _FakeAPI([
+        '[{"term": "抽象", "example": "这波操作有点抽象"}]',
+        "释义：形容离谱、让人看不懂。\n例句：这波真抽象",
+    ])
+    import src.tools.builtin_web as bw
+    monkeypatch.setattr(bw, "search_web", _fake_search)
+    learned = asyncio.run(sl.learn_due(_CM(st, api), PERSONA))
+    assert learned == ["抽象"]
+    rows = st.search_memories(PERSONA, ["抽象"], limit=3)
+    assert "她自己会这样用" in rows[0]["ai_msg"]
+    assert "这波真抽象" in rows[0]["ai_msg"]
+    # 提示词必须真的要求那两行，否则模型只会回释义
+    prompt = sl._judge_prompt("抽象", "这波操作有点抽象", "资料")
+    assert "例句：" in prompt and "释义：" in prompt
+
+
+def test_sl5_format_drift_falls_back_instead_of_dropping_the_word():
+    """模型不守格式时退回只存释义 —— 退回旧效果，但不能因此丢词。"""
+    assert sl._split_verdict("形容特别好，值得冲。") == ("形容特别好，值得冲。", "")
+    assert sl._split_verdict("释义：形容离谱\n例句：这波真抽象") == (
+        "形容离谱", "这波真抽象")
+    # 引号是模型常带的壳，剥掉才不会在记忆里出现「「这波」」
+    assert sl._split_verdict("释义：形容离谱\n例句：「这波真抽象」")[1] == "这波真抽象"

@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -113,7 +114,9 @@ def test_sticker_becomes_its_own_row(env, local_files):
     sink.submit_reply("qq:10001", "就这[sticker:smug]")
     rows = _rows(box)
     assert [r["kind"] for r in rows] == [KIND_TEXT, KIND_STICKER]
-    assert rows[0]["payload"] == '{"text": "就这"}'
+    # payload 里还带着一个 `_bridge`（多开时发送器按它对号），所以只钉
+    # 文本内容，不再比整个 JSON 串（2026-11-03）。
+    assert json.loads(rows[0]["payload"])["text"] == "就这"
     payload = rows[1]["payload"]
     assert "smug" in payload and local_files["smug"].replace("\\", "\\\\") in payload
 
@@ -137,7 +140,7 @@ def test_tag_without_local_file_is_dropped(env, monkeypatch):
     sink.submit_reply("qq:10001", "就这[sticker:unknown]")
     rows = _rows(box)
     assert [r["kind"] for r in rows] == [KIND_TEXT]
-    assert rows[0]["payload"] == '{"text": "就这"}'
+    assert json.loads(rows[0]["payload"])["text"] == "就这"
 
 
 def test_all_tags_without_files_fall_back_to_text(env, monkeypatch):
@@ -284,8 +287,13 @@ def test_wiring_builds_sticker_sync_for_its_own_cadence(monkeypatch):
     captured = {}
 
     class _Sender:
-        def __init__(self, bridge, box, settings, owner_facts=None):
+        # `primary` 是多开（2026-11-03）加的：只有第一个桥的发送器收
+        # 那些没有 `_bridge` 标记的老行。替身的签名跟着真实类走。
+        def __init__(self, bridge, box, settings, owner_facts=None,
+                     primary=True, proactive_for=None):
+            assert callable(proactive_for)
             captured["sender_built"] = True
+            captured["sender_primary"] = primary
 
     class _Sync:
         def __init__(self, bridge, persona):
@@ -314,7 +322,7 @@ def test_wiring_builds_sticker_sync_for_its_own_cadence(monkeypatch):
 
     win = SimpleNamespace(
         config_manager=object(),
-        chat_manager=SimpleNamespace(storage=None),
+        chat_manager=SimpleNamespace(storage=None, _get_proactive=lambda persona: None),
         _qq_profile_timer=_Timer(),
         _current_persona_name=lambda: "银狼",
     )
@@ -324,6 +332,7 @@ def test_wiring_builds_sticker_sync_for_its_own_cadence(monkeypatch):
 
     assert captured["sync_persona"] == "银狼"
     assert captured["sender_built"] is True
+    assert captured["sender_primary"] is True      # 单桥 ⇒ 它就是主桥
     assert isinstance(win._qq_sticker_sync, _Sync)
 
 

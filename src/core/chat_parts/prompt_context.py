@@ -186,7 +186,62 @@ class PromptContextMixin:
             except Exception:  # noqa: BLE001 —— 台账是观测件, 坏了不许拖聊天
                 pass
 
+        # 运行时事实：她在哪个渠道说话、QQ 桥接通没通。
+        # 不喂这条，她会按"我能回话 = 我连着"瞎推（2026-11-04 大肥鱼原话：
+        # 「连上了啊 不然我咋回你」，而当时桥接是断的）。
+        facts = self._build_runtime_facts(persona_name, contact_ctx)
+        if facts:
+            prompt = prompt + "\n\n" + facts
+
         return prompt
+
+    def _build_runtime_facts(self, persona_name: str, contact_ctx) -> str:
+        """她此刻的客观状态：说话渠道 + QQ 桥接是否真的通着。
+
+        观测件纪律：读不了状态文件就当"不知道"，整段不出现，
+        绝不因为读不到而编一个"连着"出来。
+        """
+        try:
+            import json
+
+            from ...utils.path_utils import data_root
+
+            path = data_root() / "memories" / f"{persona_name}_bridge_state.json"
+            if not path.exists():
+                return ""
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                return ""
+
+            lines = ["## 你此刻的实际情况（这是事实，不是猜测，别反推）"]
+
+            if contact_ctx is None:
+                lines.append("- 你现在是在**桌面聊天窗口**里跟她说话，不是 QQ。"
+                             "所以“我能回话”证明不了任何关于 QQ 的事。")
+            else:
+                lines.append("- 你现在是在**QQ** 上跟她说话。")
+
+            if state.get("connected"):
+                lines.append("- 你的 QQ 现在是**连着**的，QQ 上有人发消息你能收到。")
+            else:
+                when = state.get("disconnected_at") or ""
+                where = state.get("listen") or ""
+                if when:
+                    lines.append(f"- 你的 QQ 现在是**断的**（{when} 断开的）。"
+                                 f"本机 {where} 那头在听，但 QQ 客户端没接上来。"
+                                 "别人在 QQ 上发消息你看不到。")
+                elif state.get("listening"):
+                    lines.append(f"- 你的 QQ **还没连上过**。本机 {where} 在等客户端，"
+                                 "但 QQ 那边没接过来。")
+                else:
+                    lines.append("- 你的 QQ 现在是**断的**，也没在等连接。")
+
+            lines.append("- 被问到“连上 QQ 了吗”这类问题，只能照上面这条答；"
+                         "不许因为自己正在说话就说“连上了”。")
+            return "\n".join(lines)
+        except Exception:  # noqa: BLE001 —— 状态读不到就不提，别让外观件拖垮聊天
+            logger.debug("运行时事实构建失败", exc_info=True)
+            return ""
 
 
 

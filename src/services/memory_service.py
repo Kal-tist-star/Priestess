@@ -184,7 +184,7 @@ class MemoryService:
                 else:
                     # 无 query 时保持原有逻辑
                     # 最初的3条
-                    snippets.append("你们的初次交流：")
+                    snippets.append("较早的对话片段：")
                     for ex in exchanges[:3]:
                         snippets.append(f"  他: {ex['user'][:80]}")
                         snippets.append(f"  你: {ex['ai'][:80]}")
@@ -448,7 +448,11 @@ class MemoryService:
                 a = h['ai'][:80] if isinstance(h, dict) else h[3][:80]
                 emotion = h.get("emotion", "") if isinstance(h, dict) else ""
                 emo_note = f"（他当时{emotion}）" if emotion and emotion != "中性" else ""
-                memories.append(f"前几天他说：\"{u}\"{emo_note}，你回答：\"{a}\"")
+                line = f"前几天他说：\"{u}\"{emo_note}"
+                # 旧版会把静默写入记忆，保留用户原话即可。
+                if a and a not in ("[沉默]", "[已读不回]"):
+                    line += f"，你回答：\"{a}\""
+                memories.append(line)
             if memories:
                 parts.append("你们最近的聊天：\n" + "\n".join(f"· {m}" for m in memories))
 

@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QScrollArea, QFrame,
     QLabel, QSizePolicy, QGraphicsDropShadowEffect, QMenu, QApplication,
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent, QSize
 from PyQt6.QtGui import QColor, QPixmap
 
 from .styles import (
@@ -28,6 +28,9 @@ from .chat_widgets import AvatarLabel, AiBubble, WaveformWidget
 from .dpi import scale_pixmap
 from .chibi_pet import ChibiPet
 from .radial_menu import RadialMenu
+from .chat_history import ChatHistoryMixin
+from .chat_composer import ChatComposerMixin
+from ..models.chat_message import is_silent_reply
 
 
 class CallState(Enum):
@@ -37,7 +40,7 @@ class CallState(Enum):
     SPEAKING = "speaking"
 
 
-class ChatView(QWidget):
+class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
     """聊天视图 — 主聊天区"""
     message_sent = pyqtSignal(str)
     image_sent = pyqtSignal(str, str)  # (text, base64_image)
@@ -47,8 +50,6 @@ class ChatView(QWidget):
     pet_toggled = pyqtSignal(bool)     # 桌宠浮层的开合(真正 setVisible 在 main_window)
     settings_requested = pyqtSignal()
     persona_switch_requested = pyqtSignal(str)
-    wechat_toggled = pyqtSignal()
-    wechat_revoke_requested = pyqtSignal()
     speak_stop_requested = pyqtSignal()
 
     def __init__(self, chat_manager, config_manager, parent=None):
@@ -60,8 +61,12 @@ class ChatView(QWidget):
         self._current_persona = ""
         self._thinking_frame = 0
         self._game_chat_mode = False
+        self._view_generation = 0
+        self._scroll_revision = 0
+        self._setting_scroll = False
 
         self.init_ui()
+        self._init_composer()
 
     def init_ui(self):
         self.setObjectName("chatArea")
@@ -91,7 +96,10 @@ class ChatView(QWidget):
         self.msg_layout = QVBoxLayout(self.msg_container)
         self.msg_layout.setContentsMargins(20, 16, 20, 16)
         self.msg_layout.setSpacing(8)
-        self.msg_layout.addStretch()
+        # v3：消息从底部往上长（跟聊天软件一致），富余空间留在**顶部**。
+        # 原来 stretch 在末尾，三句话的会话被顶到屏幕上沿，下半屏整块空着。
+        # 对应地，所有插入点都改成"在末尾追加"（stretch 现在住在 index 0）。
+        self.msg_layout.insertStretch(0, 1)
 
         # ── 居中包装层(P3C-5, spec §4.2「聊天居中 max-width 760」) ──
         # 夹在滚动区与消息区之间, 职责只有一条: 把消息列限宽并居中。它是**纯几何
@@ -138,6 +146,12 @@ class ChatView(QWidget):
         self.msg_wrap.setAutoFillBackground(False)
 
         layout.addWidget(self.scroll)
+        self.new_reply_btn = QPushButton("有新消息 · 回到底部")
+        self.new_reply_btn.setObjectName("GlassSecondaryBtn")
+        self.new_reply_btn.clicked.connect(self._scroll_bottom)
+        layout.addWidget(self.new_reply_btn)
+        self.new_reply_btn.hide()
+        self.scroll.verticalScrollBar().valueChanged.connect(self._scroll_changed)
 
         # 背景六边形底纹
         # P3C-5 记账 | P5-T5 更新: 视口认领 #GlassScroll 之后是透明的, 于是这层底纹
@@ -227,19 +241,33 @@ class ChatView(QWidget):
         self.input_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         ia = QHBoxLayout(self.input_container)
-        ia.setContentsMargins(12, 6, 12, 6)
-        ia.setSpacing(8)
+        # v3：输入条压成一行，左右各 14px。原来 12/6 的上下边距让按钮贴着
+        # 容器上下缘，挤在一起像一排挤地铁的图标。
+        ia.setContentsMargins(14, 10, 14, 10)
+        ia.setSpacing(6)
 
         # ── 角色 Chibi 头像（桌宠组件）──
+        # v3：它挤在输入框左边，把"写东西"这件事和"看小人"混在同一行。
+        # 桌宠本身是独立浮层（pet_overlay），这里这个只是缩略装饰 —— 收起。
         self.chibi_label = ChibiPet(size=48)
-        ia.addWidget(self.chibi_label)
+        self.chibi_label.hide()
 
         # ── 输入框 ──
         self.input_field = QTextEdit()
         self.input_field.setObjectName("GlassInput")
         self.input_field.setPlaceholderText("输入消息... (Enter 发送, Shift+Enter 换行)")
-        self.input_field.setMaximumHeight(110)
-        self.input_field.setMinimumHeight(48)
+        # v5: 输入框的高度**跟着字体与内容走**，不写死像素 —— 见
+        # `_fit_input_height()` 的说明（写死的 34 会在高 DPI 屏上把字切掉）。
+        # 这里只给一个可被覆盖的初值，真正的夹取由 _fit_input_height 负责。
+        self.input_field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.input_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.input_field.textChanged.connect(self._fit_input_height)
+        self.input_field.document().documentLayout().documentSizeChanged.connect(
+            lambda *_: self._fit_input_height())
+        # 最小宽: 对话柱在「星图主」档只有 352，六个工具键 + 固定间距要 404，
+        # 不给下界的 QTextEdit 会被布局一路压到 0（输入框整个消失、发送键被
+        # 柱缘裁掉）。120 ≈ 6 个图标宽，够放提示与两行中文。
+        self.input_field.setMinimumWidth(120)
         self.input_field.setAcceptRichText(False)
         self.input_field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.input_field.installEventFilter(self)
@@ -263,11 +291,15 @@ class ChatView(QWidget):
         # 同类, 不是模式开关)。要收得先改纯函数的键集, 别在 _relayout_tools 里另立
         # 一套规则(见 tests/test_chat_glass.py::test_narrow_keeps_the_ungoverned_...)。
         self._pending_image = None  # base64 string
-        self.image_btn = QPushButton("◇")
+        self.image_btn = QPushButton()
         self.image_btn.setObjectName("GlassIconBtn")
+        from PyQt6.QtGui import QIcon as _QIcon2
+        from .icons import IconProvider as _IP2
+        self.image_btn.setIcon(_QIcon2(_IP2.instance(20)._get("attach", False)))
+        self.image_btn.setIconSize(QSize(16, 16))
         self.image_btn.setFont(px_family_font("mono"))
         self.image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.image_btn.setFixedSize(40, 40)
+        self.image_btn.setFixedSize(30, 30)
         self.image_btn.setToolTip("发送图片")
         self.image_btn.clicked.connect(self._pick_image)
         ia.addWidget(self.image_btn)
@@ -294,32 +326,36 @@ class ChatView(QWidget):
         # 字形取 spec §4.1 那张图(🎙 ☎ 🎮 🐾): 与搬进来之前径向菜单里的图标同一套
         # emoji 口径(系统彩色字体渲染, 故契约的 color 对它们不显色 —— 选中态由
         # :checked 的光斑底 + 角色色边框表达, 那只键照样认领同一契约)。
-        self.voice_btn = self._make_tool_key("🎙", "语音输入", checkable=True)
+        self.voice_btn = self._make_tool_key("🎙", "语音输入", checkable=True, icon_key="mic")
         self.voice_btn.toggled.connect(self._on_voice_toggled)
-        self.call_btn = self._make_tool_key("☎", "通话模式", checkable=True)
+        self.call_btn = self._make_tool_key("☎", "通话模式", checkable=True, icon_key="phone")
         self.call_btn.toggled.connect(self._on_call_toggled)
-        self.game_mode_button = self._make_tool_key("🎮", "游戏模式", checkable=True)
+        self.game_mode_button = self._make_tool_key("🎮", "游戏模式", checkable=True, icon_key="game")
         self.game_mode_button.toggled.connect(self._on_game_mode_toggled)
-        self.pet_btn = self._make_tool_key("🐾", "显示/隐藏桌宠", checkable=True)
+        self.pet_btn = self._make_tool_key("🐾", "显示/隐藏桌宠", checkable=True, icon_key="paw")
         self.pet_btn.toggled.connect(self._on_pet_toggled)
         for _btn in (self.voice_btn, self.call_btn, self.game_mode_button, self.pet_btn):
             ia.addWidget(_btn)
 
-        # ⋯ = 溢出菜单(只装搬不进行内的那两项: 微信连接 / 搜索消息)
+        # ⋯ = 溢出菜单(只装搬不进行内的那两项: 搜索消息)
         # 注: 上面的 ◇ 与下面的 ↑ **没走 _make_tool_key** —— 它们尺寸不同(40/48 宽)
         # 且 ↑ 认领的是另一个契约(#GlassSendBtn), 只共用"同一形状"而已; 这是有意
         # 不一致, 不是漏迁移(工厂只覆盖六个 36×36 的 #GlassIconBtn 工具键)。
-        self.tool_menu_btn = self._make_tool_key("⋯", "更多功能")
+        self.tool_menu_btn = self._make_tool_key("⋯", "更多功能", icon_key="dots")
         self.tool_menu_btn.clicked.connect(self._show_tool_menu)
         ia.addWidget(self.tool_menu_btn)
 
         # ── 发送按钮 ── 底 = 角色专属色实心 + 墨色(spec §4.1): 换皮前是
         # get_neon_button_style("primary") 的霓虹青渐变, 与角色无关(P3C-3)
-        self.send_btn = QPushButton("↑")
+        self.send_btn = QPushButton()
         self.send_btn.setObjectName("GlassSendBtn")
+        from PyQt6.QtGui import QIcon as _QIcon
+        from .icons import IconProvider as _IP
+        self.send_btn.setIcon(_QIcon(_IP.instance(20)._get("send", False)))
+        self.send_btn.setIconSize(QSize(16, 16))
         self.send_btn.setFont(px_family_font("mono"))
         self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send_btn.setFixedSize(48, 40)
+        self.send_btn.setFixedSize(38, 30)
         self.send_btn.clicked.connect(self._send)
         ia.addWidget(self.send_btn)
 
@@ -337,21 +373,18 @@ class ChatView(QWidget):
         # 的可见性只有 _relayout_tools 一处); Task 5/7 若加"藏 X 显 Y"这类状态,
         # 请同样收在本函数里, 或改档位(否则状态会跨档残留)。
         self._tools_mode = None
+        # 对话柱给这一行的真实可用宽（0 = 还没量过）。与窗口宽是两个真相:
+        # 窗口 1200 → wide 档六键全开，而「星图主」柱只有 352。
+        self._avail_w = 0
 
         layout.addWidget(self.input_container)
 
         # ── 隐藏代理键(不进行内布局, 只作开关状态的载体) ──
-        # wechat: 微信桥接的入口在 ⋯ 菜单里, 但**状态**在 main_window 手上(它按
-        # wechat_btn.isChecked()/setChecked 驱动 start/stop), 故留一只不可见载体键。
         # game_chat_btn: 只记 _game_chat_mode 这个内部标志 —— 与"游戏模式"(屏幕监控
         # + Ctrl+G 那一只)不是一回事, 两者名字相近, 别再合并。
         self.game_chat_btn = QPushButton()
         self.game_chat_btn.setCheckable(True)
         self.game_chat_btn.toggled.connect(self._on_game_chat_toggled)
-
-        self.wechat_btn = QPushButton()
-        self.wechat_btn.setCheckable(True)
-        self.wechat_btn.toggled.connect(self._on_wechat_toggled)
 
         # 思考动画定时器
         self.think_timer = QTimer(self)
@@ -435,10 +468,8 @@ class ChatView(QWidget):
         - 字数统计的超限态: 它是**同一份契约**上的动态属性, 重发后必须按当前文本
           重算(否则被按回常规色)。
         不并进来的两处:
-        - `apply_glass(self.msg_container)`: 消息区**另有重建路径** ——
-          apply_theme() 每次切换都 clear+load 重排消息, clear_messages() 里已经
-          apply_glass 一次; 并进来就是同一件事的第二份拷贝(与"令牌来源不同"无关,
-          输入行容器用的是同一个来源)。
+        - `apply_glass(self.msg_container)`: 消息区由 refresh_message_theme()
+          原位刷新；切会话清空时由 clear_messages() 下发。
         (原第三处 "不并进来" 的 thinking_row `background: transparent` 已随 P3C-7
         删掉 —— 思考行三件套改认领契约后, 那行的裸声明(→ `*`)会以更近的 depth
         压过契约里的同名属性。机制与判别表见 init_ui 里"消息区契约样式下发"那段。)
@@ -456,20 +487,30 @@ class ChatView(QWidget):
         # 字数统计的底**另有一态**(>80% 变 error 色), 由它按当前文本重算 ——
         # 否则重下发会把这个态按回常规色(#GlassInputHint 的 [over] 规则)。
         self._update_char_count()
+        # 字号跟着 DPI/设置变 ⇒ 输入框高度必须跟着重算一遍，否则换主题或改字号
+        # 之后那一行字又被切（高度是按旧字体算的）。
+        self._fit_input_height()
 
-    def _make_tool_key(self, glyph, tip, checkable=False):
+    def _make_tool_key(self, glyph, tip, checkable=False, icon_key=None):
         """建一只行内工具键 —— 认领 #GlassIconBtn, 尺寸/家族留在这里
 
         样式(色/边框/圆角/hover/:checked 光斑)全部由契约出; 尺寸与家族 QSS 管不到。
-        家族统一等宽(口径见 init_ui 输入区那段与 family 门禁)。
         checkable 由调用方给: 四个工具键是开关(语音/通话/游戏/宠物), 而 ⋯ 与 ◇ 是
         按钮 —— 全勾选的话, 点一下 ⋯ 就陷进一个再也弹不出来的 checked 态。
+
+        icon_key 给了就用 icons.py 的矢量图标（emoji 在不同机器上是彩色系统字体,
+        既不跟角色色走、也和老版图标不是一个语汇 —— 用户当场就看出"图标没换"）。
         """
-        btn = QPushButton(glyph)
+        btn = QPushButton() if icon_key else QPushButton(glyph)
+        if icon_key:
+            from PyQt6.QtGui import QIcon
+            from .icons import IconProvider
+            btn.setIcon(QIcon(IconProvider.instance(16)._get(icon_key, False)))
+            btn.setIconSize(QSize(16, 16))
         btn.setObjectName("GlassIconBtn")
         btn.setFont(px_family_font("mono"))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedSize(36, 36)
+        btn.setFixedSize(30, 30)
         btn.setToolTip(tip)
         btn.setCheckable(checkable)
         return btn
@@ -495,11 +536,7 @@ class ChatView(QWidget):
         把开着的游戏模式悄悄关掉。所以这里只有 setVisible。
 
         窄档的**已知取舍(照纯函数字面执行, 别默默改 spec)**:
-          · _NARROW_TOOLS 不含 "more" → ⋯ 在窄档被隐藏。溢出菜单两项里因此**只有
-            微信连接**失去入口(搜索消息另有窗口级 `Ctrl+F`, 任何宽度都有效, 且写在
-            快捷键面板里 —— 见 main_window.py:265 与 ui_enhancements 的快捷键表);
-            菜单**正开着**时收进窄档也不会把它收走(它是顶层窗口, 按 Esc 或重新点一次
-            ⋯ 即关)。
+          · 窄档隐藏菜单时，仍可用 Ctrl+F 搜索。
           · 于是 spec §4.2 那句"工具组**收进 ⋯**"在窄档并不成立: 工具是被**隐藏**
             的, 不是搬进菜单 —— 菜单入口本身也在这批里被隐掉了。要改成"真收进"得先
             改 layout_breakpoints._NARROW_TOOLS 与它的门禁(那是 spec 口径变更)。
@@ -532,18 +569,58 @@ class ChatView(QWidget):
         if mode == self._tools_mode:
             return False
         self._tools_mode = mode
-        visible = set(visible_input_tools(mode))
-        for key, btn in self._tool_buttons.items():
-            want = key in visible
-            if (not btn.isHidden()) == want:
-                continue
-            btn.setVisible(want)
+        self._sync_tool_visibility()
         return True
+
+    def set_available_width(self, px):
+        """对话柱把"这一行真正有多宽"告诉本视图（graph_cabin 每次重排都调）。
+
+        为什么需要第二把尺子: 工具组显隐一直只认**窗口**宽
+        （layout_breakpoints.layout_mode），而「星图主」档的对话柱只有 352 ——
+        窗口 1196 判成 wide/mid、六个键全开，一行要 316 + 边距与间距 ≈88 = 404，
+        输入框被压成 0、发送键顶出柱缘。这里按柱宽再收紧一档。
+        """
+        try:
+            px = int(px)
+        except (TypeError, ValueError):
+            return
+        if px == self._avail_w:
+            return
+        self._avail_w = px
+        self._sync_tool_visibility()
+
+    # 紧凑档保留的键: 语音、溢出菜单、发送。通话/游戏/宠物是模式开关,
+    # 柱宽不够时先让位（入口仍在 ⋯ 菜单与快捷键里）。
+    _COMPACT_TOOLS = ("mic", "more", "send")
+    _COMPACT_BELOW = 420     # 柱宽低于此值 → 紧凑档
+
+    def _sync_tool_visibility(self):
+        """可见性的**唯一**写者（_relayout_tools / set_available_width 都走这里）。
+
+        两把尺子取交集: 窗口宽档位先砍到 mic+send, 柱宽再不够就砍到
+        mic+more+send。chibi 是 48px 装饰件, 只在紧凑档让位 —— 它是输入行里
+        唯一能整块消失而不丢功能的控件。
+        """
+        want = set(visible_input_tools(self._tools_mode))
+        compact = 0 < self._avail_w < self._COMPACT_BELOW
+        if compact:
+            want &= set(self._COMPACT_TOOLS)
+        for key, btn in self._tool_buttons.items():
+            vis = key in want
+            if (not btn.isHidden()) == vis:
+                continue
+            btn.setVisible(vis)
+        # ⚠️ v3: chibi 已从输入行撤出（桌宠本体是独立浮层 pet_overlay）。
+        # 这里**必须**保持它永远隐藏 —— 它没有 parent，一旦 setVisible(True)
+        # 就变成一个 48×48 的无边框游离顶层窗，浮在桌面中央（2026-11-02 实测）。
+        chibi = getattr(self, "chibi_label", None)
+        if chibi is not None and not chibi.isHidden():
+            chibi.hide()
 
     # ── 折叠菜单 ──────────────────────────────────────
 
     def _show_tool_menu(self):
-        """⋯ 溢出菜单 —— 只装**没搬进行内**的两项(微信连接 / 搜索消息)
+        """⋯ 溢出菜单 —— 只装**没搬进行内**的两项(搜索消息)
 
         语音/通话/游戏已搬成行内键(P3C-4), 菜单里再留一份就是同一功能的两个入口,
         其中一个还看不到当前开关态。
@@ -554,7 +631,6 @@ class ChatView(QWidget):
         if not hasattr(self, '_radial_menu'):
             self._radial_menu = RadialMenu(self)
             self._radial_menu.add_item("🔍", "搜索消息", self._show_search)
-            self._radial_menu.add_item("💬", "微信连接", lambda: self.wechat_btn.toggle())
         center = self.tool_menu_btn.mapToGlobal(self.tool_menu_btn.rect().center())
         self._radial_menu.popup(center)
 
@@ -583,12 +659,6 @@ class ChatView(QWidget):
         """
         self.pet_toggled.emit(checked)
 
-    def _on_wechat_toggled(self, checked):
-        self.wechat_toggled.emit()
-
-    def _on_wechat_revoke(self):
-        self.wechat_revoke_requested.emit()
-
     # ── Chibi 情绪切换 ────────────────────────────────
 
     def set_chibi_emotion(self, emotion: str = "default"):
@@ -603,6 +673,10 @@ class ChatView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        # 对话柱切档 / 窗口改尺寸之后，气泡要跟着重排宽度（防抖：一帧后再排，
+        # 那会儿子控件的几何才落定）
+        from PyQt6.QtCore import QTimer as _QTimer
+        _QTimer.singleShot(60, self._reflow_bubbles)
 
     def eventFilter(self, obj, event):
         """本控件**唯一**的事件过滤器 —— 这里的重定义曾经吃掉"回车发送"
@@ -647,37 +721,51 @@ class ChatView(QWidget):
         with open(path, "rb") as f:
             data = base64.b64encode(f.read()).decode("utf-8")
         self._pending_image = data
+        self._draft_edited()
         # 显示预览
         fname = os.path.basename(path)
-        self.image_btn.setText("📎")
+        from PyQt6.QtGui import QIcon as _QIcon3
+        from .icons import IconProvider as _IP3
+        self.image_btn.setIcon(_QIcon3(_IP3.instance(20)._get("image", True)))
         self.image_btn.setToolTip(f"已附加: {fname}")
         print(f"[ChatView] 已附加图片: {fname} ({len(data)} bytes base64)")
 
     def _send(self):
-        text = self.input_field.toPlainText().strip()
-        if not text and not self._pending_image:
-            return
-        # 输入长度限制
-        MAX_INPUT = 2000
-        if len(text) > MAX_INPUT:
-            text = text[:MAX_INPUT]
-            print(f"[ChatView] 输入已截断到 {MAX_INPUT} 字符")
-        self.input_field.clear()
-        # 发送带图片的消息
-        if self._pending_image:
-            self._add_message("user", text or "[图片]")
-            self.image_sent.emit(text, self._pending_image)
-            self._pending_image = None
-            self.image_btn.setText("🖼")
-            self.image_btn.setToolTip("发送图片")
-        else:
-            self._add_message("user", text)
-            self.message_sent.emit(text)
-        self._show_thinking(self._current_persona)
+        self._send_input()
 
     def _on_stop(self):
         self.stop_requested.emit()
-        self._hide_thinking()
+
+    def _fit_input_height(self):
+        """按内容行数把输入框钉在「一行」到「三行」之间。
+
+        ⚠️ 高度**必须从 fontMetrics 算**，不能写死 34/68：像素字号是按 DPI
+        换算出来的（同一台机器 100% 是 15px、150% 就是 22px），而写死的高度
+        不跟着缩放。写 34 的后果是 150% 屏上字高 26 + 契约 padding 14 = 40 > 34
+        —— 上下各切掉一截，输入框里只剩字的中间一段（实拍过）。
+        """
+        try:
+            fm = self.input_field.fontMetrics()
+            line_h = int(fm.height())
+            doc = self.input_field.document()
+            lines = max(1, int(doc.blockCount()))
+        except Exception:
+            return
+        if line_h <= 0:
+            return
+        # 18 = 契约 #GlassInput 的上下 padding(7+7) + 4px 呼吸。留给字的净高
+        # 必须 ≥ line_h，否则 QTextEdit 会把行裁在框里。
+        v_pad = 18
+        min_h = line_h + v_pad
+        max_h = line_h * 3 + v_pad
+        wanted = max(min_h, min(max_h, lines * line_h + v_pad))
+        if self.input_field.minimumHeight() != min_h:
+            self.input_field.setMinimumHeight(min_h)
+        if self.input_field.maximumHeight() != max_h:
+            self.input_field.setMaximumHeight(max_h)
+        if (self.input_field.minimumHeight() != wanted or
+                self.input_field.maximumHeight() != wanted):
+            self.input_field.setFixedHeight(wanted)
 
     def _update_char_count(self):
         """更新字数统计显示
@@ -708,6 +796,20 @@ class ChatView(QWidget):
 
     # ── 思考动画 ──────────────────────────────────────
 
+    def set_reply_state(self, state):
+        self._reply_pending = state in ("saving", "running", "cancelling")
+        self.send_btn.setEnabled(not self._reply_pending)
+        if self._reply_pending:
+            self._show_thinking(self._current_persona)
+            if state == "saving":
+                self.think_timer.stop()
+                self.thinking_label.setText("正在保存…")
+            elif state == "cancelling":
+                self.think_timer.stop()
+                self.thinking_label.setText("正在停止…")
+        else:
+            self._hide_thinking()
+
     def _show_thinking(self, persona_name: str = ""):
         self.thinking_row.show()
         self.stop_btn.show()
@@ -724,8 +826,6 @@ class ChatView(QWidget):
         self._thinking_base = base
         self.thinking_label.setText(base)
         self.think_timer.start(400)
-        # 安全超时：60秒后自动隐藏（防止卡死）
-        QTimer.singleShot(60000, self._hide_thinking)
 
     def _hide_thinking(self):
         self.think_timer.stop()
@@ -739,10 +839,46 @@ class ChatView(QWidget):
         self.thinking_label.setText(base + dots[self._thinking_frame % 4])
         self._thinking_frame += 1
 
+    # ── 系统回执 ────────────────────────────────────────
+
+    def add_system_note(self, text: str, *, icon: str = "·") -> None:
+        """在消息流末尾插一条**居中、无气泡**的系统回执。
+
+        用它说明"某件事在你没看着的时候发生了"，比如她自动发到 QQ 的
+        话（`qq_bridge.mode=L2` 会绕过审批，见 `main_window._echo_auto_qq_sends`）。
+
+        v3 口径：不画卡片、不描边、不用渐变 —— 它是一条**说明**，不是一条
+        消息，所以只占一行小字，颜色取 hint 档，不参与气泡的对齐节奏。
+        """
+        follow = self._is_near_bottom()
+        tok = resolved_tokens()
+        row = QWidget()
+        row.setObjectName("systemNoteRow")
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(24, 4, 24, 4)
+        row_layout.setSpacing(6)
+
+        label = QLabel(f"{icon} {text}" if icon else text)
+        label.setObjectName("systemNote")
+        label.setWordWrap(True)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setStyleSheet(
+            f"#systemNote {{ color:{tok['text_hint']};background:transparent; }}")
+        label.setFont(px_font(FONT_SIZES["sub"]))
+
+        # 占满整行、文字居中 —— 两侧夹 stretch 会让 label 只剩 sizeHint 宽，
+        # wordWrap 于是把一句二十字的话折成三行（实拍过）。
+        row_layout.addWidget(label, 1)
+        # index 0 是顶部 stretch（v3 消息贴底），追加永远落在末尾。
+        self.msg_layout.insertWidget(self.msg_layout.count(), row)
+        self._follow_incoming_content(follow)
+
     # ── 里程碑通知 ──────────────────────────────────────
 
     def _add_milestone_notification(self, milestone: dict):
         """在聊天区显示里程碑解锁通知"""
+        follow = self._is_near_bottom()
         tok = resolved_tokens()
         row = QWidget()
         row.setObjectName("milestoneRow")
@@ -792,8 +928,8 @@ class ChatView(QWidget):
         row_layout.addWidget(card)
         row_layout.addStretch()
 
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, row)
-        QTimer.singleShot(80, self._scroll_bottom_cached)
+        self.msg_layout.insertWidget(self.msg_layout.count(), row)
+        self._follow_incoming_content(follow)
 
     # ── 消息气泡 ──────────────────────────────────────
 
@@ -850,16 +986,17 @@ class ChatView(QWidget):
         line2.setStyleSheet(f"#timeSepLineR {{ background: {tok['border']}; }}")
         sep_layout.addWidget(line2)
 
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, sep_widget)
+        self.msg_layout.insertWidget(self.msg_layout.count(), sep_widget)
         # 画完就登记 —— 5 分钟线的基准(见 docstring)
         self._last_sep_time = msg_time
+        return sep_widget
 
     def _add_message(self, role, content, persona_name=None, timestamp=None,
-                     force_scroll=True):
+                     force_scroll=None):
         """追加一条消息到底部(发送/收到/同步都用它)
 
-        force_scroll: 新消息(user 发送/AI 回复)强滚到底部(无视「在看历史」防抖
-        —— 用户在等这条内容); 历史批量加载传 False 保持防抖。"""
+        用户主动发送跟到底部；收到回复只在原本靠近底部时跟随。
+        历史批量加载传 False，不安排逐条滚动。"""
         self._render_message(role, content, persona_name, timestamp, at_top=False,
                              force_scroll=force_scroll)
 
@@ -867,8 +1004,54 @@ class ChatView(QWidget):
         """在顶部插入一条消息(向上滚动加载更早的历史)"""
         self._render_message(role, content, persona_name, timestamp, at_top=True)
 
+    def _reflow_bubbles(self) -> None:
+        """按**当前**可用宽度把已有的用户气泡重新收一遍。
+
+        气泡宽度在 _render_message 里是当场算的，而 load_messages 跑在
+        _apply_ambient_geometry 之前 —— 那一刻视口还是整窗宽，算出来的上限对
+        窄档偏大；切到「星图主」之后整条气泡溢出，右半截被对话柱裁掉
+        （现场：「等上分太顺了，等会我要是继」只剩到"继"）。
+        这里只认 objectName，不动 AI 气泡（它的宽度由 document 自己排）。
+        """
+        if not hasattr(self, "scroll"):
+            return
+        try:
+            vp = self.scroll.viewport().width()
+        except Exception:
+            return
+        if vp <= 0:
+            return
+        # 用滚动区视口宽（已经扣掉滚动条），再减行内边距(24×2)与头像列(40+10)
+        # 以及一点余量 —— 比 ChatView.width() 准，后者在 load 期还没被塞进对话柱。
+        # ⚠️ v3: 上限与内边距必须跟 _render_message 用**同一套**常量，否则重排
+        # 后的宽度会比首次渲染窄一圈（两套真相 = 切一次主题气泡就缩水）。
+        cap = max(220, min(560, vp - 140))
+        pad_lr, slack = 26, 2            # PAD_LR / INK_SLACK（见 _render_message）
+        for b in self.findChildren(QLabel, "GlassUserBubble"):
+            txt = b.text()
+            if not txt:
+                continue
+            bfm = b.fontMetrics()
+            tw = max((bfm.horizontalAdvance(line) for line in txt.split("\n")),
+                     default=0) + slack
+            if tw > cap - pad_lr:
+                b.setWordWrap(True)
+                b.setFixedWidth(cap)
+            else:
+                b.setWordWrap(False)
+                b.setFixedWidth(tw + pad_lr)
+            # 高度不在这里写死：v3 交给 sizePolicy(Fixed, Minimum) + heightForWidth
+            # （旧实现在这里 setFixedHeight，与 _render_message 的第二套算法打架，
+            #  换字号后气泡会切字）
+
+        # AI 气泡（AiBubble）也要跟着收 —— 它创建时按当时的视口宽定过 fixedWidth，
+        # 切档/改窗口之后不重排就会伸到柱外。只缩不扩，高度由 AiBubble 自己重算。
+        for ab in self.findChildren(AiBubble, "GlassAiBubble"):
+            if ab.width() > cap:
+                ab.setFixedWidth(cap)
+
     def _render_message(self, role, content, persona_name=None, timestamp=None, *,
-                        at_top=False, force_scroll=True):
+                        at_top=False, force_scroll=None):
         """渲染一条消息行 —— 追加与顶部插入的**唯一**实现
 
         at_top 只影响两件事: 插在哪一端(末尾/开头)与滚不滚(追加后滚到底,
@@ -885,6 +1068,8 @@ class ChatView(QWidget):
         from datetime import datetime as _dt
 
         tok = resolved_tokens()
+        follow = (force_scroll is True or
+                  (force_scroll is None and self._is_near_bottom()))
         msg_time = timestamp if timestamp else _dt.now()
         now = _dt.now()
 
@@ -914,10 +1099,10 @@ class ChatView(QWidget):
         # (就近级联覆盖; 裸声明会被解析成 `*`, 匹配整棵子树)。
         row = QWidget()
         row_layout = QHBoxLayout(row)
-        # 连续消息用更小边距
-        vm = 1 if is_continuation else 5
-        row_layout.setContentsMargins(16, vm, 20, vm)
-        row_layout.setSpacing(8)
+        # 连续消息用更小边距（v3：组内 ≤ 组间的一半）
+        vm = 2 if is_continuation else 6
+        row_layout.setContentsMargins(24, vm, 24, vm)
+        row_layout.setSpacing(10)
 
         # ── 头像（连续消息时隐藏，用透明占位保持布局）──
         # 填充色一律令牌驱动(P3B-4): "我"的气泡暗端 / 角色主色 —— 头像与自己的
@@ -925,7 +1110,7 @@ class ChatView(QWidget):
         avatar_text = "你" if role == "user" else (persona_name or "AI")[0]
         avatar_path = None if role == "user" else AvatarLabel.get_avatar_path(persona_name or "")
         avatar_fill = tok["bubble_me_stops"][0] if role == "user" else tok["primary"]
-        avatar = AvatarLabel(avatar_text, avatar_fill, 34, avatar_path)
+        avatar = AvatarLabel(avatar_text, avatar_fill, 32, avatar_path)
         if is_continuation:
             avatar.setVisible(False)
 
@@ -945,59 +1130,74 @@ class ChatView(QWidget):
 
         # 消息内容区
         content_widget = QWidget()
+        # 必须是 Maximum：默认 Expanding 时，内容区会吃掉行内所有剩余宽度，
+        # 于是"气泡贴右、头像跑到行尾"，中间空出一大片（v3 首图就是这样）。
+        content_widget.setSizePolicy(QSizePolicy.Policy.Maximum,
+                                     QSizePolicy.Policy.Minimum)
         content_col = QVBoxLayout(content_widget)
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(2)
 
-        MAX_BUBBLE = 640
-        PAD_LR = 24      # 气泡契约的水平内边距 padding: 10px 12px → 12+12
-        PAD_V = 20       # 垂直内边距 10+10(下面用户气泡自算高度要用)
-        AI_BORDER = 2    # AI 气泡另有一条 border: 1px solid → 左右各 1
+        # ⚠️ 气泡宽度上限不能是常量：布局 D 的对话柱三档 352/560/830，
+        # 「均衡」档扣掉行内边距(16+20)与头像列(34+8)只剩约 480。按 640 定宽，
+        # 气泡右半截直接被对话柱裁掉 —— 现场：「等会我要是继续…」只剩到"继"，
+        # 底下那条也一样断在同一 x（2026-11-01 实机截图）。
+        # 这里按视口宽收回；视口还没定下来（构造期 / load_session 期间还没
+        # 布局完，会返回接近整窗的宽度）时退回一个对最窄档也安全的保守值 ——
+        # 早期版本用 640 兜底，结果历史消息被按整窗宽排完就再没重算过，
+        # 切到「均衡」档依旧是 640 宽的气泡，右半截照旧被裁。
+        # 气泡宽度跟着**对话柱本身的宽度**走：柱宽扣掉行内边距(40)与头像列(42)
+        # 再留点余量。不能用 scroll.viewport() —— load_messages 跑在对话柱定宽之前，
+        # 那会儿拿到的是整窗宽，按它算出来的上限对窄档偏大，切档后整条溢出被裁。
+        _cw = self.width() if hasattr(self, "width") else 0
+        if _cw < 300:
+            _cw = 460                    # 还没布局，给个中档兜底；resize 后会重排
+        # v3：一列对话的最大宽度按"读起来舒服"定，而不是按可用宽度铺满。
+        # 中文正文一行 30~34 字（15px × 32 ≈ 480 + 内边距 26）是上限，
+        # 再宽眼睛就要在行间来回找起点。
+        MAX_BUBBLE = max(220, min(560, _cw - 140))
+        # 内边距与字号**必须**跟契约 theme_v3.build_qss 里那两条一致 ——
+        # 测量的尺子和渲染的尺子不是同一把，算出来的宽必然偏小：
+        # 旧值是 24/20 + 13px，而契约给的是 26/18 + body(15px)，
+        # 于是"量着放得下"的句子在屏上换行（AI 气泡断在"模/块"就是这个）。
+        PAD_LR = 26      # #GlassUserBubble padding: 9px 13px → 13+13
+        AI_PAD_LR = 28   # #GlassAiBubble  padding: 10px 14px → 14+14
+        AI_DOC_MARGIN = 8  # QTextDocument 默认 documentMargin 4 ×2
+        PAD_V = 18       # 9+9
+        AI_BORDER = 2    # #GlassAiBubble border: 1px solid → 左右各 1
+        INK_SLACK = 2
         # 字**墨迹**比 advance 宽(字形外溢 + 非整数 DPR 下的物理像素取整), 而
         # QLabel 在**内容区右界**处是直接裁字(不是省略号); 用户气泡的宽又恰好是
-        # advance + padding ⇒ 内容区刚好等于 advance ⇒ 末字右边被削掉一条 ——
-        # 用户报的"右边还是残缺了一点"。
-        # 实测(QT_SCALE_FACTOR=1.25 + Microsoft YaHei, "你好"): 按 advance 给宽,
-        # 墨迹画到第 47 列就断(自然墨迹要到第 50 列); 宽度放到 advance+4 才画满。
-        # ⚠️ 这个差**量不出来**: QFontMetricsF.boundingRect 给 25.83 ≤ 26, 它会告诉
-        # 你"够用" —— 所以只能按实测的物理像素留余量, 不能靠度量自证。
-        # (AI 气泡不需要: 它的 documentMargin(4×2)就落在 textWidth 内部, 同款实测
-        #  墨迹离视口右缘还有 10~21 物理像素的余量。)
-        INK_SLACK = 4
+        # advance + padding ⇒ 内容区刚好等于 advance ⇒ 末字右边被削掉一条。
+        # 留 2px 够用（原注释按 4px 留，那是 13px 字号时的实测值；v3 用 body 15px，
+        # 且气泡改为"只定宽、高度交给 heightForWidth"，不再手算高度）。
 
         # ── 气泡 ── 样式一律由 glass_qss 的契约出(底/圆角/字号/内边距),
         # 这里只认领 objectName; 内联 setStyleSheet 会就近压过契约里同名的属性。
         if role == "user":
             bubble = QLabel(display_content)
-            # 像素字号(不是 pt): 下面的 fontMetrics 就是用它量宽度的 —— 用 pt 量
-            # 到的是 13pt(本机 120 DPI 按 120/72 ≈21.7px)的字, 而真正渲染的是契约
-            # 里的 px, 于是气泡宽出一大截(用户实测: "你好"26px 的字装在 101px 的
-            # 气泡里)。P3C-2
-            bubble.setFont(px_font(FONT_SIZES["sub"]))
+            # 字号必须与契约同源：契约 QSS 给 #GlassUserBubble 下的是 body(15px)，
+            # 而这里量宽度用的 fontMetrics 取的是控件字体 —— 用 sub(13px) 量，
+            # 屏上按 15px 排，每行少装三四个字，于是"量着放得下"的句子被换行。
+            bubble.setFont(px_font(FONT_SIZES["body"]))
             bubble.setTextFormat(Qt.TextFormat.PlainText)
-            bubble.setObjectName("GlassUserBubble")     # 角色色渐变 + bubble_me_text
+            bubble.setObjectName("GlassUserBubble")     # 实心角色色 + bubble_me_text
 
-            # 宽**和**高都在这儿自算 —— 两个方向都不能赌布局给的 sizeHint:
-            # 布局的高度来自 polish 时的 sizeHint, 而**首次 show 之前(或契约还没下发
-            # 时)拿到的是不含 QSS padding 的那一份**(实测 20px, 而文本要 39px),
-            # 文字被塞进一个内容区≈0 的矩形里, 只剩顶端几个像素 —— 就是用户报的
-            # "我的气泡框里最后一个字只能显示一半"(现场: 2026-09-12 12:01 的报障
-            # 截图, 那颗气泡正好 20px 高、字被切在中间)。P3D-2
+            # v3：只定宽，高度交给 QLabel 自己的 heightForWidth。
+            # 手算高度这条路走过，坑在"布局的 sizeHint 与渲染用的内边距不是同一份"
+            # （P3D-2：20px 高的气泡把字切在中间）。给了 wordWrap + 固定宽之后，
+            # QLabel 的 sizeHint 就是按同一个 padding 算出来的正确高度。
             fm = bubble.fontMetrics()
-            text_w = fm.horizontalAdvance(display_content) + INK_SLACK
-            # stylesheet padding: 10px上下 12px左右 → 左右共24px (无描边, 故不加 AI_BORDER)
-            if text_w > MAX_BUBBLE - PAD_LR:
+            text_w = max((fm.horizontalAdvance(line)
+                          for line in display_content.split("\n")), default=0)
+            if text_w + INK_SLACK > MAX_BUBBLE - PAD_LR:
                 bubble.setWordWrap(True)
                 bubble.setFixedWidth(MAX_BUBBLE)
-                # 换行档按**同样的字距**自己排一遍取高度(boundingRect 给的是紧框,
-                # 与 QLabel 实际用的行距可能差 1px, 故留 2px 余量)
-                need_h = fm.boundingRect(0, 0, MAX_BUBBLE - PAD_LR, 10000,
-                                         Qt.TextFlag.TextWordWrap, display_content).height()
-                bubble.setFixedHeight(need_h + PAD_V + 2)
             else:
                 bubble.setWordWrap(False)
-                bubble.setFixedWidth(text_w + PAD_LR)
-                bubble.setFixedHeight(fm.height() + PAD_V)
+                bubble.setFixedWidth(text_w + INK_SLACK + PAD_LR)
+            bubble.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+            bubble.setMinimumHeight(fm.height() + PAD_V)
 
             _add_shadow(bubble)
             content_col.addWidget(bubble)
@@ -1013,28 +1213,35 @@ class ChatView(QWidget):
             bubble.setReadOnly(True)
             bubble.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             bubble.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            # 像素字号: 下面量自然宽度用的 nowrap span 没有自带 font-size, 它继承的
-            # 就是这个控件字体 —— 用 pt 会按 21.7px 量出比实际渲染(契约 13px)宽
-            # 约 1.5 倍的气泡(P3C-2, 与用户气泡同一个口径)
-            bubble.setFont(px_font(FONT_SIZES["sub"]))
+            # 字号与契约同源（契约给 #GlassAiBubble 的是 body 15px）。
+            # 下面量自然宽用的探针文档直接吃这个字体，量到的宽才是屏上会占的宽。
+            bubble.setFont(px_font(FONT_SIZES["body"]))
             # 契约规则挂在 QTextBrowser 自己身上, 靠 QStyleSheetStyle 传导给视口
             # (P3A-5 实测口径; 写给视口的后代选择器在那种情形下**无效**, 别加)
-            bubble.setObjectName("GlassAiBubble")       # bg_card + 角色色 22% 描边
+            bubble.setObjectName("GlassAiBubble")       # bg_card + 1px border
 
-            # 先用无换行模式让Qt计算自然宽度
-            bubble.setFixedWidth(MAX_BUBBLE)  # 临时宽，让document能layout
-            bubble.setHtml("<span style='white-space:nowrap;'>" + display_content.replace('\n', '<br>') + "</span>")
-            doc = bubble.document()
-            doc.setTextWidth(2000)  # 足够宽，不触发换行
-            # idealWidth() **自带**文档边距(documentMargin 4×2), 它在 textWidth 内部;
-            # 控件要额外多给的是 padding(24) + 描边(2) —— 少算这 2px, "刚好放得下"
-            # 的那一档就会被挤去换行(实测: （盯着屏幕发呆）= 8 字 104px, 视口只剩
-            # 102px → "呆）"换行 → 被裁)。
-            natural_w = int(doc.idealWidth()) + PAD_LR + AI_BORDER
-            if natural_w > MAX_BUBBLE:
-                bubble.setFixedWidth(MAX_BUBBLE)
-            else:
-                bubble.setFixedWidth(max(natural_w, 40))
+            _cap = MAX_BUBBLE
+
+            # 自然宽用**独立**的 QTextDocument 量。不能用 bubble.document()：
+            # QTextBrowser 会在 resize 时把 document 的 textWidth 改回视口宽，
+            # 于是 setTextWidth(2000) 是无效的，idealWidth() 拿到的是"已经按当前
+            # 宽度换行之后最长的那一行" —— 比单行自然宽小一截，气泡因此总是
+            # 差 20~30px，句子断在词中间（"用在哪个模/块"）。
+            from PyQt6.QtGui import QTextDocument
+            from html import escape as _esc
+            _probe = QTextDocument()
+            _probe.setDocumentMargin(0)
+            _probe.setDefaultFont(bubble.font())
+            _probe.setHtml("<span style='white-space:nowrap'>"
+                           + _esc(display_content).replace("\n", "<br>")
+                           + "</span>")
+            _probe.setTextWidth(4000)
+            # 可用宽 = 气泡宽 − 契约 padding(14+14) − 描边(1+1) − QTextBrowser
+            # 自己的 documentMargin(默认 4+4)。四处都要算进来，否则最后几个字
+            # 会被挤到第二行（实测差 10.7px："用在哪个模/块。"）。
+            natural_w = (int(round(_probe.idealWidth()))
+                         + AI_PAD_LR + AI_BORDER + AI_DOC_MARGIN)
+            bubble.setFixedWidth(min(max(natural_w, 60), _cap))
 
             # 重新渲染为正式markdown
             from ..utils.markdown_renderer import get_theme_markdown_colors
@@ -1053,29 +1260,31 @@ class ChatView(QWidget):
         bubble.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         bubble._msg_role = role
         bubble._msg_content = content
+        bubble._display_content = display_content
         # 原实现里 QTextBrowser 与 QLabel 两个分支代码逐字相同, 合并
         bubble.customContextMenuRequested.connect(
             lambda pos, b=bubble: self._show_msg_context_menu(pos, b)
         )
 
         # ── 时间戳（连续消息不显示，降低透明度）──
-        if not is_continuation:
-            ts_label = QLabel(msg_time.strftime("%H:%M"))
-            ts_label.setObjectName("GlassBubbleTime")   # 色由契约出(取 text_hint)
-            # spec §5: 11px —— 走 px 口径(mono_font 的第二个参数是 pt,
-            # 本机 120 DPI 下 11pt 按 120/72 换算 ≈18.3px, 比设计值大 60%)。
-            # 家族仍取等宽(P3C-2b 裁定): 用户报的是"太大", 不是想换字体。
-            ts_label.setFont(px_mono_font(FONT_SIZES["hint"]))
+        ts_label = QLabel(msg_time.strftime("%H:%M"))
+        ts_label.setObjectName("GlassBubbleTime")   # 色由契约出(取 text_hint)
+        # spec §5: 11px —— 走 px 口径(mono_font 的第二个参数是 pt,
+        # 本机 120 DPI 下 11pt 按 120/72 换算 ≈18.3px, 比设计值大 60%)。
+        # 家族仍取等宽(P3C-2b 裁定): 用户报的是"太大", 不是想换字体。
+        ts_label.setFont(px_mono_font(FONT_SIZES["hint"]))
 
-            ts_row = QHBoxLayout()
-            ts_row.setContentsMargins(4, 3, 4, 0)
-            if role == "user":
-                ts_row.addStretch()
-                ts_row.addWidget(ts_label)
-            else:
-                ts_row.addWidget(ts_label)
-                ts_row.addStretch()
-            content_col.addLayout(ts_row)
+        ts_row = QHBoxLayout()
+        ts_row.setContentsMargins(4, 3, 4, 0)
+        if role == "user":
+            ts_row.addStretch()
+            ts_row.addWidget(ts_label)
+        else:
+            ts_row.addWidget(ts_label)
+            ts_row.addStretch()
+        content_col.addLayout(ts_row)
+
+        ts_label.setVisible(not is_continuation)
 
         # 贴纸图片
         for spath in sticker_paths:
@@ -1097,14 +1306,15 @@ class ChatView(QWidget):
 
         # ── 组装 ──
         avatar_col = QWidget()
-        avatar_col.setFixedWidth(42)
+        avatar_col.setFixedWidth(40)
         avatar_layout = QVBoxLayout(avatar_col)
-        avatar_layout.setContentsMargins(0, 2, 6, 0)
+        avatar_layout.setContentsMargins(0, 2, 4, 0)
         avatar_layout.addWidget(avatar)
         avatar_layout.addStretch()
 
         inner = QWidget()
-        inner.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        # Maximum 会让 inner 被压到 sizeHint 以下 —— 气泡宽是被压掉的第一样东西。
+        inner.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         inner_layout = QHBoxLayout(inner)
         inner_layout.setContentsMargins(0, 0, 0, 0)
         inner_layout.setSpacing(4)
@@ -1116,20 +1326,27 @@ class ChatView(QWidget):
             inner_layout.addWidget(avatar_col)
             inner_layout.addWidget(content_widget)
 
-        row_layout.addWidget(inner)
+        # 用 stretch 顶开，而不是 setAlignment：对齐只影响 inner 在行内的落点，
+        # 不影响 inner 自己的宽度分配（那样还是会拉出空白）。
         if role == "user":
-            row_layout.setAlignment(Qt.AlignmentFlag.AlignRight)
+            row_layout.addStretch(1)
+            row_layout.addWidget(inner, 0)
         else:
-            row_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            row_layout.addWidget(inner, 0)
+            row_layout.addStretch(1)
 
+        row._chat_time = msg_time
+        row._chat_role = role
+        row._chat_avatar = avatar
+        row._chat_timestamp = ts_label
         if at_top:
-            self.msg_layout.insertWidget(0, row)
+            self.msg_layout.insertWidget(1, row)
         else:
-            self.msg_layout.insertWidget(self.msg_layout.count() - 1, row)
-            # 80ms 首滚 + 300ms 二次校正(气泡文本 wrap 布局稳定后高度还会涨,
-            # 单次滚动常停在中途 —— 「发完消息要手动拉」的主因之一)
-            QTimer.singleShot(80, lambda: self._scroll_bottom_cached(force=force_scroll))
-            QTimer.singleShot(300, lambda: self._scroll_bottom_cached(force=force_scroll))
+            self.msg_layout.insertWidget(self.msg_layout.count(), row)
+            if follow:
+                self._schedule_scroll_to_bottom()
+            elif force_scroll is None:
+                self.new_reply_btn.show()
 
     def _show_msg_context_menu(self, pos, bubble):
         """消息右键菜单"""
@@ -1248,17 +1465,21 @@ class ChatView(QWidget):
         见 tests/test_chat_glass.py 的两条用例): 回写管"同一条消息被两个调用方各画
         一次", 清零管"拿着上一个会话的游标去量新会话"。空的流没有"上一条"。
         """
-        # 切主题/切角色都走 clear_messages()+load_messages() —— 重建出来的气泡
-        # 自然吃到新样式, 但**样式表字符串本身**也要按新令牌重新生成, 所以在
-        # 重建前重下发一次。(下发点见 init_ui 末尾的说明: 必须是 msg_container)
+        # 切会话重建前按当前令牌下发样式；主题切换走原位刷新。
+        self._view_generation += 1
+        self._messages_loaded = False
+        self.new_reply_btn.hide()
         self._last_sep_time = None
         self._last_msg_time = None
         self._last_msg_role = None
         apply_glass(self.msg_container)
         self._oldest_rendered_idx = 0
+        # ⚠️ v3: index 0 是**顶部 stretch**（消息从底部往上长），不是消息 ——
+        # 删布局项时必须跳过它，否则清一次就把 stretch 吃掉，之后所有消息改成
+        # 顶端对齐（上下各留一大块空白，2026-11-02 截图实测）。
         while self.msg_layout.count() > 1:
-            item = self.msg_layout.takeAt(0)
-            if item.widget():
+            item = self.msg_layout.takeAt(1)
+            if item and item.widget():
                 item.widget().deleteLater()
 
     def _show_search(self):
@@ -1294,6 +1515,7 @@ class ChatView(QWidget):
     # ── 公开方法 ──────────────────────────────────────
 
     def load_messages(self):
+        self.sync_draft_session()
         if self._messages_loaded:
             return
         session = self.chat_manager.current_session
@@ -1303,7 +1525,7 @@ class ChatView(QWidget):
 
         # 懒加载：只渲染最近 30 条消息
         BATCH_SIZE = 30
-        all_msgs = [m for m in session.messages if m.role in ("user", "assistant")]
+        all_msgs = self._visible_history_messages(session)
         total = len(all_msgs)
 
         if total > BATCH_SIZE:
@@ -1315,19 +1537,25 @@ class ChatView(QWidget):
 
         # 渲染最后 BATCH_SIZE 条
         last_date = None
-        for msg in all_msgs[total - BATCH_SIZE:]:
+        for msg in all_msgs[max(0, total - BATCH_SIZE):]:
             # 插入时间分隔线
             msg_date = msg.timestamp.strftime("%Y-%m-%d")
             if msg_date != last_date:
                 self._add_time_separator(msg.timestamp)
                 last_date = msg_date
             self._add_message(msg.role, msg.content, session.persona_id, getattr(msg, 'timestamp', None), force_scroll=False)
+            self._history_rows()[-1]._submission_id = (msg.metadata or {}).get('submission_id')
 
         self._messages_loaded = True
+        # 布局这会儿才把对话柱的宽度定下来（load_messages 早于
+        # _apply_ambient_geometry），下一帧再按真实可用宽把气泡收一遍。
+        from PyQt6.QtCore import QTimer as _QTimer
+        _QTimer.singleShot(0, self._reflow_bubbles)
+        _QTimer.singleShot(600, self._reflow_bubbles)
+        self._schedule_scroll_to_bottom()
 
     def _add_load_more_button(self, remaining: int):
         """在消息列表顶部添加「加载更多历史」按钮"""
-        tok = resolved_tokens()
         btn_widget = QWidget()
         btn_widget.setObjectName("loadMoreHost")
         btn_widget.setStyleSheet("#loadMoreHost { background: transparent; }")
@@ -1338,68 +1566,17 @@ class ChatView(QWidget):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         # 取 sub 档: 它是**可点击控件**(要可读性与点击目标), 与消息正文同档;
         # hint 档是"不抢正文"的说明文字专用档, 给按钮用会偏小。P3C-2b
-        btn.setFont(px_mono_font(FONT_SIZES["sub"]))
         btn.setObjectName("loadMoreBtn")
-        btn.setStyleSheet(f"""
-            QPushButton#loadMoreBtn {{
-                background: {color_alpha(tok["primary"], 8)};
-                color: {tok["text_hint"]};
-                border: 1px solid {tok["border"]};
-                border-radius: 14px;
-                padding: 6px 20px;
-            }}
-            QPushButton#loadMoreBtn:hover {{
-                color: {tok["primary"]};
-                border-color: {color_alpha(tok["primary"], 30)};
-                background: {color_alpha(tok["primary"], 15)};
-            }}
-        """)
+        from .chat_message_theme import style_load_more_button
+        style_load_more_button(btn)
         btn.clicked.connect(lambda: self._load_more_messages(btn_widget))
         btn_layout.addWidget(btn)
 
         # 插入到消息列表最顶部（stretch 之前）
-        self.msg_layout.insertWidget(0, btn_widget)
+        self.msg_layout.insertWidget(1, btn_widget)
 
     def _load_more_messages(self, button_widget):
-        """加载更多历史消息"""
-        session = self.chat_manager.current_session
-        if not session:
-            return
-
-        BATCH_SIZE = 30
-        all_msgs = [m for m in session.messages if m.role in ("user", "assistant")]
-        total = len(all_msgs)
-        end_idx = self._oldest_rendered_idx
-
-        if end_idx <= 0:
-            button_widget.deleteLater()
-            return
-
-        start_idx = max(0, end_idx - BATCH_SIZE)
-        load_count = end_idx - start_idx
-
-        # 记录当前滚动位置
-        sb = self.scroll.verticalScrollBar()
-        old_max = sb.maximum()
-        old_val = sb.value()
-
-        # 移除旧按钮
-        button_widget.deleteLater()
-
-        # 如果还有更早的消息，重新添加按钮
-        if start_idx > 0:
-            self._add_load_more_button(start_idx)
-            self._oldest_rendered_idx = start_idx
-        else:
-            self._oldest_rendered_idx = 0
-
-        # 在顶部插入旧消息（倒序插入，保持正序）
-        for msg in all_msgs[start_idx:end_idx]:
-            self._add_message_at_top(msg.role, msg.content, session.persona_id, getattr(msg, 'timestamp', None))
-
-        # 保持滚动位置不跳
-        new_max = sb.maximum()
-        sb.setValue(old_val + (new_max - old_max))
+        self._load_earlier_messages(button_widget)
 
     def display_ai_response(self, content):
         self._hide_thinking()
@@ -1429,7 +1606,7 @@ class ChatView(QWidget):
             self.call_status_label.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def sync_if_needed(self):
-        """检查数据库是否有新消息（微信端写入的），有则刷新显示
+        """检查数据库是否有新消息（其他渠道写入的），有则刷新显示
 
         使用消息 (timestamp, role, content) 三元组去重，避免重复追加。
         """
@@ -1450,40 +1627,30 @@ class ChatView(QWidget):
 
         # 只追加本地没有的消息
         new_appended = False
+        follow = self._is_near_bottom()
         for db_msg in db_session.messages:
             if db_msg.role not in ("user", "assistant"):
                 continue
             ts = db_msg.timestamp.isoformat() if hasattr(db_msg.timestamp, 'isoformat') else str(db_msg.timestamp)
             key = (ts, db_msg.role, db_msg.content)
             if key not in local_keys:
-                self._add_message(db_msg.role, db_msg.content,
-                                  db_session.persona_id,
-                                  getattr(db_msg, 'timestamp', None))
                 session.messages.append(db_msg)
                 local_keys.add(key)
+                if is_silent_reply(db_msg):
+                    continue
+                self._add_message(db_msg.role, db_msg.content,
+                                  db_session.persona_id,
+                                  getattr(db_msg, 'timestamp', None), force_scroll=False)
                 new_appended = True
 
         if new_appended:
             session.updated_at = db_session.updated_at
+            self._follow_incoming_content(follow)
 
     def _scroll_bottom(self):
-        sb = self.scroll.verticalScrollBar()
-        sb.setValue(sb.maximum())
-
-    def _scroll_bottom_cached(self, force: bool = False):
-        """防抖滚动到底部
-
-        force=True: 无视「在看历史」防抖（用户发消息 / AI 新回复到达 —— 用户
-        在等这条内容）。批次 9: 用户消息与 AI 回复改走 force, 历史/批量加载
-        保持防抖 —— 修复「发完消息要手动拉到最下面」。
-        """
-        sb = self.scroll.verticalScrollBar()
-        target = sb.maximum()
-        current = sb.value()
-        if not force and current < target - 50:  # 用户在看历史，不滚动
-            return
-        sb.setValue(target)
-
+        self._scroll_revision += 1
+        self.new_reply_btn.hide()
+        self._set_scroll_value(self.scroll.verticalScrollBar().maximum())
 
 # ── 声波纹 ─────────────────────────────────────────
 

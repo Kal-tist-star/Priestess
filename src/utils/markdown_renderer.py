@@ -32,12 +32,13 @@ def _get_base_font_size():
     否则气泡 QSS 与正文 HTML 各拿各的, 又是一次"三套尺子"。
     """
     try:
+        from ..gui.design_tokens import FONT_SIZES as _FS
         from ..gui.styles import chat_font_px
-        return chat_font_px()
+        return chat_font_px(_FS["body"])
     except Exception:
         # 兜底值只能写字面量: 走到这里正是因为 gui 侧 import 不了,
         # 再引用 design_tokens.DESIGN_BASE_PX 是把同一根链子再接回去。
-        return 13
+        return 15
 
 
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{6})")

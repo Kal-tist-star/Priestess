@@ -34,6 +34,7 @@ class SettingsPanel(QWidget):
     close_requested = pyqtSignal()
     theme_changed = pyqtSignal(str)
     config_changed = pyqtSignal(str, object)  # (key_path, value)
+    voice_preview_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -85,9 +86,12 @@ class SettingsPanel(QWidget):
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
-        close_btn.setFixedSize(26, 26)
-        apply_px_font(close_btn, 10, "mono")
-        close_btn.setObjectName("GlassSecondaryBtn")
+        close_btn.setFixedSize(28, 28)
+        apply_px_font(close_btn, 12, "mono")
+        # v3: 认领 ghost 键(#GlassIconBtn) —— 它零 padding。原先认领
+        # #GlassSecondaryBtn(padding 7px 16px)，26px 宽的键减去 32px 内容区，
+        # ✕ 被挤成一个空方块（截图里右上是块灰）。
+        close_btn.setObjectName("GlassIconBtn")
         # 曾经这里有 `setStyleSheet("padding: 0;")`, 为了压掉契约的 `7px 16px`
         # (26px 宽的键减去 32px 内容区就没了)。P7 实测: 这条**是 no-op** ——
         # padding 之和超出控件尺寸时 Qt 直接忽略整条, 与显式写 0 逐像素相同
@@ -106,17 +110,38 @@ class SettingsPanel(QWidget):
         # 页面栈
         self._stack = QStackedWidget()
         self._stack.setObjectName("panelStack")
-        self._stack.addWidget(self._make_model_page())
-        self._stack.addWidget(self._make_persona_page())
-        self._stack.addWidget(self._make_voice_page())
-        self._stack.addWidget(self._make_appearance_page())
-        self._stack.addWidget(self._make_cloud_page())
+        self._stack.addWidget(self._scrolled(self._make_model_page()))
+        self._stack.addWidget(self._scrolled(self._make_persona_page()))
+        self._stack.addWidget(self._scrolled(self._make_voice_page()))
+        self._stack.addWidget(self._scrolled(self._make_appearance_page()))
+        self._stack.addWidget(self._scrolled(self._make_cloud_page()))
         # 追加在**末尾**（index 5）：main_window.py 有一处硬编码
         # `switch_to_page(3)` 指外观页，插在它前面会把那处指歪。
-        self._stack.addWidget(self._make_permissions_page())
+        self._stack.addWidget(self._scrolled(self._make_permissions_page()))
         right_lay.addWidget(self._stack, 1)
 
         root.addWidget(right, 1)
+
+    def _scrolled(self, page: QWidget) -> QScrollArea:
+        """给每一页套一个滚动区。
+
+        v3 之前这些页面直接塞进 QStackedWidget —— 云端页内容自然高 1583、
+        最小高 1685，而栈只有 665 高。QVBoxLayout 不会让内容溢出，它把
+        **每个子控件压到 sizeHint 以下**：34 个控件全被压成 5~11px，
+        标签半行、输入框只剩一道缝（现场截图：API Key 上下都被切）。
+        滚动区是唯一正解 —— 内容保持自己的高度，视口负责滚。
+        """
+        sa = QScrollArea()
+        sa.setObjectName("GlassScroll")
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.Shape.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sa.setWidget(page)
+        # QScrollArea.setWidget 会顺带打开 autoFillBackground（见 CLAUDE.md
+        # 的 Qt 坑清单）—— 不开就是一层系统灰底盖住契约底色。
+        sa.viewport().setAutoFillBackground(False)
+        page.setAutoFillBackground(False)
+        return sa
 
     def _connect_signals(self):
         """连接控件变更信号到自动保存"""
@@ -155,6 +180,8 @@ class SettingsPanel(QWidget):
                 "api.thinking_effort", {0: "auto", 1: "low", 2: "high", 3: "max"}[i]))
         self._tts_check.toggled.connect(
             lambda v: self._save_setting("voice.tts_enabled", v))
+        self._auto_speak_check.toggled.connect(
+            lambda v: self._save_setting("voice.auto_speak", v))
         self._gptsovits_check.toggled.connect(
             lambda v: self._save_setting("voice.gpt_sovits_enabled", v))
         self._font_spin.valueChanged.connect(self._on_font_size_changed)
@@ -260,6 +287,9 @@ class SettingsPanel(QWidget):
         self._gptsovits_check.blockSignals(True)
         self._gptsovits_check.setChecked(cfg.gpt_sovits_enabled)
         self._gptsovits_check.blockSignals(False)
+        self._auto_speak_check.blockSignals(True)
+        self._auto_speak_check.setChecked(cfg.auto_speak)
+        self._auto_speak_check.blockSignals(False)
 
         self._font_spin.blockSignals(True)
         self._font_spin.setValue(cfg.font_size)
@@ -478,18 +508,44 @@ class SettingsPanel(QWidget):
 
         card_lay = self._add_group_card(lay)
 
-        self._tts_check = QCheckBox("启用 TTS")
+        self._tts_check = QCheckBox("启用语音朗读")
         self._tts_check.setObjectName("GlassSwitch")
         self._add_form_row(card_lay, "", self._tts_check,
-                           "使用系统TTS引擎将文字转为语音输出")
+                           "允许桌面播放回复语音")
+
+        self._auto_speak_check = QCheckBox("自动朗读回复")
+        self._auto_speak_check.setObjectName("GlassSwitch")
+        self._add_form_row(card_lay, "", self._auto_speak_check,
+                           "开启语音朗读后，自动播放新的回复")
 
         self._gptsovits_check = QCheckBox("启用 GPT-SoVITS")
         self._gptsovits_check.setObjectName("GlassSwitch")
         self._add_form_row(card_lay, "", self._gptsovits_check,
-                           "使用GPT-SoVITS模型进行高质量语音克隆")
+                           "为支持的角色优先使用本地克隆音色")
+
+        self._voice_preview_btn = QPushButton("试听当前角色")
+        self._voice_preview_btn.setObjectName("GlassSecondaryBtn")
+        self._voice_preview_btn.clicked.connect(self._request_voice_preview)
+        card_lay.addWidget(self._voice_preview_btn)
+        self._voice_preview_result = QLabel()
+        self._voice_preview_result.setObjectName("GlassSettingHint")
+        self._voice_preview_result.setWordWrap(True)
+        self._voice_preview_result.hide()
+        card_lay.addWidget(self._voice_preview_result)
 
         lay.addStretch(1)
         return page
+
+    def _request_voice_preview(self):
+        self._voice_preview_btn.setEnabled(False)
+        self._voice_preview_result.setText("正在准备试听…")
+        self._voice_preview_result.show()
+        self.voice_preview_requested.emit()
+
+    def show_voice_preview_result(self, text):
+        self._voice_preview_result.setText(text)
+        self._voice_preview_result.show()
+        self._voice_preview_btn.setEnabled(True)
 
     # ══════════════════════════════════════════════════════
     #  外观页

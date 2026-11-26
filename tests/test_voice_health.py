@@ -38,9 +38,11 @@ def test_g1_gptsovits_502_is_not_ready(monkeypatch):
 
 
 def test_g2_gptsovits_200_is_ready(monkeypatch):
-    _patch_session(monkeypatch, 200, gs)
-    svc = gs.GptSovitsService.__new__(gs.GptSovitsService)
-    assert gs.GptSovitsService.is_ready(svc) is True
+    holder = _patch_session(monkeypatch, 200, gs)
+    svc = gs.GptSovitsService()
+    assert svc.is_ready() is True
+    assert gs.is_available() is True
+    assert [url.rsplit('/', 1)[-1] for url, _ in holder.calls] == ['docs', 'docs']
 
 
 def test_g3_cosyvoice_status_gate(monkeypatch):

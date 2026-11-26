@@ -135,7 +135,7 @@ class _FakeChatManager:
             )
         return msg
 
-    def get_qq_reply_sink(self):
+    def get_qq_reply_sink(self, persona=None):
         return self._echo_sink
 
 

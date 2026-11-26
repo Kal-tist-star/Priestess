@@ -11,7 +11,6 @@
   供 GUI 提示; 角色隔离按 persona 参数化 —— 多角色/桌宠等未来接入方
   复用同一接口（交付裁决: 留接口）。
 """
-import json
 
 from .fact_extractor import FACT_AI_MSG
 
@@ -85,105 +84,60 @@ class MemoryAdminService:
         except Exception as e:
             return (False, f"清空失败: {e}")
 
-    # ── core（认知块）──
+    # root 始终是运行时 data 根，与生产者使用同一个 memories 目录。
     def _core_path(self, persona: str):
-        return self._root / "data" / "memories" / f"{persona}_core_blocks.json"
+        return self._root / "memories" / f"{persona}_core_blocks.json"
+
+    def _core(self, persona):
+        from .core_memory import CoreMemoryBlocks
+        return CoreMemoryBlocks(persona, path=self._core_path(persona))
 
     def list_core(self, persona: str) -> list:
         try:
-            p = self._core_path(persona)
-            if not p.exists():
-                return []
-            data = json.loads(p.read_text(encoding="utf-8"))
-            out = []
-            for block, rows in (data.get("blocks") or {}).items():
-                for idx, text in enumerate(rows):
-                    out.append({"id": f"{block}:{idx}", "text": text, "block": block})
-            return out
+            return [{"id": f"{block}:{idx}", "text": text, "block": block}
+                    for block, rows in self._core(persona).blocks.items()
+                    for idx, text in enumerate(rows)]
         except Exception:
             return []
 
     def delete_core_line(self, persona: str, block: str, index: int) -> tuple:
         try:
-            p = self._core_path(persona)
-            if not p.exists():
-                return (False, "认知块文件不存在")
-            data = json.loads(p.read_text(encoding="utf-8"))
-            rows = (data.get("blocks") or {}).get(block) or []
-            if not (0 <= index < len(rows)):
-                return (False, "索引越界")
-            removed = rows.pop(index)
-            tmp = str(p) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            import os
-            os.replace(tmp, p)
+            removed = self._core(persona).delete_line(block, index)
             return (True, f"已删除认知「{removed[:30]}」")
         except Exception as e:
             return (False, f"删除失败: {e}")
 
     def clear_core(self, persona: str) -> tuple:
         try:
-            p = self._core_path(persona)
-            data = {"persona": persona, "blocks": {"human": [], "self": []}}
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = str(p) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            import os
-            os.replace(tmp, p)
+            self._core(persona).clear()
             return (True, "认知块已清空")
         except Exception as e:
             return (False, f"清空失败: {e}")
 
-    # ── life（生活片段）──
     def _life_path(self, persona: str):
-        return self._root / "data" / "memories" / f"{persona}_life.json"
+        return self._root / "memories" / f"{persona}_life.json"
+
+    def _life(self, persona):
+        from .life_simulator import LifeSimulator
+        return LifeSimulator(persona, path=self._life_path(persona))
 
     def list_life(self, persona: str) -> list:
         try:
-            p = self._life_path(persona)
-            if not p.exists():
-                return []
-            data = json.loads(p.read_text(encoding="utf-8"))
-            return [{"id": str(i), "text": t, "time": ""}
-                    for i, t in enumerate(data.get("recent") or [])]
+            return [{"id": str(i), "text": event["text"], "time": event.get("ts", "")}
+                    for i, event in enumerate(self._life(persona).data["events"])]
         except Exception:
             return []
 
     def delete_life_entry(self, persona: str, index: int) -> tuple:
         try:
-            p = self._life_path(persona)
-            if not p.exists():
-                return (False, "生活片段文件不存在")
-            data = json.loads(p.read_text(encoding="utf-8"))
-            recent = data.get("recent") or []
-            if not (0 <= index < len(recent)):
-                return (False, "索引越界")
-            removed = recent.pop(index)
-            data["recent"] = recent
-            tmp = str(p) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            import os
-            os.replace(tmp, p)
+            removed = self._life(persona).delete_entry(index)
             return (True, f"已删除片段「{removed[:30]}」")
         except Exception as e:
             return (False, f"删除失败: {e}")
 
     def clear_life(self, persona: str) -> tuple:
         try:
-            p = self._life_path(persona)
-            # schema 2 起 `events` 才是真身（`recent` 只是兼容镜像）。只清 recent
-            # 的话下一次 `get_life_text()` 会从 events 里把刚"清空"的生活又读回来。
-            data = {"schema": 2, "recent": [], "last_activity": None,
-                    "last_sim": None, "events": []}
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = str(p) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            import os
-            os.replace(tmp, p)
+            self._life(persona).clear()
             return (True, "生活片段已清空")
         except Exception as e:
             return (False, f"清空失败: {e}")
@@ -196,7 +150,7 @@ class MemoryAdminService:
         # （教训 2026-09-21: 函数级 from-import 的 project_root patch 不可达,
         #   曾致测试写进真实 data/memories/银狼.json —— 一律实例属性覆盖）
         if self._root_is_injected:
-            svc._dir = self._root / "data" / "memories"
+            svc._dir = self._root / "memories"
             svc._dir.mkdir(parents=True, exist_ok=True)
             svc._cache = {}
         return svc

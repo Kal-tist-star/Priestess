@@ -9,6 +9,7 @@
 
 import copy
 from typing import List
+from ..models.chat_message import is_silent_reply
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -61,9 +62,11 @@ class SummaryService:
         # 构建摘要请求
         convo_lines = []
         for msg in to_summarize:
+            if is_silent_reply(msg):
+                continue
             role = "他" if msg.role == "user" else "你"
             content = msg.content[:100]
-            if content and content not in ("[已读不回]", "[图片]"):
+            if content and content != "[图片]":
                 convo_lines.append(f"{role}: {content}")
 
         if not convo_lines:
@@ -136,7 +139,7 @@ class SummaryService:
 
         # 最近的原始消息
         recent = session.messages[summary_offset:]
-        api_messages = [msg.to_api_format() for msg in recent]
+        api_messages = [msg.to_api_format() for msg in recent if not is_silent_reply(msg)]
 
         if summary_text:
             # 插入摘要作为上下文

@@ -241,6 +241,8 @@ def is_model_loaded(embedder=None) -> bool:
 
 def warmup_model():
     """启动后台预热: 把 BGE-M3 加载挪出主线程（30s 级加载曾是「第一次对话卡死」主因）"""
+    if os.environ.get("PURESIS_SEMANTIC", "1") != "1" or not os.path.isdir(_model_dir()):
+        return
     def _load():
         try:
             SemanticEmbedder.instance()._ensure_loaded()

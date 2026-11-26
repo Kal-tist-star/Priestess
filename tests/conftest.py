@@ -132,6 +132,31 @@ def _isolate_tool_runtime(tmp_path, monkeypatch):
 
 
 # ══════════════════════════════════════════════════════════
+#  主题/角色色归位(视觉用例的隐式全局状态)
+# ══════════════════════════════════════════════════════════
+# 症状(2026-11-02 v3 收口时踩到): `tests/test_smoke_glass.py` 里十几条
+#   "标题栏/角色头/accent 跟随令牌"的像素断言, 单独跑全绿、**跟其他文件一起跑
+#   就红**。根因是 `styles` 的 accent/mode 与旧 `Theme`(`_current`)都是模块级
+#   单例, 而 `test_chat_theme_switch.py` 会真的切主题、`test_design_tokens.py`
+#   会真的换角色色 —— 用例结束时没人归位, 下一条就在"上一任留下的浅色 + 流萤"
+#   里构建窗口, 却拿深色期望去比。
+#
+# 为什么要 autouse 而不是挨个文件加: 任何**读全局视觉状态**的用例都受同一影响,
+#   挨个补是补不完的(这一轮先红了 16 条, 明天新增一条又可能红)。
+# 为什么放在用例前而不是后: 归位是"给每个用例一个干净的起点", 用例内部怎么
+#   切都行; 只在收尾归位的话, 第一个用例仍然继承上一个文件留下的脏状态。
+@pytest.fixture(autouse=True)
+def _reset_persona_theme_state():
+    from src.gui import styles
+    from src.gui import design_tokens as dt
+
+    styles.set_theme("night")                       # 旧 Theme 单例 → THEME_NIGHT
+    styles.set_theme_mode(dt.DEFAULT_MODE)          # 令牌层 → 深色
+    styles.set_persona_accent("silver_wolf")        # 角色色 → 默认
+    yield
+
+
+# ══════════════════════════════════════════════════════════
 #  出口名悬挂检查(P3C-2d, 审查 I3)
 # ══════════════════════════════════════════════════════════
 # 为什么整条检查挂在 conftest 的 session 级 autouse 上, 而不是写进某个 test_*.py:

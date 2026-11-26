@@ -77,7 +77,7 @@ class AudioPlayer:
         self._inited = True
         return True
 
-    def play_file(self, filepath: str, blocking: bool = True) -> bool:
+    def play_file(self, filepath: str, blocking: bool = True, *, on_started=None) -> bool:
         """播放音频文件（支持 MP3/WAV/OGG，ffmpeg 解码为原始 PCM）"""
         if not self._ensure_init() or not os.path.exists(filepath):
             return False
@@ -128,6 +128,8 @@ class AudioPlayer:
             with self._play_lock:
                 self._sd.stop()
                 self._sd.play(data, 24000)
+            if on_started is not None:
+                on_started()
             if not blocking:
                 return True
             # 带停止响应与超时的等待(原 _sd.wait() 无超时, 声卡异常会永久挂起)

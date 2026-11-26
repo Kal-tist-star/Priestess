@@ -105,8 +105,7 @@ def test_g10c_owner_path_is_unchanged(tmp_path):
     cm.add_user_message("A 一句", contact_id="qq:A")
 
     old_way = svc.load_latest_session_by_persona("银狼")
-    assert old_way is not None, "老的按 persona 取会话必须仍然能取到"
-    assert old_way.persona_id == "银狼"
+    assert old_way is None, "桌面不能恢复其他联系人的私聊"
 
 
 # ══════════════════════════════════════════════════════════
@@ -219,3 +218,20 @@ def test_g12d_scope_falls_back_to_session_metadata(memories_dir):
     cm.set_current_contact(None)
     assert cm._current_contact_scope("银狼") == "qq:A", "清掉显式值要落回会话"
 
+
+
+def test_learning_uses_recent_complete_pairs_of_one_contact(tmp_path):
+    from src.models.chat_message import ChatSession, ChatMessage
+    svc = StorageService(str(tmp_path / "local.db"))
+    for sid, cid, turns in (
+        ("legacy", "", [("user", "老问题"), ("assistant", "老回复"), ("user", "未回答")]),
+        ("owner", "owner:P", [("assistant", "独立消息"), ("user", "新问题"), ("assistant", "新回复")]),
+        ("other", "qq:7", [("user", "外部私聊"), ("assistant", "外部回复")]),
+    ):
+        svc.save_session(ChatSession(id=sid, persona_id="P", title=sid, metadata={"contact_id": cid} if cid else {}))
+        for role, content in turns:
+            svc.add_message(sid, ChatMessage(role=role, content=content))
+    pairs = svc.get_all_messages_for_learning("P")
+    assert [(r["user"], r["ai"]) for r in pairs] == [("老问题", "老回复"), ("新问题", "新回复")]
+    assert svc.get_all_messages_for_learning("P", limit=1) == pairs[-1:]
+    assert svc.get_all_messages_for_learning("P", contact_id="qq:7")[0]["user"] == "外部私聊"

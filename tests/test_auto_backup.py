@@ -100,6 +100,7 @@ def test_g2_backup_fires_on_exchange_count(tmp_path, monkeypatch):
     assert calls == [], f"第 {every - 1} 轮就备份了"
 
     assert mgr._auto_backup_if_needed(every) is True
+    mgr._maintenance_worker.join(timeout=5)
     assert len(calls) == 1, f"第 {every} 轮没备份"
 
 
@@ -123,3 +124,32 @@ def test_g4_post_reply_fanout_calls_backup_check():
     assert "_auto_backup_if_needed" in src, "回复扇出里没有备份检查 —— 又会停摆"
     # 必须在 _exchange_count 自增之后（否则永远差一轮）
     assert src.index("_exchange_count") < src.index("_auto_backup_if_needed")
+
+
+def test_restore_updates_open_connection_and_keeps_rollback(tmp_path):
+    db = tmp_path / "chats.db"
+    storage = StorageService(str(db))
+    backup = tmp_path / "backup"
+    _seed_messages(storage, 2)
+    storage.auto_backup_all(backup)
+    storage.add_message("s1", ChatMessage(role="user", content="仅在 WAL"))
+    with sqlite3.connect(db) as observer:
+        assert observer.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3
+        assert storage.restore_from_backup(backup)
+        assert observer.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 2
+    assert _count_messages(tmp_path / "chats.db.before_restore") == 3
+    (backup / "chats.db").write_bytes(b"broken")
+    assert not storage.restore_from_backup(backup)
+    assert _count_messages(db) == 2 and _count_messages(tmp_path / "chats.db.before_restore") == 3
+
+
+def test_failed_database_backup_is_reported(tmp_path):
+    from types import SimpleNamespace
+    from src.gui.health_panel import HealthPanel
+    storage = StorageService(str(tmp_path / "live.db"))
+    _seed_messages(storage, 1)
+    backup = tmp_path / "backup"
+    (backup / "chats.db").mkdir(parents=True)
+    service = SimpleNamespace(storage=SimpleNamespace(auto_backup_all=lambda: storage.auto_backup_all(backup)))
+    ok, detail = HealthPanel._apply_fix(SimpleNamespace(_service=service), "backup_now")
+    assert not ok and "失败" in detail

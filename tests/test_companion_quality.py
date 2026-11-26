@@ -30,10 +30,31 @@ from src.core.prompt_builder import PromptBuilder
 from src.services.de_ai_processor import DeAIPostProcessor
 from src.services.persona_drift_detector import PersonaDriftDetector
 from src.services.storage_service import StorageService
+from src.services.intent_engine import detect_intent
 
 _FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "quality_replay.json")
     .read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("previous", "current", "intent", "reply"), [
+    ("今天怎么了？", "方案又被退了，别给建议，我就想说两句", "vent", True),
+    ("嗯，你说。", "算了，你帮我看看开头吧", "ask", True),
+    ("想听听我的主意吗？", "不用给我什么建议", "vent", True),
+    ("要不要看看别的做法？", "但是我不想让你提建议", "vent", True),
+    ("我听着。", "别只听我吐槽，帮我拿个主意", "ask", True),
+    ("要我陪你练一遍面试开头吗？", "嗯", "accept", True),
+    ("那你先忙。", "嗯", "goodbye", False),
+    ("需要我陪你吗？算了，你先忙。", "嗯", "goodbye", False),
+    ("你要自己改，还是我陪你改？", "嗯", "answer", True),
+    ("今天先聊到这？", "行", "goodbye", False),
+    ("你明天面试？", "不是我面试，是我妹妹", "correct", True),
+    ("周三面试还是周四答辩？", "那个改到周五了", "reference", True),
+])
+def test_conversational_turn_uses_observed_context(previous, current, intent, reply):
+    history = [{"role": "assistant", "content": previous}, {"role": "user", "content": current}]
+    result = detect_intent(current, history)
+    assert (result["intent"], result["reply"]) == (intent, reply)
 
 
 @pytest.fixture()
@@ -70,26 +91,10 @@ def test_gq1_old_memories_reach_the_prompt(storage):
             f"[{case['query']}] 检索段在场但没带上预期记忆「{case['expect_contains']}」"
 
 
-@pytest.mark.xfail(
-    reason="已知缺口：extract_keywords 产出跨词粘连 n-gram（'我吉他'），"
-           "FTS/LIKE 双 miss —— 批次 3a 换结构化输出时此条应转绿（strict）",
-    strict=True)
-def test_gq1b_known_recall_gap(storage):
-    """已知召回缺口（xfail 钉住，理由见夹具 recall_known_gaps）。
-
-    strict=True 的意义：现在它按预期失败；哪天有人修好 keyword_extractor
-    （或批次 3a 换成结构化输出），它会以 XPASS 把测试整套打红——提醒
-    把钉子拔掉、把查询挪进 recall_queries 的正册。
-    """
-    case = _FIXTURE["recall_known_gaps"][0]
-    from src.services.memory_retriever import HybridMemoryRetriever
-    got = HybridMemoryRetriever(use_semantic=False).retrieve(
-        case["query"], _FIXTURE["persona"], storage, limit=5)
-    assert any(case["expect_contains"] in (g.get("user_msg") or "")
-               for g in got), (
-        f"召回缺口仍复现：{case['query']!r} 检索不到含"
-        f"「{case['expect_contains']}」的记忆 —— {case['reason']}"
-    )
+def test_spoken_topics_prioritize_the_full_noun():
+    from src.services.keyword_extractor import extract_keywords
+    for text, noun in (("我吉他练得怎么样了", "吉他"), ("你的水彩画画得怎么样", "水彩画")):
+        assert extract_keywords(text)["keywords"][0] == noun
 
 
 # ── G-Q2: 后处理不得改坏人设语气 ──────────────────────────────────

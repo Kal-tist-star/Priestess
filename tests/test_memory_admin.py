@@ -46,7 +46,7 @@ def test_g2_facts_crud(admin):
 
 def test_g3_core_crud(admin):
     # 预置 core_blocks.json
-    p = admin._root / "data" / "memories" / "银狼_core_blocks.json"
+    p = admin._root / "memories" / "银狼_core_blocks.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({
         "persona": "银狼",
@@ -67,7 +67,7 @@ def test_g3_core_crud(admin):
 
 
 def test_g4_life_crud(admin):
-    p = admin._root / "data" / "memories" / "银狼_life.json"
+    p = admin._root / "memories" / "银狼_life.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({"recent": ["片段A", "片段B"], "last_activity": "x",
                              "last_sim": "2026-09-21T10:00:00"}, ensure_ascii=False),
@@ -113,3 +113,34 @@ def test_g6_category_labels():
     assert category_label("life") == "生活片段"
     assert category_label("insights") == "反思洞察"
     assert category_label("xx") == "xx"
+
+
+def test_default_admin_manages_real_producer_files(tmp_path, monkeypatch):
+    from src.services.core_memory import CoreMemoryBlocks
+    from src.services.life_simulator import LifeSimulator
+    monkeypatch.setattr("src.utils.path_utils.data_root", lambda: tmp_path)
+    core = CoreMemoryBlocks("测试")
+    core.apply_and_save([{"op": "append", "block": "human", "text": "用户事实"}])
+    life = LifeSimulator("测试")
+    life.apply("在窗边读书", "读书")
+    life.apply("出门散步", "散步")
+    admin = MemoryAdminService()
+    assert admin.list_core("测试")[0]["text"] == "用户事实"
+    assert [r["text"] for r in admin.list_life("测试")] == ["在窗边读书", "出门散步"]
+    assert admin.delete_life_entry("测试", 0)[0]
+    fresh = LifeSimulator("测试").data
+    assert [e["text"] for e in fresh["events"]] == ["出门散步"]
+    assert fresh["recent"] == ["出门散步"]
+    assert admin.clear_core("测试")[0]
+    assert CoreMemoryBlocks("测试").blocks == {"human": [], "self": []}
+    assert admin.clear_life("测试")[0]
+    assert LifeSimulator("测试").get_life_text() == ""
+    assert not (tmp_path / "data").exists()
+
+
+def test_admin_reports_failed_persistence(tmp_path, monkeypatch):
+    admin = MemoryAdminService(root=tmp_path)
+    monkeypatch.setattr("src.services.core_memory.CoreMemoryBlocks.save", lambda *a: False)
+    assert not admin.clear_core("测试")[0]
+    monkeypatch.setattr("src.services.life_simulator.LifeSimulator._write", lambda *a: False)
+    assert not admin.clear_life("测试")[0]

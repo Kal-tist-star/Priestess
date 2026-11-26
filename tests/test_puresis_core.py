@@ -544,6 +544,11 @@ def test_gc1j_qzone_request_tick_publishes_queued_text(tmp_path, monkeypatch):
         connections = 1
         calls = []
 
+        # 2026-11-03：发说说要按"这个号是谁"选，所以桥得知道自己的人设。
+        # 没有 settings.persona 的桥一律不发（宁可攒着，不冒名用别人的号）。
+        from types import SimpleNamespace as _NS
+        settings = _NS(persona="银狼")
+
         async def call_action(self, action, params=None, timeout=15.0):
             self.calls.append((action, dict(params or {})))
             return {"tid": "tid-core"}

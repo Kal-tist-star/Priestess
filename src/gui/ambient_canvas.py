@@ -19,9 +19,11 @@ graph_cabin 的接线一行不用改。
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
 from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient, QLinearGradient
+from PyQt6.QtGui import (QColor, QFontMetrics, QPainter, QPainterPath, QPen,
+                         QPixmap, QRadialGradient, QLinearGradient)
 from PyQt6.QtWidgets import QWidget
 
 from ..services import knowledge_graph as kg
@@ -29,18 +31,38 @@ from .graph_canvas import _default_db_path, pick_nodes
 
 __all__ = ["AmbientCanvas"]
 
+# ── 核心肖像（v6「星海」）──────────────────────────────────────────────
+# 核心从"一颗球 + 一圈光"换成"她在星海中央"：球看不出是谁，131 颗记忆点里
+# 它只是稍大一点的圆。项目里同一角色有两套 id（GUI 侧中文名、语音侧 slug），
+# 这里只处理中文名；文件名对不上就回落成原来的球（不抛、不影响启动）。
+_AVATAR_DIR = Path(__file__).resolve().parents[2] / "assets" / "avatars"
+_PORTRAITS = {
+    "银狼": "silver_wolf.png",
+    "流萤": "flare.png",
+    "凯尔希": "kelsier.png",
+    "普瑞塞斯": "puresis.png",
+    "大肥鱼": "dafeiyu.png",
+}
+# 半径 58 → 直径 116。780 宽的星图里占 15%，再大就把整片星系压成她的背景板，
+# 而她本该是**星系的一部分**。
+_PORTRAIT_R = 58.0
+
 # 深空固定色（星图语义不走主题令牌的先例同 graph_panel；比独立页更暗一档 =
 # 它是背景, 正文在它上面读）
 _BG_TOP = QColor("#0a0f1c")
 _BG_BOTTOM = QColor("#111a2e")
-_CORE = QColor("#c9d6ff")
-_HALO = QColor(127, 151, 255, 60)
-_ENT = QColor(147, 167, 232)
-_MEM = QColor(110, 126, 190, 150)
-_MASTER = QColor(228, 200, 126, 190)
-_EDGE = QColor(120, 140, 200, 42)
-_TEXT = QColor(180, 192, 220, 140)
-_DUST = QColor(160, 178, 220, 28)
+_CORE_FILL = QColor("#161d2e")   # 核心球：深底。以前是 #c9d6ff 的浅蓝，
+                                 # 叠上外面那圈蓝紫光晕整颗球被吞成白饼（实机现场）
+_HALO = QColor(127, 151, 255, 88)
+_ENT = QColor(147, 167, 232, 190)
+# 降噪(v3 静默深空): 原 _MEM alpha=195、_EDGE=42 —— 131 颗记忆点全亮 +
+# 每颗都带边, 背景的**信息密度**压过了前景, 于是 352 宽的对话柱像一扇窗。
+# 背景只负责"她还在", 不负责"读得懂": 点降到 78, 边降到 24, 靠星尘(见 _DUST)补气氛。
+_MEM = QColor(122, 140, 205, 78)
+_MASTER = QColor(228, 200, 126, 130)
+_EDGE = QColor(120, 140, 200, 24)
+_TEXT = QColor(196, 208, 238, 170)
+_DUST = QColor(160, 178, 220, 40)
 
 
 
@@ -63,6 +85,8 @@ class AmbientCanvas(QWidget):
         self._radius: dict[str, float] = {}
         self._layout_key: tuple | None = None
         self._dust = self._make_dust()
+        self._portrait = QPixmap()
+        self.set_portrait(persona)
         # ⚠️ 刻意**没有**漂移定时器（定调 11 的"活"由独立页承担）：pytest 实测
         # 33ms update() 与 logging teardown 原生 abort（stash.__delitem__），
         # 且 30fps 全窗渐变+星尘重绘在 CPU 上是纯浪费。set_running 保留为
@@ -76,7 +100,15 @@ class AmbientCanvas(QWidget):
 
     def set_persona(self, name: str):
         self._persona = name
+        self.set_portrait(name)
         self.refresh()
+
+    def set_portrait(self, name: str | None):
+        """按中文名换核心肖像；图缺/名字不认识就退回画球（不抛）。"""
+        fn = _PORTRAITS.get(name or "")
+        px = QPixmap(str(_AVATAR_DIR / fn)) if fn else QPixmap()
+        self._portrait = px if not px.isNull() else QPixmap()
+        self.update()
 
     def refresh(self):
         try:
@@ -128,15 +160,35 @@ class AmbientCanvas(QWidget):
 
     # ── 布局缓存（工艺同 graph_panel：paint 只查表） ────────────────────
 
+    def set_focus_height(self, h: int) -> None:
+        """把星系的**视觉中心**收进前 h 像素里（v5「星海」）。
+
+        对话柱占住底部时，若还按整幅高度布局，核心节点正好落在柱顶边缘上，
+        被切成两半。0 = 回到整幅。"""
+        h = max(int(h), 0)
+        if h == getattr(self, "_focus_h", 0):
+            return
+        self._focus_h = h
+        self._layout_key = None
+        self._ensure_layout()
+        self.update()
+
     def _ensure_layout(self) -> None:
         if not self._data.nodes:
             self._pos, self._radius = {}, {}
             return
-        key = (len(self._data.nodes), self.width(), self.height())
+        fh = getattr(self, "_focus_h", 0) or self.height()
+        key = (len(self._data.nodes), self.width(), fh)
         if key == self._layout_key:
             return
         self._layout_key = key
-        self._pos = kg.layout(self._data, float(self.width()), float(self.height()))
+        # 半径尺度按**整幅高度**算（收缩 h 会让整个星系缩成一团，实测像一颗小
+        # 毛球浮在中间），焦点只做**整图平移**：中心从 h/2 挪到 fh/2。
+        pos = kg.layout(self._data, float(self.width()), float(self.height()))
+        dy = (fh - self.height()) / 2.0
+        if dy:
+            pos = {k: (x, y + dy) for k, (x, y) in pos.items()}
+        self._pos = pos
         self._radius = {n.key: self._node_radius(n) for n in self._data.nodes}
 
     @staticmethod
@@ -205,32 +257,53 @@ class AmbientCanvas(QWidget):
             p.drawPath(path)
 
         # 节点（降透明度当背景 + 呼吸）
+        from .styles import resolved_tokens
+        _toks = resolved_tokens()
+        acc = QColor(_toks["primary"])
+        acc_ring = QColor(acc)
+        acc_ring.setAlphaF(0.88)
+        fm = QFontMetrics(p.font())
         for n in self._data.nodes:
             pos = self._pos.get(n.key)
             if not pos:
                 continue
             r = self._radius.get(n.key, 3.0)
-            r *= 1.0
+            # 记忆点是"星尘"不是"节点": 半径也收一档, 否则 131 颗 4px 的圆仍然
+            # 连成一片斑 —— 降 alpha 只让它变淡, 不改变"密度"这件事。
+            r *= 0.82
+            rr = r
             if n.kind == kg.KIND_CORE:
-                halo = QRadialGradient(QPointF(*pos), r * 2.6)
+                # 2026-11-02 撤回中央大肖像（116px 圆）：一节 320px 高的星图区里
+                # 放一张脸，它会把整屏的注意力全吃掉，而且用户明确否掉了这个方向。
+                # 核心回到"亮一点的小球 + 一圈散光"。
+                halo = QRadialGradient(QPointF(*pos), rr * 1.9)
                 halo.setColorAt(0.0, _HALO)
                 halo.setColorAt(1.0, QColor(127, 151, 255, 0))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(halo)
-                p.drawEllipse(QPointF(*pos), r * 2.6, r * 2.6)
-                p.setBrush(_CORE)
-                p.setPen(QPen(QColor(230, 238, 255, 190), 1.2))
+                p.drawEllipse(QPointF(*pos), rr * 1.9, rr * 1.9)
+                p.setBrush(_CORE_FILL)
+                p.setPen(QPen(acc_ring, 1.8))
             elif n.kind == kg.KIND_ENTITY:
                 p.setBrush(_ENT)
-                p.setPen(QPen(QColor(198, 210, 248, 130), 1))
+                p.setPen(QPen(QColor(198, 210, 248, 110), 1))
             else:
                 p.setBrush(_MEM)
                 p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(QPointF(*pos), r, r)
-            # 标签: 核心 + 实体
-            if n.kind in (kg.KIND_CORE, kg.KIND_ENTITY) and n.label:
+            p.drawEllipse(QPointF(*pos), rr, rr)
+            # 标签: 只留核心一个。实体与记忆的标签是**对话句子碎片**
+            # ("认为原" / "你咋还" / "完呢"), 离开上下文既读不懂也说不上是信息,
+            # 留在背景上只是噪音 —— 要读图请进星图窗口(starmap_window)。
+            # 核心标签挪到球下 8px 并加一圈深色描边: 原先贴着光晕写字, 字形被
+            # 光晕吃掉一半（截图里「银狼」两个字正是压在环上）。
+            if n.kind == kg.KIND_CORE and n.label:
+                tw = fm.horizontalAdvance(n.label)
+                lx = pos[0] - tw / 2.0
+                ly = pos[1] + rr + fm.ascent() + 8
+                p.setPen(QPen(QColor(6, 10, 20, 190), 2.4))
+                p.drawText(QPointF(lx, ly), n.label)
                 p.setPen(QPen(_TEXT, 1))
-                p.drawText(QPointF(pos[0], pos[1] + r + 14), n.label)
+                p.drawText(QPointF(lx, ly), n.label)
         p.end()
 
 

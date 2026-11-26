@@ -463,3 +463,15 @@ def test_hiddenimports_cover_core_chain():
         f"Puresis.spec 的 hiddenimports 丢了 {missing} —— "
         "core 链/提醒链可能从包里静默消失"
     )
+
+
+def test_clean_package_drops_all_multi_bridge_accounts(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(build, "STAGING", tmp_path / "_staging")
+    config = tmp_path / "config"
+    config.mkdir()
+    raw = {"qq_bridges": [{"owner_uin": "synthetic-owner", "enabled": True}]}
+    (config / "settings.json").write_text(json.dumps(raw), encoding="utf-8")
+    assert build._leaked_identity(raw)
+    packaged = json.loads(build.make_staging({})["settings"].read_text(encoding="utf-8"))
+    assert packaged["qq_bridges"] == [] and not build._leaked_identity(packaged)

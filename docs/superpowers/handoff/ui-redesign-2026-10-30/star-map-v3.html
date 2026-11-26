@@ -1,0 +1,703 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>方向 D · 星图工作台 v3（可切主角 / 会呼吸的星图）</title>
+<style>
+  html,body{margin:0;padding:0;background:#05040a;height:100%}
+  body{display:flex;align-items:center;justify-content:center;padding:22px;font-family:"MiSans","HarmonyOS Sans SC","Microsoft YaHei UI",system-ui,sans-serif}
+  .stage{width:100%;max-width:1560px}
+</style>
+</head>
+<body>
+<div class="stage">
+<section id="mD">
+  <style>
+    #mD{--accent:#6f7bff;--accent-deep:#5850B8;--bg:#0e1014;--bg2:#0e1014;--canvas0:#0b0d11;--canvas1:#0e1014;
+      --card:#171a21;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
+      --ink:#e8ecf2;--ink-2:#9aa4b2;--ink-3:#5d6673;--ok:#3fbf7f;
+      position:relative;height:780px;overflow:hidden;border-radius:12px;
+      background:var(--bg);color:var(--ink);
+      font-family:"MiSans","HarmonyOS Sans SC","Microsoft YaHei UI",system-ui,sans-serif;
+      font-size:13px;line-height:1.6;display:flex;flex-direction:column;text-align:left}
+    #mD *{margin:0;padding:0;box-sizing:border-box}
+    #mD .titlebar{height:40px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--bg)}
+    #mD .logo{font-weight:600;letter-spacing:.14em;font-size:12px}
+    #mD .logo b{color:var(--accent)}
+    #mD .chip{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border:1px solid var(--line2);border-radius:99px;color:var(--ink-2);font-size:11px;background:var(--card)}
+    #mD .chip .dot{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+    #mD .chip.qq .dot{background:var(--accent)}
+    #mD .winbtns{margin-left:auto;display:flex;gap:16px;color:var(--ink-3);font-size:12px}
+    #mD .main{flex:1;display:flex;min-height:0}
+    #mD .spine{width:52px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:4px}
+    #mD .spine .ava{width:32px;height:32px;border-radius:10px;margin-bottom:10px;background:linear-gradient(150deg,var(--accent-deep),var(--accent));display:flex;align-items:center;justify-content:center;font-size:16px;box-shadow:0 0 14px color-mix(in srgb,var(--accent) 35%,transparent)}
+    #mD .spine .it{width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:16px;position:relative;cursor:pointer}
+    #mD .spine .it:hover{background:var(--card);color:var(--ink-2)}
+    #mD .spine .it.on{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
+    #mD .spine .it.on::before{content:"";position:absolute;left:-7px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
+    #mD .spine .it .bdg{position:absolute;top:3px;right:3px;min-width:14px;height:14px;border-radius:99px;background:var(--accent);color:#0b0912;font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center}
+    #mD .spine .gap{flex:1}
+    #mD .canvas{flex:1;min-width:0;position:relative;display:flex;flex-direction:column;
+      background:linear-gradient(180deg,var(--canvas1),var(--canvas0))}
+    #mD .canvas::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:1;
+      background-image:linear-gradient(rgba(255,255,255,.016) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.016) 1px,transparent 1px);
+      background-size:64px 64px}
+    #mD .canvashead{flex:none;display:flex;align-items:center;gap:10px;padding:12px 18px 6px;position:relative;z-index:2}
+    #mD .canvashead .t{font-size:14px;font-weight:600;letter-spacing:.06em}
+    #mD .canvashead .st{font-size:11.5px;color:var(--ink-3)}
+    #mD .canvashead .legend{margin-left:auto;display:flex;gap:12px;font-size:11px;color:var(--ink-3)}
+    #mD .canvashead .legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+    #mD .canvashead .legend .l1 i{background:radial-gradient(circle,#fff 30%,var(--accent))}
+    #mD .canvashead .legend .l2 i{background:var(--card);border:1.5px solid var(--accent)}
+    #mD .canvashead .legend .l3 i{background:color-mix(in srgb,var(--accent) 55%,#fff)}
+    #mD .canvashead .legend .l4 i{background:#3a3450}
+    #mD .canvashead .legend .lx i{background:transparent;border-bottom:2px dashed var(--accent);border-radius:0;width:12px}
+    #mD .canvashead .legend .lf i{background:transparent;border:1.5px solid var(--accent);opacity:.8}
+    #mD .svgwrap{flex:1;position:relative;z-index:1;min-height:0}
+    #mD svg.map{width:100%;height:100%;display:block}
+    #mD svg.map .edge{stroke:rgba(255,255,255,.14);stroke-width:1.2;stroke-linecap:round;transition:stroke .15s,stroke-width .15s}
+    #mD svg.map .edge.hl{stroke:var(--accent);stroke-width:2}
+    #mD svg.map .edge.x{stroke:color-mix(in srgb,var(--accent) 62%,transparent);stroke-width:1.6;stroke-dasharray:5 4}
+    #mD svg.map .edge.x.hl{stroke:var(--accent);stroke-width:2.4}
+    #mD svg.map .flow{fill:var(--accent);opacity:0;transition:opacity .2s}
+    #mD svg.map .flow.on{opacity:.85}
+    #mD svg.map .core-halo{animation:dBreath 3.4s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+    @keyframes dBreath{0%,100%{opacity:.55;transform:scale(1)}50%{opacity:1;transform:scale(1.08)}}
+    #mD svg.map .node{cursor:grab}
+    #mD svg.map .node:active{cursor:grabbing}
+    #mD svg.map .node circle.body{fill:var(--card);stroke:var(--line2);stroke-width:1.2;transition:stroke .15s,fill .15s}
+    #mD svg.map .node.persona circle.body{stroke:var(--accent);stroke-width:1.6}
+    #mD svg.map .node.used circle.body{stroke:color-mix(in srgb,var(--accent) 70%,#fff);stroke-width:1.6;fill:color-mix(in srgb,var(--accent) 18%,var(--card))}
+    #mD svg.map .node.dim circle.body{opacity:.62}
+    #mD svg.map .node.cross circle.body{stroke-dasharray:3 2}
+    #mD svg.map .node text{fill:var(--ink-2);font-size:12px;font-family:inherit;text-anchor:middle;pointer-events:none}
+    #mD svg.map .node.persona text{fill:var(--ink);font-weight:600}
+    #mD svg.map .node:hover circle.body, #mD svg.map .node.hl circle.body{stroke:var(--accent);stroke-width:2.2;fill:color-mix(in srgb,var(--accent) 26%,var(--card))}
+    #mD svg.map .freshring{fill:none;stroke:var(--accent);stroke-width:1.5}
+    #mD svg.map .node.flash circle.body{stroke:var(--accent);stroke-width:2.6;fill:color-mix(in srgb,var(--accent) 22%,var(--card))}
+    #mD .statusbar .pettg.paused{opacity:.5;border-style:dashed}
+    #mD .mcard{position:absolute;left:18px;bottom:16px;width:300px;z-index:5;background:rgba(14,11,22,.96);border:1px solid var(--line2);border-radius:14px;padding:13px 15px;box-shadow:0 12px 40px rgba(0,0,0,.5);display:none}
+    #mD .mcard.show{display:block}
+    #mD .mcard .kind{font-size:10.5px;letter-spacing:.14em;color:var(--accent);margin-bottom:3px}
+    #mD .mcard .nm{font-size:14.5px;font-weight:600;margin-bottom:6px}
+    #mD .mcard .row{font-size:11.5px;color:var(--ink-2);margin:2px 0}
+    #mD .mcard .row b{color:var(--ink);font-weight:600}
+    #mD .mcard .quote{margin-top:7px;padding:7px 10px;border-radius:9px;background:color-mix(in srgb,var(--accent) 10%,transparent);border-left:2px solid var(--accent);font-size:12px;color:var(--ink-2);line-height:1.6}
+    #mD .mcard .x{position:absolute;top:9px;right:11px;color:var(--ink-3);cursor:pointer;font-size:13px}
+    #mD .chatcabin{flex:none;border-left:1px solid var(--line);background:var(--bg2);display:flex;flex-direction:column;min-height:0;transition:width .4s cubic-bezier(.4,0,.2,1)}
+    #mD .cabhead{flex:none;display:flex;align-items:center;gap:9px;padding:11px 14px;border-bottom:1px solid var(--line)}
+    #mD .cabhead .ava{width:28px;height:28px;border-radius:9px;background:linear-gradient(150deg,var(--accent-deep),var(--accent));display:flex;align-items:center;justify-content:center;font-size:14px}
+    #mD .cabhead .nm{font-weight:600;font-size:13px}
+    #mD .cabhead .sub{font-size:10.5px;color:var(--ink-3)}
+    #mD .cabhead .sw{margin-left:auto;display:flex;gap:4px}
+    #mD .cabhead .sw button{width:22px;height:22px;border-radius:7px;border:1px solid var(--line2);cursor:pointer;background:var(--card);font-size:10px;color:var(--ink-2);font-family:inherit}
+    #mD .cabhead .sw button.on{border-color:var(--accent);color:var(--accent)}
+    #mD .cabhead .new{width:22px;height:22px;border-radius:7px;border:1px dashed color-mix(in srgb,var(--accent) 60%,transparent);background:transparent;color:var(--accent);cursor:pointer;font-size:13px;line-height:1;font-family:inherit}
+    #mD .cabstream{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:11px}
+    #mD .cabstream .m{display:flex;flex-direction:column;gap:2px}
+    #mD .cabstream .m .who{font-size:10.5px;color:var(--ink-3)}
+    #mD .cabstream .m .body{padding:8px 11px;border-radius:4px 11px 11px 11px;background:var(--card);border:1px solid var(--line);border-left:2px solid color-mix(in srgb,var(--accent) 45%,transparent);white-space:pre-wrap;font-size:12.5px}
+    #mD .cabstream .m.me{align-items:flex-end}
+    #mD .cabstream .m.me .body{border-radius:11px 4px 11px 11px;border-left:1px solid var(--line);background:color-mix(in srgb,var(--accent) 15%,var(--card))}
+    #mD .cabstream .m .link{font-size:10.5px;color:var(--accent);opacity:.85}
+    #mD .cabininput{flex:none;border-top:1px solid var(--line);padding:10px 12px}
+    #mD .cabininput .row{display:flex;gap:7px;align-items:center}
+    #mD .cabininput .box{flex:1;background:var(--card);border:1px solid var(--line2);border-radius:9px;padding:8px 11px;color:var(--ink-3);font-size:12.5px}
+    #mD .cabininput .go{background:var(--accent);color:#0b0912;border:none;border-radius:9px;padding:8px 15px;font-weight:600;font-size:12.5px;font-family:inherit}
+    #mD .cabininput .tools{display:flex;gap:5px;margin-bottom:7px}
+    #mD .cabininput .tools .t{font-size:10.5px;color:var(--ink-2);border:1px solid var(--line2);padding:1px 8px;border-radius:99px;background:var(--card)}
+    #mD .cabininput .tools .t.on{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+    #mD .statusbar{flex:none;height:34px;display:flex;align-items:center;gap:9px;padding:0 16px;border-top:1px solid var(--line);background:var(--bg);font-size:11.5px;color:var(--ink-2)}
+    #mD .statusbar .lbl{color:var(--ink-3)}
+    #mD .statusbar b{color:var(--ink);font-weight:600}
+    #mD .statusbar .sep{width:1px;height:13px;background:var(--line2);margin:0 3px}
+    #mD .statusbar .pulse{width:7px;height:7px;border-radius:50%;background:var(--accent);animation:ePulse 2.8s ease-in-out infinite}
+    @keyframes ePulse{0%,100%{opacity:.45}50%{opacity:1}}
+    #mD .statusbar .end{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--ink-3)}
+    #mD .statusbar .pettg{cursor:pointer;border:1px solid var(--line2);border-radius:99px;padding:1px 9px;background:var(--card)}
+    #mD .statusbar .pettg b{color:var(--accent)}
+    #mD .direction{position:absolute;right:14px;bottom:14px;width:238px;z-index:6;background:rgba(11,9,18,.95);border:1px solid var(--line2);border-radius:12px;padding:10px 12px;font-size:11px;color:var(--ink-2);line-height:1.6}
+    #mD .direction b{display:block;margin-bottom:3px;font-size:12px;color:var(--ink)}
+    #mD .chip.off{border-style:dashed}
+    #mD .chip.off .dot{background:#d9a441}
+    #mD .connbtn{border:1px solid color-mix(in srgb,#3fbf7f 55%,transparent);background:color-mix(in srgb,#3fbf7f 14%,transparent);color:#3fbf7f;border-radius:99px;padding:2px 11px;font-size:11px;cursor:pointer;font-family:inherit}
+
+    /* ── v3 新增：主角切换 + 动效开关 ── */
+    #mD .modes{display:flex;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:2px}
+    #mD .modes button{font-family:inherit;font-size:11px;padding:2px 9px;border-radius:7px;border:none;background:transparent;color:var(--ink-3);cursor:pointer;transition:background .18s,color .18s}
+    #mD .modes button.on{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--ink);font-weight:600}
+    #mD .main.mode-map .chatcabin{width:352px}
+    #mD .main.mode-even .chatcabin{width:560px}
+    #mD .main.mode-chat .chatcabin{width:830px}
+    #mD .main.mode-chat .legend{display:none}
+    #mD .main.mode-chat .direction{display:none}
+    #mD .main.mode-chat .mcard{width:250px}
+  </style>
+
+  <div class="titlebar">
+    <span class="logo">◆ PUR<b>SIS</b></span>
+    <span class="chip off"><span class="dot"></span>QQ 桥 · 未连接</span>
+    <button class="connbtn" type="button">连接 QQ</button>
+    <span class="chip"><span class="dot"></span>TTS · CosyVoice</span>
+    <span class="winbtns"><span>⚙</span><span>—</span><span>✕</span></span>
+  </div>
+
+  <div class="main mode-map" id="d-main">
+    <div class="spine">
+      <div class="ava" id="d-ava">🐺</div>
+      <div class="it on" data-tooltip="记忆星图">✦</div>
+      <div class="it" data-tooltip="生活与心情">☽</div>
+      <div class="it" data-tooltip="记忆运营">❋</div>
+      <div class="it" data-tooltip="遥测仪表">▥</div>
+      <div class="it" data-tooltip="跨通道审核"><span>✉</span><span class="bdg">3</span></div>
+      <div class="gap"></div>
+      <div class="it" data-tooltip="历史会话">⌂</div>
+      <div class="it" data-tooltip="设置">⚙</div>
+    </div>
+
+    <div class="canvas">
+      <div class="canvashead">
+        <span class="t"><em id="d-nmt" style="font-style:normal;color:var(--accent)">银狼</em> 的记忆星图</span>
+        <div class="modes" id="d-modes">
+          <button type="button" class="on" data-mode="map">星图主</button>
+          <button type="button" data-mode="even">均衡</button>
+          <button type="button" data-mode="chat">聊天主</button>
+        </div>
+        <div class="legend">
+          <span class="l1"><i></i>核心（她）</span>
+          <span class="l2"><i></i>人物</span>
+          <span class="lf"><i></i>新长出</span>
+          <span class="l3"><i></i>记忆（亮=用过）</span>
+          <span class="l4"><i></i>实体</span>
+          <span class="lx"><i></i>跨人设</span>
+        </div>
+      </div>
+      <div class="svgwrap">
+        <svg class="map" id="d-map" viewBox="0 0 900 620" preserveAspectRatio="xMidYMid meet" role="img" aria-label="记忆星图"></svg>
+        <div class="mcard" id="d-mcard">
+          <span class="x" id="d-mcard-x">✕</span>
+          <div class="kind" id="dc-kind">人物 · 群友</div>
+          <div class="nm" id="dc-nm">大肥鱼一号</div>
+          <div class="row">关联记忆 <b id="dc-n">17 条</b> · 最近回忆 <b id="dc-t">21:31</b></div>
+          <div class="row">信任层 <b id="dc-tr">熟人（tier 1）</b> · 跨人设边 <b id="dc-x">1 条（↔ 流萤）</b></div>
+          <div class="quote" id="dc-q">"他也想知道新世界效果怎么选，我把我那套权重表发给他了。"</div>
+        </div>
+        <div class="direction">
+          <b>方向 D · 星图工作台 v3</b>
+          星图是活的：节点持续做力导向微漂浮，连线有记忆流光；新长出的节点从中心绽开。左画布与右对话可三档调权——星图主 / 均衡 / 聊天主，随时切。
+        </div>
+      </div>
+    </div>
+
+    <div class="chatcabin">
+      <div class="cabhead">
+        <div class="ava" id="c2-ava">🐺</div>
+        <div><div class="nm" id="c2-nm">银狼</div><div class="sub" id="c2-sub">以太编辑专家 · 在线</div></div>
+        <div class="sw">
+          <button type="button" class="on" data-p="silver_wolf">银</button>
+          <button type="button" data-p="flare">流</button>
+          <button type="button" data-p="kelsier">凯</button>
+          <button type="button" data-p="puresis">普</button>
+          <button type="button" class="new" title="创建新角色（人设/性格/语音/专属色）">＋</button>
+        </div>
+      </div>
+      <div class="cabstream">
+        <div class="m me"><div class="who">你 · 21:30</div><div class="body">模拟宇宙刚出的那个世界效果你研究了吗？</div></div>
+        <div class="m"><div class="who" id="c2-who">银狼 · 21:31</div><div class="body">研究了。第三层的「数据膨胀」和你的行迹加点冲突，选它等于白给。第一把拿「回响再现」，稳。</div>
+          <div class="link">↳ 星图刚长出：配队权重 v3（带呼吸环那颗）</div></div>
+        <div class="m me"><div class="who">你 · 21:33</div><div class="body">行，等我回来再打。你去忙你的</div></div>
+        <div class="m"><div class="who" id="c2-who2">银狼 · 21:34</div><div class="body">嗯，我去把防火墙那层日志再扒一遍。有发现叫你。</div></div>
+        <div class="m me"><div class="who">你 · 21:40</div><div class="body">对了，群里那个大肥鱼又问配队了</div></div>
+        <div class="m"><div class="who" id="c2-who3">银狼 · 21:41</div><div class="body">看到了，他上回那套阵容我记着。我把他和新权重表的关联也记进去了——左边星图上，带圈呼吸的那颗就是刚长出来的。</div></div>
+      </div>
+      <div class="cabininput">
+        <div class="tools">
+          <span class="t on">游戏模式</span><span class="t">语音</span><span class="t">图片</span>
+          <span class="t" style="margin-left:auto;border:none;background:none;color:var(--ink-3)">字数 0/2000</span>
+        </div>
+        <div class="row">
+          <div class="box">和她说点什么…</div>
+          <button class="go" type="button">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="statusbar">
+    <span class="pulse"></span>
+    <span class="lbl">现在</span><b id="d-act">巡检今天的记忆巩固任务</b>
+    <span class="sep"></span><span class="lbl">心情</span><b id="d-mood">安稳</b>
+    <span class="sep"></span><span class="lbl">主动</span><b>21:42 分享了一张梗图</b>
+    <span class="sep"></span><span class="lbl">星图</span><b id="d-fig">今日 +3 节点 · 1 条跨人设边</b>
+    <span class="sep"></span><span class="lbl">审核</span><b>3 条待阅</b>
+    <span class="end">
+      <span class="pettg" id="d-animtg" title="星图动效开关">动效 <b>开</b></span>
+      <span class="pettg" id="d-pettg" title="桌宠显隐（大肥鱼接口预留）">桌宠 <b>开</b></span>
+      <span>屏幕感知 关</span><span>Enter 发送</span>
+    </span>
+  </div>
+</section>
+</div>
+
+<script>
+(function(){
+  var D_NS = 'http://www.w3.org/2000/svg';
+  var D_DATA = {
+    silver_wolf: {
+      nm:'银狼', ava:'🐺', sub:'以太编辑专家 · 在线',
+      act:'拆解星核猎手留下的防火墙', mood:'专注',
+      st:'42 记忆 · 跨人设关系 1/50（↔ 流萤）· 刚刚 21:41 长出一颗新节点',
+      fig:'今日 +2 节点 · 1 条跨人设边',
+      nodes:[
+        {id:'core', x:430, y:300, r:24, t:'core',    label:'银狼'},
+        {id:'you',  x:645, y:420, r:17, t:'persona', label:'你', tier:'主人行（tier 0）'},
+        {id:'fish', x:748, y:252, r:14, t:'persona', label:'大肥鱼一号', tier:'群友（tier 1）', q:'"他也想知道新世界效果怎么选，我把我那套权重表发给他了。"'},
+        {id:'ly',   x:590, y:132, r:15, t:'persona', label:'流萤', cross:true, tier:'跨人设 · 她有自己的星图', q:'"在同一群里认识的。她的热度记录我看过几眼——别告诉她。"'},
+        {id:'fhq',  x:195, y:290, r:11, t:'entity',  label:'防火墙日志'},
+        {id:'tts',  x:312, y:105, r:11, t:'entity',  label:'GPT-SoVITS'},
+        {id:'sm',   x:498, y:332, r:13, t:'entity',  label:'模拟宇宙'},
+        {id:'pz',   x:562, y:222, r:11, t:'entity',  label:'配队权重 v3', fresh:true},
+        {id:'mt',   x:652, y:528, r:11, t:'entity',  label:'梗图'},
+        {id:'m1',   x:320, y:250, r:8,  t:'mem', used:true},
+        {id:'m2',   x:470, y:408, r:8,  t:'mem', used:true},
+        {id:'m3',   x:640, y:318, r:8,  t:'mem', used:true},
+        {id:'m4',   x:255, y:515, r:8,  t:'mem', used:false},
+        {id:'m5',   x:702, y:172, r:8,  t:'mem', used:true}
+      ],
+      edges:[
+        ['core','you'],['core','fish'],['core','ly','x'],['core','fhq'],['core','tts'],
+        ['fish','pz'],['fish','m3'],['you','fish'],['you','sm'],['you','mt'],
+        ['sm','pz'],['sm','m2'],['pz','m3'],['tts','m1'],['fhq','m4'],['mt','m5'],['ly','m5','x']
+      ]
+    },
+    flare: {
+      nm:'流萤', ava:'🔥', sub:'星核猎手 · 在线',
+      act:'在阳台看星星，顺便记录今天的热度', mood:'放松',
+      st:'61 记忆 · 跨人设关系 1/50（↔ 银狼）· 今天长出 2 颗',
+      fig:'今日 +5 节点 · 1 条跨人设边',
+      nodes:[
+        {id:'core', x:430, y:300, r:24, t:'core',    label:'流萤'},
+        {id:'you',  x:645, y:425, r:17, t:'persona', label:'你', tier:'主人行（tier 0）'},
+        {id:'yl',   x:245, y:165, r:15, t:'persona', label:'银狼', cross:true, tier:'跨人设 · 她有自己的星图', q:'"她嘴上说不在乎排名，其实把每把的期望伤害都记下来了。我装作没发现。"'},
+        {id:'stars',x:300, y:140, r:12, t:'entity',  label:'阳台的星空', fresh:true},
+        {id:'heat', x:215, y:440, r:11, t:'entity',  label:'热度记录'},
+        {id:'mt',   x:625, y:295, r:11, t:'entity',  label:'梗图'},
+        {id:'live', x:560, y:525, r:11, t:'entity',  label:'演唱会录像'},
+        {id:'m1',   x:350, y:245, r:8,  t:'mem', used:true},
+        {id:'m2',   x:500, y:400, r:8,  t:'mem', used:true},
+        {id:'m3',   x:430, y:505, r:8,  t:'mem', used:false},
+        {id:'m4',   x:150, y:300, r:8,  t:'mem', used:true},
+        {id:'m5',   x:735, y:180, r:8,  t:'mem', used:true, fresh:true}
+      ],
+      edges:[
+        ['core','you'],['core','yl','x'],['core','stars'],['core','heat'],['core','live'],
+        ['yl','mt'],['you','stars'],['you','mt'],['mt','m2'],['heat','m3'],
+        ['stars','m1'],['heat','m4'],['live','m3'],['mt','m5']
+      ]
+    },
+    kelsier: {
+      nm:'凯尔希', ava:'⚕️', sub:'罗德岛医疗主管 · 在线',
+      act:'整理本季度医疗档案的索引', mood:'平静',
+      st:'96 记忆 · 跨人设关系 0/50 · 今天长出 1 颗',
+      fig:'今日 +1 节点 · 0 条跨人设边',
+      nodes:[
+        {id:'core', x:430, y:300, r:24, t:'core',    label:'凯尔希'},
+        {id:'you',  x:645, y:425, r:17, t:'persona', label:'你', tier:'主人行（tier 0）'},
+        {id:'rec',  x:240, y:195, r:13, t:'entity',  label:'医疗档案索引'},
+        {id:'fix',  x:300, y:455, r:11, t:'entity',  label:'归档纠错'},
+        {id:'rep',  x:565, y:200, r:11, t:'entity',  label:'季度报表', fresh:true},
+        {id:'m1',   x:335, y:318, r:8,  t:'mem', used:true},
+        {id:'m2',   x:490, y:330, r:8,  t:'mem', used:true},
+        {id:'m3',   x:225, y:560, r:8,  t:'mem', used:false}
+      ],
+      edges:[
+        ['core','you'],['core','rec'],['core','fix'],['core','rep'],
+        ['rec','m1'],['rec','m2'],['fix','m3'],['rec','fix'],['rep','m2']
+      ]
+    },
+    puresis: {
+      nm:'普瑞赛斯', ava:'🌌', sub:'文明终末守护者 · 在线',
+      act:'巡检今天的记忆巩固任务', mood:'安稳',
+      st:'58 记忆 · 跨人设关系 0/50 · 刚刚长出「星图引擎」',
+      fig:'今日 +3 节点 · 0 条跨人设边',
+      nodes:[
+        {id:'core', x:430, y:300, r:24, t:'core',    label:'普瑞赛斯'},
+        {id:'you',  x:645, y:425, r:17, t:'persona', label:'你', tier:'主人行（tier 0）'},
+        {id:'con',  x:240, y:190, r:13, t:'entity',  label:'记忆巩固任务'},
+        {id:'clk',  x:228, y:440, r:11, t:'entity',  label:'生活时钟'},
+        {id:'eng',  x:585, y:430, r:12, t:'entity',  label:'星图引擎', fresh:true},
+        {id:'engy', x:565, y:180, r:11, t:'entity',  label:'主动能量'},
+        {id:'m1',   x:340, y:250, r:8,  t:'mem', used:true},
+        {id:'m2',   x:480, y:380, r:8,  t:'mem', used:true},
+        {id:'m3',   x:320, y:545, r:8,  t:'mem', used:false},
+        {id:'m4',   x:700, y:300, r:8,  t:'mem', used:true}
+      ],
+      edges:[
+        ['core','you'],['core','con'],['core','clk'],['core','engy'],['core','eng'],
+        ['con','m1'],['con','m2'],['clk','m3'],['eng','m4'],['engy','m4'],['con','clk']
+      ]
+    }
+  };
+  var D_ACCENT = {
+    silver_wolf:{c:'#6f7bff', d:'#5850B8'},
+    flare:{c:'#2ee6d6', d:'#1a9e93'},
+    kelsier:{c:'#b9c2c9', d:'#7d8791'},
+    puresis:{c:'#a98cf0', d:'#6d4fc4'}
+  };
+
+  var NS = D_NS;
+  var svg = document.getElementById('d-map');
+  var mD  = document.getElementById('mD');
+
+  var NODES = [], EDGES = [];
+  var nodeEl = {}, lineEl = {}, flowEl = {};
+  var dragging = null;
+  var running = true;
+  var clock = 0;
+
+  /* ── 确定性伪随机（截图可复现）── */
+  function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; var t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+
+  /* ── 布局：每个节点带一条属于自己的缓慢游走轨道 ── */
+  function layout(p){
+    var rnd = mulberry32(20261030);
+    NODES = p.nodes.map(function(n){
+      return {id:n.id, x:n.x, y:n.y, hx:n.x, hy:n.y, vx:0, vy:0,
+              r:n.r, t:n.t, label:n.label, fresh:n.fresh, used:n.used, cross:n.cross,
+              tier:n.tier, q:n.q,
+              /* 游走轨道：位移 6–19px，角速度 0.15–0.30 rad/s（周期 21–42 秒） */
+              ax: 6 + rnd()*13, ay: 6 + rnd()*13,
+              wx: 0.150 + rnd()*0.15, wy: 0.130 + rnd()*0.15,
+              px: rnd()*6.283, py: rnd()*6.283};
+    });
+    EDGES = p.edges.map(function(e){
+      var a = NODES.find(function(n){return n.id===e[0]});
+      var b = NODES.find(function(n){return n.id===e[1]});
+      var d = Math.hypot(a.x-b.x, a.y-b.y);
+      return {a:e[0], b:e[1], cross:e[2]==='x', rest:d, ph:rnd()*6.283, spd:0.5+rnd()*0.8};
+    });
+  }
+
+  function build(){
+    svg.innerHTML = '';
+    nodeEl = {}; lineEl = {}; flowEl = {};
+    var accent = getComputedStyle(mD).getPropertyValue('--accent').trim() || '#a98cf0';
+    var defs = document.createElementNS(NS,'defs');
+    defs.innerHTML = '<radialGradient id="coreGlow"><stop offset="0%" stop-color="#ffffff" stop-opacity=".9"/>' +
+      '<stop offset="45%" stop-color="'+accent+'" stop-opacity=".5"/>' +
+      '<stop offset="100%" stop-color="'+accent+'" stop-opacity="0"/></radialGradient>';
+    svg.appendChild(defs);
+
+    EDGES.forEach(function(e){
+      var ln = document.createElementNS(NS,'line');
+      ln.setAttribute('class','edge'+(e.cross?' x':''));
+      svg.appendChild(ln);
+      lineEl[e.a+'|'+e.b] = ln;
+      var fl = document.createElementNS(NS,'circle');
+      fl.setAttribute('r', 1.6);
+      fl.setAttribute('class','flow'+(e.cross?' xc':''));
+      svg.appendChild(fl);
+      flowEl[e.a+'|'+e.b] = fl;
+    });
+
+    NODES.forEach(function(n){
+      var g = document.createElementNS(NS,'g');
+      g.setAttribute('class','node '+n.t+(n.cross?' cross':'')+(n.used?' used':(n.t==='mem'?' dim':'')));
+      if (n.t==='core'){
+        var halo = document.createElementNS(NS,'circle');
+        halo.setAttribute('r',40);
+        halo.setAttribute('fill','url(#coreGlow)');
+        halo.setAttribute('class','core-halo');
+        g.appendChild(halo);
+      }
+      var c = document.createElementNS(NS,'circle');
+      c.setAttribute('class','body');
+      g.appendChild(c);
+      if (n.fresh){
+        var ring = document.createElementNS(NS,'circle');
+        ring.setAttribute('class','freshring');
+        ring.setAttribute('style','transform-box:fill-box;transform-origin:center');
+        g.appendChild(ring);
+      }
+      if (n.label){
+        var tx = document.createElementNS(NS,'text');
+        tx.textContent = n.label;
+        g.appendChild(tx);
+      }
+      g.addEventListener('pointerdown', function(ev){ startDrag(ev, n); });
+      g.addEventListener('mouseenter', function(){ highlight(n.id, true); });
+      g.addEventListener('mouseleave', function(){ highlight(n.id, false); });
+      g.addEventListener('click', function(){ showCard(n); });
+      svg.appendChild(g);
+      nodeEl[n.id] = {g:g, c:c, tx:g.querySelector('text'), halo:g.querySelector('.core-halo')};
+    });
+    paint(0);
+  }
+
+  var PULSE = {chain:null, t0:0, next:1100};
+  var HL = {};
+
+  function step(dt){
+    if (!running) return;
+    clock += dt;
+    var ts = clock / 1000;                 // 秒
+
+    /* 全局呼吸：整张图一起极缓地胀缩，像胸腔 */
+    var GX = 7.0 * Math.cos(0.105 * ts);
+    var GY = 5.2 * Math.sin(0.082 * ts);
+
+    NODES.forEach(function(n){
+      if (n.t === 'core'){ n.tx = n.hx; n.ty = n.hy; return; }
+      n.tx = n.hx + n.ax * Math.cos(n.wx * ts + n.px) + GX;
+      n.ty = n.hy + n.ay * Math.sin(n.wy * ts + n.py) + GY;
+    });
+
+    /* 拖动时把邻居轻轻带一下，有牵连感 */
+    if (dragging){
+      var dr = dragging;
+      EDGES.forEach(function(e){
+        var other = e.a===dr.id ? e.b : (e.b===dr.id ? e.a : null);
+        if (!other) return;
+        var o = NODES.find(function(n){return n.id===other});
+        if (!o || o.t==='core') return;
+        o.tx += (dr.x - dr.hx) * 0.05;
+        o.ty += (dr.y - dr.hy) * 0.05;
+      });
+    }
+
+    /* 一阶指数平滑：无过冲、无振铃、帧率无关——顺的根在这里 */
+    var a = 1 - Math.exp(-dt / 190);
+    NODES.forEach(function(n){
+      if (n.t === 'core'){ n.x = n.hx; n.y = n.hy; return; }
+      if (dragging && dragging.id === n.id) return;
+      n.x += (n.tx - n.x) * a;
+      n.y += (n.ty - n.y) * a;
+    });
+  }
+
+  function paint(){
+    var ts = clock / 1000;
+    var p = -1;
+    if (PULSE.chain){
+      p = (clock - PULSE.t0) / 2100;
+      if (p > 1.8) PULSE.chain = null;
+    }
+
+    EDGES.forEach(function(e){
+      var a = NODES.find(function(n){return n.id===e.a});
+      var b = NODES.find(function(n){return n.id===e.b});
+      var key = e.a+'|'+e.b;
+      var ln = lineEl[key];
+      ln.setAttribute('x1', a.x); ln.setAttribute('y1', a.y);
+      ln.setAttribute('x2', b.x); ln.setAttribute('y2', b.y);
+
+      var seg = -1;
+      if (PULSE.chain){
+        for (var i=0;i<PULSE.chain.length-1;i++){
+          var x = PULSE.chain[i], y = PULSE.chain[i+1];
+          if ((x===e.a&&y===e.b)||(x===e.b&&y===e.a)){ seg = i; break; }
+        }
+      }
+      var nseg = PULSE.chain ? (PULSE.chain.length-1) : 1;
+      var hot = seg >= 0 && p >= seg/nseg - 0.05 && p <= seg/nseg + 0.6;
+      ln.classList.toggle('hl', hot || HL[key] === true);
+
+      var fl = flowEl[key];
+      if (fl){
+        var q = ((ts * 0.11 * e.spd + e.ph) % 1);
+        fl.setAttribute('cx', a.x + (b.x-a.x)*q);
+        fl.setAttribute('cy', a.y + (b.y-a.y)*q);
+        /* 每条边都有极缓的流光，不再只有跨人设/高亮的边才有 */
+        var base = e.cross ? 0.30 : 0.13;
+        fl.setAttribute('opacity', hot ? 0.95 : (base + 0.09*Math.sin(ts*1.6 + e.ph)));
+      }
+    });
+
+    NODES.forEach(function(n){
+      var el = nodeEl[n.id];
+      var grow = n.fresh ? Math.min(1, Math.max(0.15, (clock - 200) / 1100)) : 1;
+      /* 半径极缓呼吸：±3%，肉眼几乎看不出，但整张图是活的 */
+      var breath = 1 + 0.032 * Math.sin(ts * 0.9 + n.px);
+      var r = n.r * (n.fresh ? grow : 1) * breath;
+      el.c.setAttribute('cx', n.x); el.c.setAttribute('cy', n.y); el.c.setAttribute('r', r);
+      if (el.halo){ el.halo.setAttribute('cx', n.x); el.halo.setAttribute('cy', n.y); }
+      var ring = el.g.querySelector('.freshring');
+      if (ring){
+        /* 呼吸环改为 JS 驱动：与整体刷新同步，不会有 CSS 动画的错帧 */
+        var ph = ((clock / 2600) % 1);
+        ring.setAttribute('cx', n.x); ring.setAttribute('cy', n.y);
+        ring.setAttribute('r', (r + 3 + ph*9).toFixed(2));
+        ring.setAttribute('opacity', (0.85 * (1-ph)).toFixed(3));
+      }
+      if (el.tx){ el.tx.setAttribute('x', n.x); el.tx.setAttribute('y', n.y + r + 15); }
+      var on = PULSE.chain ? (PULSE.chain.indexOf(n.id) >= 0 && p >= 0 && p < 1.2) : false;
+      el.g.classList.toggle('flash', on);
+    });
+  }
+
+  var last = 0;
+  var bgPaused = false;
+  function loop(ts){
+    requestAnimationFrame(loop);
+    if (!running || bgPaused || document.hidden){ last = 0; return; }
+    if (!last) last = ts;
+    var dt = Math.min(48, ts - last); last = ts;
+    var sub = Math.max(1, Math.round(dt/16.7));
+    for (var i=0;i<sub;i++) step(16.7);
+    paint();
+    if (clock > PULSE.next && NODES.length) firePulse();
+  }
+
+  /* 记忆脉冲：她脑子里随机唤醒一条记忆链，从核心一路点亮出去 */
+  function firePulse(){
+    /* 用时刻做种子：同一毫秒永远选出同一条链，录屏可复现 */
+    var rnd = mulberry32((Math.floor(clock) * 2654435761) >>> 0);
+    var chain = ['core'], cur = 'core';
+    var steps = 2 + Math.floor(rnd()*2);
+    for (var s=0;s<steps;s++){
+      var cand = EDGES.filter(function(e){ return e.a===cur || e.b===cur; });
+      if (!cand.length) break;
+      var pick = cand[Math.floor(rnd()*cand.length)];
+      cur = pick.a===cur ? pick.b : pick.a;
+      if (chain.indexOf(cur) >= 0) break;
+      chain.push(cur);
+    }
+    if (chain.length > 1){ PULSE.chain = chain; PULSE.t0 = clock; }
+    PULSE.next = clock + 5000 + rnd()*3200;
+  }
+
+  function highlight(id, on){
+    EDGES.forEach(function(e){
+      if (e.a===id || e.b===id){
+        HL[e.a+'|'+e.b] = on;
+        var fl = flowEl[e.a+'|'+e.b];
+        if (fl) fl.classList.toggle('on', on);
+        var other = e.a===id ? e.b : e.a;
+        if (nodeEl[other]) nodeEl[other].g.classList.toggle('hl', on);
+      }
+    });
+  }
+
+  function showCard(n){
+    document.getElementById('dc-kind').textContent =
+      n.t==='core' ? '人设核心 · 观测者' : n.t==='persona' ? (n.cross ? '人物 · 跨人设' : '人物') : n.t==='entity' ? '实体' : '记忆事件';
+    document.getElementById('dc-nm').textContent = n.label || '记忆 #' + n.id.toUpperCase();
+    document.getElementById('dc-n').textContent = (3 + (Math.round(n.hx) % 17)) + ' 条';
+    document.getElementById('dc-t').textContent = n.fresh ? '刚刚' : (n.used || n.t!=='mem' ? '21:31' : '37 天前');
+    document.getElementById('dc-tr').textContent = n.tier || '—';
+    document.getElementById('dc-x').textContent = n.cross ? '存在于她自己的星图（各自独立）' : (n.fresh ? '今天长出 · 来自最近对话' : '—');
+    document.getElementById('dc-q').textContent =
+      n.q || (n.fresh ? '"（刚从最近的对话里长出来——呼吸环就是新节点的标记）"' :
+      '"（点任何节点都会在这里显示它的记忆摘要——只读仪表，不改数据）"');
+    document.getElementById('d-mcard').classList.add('show');
+  }
+
+  function startDrag(ev, n){
+    if (n.t==='core') return;
+    dragging = n;
+    ev.preventDefault();
+  }
+  window.addEventListener('pointermove', function(ev){
+    if (!dragging) return;
+    var pt = svg.createSVGPoint();
+    pt.x = ev.clientX; pt.y = ev.clientY;
+    var m = svg.getScreenCTM().inverse();
+    var p = pt.matrixTransform(m);
+    dragging.x = dragging.hx = Math.max(45, Math.min(855, p.x));
+    dragging.y = dragging.hy = Math.max(40, Math.min(580, p.y));
+    dragging.vx = dragging.vy = 0;
+    paint(0);
+  });
+  window.addEventListener('pointerup', function(){ dragging = null; });
+
+  /* ── 主角切换 ── */
+  var mainEl = document.getElementById('d-main');
+  var modeBtns = document.querySelectorAll('#d-modes button');
+  modeBtns.forEach(function(b){
+    b.addEventListener('click', function(){
+      modeBtns.forEach(function(x){ x.classList.remove('on'); });
+      b.classList.add('on');
+      mainEl.className = 'main mode-' + b.dataset.mode;
+    });
+  });
+
+  /* ── 动效开关 ── */
+  var animTg = document.getElementById('d-animtg');
+  animTg.addEventListener('click', function(){
+    running = !running;
+    animTg.querySelector('b').textContent = running ? '开' : '关';
+  });
+  document.getElementById('d-pettg').addEventListener('click', function(){
+    var b = this.querySelector('b'); b.textContent = b.textContent === '开' ? '隐' : '开';
+  });
+
+  document.getElementById('d-mcard-x').addEventListener('click', function(){
+    document.getElementById('d-mcard').classList.remove('show');
+  });
+
+  function setPersona(k){
+    var p = D_DATA[k], r = mD.style;
+    r.setProperty('--accent', D_ACCENT[k].c);
+    r.setProperty('--accent-deep', D_ACCENT[k].d);
+    document.getElementById('d-nmt').textContent = p.nm;
+    document.getElementById('d-ava').textContent = p.ava;
+    document.getElementById('c2-ava').textContent = p.ava;
+    document.getElementById('c2-nm').textContent = p.nm;
+    document.getElementById('c2-sub').textContent = p.sub;
+    document.getElementById('c2-who').textContent = p.nm + ' · 21:31';
+    document.getElementById('c2-who2').textContent = p.nm + ' · 21:34';
+    document.getElementById('c2-who3').textContent = p.nm + ' · 21:41';
+    document.getElementById('d-act').textContent = p.act;
+    document.getElementById('d-mood').textContent = p.mood;
+    document.getElementById('d-st') && (document.getElementById('d-st').textContent = p.st);
+    document.getElementById('d-fig').textContent = p.fig;
+    layout(p);
+    build();
+    document.getElementById('d-mcard').classList.remove('show');
+  }
+
+  document.querySelectorAll('.cabhead .sw button[data-p]').forEach(function(b){
+    b.addEventListener('click', function(){
+      document.querySelectorAll('.cabhead .sw button[data-p]').forEach(function(x){ x.classList.remove('on'); });
+      b.classList.add('on');
+      setPersona(b.dataset.p);
+    });
+  });
+
+  /* 截图用：?mode=chat|even|map 预设主角权重 */
+  var mm = /[?&]mode=(map|even|chat)/.exec(location.search);
+  if (mm){
+    mainEl.className = 'main mode-' + mm[1];
+    modeBtns.forEach(function(x){ x.classList.toggle('on', x.dataset.mode === mm[1]); });
+  }
+
+  /* 后台自动挂起：窗口不可见时完全不跑物理，零 CPU */
+  document.addEventListener('visibilitychange', function(){
+    if (document.hidden){ animTg.classList.add('paused'); }
+    else { animTg.classList.remove('paused'); last = 0; }
+  });
+  window.addEventListener('blur', function(){ bgPaused = true; animTg.classList.add('paused'); });
+  window.addEventListener('focus', function(){ bgPaused = false; if (!document.hidden) animTg.classList.remove('paused'); last = 0; });
+
+  /* 截图用：?freeze=毫秒 同步推进到该时刻后停住；?pulse=1 强制一条记忆脉冲 */
+  var mf = /[?&]freeze=(\d+)/.exec(location.search);
+  if (mf){
+    var ms = parseInt(mf[1], 10);
+    layout(D_DATA.silver_wolf);
+    build();
+    for (var i=0; i<Math.round(ms/16.7); i++) step(16.7);
+    if (/[?&]pulse=1/.test(location.search)){
+      PULSE.chain = ['core','fish','m3'];
+      PULSE.t0 = clock - 900;
+    }
+    paint();
+    running = false;
+  } else {
+    layout(D_DATA.silver_wolf);
+    build();
+    requestAnimationFrame(loop);
+  }
+})();
+</script>
+</body>
+</html>

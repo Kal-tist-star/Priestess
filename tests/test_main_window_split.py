@@ -38,7 +38,11 @@ _MW_PATH = "src/gui/main_window.py"
 # 注：这一批本来是**新增功能**（健康自检），照理会涨行数。之所以反而降了，
 # 是因为菜单成员那几行本来就是"登记表"、没有留在 god file 里的理由 ——
 # 顺手收走，让新功能净增行数落在棘轮刻度之内。棘轮只许下调，刻度就调到 2052。
-_LOC_PIN = 2052
+# 2052 → 2065（2026-10-31 D-2+D-3，布局 D）：星图舱+对话舱+三档切换的全部构造
+# 与方法（87 行）收进新 mixin src/gui/graph_cabin.py，main_window 只留四个
+# 一行漏斗（换角色/换主题/最小化/状态节拍）+ 两处构造调用，净增 13 行。
+# 下次搬块时把这只数再压回去。
+_LOC_PIN = 2065
 
 
 # ── 批 1：后台接线（微信 / QQ / 生活时钟）──────────────────────────────
@@ -47,7 +51,7 @@ _LOC_PIN = 2052
 # 与 init_ui 建的控件无关 —— 所以是最先能安全搬走的一块。
 
 _WIRING_METHODS = (
-    "_auto_start_wechat", "_auto_start_qq_bridge",
+    "_auto_start_qq_bridge",
     "_sync_qq_profile", "_qq_sync_tick",
     "_start_life_clock", "_safe_catch_up",
     "_check_life_clocks", "_safe_tick",
@@ -125,7 +129,7 @@ def test_qq_panel_reachable_on_mainwindow():
 _FLOW_METHODS = (
     "_handle_user_message", "_handle_image_message",
     "_check_proactive", "_db_health_check",
-    "_update_realtime_info", "_check_wechat_sync",
+    "_update_realtime_info", "_check_external_messages",
     "_async_handle_image_message", "_async_handle_message",
     "_handle_stop", "_handle_call_toggle",
     "_handle_voice_toggle", "_handle_pet_toggle",

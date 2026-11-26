@@ -29,6 +29,7 @@ import json
 import math
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -43,8 +44,22 @@ KIND_CORE = "core"
 KIND_ENTITY = "entity"
 KIND_MEMORY = "memory"
 
+# 一条记忆最多连出几条"提到"边。给全量会把高频记忆织成蛛网 ——
+# 这是图从"星型"长成"网络"的那条边，但也要限量。
+MAX_MEMORY_ENTITY_EDGES = 3
+# 记忆节点的标签长度。记忆原文最长 40 字，画在 11px 的画布上宽 440px，
+# 48 个叠一起就是糊。完整的原文在 detail 里，标签只取第一句的一小截。
+MAX_MEMORY_LABEL = 12
+
 EDGE_COOC = "cooc"
 EDGE_CROSS = "cross"
+EDGE_MENTION = "mention"
+EDGE_TEMPORAL = "temporal"
+
+# 相邻两条记忆之间多久以内算"同一段对话"。实测银狼库中位间隔 2 分钟、
+# 71 对间隔不到 10 分钟 —— 这条边才是让星图长出"枝"的主力：实体抽取
+# 只能覆盖 9% 的记忆（118 条里 11 条），靠它连不成网络。
+MAX_TEMPORAL_GAP_MIN = 180
 
 
 @dataclass(frozen=True)
@@ -64,6 +79,15 @@ class GraphNode:
     detail: str = ""
     used: int = 0
     significance: float = 0.0
+    # ── 详情卡字段（v6「记忆星图」页）：参考图那张卡要的是"这条记忆什么时候
+    # 来的、被想起来几次、从哪段对话里长出来的"。表里都有，只是以前没往上传。
+    created: str = ""
+    last_recalled: str = ""
+    recall: int = 0
+    category: str = ""
+    emotion: str = ""
+    session_id: str = ""
+    evidence: int = 0
 
 
 @dataclass(frozen=True)
@@ -206,11 +230,19 @@ def load_memories(
     conn = _open_readonly(db_path)
     try:
         conn.row_factory = sqlite3.Row
+        # 这三列是后加的（记忆星图页要用）。老库 / 测试夹具建的最小表没有它们，
+        # 直接写进 SELECT 会 sqlite3.OperationalError: no such column 把整页打黑。
+        # 所以先问表里有哪几列，缺的就不查、读出来按空值兜。
+        have = {r["name"] for r in conn.execute("PRAGMA table_info(memories)")}
+        extra = [c for c in ("last_recalled", "session_id", "evidence_count")
+                 if c in have]
         sql = (
             "SELECT id, persona_id, user_msg, ai_msg, category, emotion, "
-            "significance, timestamp, used_count, recall_count, entity_tags "
-            "FROM memories"
+            "significance, timestamp, used_count, recall_count, entity_tags"
         )
+        if extra:
+            sql += ", " + ", ".join(extra)
+        sql += " FROM memories"
         params: list[object] = []
         if personas:
             sql += " WHERE persona_id IN (" + ",".join("?" * len(personas)) + ")"
@@ -222,6 +254,11 @@ def load_memories(
         conn.close()
 
     out: list[dict] = []
+    keys = set(rows[0].keys()) if rows else set()
+
+    def _get(r, name: str):
+        return r[name] if name in keys else None
+
     for r in rows:
         try:
             sig = float(r["significance"] or 0.0)
@@ -239,6 +276,9 @@ def load_memories(
             "used": int(r["used_count"] or 0),
             "recall": int(r["recall_count"] or 0),
             "entities": parse_entity_tags(r["entity_tags"]),
+            "last_recalled": str(_get(r, "last_recalled") or ""),
+            "session_id": str(_get(r, "session_id") or ""),
+            "evidence": int(_get(r, "evidence_count") or 0),
         })
     return out
 
@@ -300,13 +340,23 @@ def build_graph(
             sig = max(0.0, min(1.0, m["significance"]))
             used_boost = min(1.0, m["used"] / 5.0)
             nodes[mkey] = GraphNode(
-                key=mkey, kind=KIND_MEMORY, label=m["user_msg"][:40],
+                key=mkey, kind=KIND_MEMORY, label=_memory_label(m["user_msg"]),
                 weight=0.35 + 0.65 * (0.6 * sig + 0.4 * used_boost),
                 persona=persona, ref_id=m["id"],
                 detail=_memory_detail(m), used=m["used"], significance=sig,
+                created=m.get("timestamp", ""),
+                last_recalled=m.get("last_recalled", ""),
+                recall=m.get("recall", 0),
+                category=m.get("category", ""),
+                emotion=m.get("emotion", ""),
+                session_id=m.get("session_id", ""),
+                evidence=m.get("evidence", 0),
             )
-        if persona in picked:
-            _bump(edges, (core_key(persona), mkey, EDGE_COOC), 1)
+        # 核心 ← 记忆的边不在这里加。历史上这里是"每条记忆都连核心"，
+        # 结果是 118 根辐条从一个球上射出来 —— 力导向把它画成太阳系，
+        # 因为核心被钉在画布正中、又拽着上百条边，别的力全被它盖住了。
+        # 现在改由 _link_temporal 按"时间链起点"挂核心：一个人设一天里
+        # 连着聊的那一串只占一根辐条，图上才有枝。见下面那个函数。
 
         # 一条记忆内的实体两两共现 —— 这是边的主要来源。
         names: list[str] = []
@@ -338,9 +388,20 @@ def build_graph(
                 if core_key(name) in nodes:
                     _bump(edges, (core_key(persona), core_key(name), EDGE_CROSS), 1)
 
+        # 记忆 ↔ 它提到的实体。没有这条边，整张图就是一颗纯星型树 ——
+        # 实测银狼库 127 条边里 126 条直连核心、记忆↔实体 0 条、记忆↔记忆 0 条，
+        # 于是任何力导向在那个形状上都只能画出"太阳系"。这条边是图从星型
+        # 长成三层网络的那一步；限量取前几个，防止高频记忆把图织成蛛网。
+        for name in names[:MAX_MEMORY_ENTITY_EDGES]:
+            _bump(edges, (mkey, entity_key(name), EDGE_MENTION), 1)
+
         for i in range(len(names)):
             for j in range(i + 1, len(names)):
                 _bump(edges, (entity_key(names[i]), entity_key(names[j]), EDGE_COOC), 1)
+
+    # 时序相邻：同一人设、时间上挨着的两条记忆连一条弱边。
+    # 实体抽取覆盖率只有 9%，光靠它连不成网络；这条边让星图长出"某一串"。
+    _link_temporal(edges, memories, picked)
 
     # 实体权重：按出现次数在对数尺度上归一 —— 线性归一会被单一高频实体压扁。
     top = max(ent_count.values()) if ent_count else 1
@@ -401,6 +462,68 @@ def _bump(edges: dict[tuple[str, str, str], int], key: tuple[str, str, str], n: 
     edges[norm] = edges.get(norm, 0) + n
 
 
+def _link_temporal(edges: dict[tuple[str, str, str], int],
+                   memories: list[dict], picked: list[str]) -> int:
+    """同一人设、时间相邻的两条记忆之间连一条弱边，返回连了几条。
+
+    为什么需要它：实体抽取只覆盖 9% 的记忆（实测 118 条里 11 条有实体），
+    光靠"记忆↔实体"连不成网络；而时间轴上"同一段对话里前后两轮"是最可靠
+    的第二种亲缘关系 —— 中位间隔 2 分钟，本来就是连着聊的。
+
+    只连相邻对（每个节点最多前后各一条），不做全组两两连 —— 否则一个
+    下午的 20 条记忆会织成 190 条边的毛球，比星型还难看。
+    """
+    groups: dict[str, list[tuple[datetime, str]]] = {}
+    for m in memories:
+        persona = m["persona"]
+        if persona not in picked:
+            continue
+        try:
+            ts = datetime.fromisoformat(m["timestamp"])
+        except (TypeError, ValueError):
+            continue
+        groups.setdefault(persona, []).append((ts, memory_key(m["id"])))
+
+    linked = 0
+    for persona, rows in groups.items():
+        rows.sort()
+        prev: tuple[datetime, str] | None = None
+        for ts, key in rows:
+            gap = (ts - prev[0]).total_seconds() if prev else None
+            if prev is None or gap > MAX_TEMPORAL_GAP_MIN * 60:
+                # 新链的起点：挂到核心上。这样"一天里连着聊的那一串"
+                # 只占核心一根辐条，而不是每一条记忆都射一根出去。
+                _bump(edges, (core_key(persona), key, EDGE_COOC), 1)
+            else:
+                # 权重记 2 而不是 1：布局的引力按边权加权，核心被钉在画布正中、
+                # 一人拉着十几条边 —— 时序边和它同权的话，每个簇都会被拽成一条
+                # 指向圆心的直线。2 倍权重让"同一段对话"先自己聚成一团。
+                _bump(edges, (prev[1], key, EDGE_TEMPORAL), 2)
+                linked += 1
+            prev = (ts, key)
+    return linked
+
+
+def _memory_label(text: str) -> str:
+    """记忆节点在画布上显示的字：第一句的一小截。
+
+    原来的实现是 `user_msg[:40]` —— 40 个汉字在 11px 字号下宽约 440px，
+    而画布只有 900px 宽；48 个这样的标签叠在一起就是一团墨。标签的职责
+    是"让我认得出来这是哪一条"，不是"把这条念完"，念完是点开卡片的事。
+    """
+    raw = " ".join((text or "").split())
+    if not raw:
+        return ""
+    for sep in ("。", "！", "？", "；", "\n", ".", "!", "?", ";"):
+        idx = raw.find(sep)
+        if 0 < idx < MAX_MEMORY_LABEL:
+            raw = raw[:idx]
+            break
+    if len(raw) > MAX_MEMORY_LABEL:
+        return raw[:MAX_MEMORY_LABEL] + "…"
+    return raw
+
+
 def _memory_detail(m: dict) -> str:
     who = m["persona"]
     head = f"[{m['timestamp'][:16]}] {who} · 显著度 {m['significance']:.2f}"
@@ -415,6 +538,14 @@ def _memory_detail(m: dict) -> str:
 
 
 # ---------------------------------------------------------------- 布局
+
+# 连核心的边的引力系数。核心被钉在画布正中，如果用同一套系数，它会把所有
+# 枝拽成一圈贴身的辐条 —— 那就是"太阳系"。松一档，枝才散得开。
+CORE_PULL = 0.32
+
+# 核心最小环半径（相对画布短边）。核心周围留一圈空白，直连它的枝才有
+# 起跑线；不留的话二十多根枝全贴在球面上，远看是个毛球。
+CORE_RING = 0.24
 
 
 def layout(
@@ -501,23 +632,39 @@ def layout(
                 disp[j][0] -= ux * force
                 disp[j][1] -= uy * force
         # 引力：只沿边，按边权加权
+        core_set = set(cores)
         for a, b, w in pairs:
             xa, ya = pos[keys[a]]
             xb, yb = pos[keys[b]]
             dx, dy = xa - xb, ya - yb
             d = math.hypot(dx, dy) or 0.01
             force = (d * d) / k * (0.5 + 0.5 * w / max(1, max_ws))
+            # 连核心的边松一档：核心被钉在画布正中，挂得越紧，所有枝都会
+            # 贴成一圈光晕，整张图又变回"太阳系"。松一点它们才散得开。
+            if keys[a] in core_set or keys[b] in core_set:
+                force *= CORE_PULL
             ux, uy = dx / d, dy / d
             disp[a][0] -= ux * force
             disp[a][1] -= uy * force
             disp[b][0] += ux * force
             disp[b][1] += uy * force
         # 向心力：防止孤立点漂到画布外
+        ring = min(width, height) * CORE_RING
         for i, key in enumerate(keys):
             if key in pinned:
                 pos[key] = list(pinned[key])
                 continue
             xi, yi = pos[key]
+            # 核心最小环：核心被钉在正中，直连它的那二十来根枝如果不管，
+            # 会全部在球面上贴成一圈——远看是个毛球。把非核心点推出一圈
+            # 空白，枝才有起跑线，整体轮廓才散得开。
+            if core_set and key not in core_set:
+                rx, ry = xi - cx, yi - cy
+                rd = math.hypot(rx, ry) or 0.01
+                if rd < ring:
+                    push = (ring - rd)
+                    disp[i][0] += rx / rd * push * 0.9
+                    disp[i][1] += ry / rd * push * 0.9
             disp[i][0] += (cx - xi) * 0.02
             disp[i][1] += (cy - yi) * 0.02
             dx, dy = disp[i]

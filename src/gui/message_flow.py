@@ -1,112 +1,195 @@
-"""主窗口 — 消息流 mixin（从 main_window 拆分）
-
-用户输入→AI 回复→落屏/朗读/桌宠 的完整链路，加上四只轻量心跳
-（主动消息 / 数据库体检 / 实时信息 / 微信同步）。
-
-**为什么这四只心跳跟消息链路一片**：它们在 main_window 里本来就是连续一整块
-（1804-2130 无间断），且都只摸 `chat_manager` / `chat_view` / `storage`
-这三样东西 —— 整片剪切比拆成几块更容易逐字节核对。
-
-`_update_pet_emotion` 没跟过来：它直接拨 `pet_overlay`，与
-`_on_pet_clicked` / `_tick_pet` 同属桌宠一层，在 main_window 里保持连续。
-
-方法体保持搬移前的逐字节形态；`asyncio` / `json` / `threading` 仍走方法内
-延迟 import（与批 1 同一约定）。`CallState` / `Toast` 是这一片唯两的模块级依赖。
-"""
+"""桌面消息输入、正式回复展示与语音订阅，以及轻量后台检查。"""
 
 from .chat_view import CallState
 from .toast import Toast
+from .input_submission import InputSubmissionMixin
+from ..services.storage_input import UserMessageSaveError
+from ..models.chat_message import is_silent_reply
+from contextlib import suppress
+from dataclasses import dataclass
+from ..core.reply_scope import capture_reply_scope
 
 
-class MessageFlowMixin:
+class TTSUnavailable(RuntimeError):
+    """语音尚未开始，可以安全改用普通生成。"""
+
+
+@dataclass
+class ReplyRequest:
+    session_id: str | None
+    task: object = None
+    state: str = "running"
+    saving: bool = False
+
+
+def _is_current_reply(chat_manager, session):
+    current = chat_manager.current_session
+    return (session is not None and current is not None
+            and current.id == session.id)
+
+
+class MessageFlowMixin(InputSubmissionMixin):
     """从用户输入到回复落屏/朗读/桌宠的链路 + 四只轻量心跳"""
 
 
     def _handle_user_message(self, text):
-        import asyncio
-        asyncio.ensure_future(self._async_handle_message(text))
+        submission = self._composer_submission()
+        self._start_reply(lambda scope: self._async_handle_message(text, scope, submission), submission)
 
     def _handle_image_message(self, text: str, image_base64: str):
         """处理带图片的消息"""
+        submission = self._composer_submission()
+        self._start_reply(lambda scope: self._async_handle_image_message(text, image_base64, scope, submission), submission)
+
+    def _start_reply(self, factory, submission=None):
+        """桌面聊天一次只运行一个请求；强引用任务，停止后才允许继续发送。"""
         import asyncio
-        asyncio.ensure_future(self._async_handle_image_message(text, image_base64))
+        previous = getattr(self, "_reply_request", None)
+        if previous and previous.task and not previous.task.done():
+            Toast.info(self, "正在回复，请等待或先停止生成")
+            return
+        try:
+            self.chat_manager._ensure_session()
+            scope = capture_reply_scope(self.chat_manager)
+        except Exception:
+            if submission:
+                self.chat_view.submission_failed(submission, '会话未能建立')
+            else:
+                Toast.error(self, '会话未能建立，尚未开始生成')
+            self.chat_view.set_reply_state('failed')
+            return
+        request = ReplyRequest(scope.session.id if scope.session else None, saving=True)
+        self._reply_request = request
+        self.chat_view.set_reply_state("saving")
+
+        async def run():
+            try:
+                await factory(scope)
+                if request.state == "cancelling":
+                    request.state = "cancelled"
+                if request.state == "running":
+                    request.state = "completed"
+            except asyncio.CancelledError:
+                request.state = "cancelled"
+                raise
+            except UserMessageSaveError:
+                request.state = "failed"
+            except Exception:
+                request.state = "failed"
+                from ..utils.logger import get_logger
+                get_logger(__name__).exception("桌面回复任务失败")
+                if _is_current_reply(self.chat_manager, scope.session):
+                    Toast.error(self, "回复失败，请重试")
+
+        def finished(task):
+            request.saving = False
+            # cancel() 发生在协程首次执行前时，run 的 finally 不会运行。
+            if task.cancelled():
+                request.state = "cancelled"
+                if submission and self._composer_submission() is submission:
+                    self.chat_view.submission_failed(submission, "发送已取消")
+            if getattr(self, "_reply_request", None) is request:
+                self.chat_view.set_reply_state(request.state)
+
+        request.task = asyncio.ensure_future(run())
+        request.task.add_done_callback(finished)
+
+    def _set_reply_outcome(self, state):
+        import asyncio
+        request = getattr(self, "_reply_request", None)
+        if request and request.task is asyncio.current_task():
+            request.state = state
+
+    def _display_reply(self, response, session, *, speak=True):
+        """所有输出入口展示同一正式消息与里程碑。"""
+        if is_silent_reply(response):
+            return
+        if not response or not response.content:
+            self._set_reply_outcome("failed")
+        elif (response.metadata or {}).get("is_error"):
+            self._set_reply_outcome("failed")
+        if not _is_current_reply(self.chat_manager, session):
+            return
+        if response and response.content:
+            self.chat_view.display_ai_response(response.content)
+            if (response.metadata or {}).get("session_save_failed"):
+                Toast.warning(self, "回复已保存，但会话信息保存失败")
+            if (response.metadata or {}).get("outbound_failed"):
+                Toast.warning(self, "回复已保存，但发送失败，请检查连接")
+            if (response.metadata or {}).get("post_reply_failed"):
+                Toast.warning(self, "回复已保存，部分后续更新未完成")
+            if speak and not (response.metadata or {}).get("is_error"):
+                self._maybe_speak(response.content)
+            self._update_pet_emotion(response.metadata)
+        else:
+            self.chat_view.display_ai_response("[无回复 — 请检查API配置]")
+        try:
+            for milestone in self.chat_manager.pop_pending_milestones():
+                self.chat_view._add_milestone_notification(milestone)
+        except Exception:
+            pass
 
     def _check_proactive(self):
         """定时检查是否需要主动发消息"""
+        request = getattr(self, "_reply_request", None)
+        if request and request.task and not request.task.done():
+            return
         try:
             result = self.chat_manager.check_proactive()
             if result and result.get("content"):
-                self.chat_view.display_ai_response(result["content"])
+                session = self.chat_manager.current_session
+                proactive = self.chat_manager._get_proactive(session.persona_id)
+                if not proactive.reserve(result):
+                    return
                 from ..models.chat_message import ChatMessage
-                msg = ChatMessage(
-                    role="assistant",
-                    content=result["content"],
-                    metadata={"proactive": True, "type": result.get("type", "")}
-                )
-                if self.chat_manager.current_session:
-                    self.chat_manager.current_session.add_message(msg)
-                    self.chat_manager.storage.add_message(self.chat_manager.current_session.id, msg)
-                # A 线 P3: 分享型主动消息投递成功后才标记"已分享"，否则素材留到下次
+                msg = ChatMessage(role="assistant", content=result["content"],
+                                  metadata={"proactive": True, "type": result["type"],
+                                            "delivery_id": result["delivery_id"]})
                 try:
-                    self.chat_manager._get_proactive(
-                        self.chat_manager.current_session.persona_id
-                    ).ack_proactive(result)
-                except Exception:
-                    pass
+                    if not proactive.can_deliver(result):
+                        return
+                    if not self.chat_manager.storage.add_message(session.id, msg):
+                        return
+                    session.add_message(msg)
+                    self.chat_view.display_ai_response(msg.content)
+                    proactive.ack_proactive(result)
+                finally:
+                    proactive.release(result)
         except Exception as e:
             print(f"[MainWindow] 主动消息检查失败: {e}")
 
     def _db_health_check(self):
-        """启动时数据库健康检查"""
-        try:
-            from ..utils.logger import get_logger
-            logger = get_logger(__name__)
-            storage = self.chat_manager.storage
+        """在后台检查数据库，窗口可继续接收输入。"""
+        import threading
+        threading.Thread(target=self._inspect_database, args=(self.chat_manager.storage,),
+                         name="database-health", daemon=True).start()
 
+    @staticmethod
+    def _inspect_database(storage):
+        from ..utils.logger import get_logger
+        logger = get_logger(__name__)
+        try:
             check = storage.check_integrity()
             if not check["ok"]:
                 logger.warning(f"数据库异常: {check['issues']}")
-                # 尝试修复
-                storage.repair_if_corrupt()
-            else:
-                logger.info(f"数据库健康: {check['size_mb']}MB, {len(check.get('tables', []))}表")
-
-            # 每周自动 VACUUM（检查上次 VACUUM 时间）
-            import json
+                return
+            logger.info(f"数据库健康: {check['size_mb']}MB, {len(check.get('tables', []))}表")
+            from datetime import datetime, timedelta
+            from ..utils.atomic_json import load_json_or, save_json_atomic
             from ..utils.path_utils import data_root
+            from ..utils.state_lock import state_lock
             state_path = data_root() / "cache" / "db_state.json"
-            last_vacuum = None
-            if state_path.exists():
+            with state_lock(state_path):
+                raw = load_json_or(state_path, {}).get("last_vacuum")
                 try:
-                    with open(state_path, "r") as f:
-                        last_vacuum = json.load(f).get("last_vacuum")
-                except Exception:
+                    if raw and datetime.now() - datetime.fromisoformat(raw) < timedelta(days=7):
+                        return
+                except (TypeError, ValueError):
                     pass
-
-            from datetime import datetime
-            needs_vacuum = True
-            if last_vacuum:
-                try:
-                    lv = datetime.fromisoformat(last_vacuum)
-                    if (datetime.now() - lv).days < 7:
-                        needs_vacuum = False
-                except Exception:
-                    pass
-
-            if needs_vacuum and check["ok"]:
-                def _do_vacuum():
-                    try:
-                        storage.vacuum()
-                        state_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(state_path, "w") as f:
-                            json.dump({"last_vacuum": datetime.now().isoformat()}, f)
-                    except Exception:
-                        pass
-                import threading
-                threading.Thread(target=_do_vacuum, daemon=True).start()
-
-        except Exception:
-            pass
+                if storage.vacuum():
+                    save_json_atomic(state_path, {"last_vacuum": datetime.now().isoformat()})
+        except Exception as exc:
+            logger.warning(f"数据库维护未完成: {exc}")
 
     def _update_realtime_info(self):
         """更新实时信息（天气/热梗/节日）"""
@@ -131,8 +214,8 @@ class MessageFlowMixin:
             logger = get_logger(__name__)
             logger.debug(f"实时信息更新失败: {e}")
 
-    def _check_wechat_sync(self):
-        """定时从 SQLite 检查微信端写入的新消息（双向同步）
+    def _check_external_messages(self):
+        """定时从 SQLite 检查其他渠道写入的新消息（双向同步）
 
         使用消息 (timestamp, role, content) 三元组去重，避免位置索引不同步导致重复。
         优先以数据库为准——数据库有但内存没有的消息才追加到UI。
@@ -161,10 +244,12 @@ class MessageFlowMixin:
                 key = (ts, db_msg.role, db_msg.content)
                 if key not in mem_keys:
                     self.chat_manager.current_session.messages.append(db_msg)
+                    mem_keys.add(key)
+                    if is_silent_reply(db_msg):
+                        continue
                     self.chat_view._add_message(db_msg.role, db_msg.content,
                                                 db_session.persona_id,
                                                 getattr(db_msg, 'timestamp', None))
-                    mem_keys.add(key)
                     new_appended = True
 
             # 更新会话时间戳
@@ -174,86 +259,89 @@ class MessageFlowMixin:
         except Exception:
             pass
 
-    async def _async_handle_image_message(self, text: str, image_base64: str):
-        """处理图片消息 — 先用视觉服务理解图片，再生成回复"""
+    async def _async_handle_image_message(self, text: str, image_base64: str, reply_scope=None, submission=None):
+        """原输入与附件提交后，再在后台识别图片。"""
         import asyncio
         from ..utils.logger import get_logger
         logger = get_logger(__name__)
-
-        # 先保存图片描述
-        image_desc = ""
+        session, message = await self._persist_input(text or "[图片]", reply_scope, submission, image_base64)
         try:
             from ..services.vision_service import describe_image_base64
-            # 不传 deepseek_model —— 它是对话模型（v4-pro），不支持图像理解。
-            # 视觉模型由 vision_service 自己从配置的 deepseek_vision_model 取。
-            image_desc = describe_image_base64(image_base64)
+            image_desc = await asyncio.to_thread(describe_image_base64, image_base64)
+            if image_desc:
+                ok = await asyncio.to_thread(self.chat_manager.storage.save_input_image_description,
+                                             session.id, message.metadata['submission_id'], image_desc)
+                message.metadata['image_description'] = image_desc
+                if not ok:
+                    Toast.warning(self, "图片说明未保存，原消息和附件已保留")
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.warning(f"图片识别失败: {e}")
-
-        # 构建包含图片描述的消息
-        full_text = text or "[图片]"
-        if image_desc:
-            full_text += f"\n\n[系统: 用户发送了一张图片，内容是: {image_desc}]"
-
-        # 发送给 AI
-        self.chat_manager.add_user_message(full_text)
+            logger.warning("图片识别失败: %s", type(e).__name__)
+            if _is_current_reply(self.chat_manager, session):
+                Toast.warning(self, "图片识别失败，原消息和附件已保留")
         try:
-            response = await self.chat_manager.get_ai_response()
-            if response and response.content:
-                self.chat_view.display_ai_response(response.content)
-                self._maybe_speak(response.content)
-                self._update_pet_emotion(response.metadata)
-            else:
-                self.chat_view.display_ai_response("[无回复 — 请检查API配置]")
+            response = await self.chat_manager.get_ai_response(
+                **({"_reply_scope": reply_scope} if reply_scope else {}))
+            self._display_reply(response, session)
         except Exception as e:
+            self._set_reply_outcome("failed")
             logger.error(f"图片消息处理失败: {e}")
+            if not _is_current_reply(self.chat_manager, session):
+                return
             self.chat_view.display_ai_response(f"[错误] {e}")
 
-    async def _async_handle_message(self, text):
+    async def _async_handle_message(self, text, reply_scope=None, submission=None):
         import asyncio
         from ..utils.logger import get_logger
         logger = get_logger(__name__)
-        self.chat_manager.add_user_message(text)
-        # P0 流式 TTS: 语音开启时走逐句流式(TTS 与 LLM 生成并行, 首音 -30~50%);
-        # 任何异常回退旧非流式路径 —— 零功能损失
+        session, _ = await self._persist_input(text, reply_scope, submission)
+        # 只有语音尚未开始时才回退普通生成；模型中断不自动重发。
         import os
         if (os.environ.get('PURESIS_STREAM_TTS', '1') == '1'
                 and self.config_manager.config.tts_enabled
                 and self.config_manager.config.auto_speak):
             try:
-                await self._async_handle_message_stream(text)
+                await self._async_handle_message_stream(text, reply_scope)
                 return
+            except TTSUnavailable as e:
+                logger.warning(f'语音未开始，改用普通生成: {e}')
+                if not reply_scope and not _is_current_reply(self.chat_manager, session):
+                    return
             except Exception as e:
-                logger.warning(f'流式 TTS 路径失败, 回退非流式: {e}')
+                self._set_reply_outcome("failed")
+                logger.exception("流式回复失败")
+                if _is_current_reply(self.chat_manager, session):
+                    self.chat_view.display_ai_response(f"[API错误] {type(e).__name__}: {e}")
+                return
         try:
-            response = await self.chat_manager.get_ai_response()
-
-            if response and response.content:
-                self.chat_view.display_ai_response(response.content)
-                self._maybe_speak(response.content)
-                self._update_pet_emotion(response.metadata)
-            else:
-                self.chat_view.display_ai_response("[无回复 — 请检查API配置]")
-
-            # 里程碑通知
-            try:
-                milestones = self.chat_manager.pop_pending_milestones()
-                for ms in milestones:
-                    self.chat_view._add_milestone_notification(ms)
-            except Exception:
-                pass
-
+            response = await self.chat_manager.get_ai_response(
+                **({"_reply_scope": reply_scope} if reply_scope else {}))
+            self._display_reply(response, session)
         except asyncio.TimeoutError:
+            self._set_reply_outcome("failed")
             logger.warning("API 请求超时 (60s)")
+            if not _is_current_reply(self.chat_manager, session):
+                return
             self.chat_view.display_ai_response("[请求超时 — 请检查网络和API配置]")
             Toast.error(self, "API 请求超时")
         except Exception as e:
+            self._set_reply_outcome("failed")
             import traceback
             logger.error(f"API 调用失败: {traceback.format_exc()}")
+            if not _is_current_reply(self.chat_manager, session):
+                return
             self.chat_view.display_ai_response(f"[API错误] {type(e).__name__}: {e}")
             Toast.error(self, f"API 错误: {type(e).__name__}")
 
     def _handle_stop(self):
+        request = getattr(self, "_reply_request", None)
+        if request and request.task and not request.task.done():
+            request.state = "cancelling"
+            request.task.cancel()
+            self.chat_view.set_reply_state("cancelling")
+        if hasattr(self, "voice_service"):
+            self.voice_service.stop_speaking()
         try:
             from ..core.local_llm_queue import LocalLLMQueue
             q = LocalLLMQueue.get_instance_sync()
@@ -332,37 +420,61 @@ class MessageFlowMixin:
         except Exception:
             pass
 
-    async def _async_handle_message_stream(self, text):
-        """P0 流式 TTS 消费: get_ai_response_stream 逐句 → display 攒全文(不变) +
-        每句推入流式 TTS(与 LLM 生成并行) —— 首音延迟 = LLM 首句 + 合成, 而非全文+合成"""
-        import asyncio
+    async def _async_handle_message_stream(self, text, reply_scope=None):
+        """语音订阅句子事件；界面只显示共享流程的正式结果。"""
+        from contextlib import aclosing
         from ..utils.logger import get_logger
         logger = get_logger(__name__)
-        persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
-        started = self.voice_service.speak_stream_begin(persona)
-        if not started:
-            # 有朗读在进行 —— 回退非流式(调用方 catch)
-            raise RuntimeError('tts busy')
-        parts = []
-        metadata = None
+        session = reply_scope.session if reply_scope else self.chat_manager.current_session
+        persona = session.persona_id if session else ""
         try:
-            async for sentence in self.chat_manager.get_ai_response_stream(
-                    is_call_mode=False):
-                parts.append(sentence)
-                clean = sentence.strip()
-                if clean and not clean.startswith('['):
-                    self.voice_service.speak_stream_sentence(clean)
-            full_text = ''.join(parts).strip()
-            if full_text:
-                self.chat_view.display_ai_response(full_text)
-                # pet_emotion 门禁: 调用处必须是 X.metadata 形态(直取入库消息)
-                session = self.chat_manager.current_session
-                if session and session.messages:
-                    self._update_pet_emotion(session.messages[-1].metadata)
-            else:
-                self.chat_view.display_ai_response('[无回复 — 请检查API配置]')
+            started = self.voice_service.speak_stream_begin(persona)
+        except Exception as error:
+            raise TTSUnavailable(str(error)) from error
+        if not started:
+            raise TTSUnavailable('tts busy')
+        voice_available = True
+        try:
+            async with aclosing(self.chat_manager.get_ai_response_events(
+                    is_call_mode=False,
+                    **({"_reply_scope": reply_scope} if reply_scope else {}))) as events:
+                async for event in events:
+                    if event.kind == "sentence":
+                        clean = event.text.strip()
+                        if (voice_available and _is_current_reply(self.chat_manager, session)
+                                and clean and not clean.startswith('[')):
+                            try:
+                                self.voice_service.speak_stream_sentence(clean)
+                            except Exception:
+                                voice_available = False
+                                logger.exception("逐句朗读失败，继续完成对话")
+                                with suppress(Exception):
+                                    self.voice_service.stop_speaking()
+                    elif event.kind == "completed":
+                        self._display_reply(event.message, session, speak=False)
+                    elif event.kind == "partial":
+                        self._set_reply_outcome("partial")
+                        if _is_current_reply(self.chat_manager, session):
+                            if event.message:
+                                self.chat_view.display_ai_response(event.message.content)
+                            Toast.warning(self, "回复中断，以上内容尚未完成，请重试")
         finally:
-            self.voice_service.speak_stream_end()
+            try:
+                self.voice_service.speak_stream_end()
+            except Exception:
+                logger.exception("结束逐句朗读失败")
+
+    def _preview_voice(self):
+        session = self.chat_manager.current_session
+        persona = session.persona_id if session else None
+        runtime = getattr(self, "_gpt_runtime", None)
+        if runtime is not None and self.gpt_sovits_service.supports(persona):
+            runtime.ensure_started(persona)
+            if runtime.starting:
+                self.settings_panel.show_voice_preview_result("GPT-SoVITS 正在加载，请稍后再试听")
+                return
+        if not self.voice_service.speak("你好，这是当前角色的语音试听。", persona, preview=True):
+            self.settings_panel.show_voice_preview_result("正在朗读，请结束后再试听")
 
     def _maybe_speak(self, text):
         try:

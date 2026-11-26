@@ -229,6 +229,12 @@ def extract_keywords(text: str) -> Dict[str, object]:
                 if not any(c in part for c in "的了是在有要会能来去在过着"):
                     keywords.add(part)
 
+    # 口语常把话题放在动作前面，例如“我吉他练得怎么样”。
+    # 按动作边界提取完整话题，避免“我吉他”占掉两个字的检索词。
+    spoken_topics = re.findall(
+        r"(?:^|[，。！？、\s])(?:我|你)(?:的)?([一-鿿]{2,8}?)(?:练|学|弹|打|做|写|画|用)得", text)
+    keywords.update(spoken_topics)
+
     # 4. 英文实体
     for match in re.finditer(r'[A-Z][a-zA-Z]{1,10}', text):
         keywords.add(match.group().lower())
@@ -237,7 +243,8 @@ def extract_keywords(text: str) -> Dict[str, object]:
     # 不排序的话同一段文本每次抽出的关键词列表顺序都不同，检索的 [:8]
     # 截断拿到的子集跟着变 —— 同一句话这次搜得到下次搜不到，2026-10-27
     # 模糊题门禁实测抓到）；②长词优先（更专一，截断丢的是短泛词）。
-    keyword_list = sorted(keywords, key=lambda k: (-len(k), k))[:15]
+    spoken = set(spoken_topics)
+    keyword_list = sorted(keywords, key=lambda k: (k not in spoken, -len(k), k))[:15]
     topic_list = sorted(topics)[:5]
     entity_dict = {k: sorted(v)[:5] for k, v in entities.items() if v}
 

@@ -175,7 +175,17 @@ def payload_from_graph(data: kg.GraphData, positions: dict, *, accent: str,
             "used": bool(n.used), "fresh": n.key in fresh,
             "showLabel": n.kind != kg.KIND_MEMORY,
             "detail": n.detail or "",
+            # `sal` 以前取的是 weight(节点显示权重, 用来定半径), 卡片上却写着
+            # "显著度" —— 两个数在真库里能差出 0.4。显著度是业务字段, 单给。
             "sal": round(float(getattr(n, "weight", 0.0) or 0.0), 2),
+            "sig": round(float(getattr(n, "significance", 0.0) or 0.0), 2),
+            "created": getattr(n, "created", "") or "",
+            "last": getattr(n, "last_recalled", "") or "",
+            "recall": int(getattr(n, "recall", 0) or 0),
+            "cat": getattr(n, "category", "") or "",
+            "emo": getattr(n, "emotion", "") or "",
+            "sid": getattr(n, "session_id", "") or "",
+            "evid": int(getattr(n, "evidence", 0) or 0),
         })
     keys = {n["key"] for n in nodes}
     edges = [{"a": e.a, "b": e.b, "cross": e.kind == kg.EDGE_CROSS}
@@ -252,7 +262,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
       radial-gradient(900px 420px at 22% -6%, var(--acc-soft, rgba(111,123,255,.14)), transparent 68%),
       radial-gradient(760px 520px at 82% 108%, rgba(84,210,255,.07), transparent 70%),
       radial-gradient(1100px 300px at 50% 62%, rgba(120,140,220,.05), transparent 75%),
-      linear-gradient(180deg,var(--bg0), color-mix(in srgb, var(--bg0) 82%, #ffffff))}
+      linear-gradient(180deg,var(--bg0), color-mix(in srgb, var(--bg0) 86%, #000000))}
   body.ink{
     background:
       radial-gradient(760px 420px at 18% -8%, rgba(214,236,240,.55), transparent 68%),
@@ -275,12 +285,21 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   .node circle.body{fill:var(--n-mem);stroke:var(--n-ent);stroke-width:1}
   .node.entity circle.body{fill:var(--n-ent);stroke:#c6d2f8;stroke-width:1.2}
   .node.master circle.body{fill:var(--n-master);stroke:none}
-  .node.core circle.core-c{filter:drop-shadow(0 0 12px var(--acc))}
+  /* 核心球必须有自己的填充。默认那条给的是 --n-mem，而球上压着一枚
+     42px 的白心光晕 —— 两者叠起来整颗球被吞成一个白圆（实机现场）。
+     这里改成深底 + accent 描边，光晕只负责球外那圈辉 */
+  .node.core circle.body{fill:#141a28 !important;
+    stroke:var(--acc);stroke-width:1.6}
+  .node.core circle.core-c{filter:drop-shadow(0 0 14px var(--acc))}
+  /* 记忆点：比背景亮一档就够，但不许淡到看不见 ——
+     半径只有 4–6px，再叠 opacity:.5 就融进底色了（"图看着空"的真因） */
+  .node.memory circle.body{fill:color-mix(in srgb, var(--n-mem) 62%, var(--bg0));
+    stroke:rgba(148,180,255,.45);stroke-width:1}
   .node.used circle.body{stroke-width:1.6}
   .node text{fill:var(--ink);font-size:__FS_LABEL__px;text-anchor:middle;pointer-events:none;
     paint-order:stroke;stroke:var(--bg0);stroke-width:3px;stroke-linejoin:round}
   .node.dim text{opacity:.3}
-  .node.dim{opacity:.5}
+  .node.dim{opacity:.86}
   .node.faded{opacity:.07}
   .node:hover circle.body{stroke-width:2.2}
   .node circle.freshring{fill:none;stroke:var(--acc);stroke-width:1.5}
@@ -308,7 +327,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   #stats b{font-size:__FS_NAME__px;line-height:1.4}
   #stats b.acc{color:var(--acc)}
   /* 信息卡（右侧固定, EVE 式） */
-  #card{right:16px;top:82px;width:264px;left:auto;bottom:auto;max-width:none;
+  #card{right:16px;top:86px;width:300px;left:auto;bottom:auto;max-width:none;
     padding:14px 16px;display:none;position:absolute;z-index:5;
     background:var(--panel);border:1px solid var(--line);border-radius:14px;
     backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
@@ -321,6 +340,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   #card .sal i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2));border-radius:2px}
   #card .meta{display:flex;justify-content:space-between;margin-top:6px;
     font-size:__FS_LEGEND__px;color:var(--ink3)}
+  /* 详情卡字段表（v6 记忆星图页）：左标签右取值，长串省略号截断 —— 参考图那张
+     卡要的是"这条记忆什么时候来的、被想起来几次、从哪段对话里长出来的"。 */
+  #card .kv{margin-top:11px;display:flex;flex-direction:column;gap:5px}
+  #card .kv > div{display:flex;justify-content:space-between;gap:10px;
+    font-size:__FS_LEGEND__px;color:var(--ink3)}
+  #card .kv b{color:var(--ink2);font-weight:500;text-align:right;max-width:64%;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* 图例（左下） */
   #legend{left:16px;bottom:14px;right:auto;top:auto;display:flex;gap:13px;padding:8px 14px;
     font-size:__FS_LEGEND__px;color:var(--ink3);align-items:center}
@@ -331,7 +357,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   body:not(.page) #card{left:84px;bottom:44px;right:auto;top:auto;width:300px}
   #legend i{width:7px;height:7px;border-radius:50%;display:inline-block;
     border:1.5px solid var(--n-ent);vertical-align:-1px;margin-right:4px}
-  #legend i.c{background:var(--n-core);border-color:var(--acc)}
+  #legend i.c{background:color-mix(in srgb, var(--n-core) 20%, var(--bg0));border-color:var(--acc)}
   #legend i.e{background:var(--n-ent)}
   #legend i.u{background:var(--acc)}
   #legend i.x{border:none;width:14px;height:0;border-top:2px dashed var(--acc2);
@@ -354,6 +380,15 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   <div class="k" id="dc-kind"></div><div class="nm" id="dc-nm"></div>
   <div class="dt" id="dc-dt"></div>
   <div class="sal" id="dc-sal-row" style="display:none"><i id="dc-sal"></i></div>
+  <div class="kv">
+    <div><span>显著度</span><b id="dc-sig">—</b></div>
+    <div><span>创建</span><b id="dc-created">—</b></div>
+    <div><span>最后引用</span><b id="dc-last">—</b></div>
+    <div><span>引用次数</span><b id="dc-recall">—</b></div>
+    <div><span>分类</span><b id="dc-cat">—</b></div>
+    <div><span>情绪</span><b id="dc-emo">—</b></div>
+    <div><span>来源</span><b id="dc-src">—</b></div>
+  </div>
   <div class="meta"><span id="dc-used"></span><span id="dc-salv">显著度 —</span></div>
 </aside>
 <div id="legend" class="hud glass">
@@ -369,6 +404,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 var NS = "http://www.w3.org/2000/svg";
 var svg = document.getElementById("svg");
 var NODES = [], EDGES = [];
+var LABEL_QUEUE = [];          // paint 每帧重建，交给 placeLabels 做避让
 var nodeEl = {}, lineEl = {}, flowEl = {};
 var clock = 0, running = true, dragging = null;
 var PULSE = {chain: null, t0: 0, next: 1100};
@@ -406,10 +442,17 @@ function applyFull(d){
   var s = d.stats || {};
   document.getElementById("brand-sub").textContent =
     "// " + (d.persona || "") + " · 记忆星图";
+  /* 统计三连（照参考页的排法）：光点总数 / 长期记忆 / 人格核心。
+     "长期"= significance ≥ 0.6 的记忆 —— 阈值写在这里而不是数据层，因为它只
+     决定**这一栏数字怎么读**，不参与布局或半径。 */
+  var total = (s.memories != null ? s.memories : NODES.length);
+  var longm = NODES.filter(function(n){
+    return n.kind === "memory" && (n.sig || 0) >= 0.6; }).length;
+  var cores = NODES.filter(function(n){ return n.kind === "core"; }).length;
   document.getElementById("stats").innerHTML =
-    '<div><em>记忆</em><b>' + (s.memories != null ? s.memories : NODES.length) + '</b></div>' +
-    '<div><em>实体</em><b>' + (s.entities || 0) + '</b></div>' +
-    '<div><em>跨人设</em><b class="acc">' + (s.cross_edges || 0) + '</b></div>';
+    '<div><em>真实记忆光点</em><b>' + total + '</b></div>' +
+    '<div><em>长期记忆</em><b>' + longm + '</b></div>' +
+    '<div><em>人格核心</em><b class="acc">' + cores + '</b></div>';
   document.documentElement.style.setProperty("--accent", accent);
   hideCard();
 }
@@ -441,8 +484,8 @@ function build(){
   svg.innerHTML = "";
   nodeEl = {}; lineEl = {}; flowEl = {};
   var defs = document.createElementNS(NS, "defs");
-  defs.innerHTML = '<radialGradient id="coreGlow"><stop offset="0%" stop-color="#ffffff" stop-opacity=".9"/>' +
-    '<stop offset="45%" stop-color="' + accent + '" stop-opacity=".5"/>' +
+  defs.innerHTML = '<radialGradient id="coreGlow"><stop offset="0%" stop-color="#ffffff" stop-opacity=".34"/>' +
+    '<stop offset="42%" stop-color="' + accent + '" stop-opacity=".30"/>' +
     '<stop offset="100%" stop-color="' + accent + '" stop-opacity="0"/></radialGradient>';
   svg.appendChild(defs);
 
@@ -463,14 +506,14 @@ function build(){
     var g = document.createElementNS(NS, "g");
     g.setAttribute("class", "node " + n.kind +
       (n.used ? " used" : (n.kind === "memory" ? " dim" : "")));
-    if (n.kind === "core"){
-      var halo = document.createElementNS(NS, "circle");
-      halo.setAttribute("r", 42); halo.setAttribute("fill", "url(#coreGlow)");
-      halo.setAttribute("class", "core-c");
-      g.appendChild(halo);
-    }
+    // 核心球：不再用 SVG 径向渐变做光晕 —— 那个 <radialGradient> 在部分环境里
+    // 会整颗盖住球身（real 渲染成了浅色圆饼）。发光交给 CSS 的 drop-shadow。
     var c = document.createElementNS(NS, "circle");
     c.setAttribute("class", "body");
+    // 核心球的内联填充：CSS 那条（color-mix）在部分 Chromium 构建里会被判无效，
+    // 声明一作废就没有任何 fill 落到这颗球上，实机看到的是浅色的 --n-core。
+    // 内联属性优先级最高，写死深色，不再赌解析器。
+    if (n.kind === "core") c.style.fill = "#141a28";
     if (n.kind === "core" || n.fresh || n.used) c.setAttribute("stroke", accent);
     g.appendChild(c);
     if (n.fresh){
@@ -549,8 +592,22 @@ function showCard(n){
   }
   document.getElementById("dc-used").textContent =
     n.used ? ("被用上 " + n.used + " 次") : "尚未被引用";
-  document.getElementById("dc-salv").textContent =
-    "显著度 " + (typeof n.sal === "number" ? n.sal.toFixed(2) : "—");
+  /* v6: 详情卡字段（记忆表里都有，以前没往上传）。
+     时间戳统一裁到分钟 —— 库里存的是 ISO 带微秒（2026-10-29T15:56:18.964296），
+     整串塞进 300px 宽的卡只会被省略号吃掉后半段，读的人要的只是"哪天几点"。 */
+  function put(id, v){ document.getElementById(id).textContent =
+    (v === undefined || v === null || v === "") ? "—" : String(v); }
+  function ts(v){ var s = (v == null) ? "" : String(v).replace("T", " ");
+    return s.length > 16 ? s.slice(0, 16) : s; }
+  put("dc-sig", (typeof n.sig === "number" && n.sig > 0)
+      ? Math.round(n.sig * 100) + "%" : "");
+  put("dc-created", ts(n.created));
+  put("dc-last", ts(n.last));
+  put("dc-recall", (n.recall || n.evid)
+      ? ((n.recall || 0) + (n.evid ? " · 证据 " + n.evid : "")) : "");
+  put("dc-cat", n.cat);
+  put("dc-emo", n.emo);
+  put("dc-src", n.sid ? ("对话 " + String(n.sid).slice(0, 8)) : "");
   document.getElementById("card").style.display = "block";
   if (bridge) bridge.on_node_selected(n.key);
 }
@@ -662,6 +719,7 @@ function step(dt){
 
 function paint(){
   var ts = clock / 1000, p = -1;
+  LABEL_QUEUE.length = 0;
   if (PULSE.chain){
     p = (clock - PULSE.t0) / 2100;
     if (p > 1.8) PULSE.chain = null;
@@ -709,11 +767,39 @@ function paint(){
       el.ring.setAttribute("r", (r + 3 + ph * 9).toFixed(2));
       el.ring.setAttribute("opacity", (0.85 * (1 - ph)).toFixed(3));
     }
-    if (el.tx){ el.tx.setAttribute("x", n.x); el.tx.setAttribute("y", n.y + r + 15); }
+    if (el.tx){
+      el.tx.setAttribute("x", n.x);
+      LABEL_QUEUE.push({el: el.tx, x: n.x, y: n.y + r + 15});
+    }
     var on = PULSE.chain ? (PULSE.chain.indexOf(n.key) >= 0 && p >= 0 && p < 1.2) : false;
     el.g.classList.toggle("flash", on);
   });
+  placeLabels();
   applyView();
+}
+
+/* 标签避让：实体标签互相压住时往下错行。
+   现场：「对方发」和「小人」两个 4 字标签叠成一片，谁也读不出。
+   画布最多 48 个节点、真正带字的不到 10 个，这层 O(n²) 直接跑。 */
+function placeLabels(){
+  var placed = [];
+  LABEL_QUEUE.sort(function(a, b){ return a.y - b.y; });
+  for (var i = 0; i < LABEL_QUEUE.length; i++){
+    var L = LABEL_QUEUE[i];
+    var w = ((L.el.textContent || "").length || 2) * 11 + 4;   // 11px 字号的粗估
+    var y = L.y;
+    for (var k = 0; k < 3; k++){
+      var hit = false;
+      for (var j = 0; j < placed.length; j++){
+        var q = placed[j];
+        if (Math.abs(q.y - y) < 14 && Math.abs(q.x - L.x) < (q.w + w) / 2) { hit = true; break; }
+      }
+      if (!hit) break;
+      y += 14;
+    }
+    L.el.setAttribute("y", y.toFixed(1));
+    placed.push({x: L.x, y: y, w: w});
+  }
 }
 
 var last = 0;

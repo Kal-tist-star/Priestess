@@ -127,6 +127,7 @@ class HealthCheckService:
         self._storage = storage
         self._outbox = outbox
         self._root = Path(root) if root is not None else None
+        self._backup_root = self._root / "data" / "backups" if self._root is not None else None
         self._settings = settings
         # 注册顺序 = 展示顺序（同档内）
         self._checks: List[Callable[[Report], None]] = [
@@ -198,21 +199,25 @@ class HealthCheckService:
 
     def _check_backup(self, report: Report):
         """自动备份是这仓里挂过最久的静默失效（五个月），必须盯。"""
-        root = self._resolve_root()
-        backup_dir = root / "data" / "backups"
+        from ..utils.path_utils import data_root
+        backup_dir = self._backup_root or data_root() / "backups"
         latest = backup_dir / "chats.db"
-        if not latest.exists():
+        if not latest.is_file():
             self._add(report, "backup", "自动备份", BAD,
                       "从未备份过（data/backups/chats.db 不存在）", fix="backup_now")
             return
         try:
+            import sqlite3
+            from contextlib import closing
+            from .storage_service import StorageService
+            with closing(sqlite3.connect(latest.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                StorageService._validate_snapshot(conn)
             age_days = (datetime.now()
                         - datetime.fromtimestamp(latest.stat().st_mtime)).days
-        except OSError:
-            age_days = None
-        if age_days is None:
-            self._add(report, "backup", "自动备份", WARN, "备份文件不可读")
-        elif age_days >= 14:
+        except (OSError, sqlite3.Error, ValueError):
+            self._add(report, "backup", "自动备份", BAD, "数据库备份校验失败", fix="backup_now")
+            return
+        if age_days >= 14:
             self._add(report, "backup", "自动备份", BAD,
                       f"最新备份是 {age_days} 天前 —— 备份机制可能又停了",
                       fix="backup_now")

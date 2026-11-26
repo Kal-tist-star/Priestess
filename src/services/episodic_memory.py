@@ -13,11 +13,12 @@ import math
 import random
 import re
 from dataclasses import dataclass, field, asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 from ..models.emotion_state import EmotionState
 from ..utils.path_utils import data_root
 from ..utils.contact_ids import persona_scoped_path
+from ..utils.state_lock import locked_state
 
 
 @dataclass
@@ -34,6 +35,13 @@ class Episode:
     recalled_count: int = 0          # 被回忆次数（2026-10-27 起纯遥测，不再自增）
     used_count: int = 0              # 回复里真用上的次数（回访闭环：强化信号）
     follow_up_resolved: bool = False # 待跟进事件是否已解决
+
+    follow_up_topic: str = ""
+    follow_up_due: str = ""          # 本地时间；空值走旧记录的一天宽限期
+    follow_up_asked: bool = False
+    follow_up_revision: int = 0
+    follow_up_update: str = ""
+    follow_up_submission: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -75,6 +83,38 @@ _SIGNIFICANCE_KEYWORDS = {
 _FOLLOW_UP_TAGS = ["计划", "期待", "担心", "决定", "尝试", "打算", "准备", "明天", "下周"]
 
 
+_TOPIC = re.compile(r"面试|考试|答辩|复查|比赛|演出|汇报|搬家|出差|手术")
+_DAY = re.compile(r"今天|明天|后天|(?P<next>下)?(?:周|星期|礼拜)(?P<day>[一二三四五六日天])")
+_MOVE = re.compile(r"改(?:时间|到|在|期|周|星期|明天|后天)|推迟|推到|延期|提前")
+_STOP = re.compile(r"(?:先|暂时)?别(?:再)?(?:追)?问|不(?:用|要)(?:再)?(?:追)?问|取消了")
+_RESULT = re.compile(r"^(?:我)?(?:今天|昨天)?(?:面试|考试|答辩|复查|比赛|演出|汇报)?(?:已经|终于)?(?:过了|通过了|没过|结束了|拿到offer了|录取了|出结果了)[！!。啦啊\s]*$", re.I)
+
+
+def _follow_up_time(text, now):
+    if re.search(r"上(?:周|星期|礼拜)|昨天|前天", text):
+        return ""
+    match = _DAY.search(text)
+    if not match:
+        return ""
+    day = match.group()
+    if match["day"]:
+        weekday = "一二三四五六日".index(match["day"].replace("天", "日"))
+        offset = weekday - now.weekday()
+        offset = offset + 7 if match["next"] else offset % 7
+    else:
+        offset = {"今天": 0, "明天": 1, "后天": 2}[day]
+    # 明确上午/下午时等时段结束；只有日期则等到次日。
+    if "上午" in text or "早上" in text:
+        hour = 13
+    elif "下午" in text:
+        hour = 19
+    else:
+        offset += 1
+        hour = 9
+    return (now + timedelta(days=offset)).replace(
+        hour=hour, minute=0, second=0, microsecond=0).isoformat()
+
+
 class EpisodicMemory:
     """情景记忆管理器
 
@@ -106,6 +146,7 @@ class EpisodicMemory:
         )
         self._load()
 
+    @locked_state
     def try_encode(self, user_msg: str, ai_msg: str,
                    emotion: EmotionState, context: dict = None) -> Optional[Episode]:
         """尝试将当前对话编码为情景记忆
@@ -121,7 +162,21 @@ class EpisodicMemory:
         Returns:
             Episode 如果被编码，否则 None
         """
+        self._refresh()
         significance = self._calculate_significance(user_msg, ai_msg, emotion)
+
+        submission = (context or {}).get("submission_id")
+        if submission:
+            for ep in self._episodes:
+                if ep.follow_up_submission == submission:
+                    ep.ai_msg = ai_msg[:200]
+                    ep.emotion_discrete = emotion.discrete
+                    ep.emotion_valence = emotion.valence
+                    ep.emotion_intensity = emotion.intensity
+                    ep.tags = self._auto_tag(user_msg, emotion)
+                    ep.significance = max(ep.significance, significance)
+                    self._save()
+                    return ep
 
         if significance < 0.3:  # 不够重要，不记
             return None
@@ -137,7 +192,9 @@ class EpisodicMemory:
             emotion_intensity=emotion.intensity,
             significance=significance,
             tags=tags,
-            follow_up_resolved=False,
+            follow_up_resolved=bool("提醒" in user_msg or _STOP.search(user_msg) or
+                                    _MOVE.search(user_msg) or _RESULT.fullmatch(user_msg) or
+                                    (_TOPIC.search(user_msg) and _DAY.search(user_msg))),
         )
 
         self._episodes.append(episode)
@@ -190,6 +247,7 @@ class EpisodicMemory:
         Returns:
             自然语言的回忆文本，或 None
         """
+        self._refresh()
         if not self._episodes:
             return None
 
@@ -225,6 +283,7 @@ class EpisodicMemory:
 
         return None
 
+    @locked_state
     def confirm_usage_reply(self, reply_text: str) -> Optional["Episode"]:
         """回访闭环对账：回复里真用上的那条情景记忆 used_count +1。
 
@@ -244,24 +303,135 @@ class EpisodicMemory:
             tokens.extend(extract_keywords(ep.user_msg).get("keywords", []))
             if not is_used(reply_text, tokens):
                 return None
+            self._refresh()
+            ep = next((e for e in self._episodes if e.timestamp == ep.timestamp), ep)
             ep.used_count += 1
             self._save()
             return ep
         except Exception:
             return None  # 对账失败只是少强化一次
 
-    def get_follow_ups(self) -> List[Episode]:
-        """获取待跟进的事件（用户提到的计划/期待/担心）"""
-        return [
-            ep for ep in self._episodes
-            if not ep.follow_up_resolved
-            and any(tag in ep.tags for tag in _FOLLOW_UP_TAGS)
-        ]
-
-    def mark_resolved(self, episode: Episode):
-        """标记事件已跟进"""
-        episode.follow_up_resolved = True
+    @locked_state
+    def observe_follow_up(self, text, now=None, *, submission_id="", previous=""):
+        """只处理有明确指向的更新；允许对方在被追问之前先报结果。"""
+        self._refresh()
+        now = now or datetime.now()
+        text = text.strip()
+        if (not text or "提醒" in text or text.endswith(("吗", "么", "？", "?"))
+                or re.search(r"(?:假如|假设|如果|要是|没有|不用去|不需要去|不(?:去|打算))[，, ]*[^。！？]{0,12}(?:面试|考试|答辩|比赛|复查|汇报|手术)", text)):
+            return
+        topics = set(_TOPIC.findall(text))
+        if len(topics) > 1:
+            return
+        topic = next(iter(topics), "")
+        stopping = _STOP.search(text)
+        clause = re.split(r"[！!。；;，,]", text, maxsplit=1)[0].strip()
+        finished = _RESULT.fullmatch(clause)
+        if finished and not topic:
+            anchors = set(_TOPIC.findall(previous))
+            if len(anchors) != 1:
+                return
+            topic = anchors.pop()
+        moving = _MOVE.search(text)
+        date_text = text[moving.start():] if moving else text
+        corrected = re.search(r"不是[^，,。]{1,12}[，, ]+是(.+)", text)
+        if corrected:
+            moving = corrected
+            date_text = corrected.group(1)
+        due = _follow_up_time(date_text, now)
+        if re.search(r"还没定|未定|不确定|可能|也许|待定", date_text):
+            due = ""
+        if stopping or finished or moving:
+            matches = [ep for ep in self._episodes if not ep.follow_up_resolved and
+                       (ep.follow_up_topic or any(t in ep.tags for t in _FOLLOW_UP_TAGS)) and
+                       (not topic or topic in ep.user_msg)]
+            if not topic:
+                # “别问我密码”和“作业改周五交”不应落在唯一的那场面试上。
+                reference = re.fullmatch(
+                    r"(?:这件事|这个事|这事|那个事|那个|它)?[，, ]*(?:又|已经|暂时|先)?"
+                    r"(?:改(?:到|在|期|时间)?|推迟|推到|延期|提前|别(?:再)?问|不用(?:再)?问|不要(?:再)?问|取消)"
+                    r"(?:到|在)?(?:今天|明天|后天|(?:下)?(?:周|星期|礼拜)[一二三四五六日天])?"
+                    r"(?:早上|上午|中午|下午|晚上)?(?:了|啦)?[！!。 ]*", text)
+                if not finished and not reference and not (corrected and due and _DAY.search(corrected.group(0))):
+                    return
+                scheduled = [ep for ep in matches if ep.follow_up_topic]
+                matches = scheduled or matches
+            if len(matches) != 1:
+                return
+            ep = matches[0]
+            if stopping or finished:
+                ep.follow_up_resolved = True
+            else:
+                ep.follow_up_due = due
+                ep.follow_up_asked = False
+            ep.follow_up_revision += 1
+            ep.follow_up_update = text[:200]
+        elif topic and due:
+            if any(ep.follow_up_resolved and ep.follow_up_due == due and ep.follow_up_topic == topic
+                   for ep in self._episodes):
+                return
+            same = [ep for ep in self._episodes if ep.follow_up_topic == topic
+                    and not ep.follow_up_resolved and (ep.follow_up_due == due or
+                    (ep.follow_up_revision and not ep.follow_up_due))]
+            if len(same) == 1:
+                ep = same[0]
+                if ep.follow_up_due != due:
+                    ep.follow_up_due = due
+                    ep.follow_up_revision += 1
+                    ep.follow_up_update = text[:200]
+                    self._save()
+                return
+            # 单独记录明确日程，模型静默或生成失败也不漏掉事项。
+            self._episodes.append(Episode(timestamp=now.isoformat(), user_msg=text[:200],
+                                          significance=0.6, tags=[topic],
+                                          follow_up_topic=topic, follow_up_due=due,
+                                          follow_up_submission=submission_id))
+            self._episodes = self._episodes[-self._max_episodes:]
+        else:
+            return
         self._save()
+
+    def get_follow_ups(self, now=None) -> List[Episode]:
+        self._refresh()
+        now = now or datetime.now()
+        due = []
+        for ep in self._episodes:
+            if ep.follow_up_resolved or ep.follow_up_asked:
+                continue
+            if not ep.follow_up_topic and not any(tag in ep.tags for tag in _FOLLOW_UP_TAGS):
+                continue
+            if ep.follow_up_revision and not ep.follow_up_due:
+                continue  # 改期但新时间不明，等用户再提。
+            try:
+                after = (datetime.fromisoformat(ep.follow_up_due) if ep.follow_up_due else
+                         datetime.fromisoformat(ep.timestamp) + timedelta(days=1))
+                if timedelta(0) <= now - after <= timedelta(days=7):
+                    due.append(ep)
+            except (ValueError, TypeError):
+                continue
+        return due
+
+    def follow_up_current(self, result, *, delivered=False):
+        self._refresh()
+        return any(ep.timestamp == result["episode"] and not ep.follow_up_resolved
+                   and (delivered or not ep.follow_up_asked)
+                   and ep.follow_up_revision == result["revision"] for ep in self._episodes)
+
+    @locked_state
+    def mark_asked(self, result):
+        if self.follow_up_current(result):
+            ep = next(ep for ep in self._episodes if ep.timestamp == result["episode"])
+            ep.follow_up_asked = True
+            self._save()
+
+    @locked_state
+    def mark_resolved(self, episode: Episode):
+        self._refresh()
+        for ep in self._episodes:
+            if ep.timestamp == episode.timestamp:
+                ep.follow_up_resolved = True
+                self._save()
+                break
 
     def get_episodes_for_prompt(self, limit: int = 3) -> str:
         """获取供system prompt使用的情景记忆摘要（含遗忘曲线衰减）"""
@@ -289,6 +459,9 @@ class EpisodicMemory:
         parts = []
         for ep in important:
             time_str = self._relative_time(ep.timestamp)
+            if ep.follow_up_update:
+                parts.append(f"- {time_str}提过「{ep.user_msg[:45]}」，后来补充「{ep.follow_up_update[:45]}」")
+                continue
             parts.append(f"- {time_str}他说：「{ep.user_msg[:60]}」（{ep.emotion_discrete}）")
 
         return "## 你记得的重要时刻\n" + "\n".join(parts)
@@ -392,8 +565,10 @@ class EpisodicMemory:
 
         return tags[:5]  # 最多5个标签
 
-    def _format_recall(self, episode: Episode) -> str:
+    def _format_recall(self, episode: Episode) -> Optional[str]:
         """将回忆格式化为自然语言"""
+        if episode.follow_up_resolved or episode.follow_up_asked or episode.follow_up_topic or episode.follow_up_revision:
+            return None  # 由事件跟进处理，随机回忆不再另追问一次。
         time_str = self._relative_time(episode.timestamp)
         templates = [
             f"对了，{time_str}你说「{episode.user_msg[:40]}」……后来怎么样了？",
@@ -407,11 +582,20 @@ class EpisodicMemory:
         from ..utils.relative_time import relative_time_cn
         return relative_time_cn(timestamp_str)
 
+    def _refresh(self):
+        try:
+            signature = self._persistence_path.stat().st_mtime_ns
+        except OSError:
+            return
+        if getattr(self, "_file_sig", None) != signature:
+            self._load()
+
     def _load(self):
         """从磁盘加载情景记忆"""
         if not self._persistence_path.exists():
             return
         try:
+            self._file_sig = self._persistence_path.stat().st_mtime_ns
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._episodes = [Episode.from_dict(ep) for ep in data.get("episodes", [])]
@@ -430,5 +614,7 @@ class EpisodicMemory:
             # 原子写：tmp + fsync + os.replace（见 utils/atomic_json.py）
             from ..utils.atomic_json import save_json_atomic
             save_json_atomic(self._persistence_path, data)
-        except Exception:
-            pass
+            self._file_sig = self._persistence_path.stat().st_mtime_ns
+        except OSError:
+            self._file_sig = None
+            raise

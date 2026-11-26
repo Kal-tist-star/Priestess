@@ -96,6 +96,7 @@ a = Analysis(
                    'src.utils.path_utils',
                    'src.services.storage_service', 'src.services.notification_service',
                    'src.services.voice_service', 'src.services.gpt_sovits_service',
+                   'src.services.gpt_sovits_runtime',
                    'src.services.cosyvoice_service', 'src.services.speech_synthesis',
                    'src.services.memory_service',
                    'src.services.audio_player', 'src.services.screen_service', 'src.services.game_service',

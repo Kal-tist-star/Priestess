@@ -1,8 +1,10 @@
 """本地 LLM 请求队列 - 桌面端与微信桥接共享单实例"""
 
+from __future__ import annotations
 import asyncio
-from typing import Dict, List, Optional, AsyncGenerator
-from .local_llm import LocalLLM
+from typing import Dict, List, Optional, AsyncGenerator, TYPE_CHECKING
+if TYPE_CHECKING:
+    from .local_llm import LocalLLM
 
 
 class LocalLLMQueue:
@@ -41,6 +43,9 @@ class LocalLLMQueue:
         chat_template: Optional[str] = None,
     ):
         """加载模型（应在启动时调用一次）"""
+        from ..utils.local_runtime import prepare_local_dlls
+        prepare_local_dlls()
+        from .local_llm import LocalLLM
         if self._llm is not None:
             self._llm.unload()
         self._llm = LocalLLM(

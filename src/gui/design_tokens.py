@@ -83,20 +83,19 @@ class PersonaAccent:
 #    Liquid Glass 双缘高光。取代 2026-10-31 的"静水"深色档（定调 10 皮肤 A 已作废）。
 #    text_hint 初值 #8e96a4 对 bg_end 实测 4.69（旧静水 #746b8e 只有 2.83）。
 DARK_BASE = BasePalette(
-    bg_start="#3a3e45", bg_end="#292c32",          # 墨空: 冷灰阶 175° 渐变
-    bg_card="rgba(255,255,255,0.065)", bg_hover="rgba(255,255,255,0.10)",
-    bg_input="rgba(255,255,255,0.075)",
-    overlay_bg="#2b2e35", overlay_shadow="rgba(0,0,0,0.40)",
-    bg_container="rgba(255,255,255,0.065)",   # = bg_card, 保持深色逐层叠加提亮
-    text_primary="#edeff4", text_secondary="#bcc3cf", text_hint="#8e96a4",
-    border="rgba(230,235,248,0.14)", border_soft="rgba(230,235,248,0.075)",
-    scrollbar_bg="rgba(255,255,255,0.04)", scrollbar_thumb="rgba(255,255,255,0.16)",
-    error="#ff5f72", success="#3fd08a", warning="#e8b34b",
-    # 氛围层（v2 新增）: 星图侧银狼蓝紫星云 + 对角一点 Flexoki 暖金
-    ambient_tint="rgba(111,123,255,0.13)", ambient_warm="rgba(223,180,49,0.05)",
-    # Liquid Glass 双缘 + 流动光泽（v2 新增, 消费方 glass_decor.glass_qss）
-    glass_edge_top="rgba(255,255,255,0.10)", glass_edge_bottom="rgba(0,0,0,0.14)",
-    glass_sheen="rgba(255,255,255,0.07)",
+    bg_start="#0E0F11", bg_end="#0E0F11",      # v3「台面」: 单一实底, 不渐变
+    bg_card="#1A1C20", bg_hover="#22252A",     # surface / surface.hi
+    bg_input="#17191D",
+    overlay_bg="#16181C", overlay_shadow="rgba(0,0,0,0.50)",
+    bg_container="#121316",                    # surface.lo: 抽屉/面板承载层
+    text_primary="#EDEEF0", text_secondary="#A2A7AE", text_hint="#7B8088",
+    border="#2A2D33", border_soft="#1E2126",
+    scrollbar_bg="rgba(0,0,0,0)", scrollbar_thumb="#33373D",
+    error="#F2555A", success="#3DBB7E", warning="#D9A33C",
+    # v3 不渲染氛围层（字段保留以兼容消费方, 全透明）
+    ambient_tint="rgba(0,0,0,0)", ambient_warm="rgba(0,0,0,0)",
+    glass_edge_top="rgba(255,255,255,0.06)", glass_edge_bottom="rgba(0,0,0,0)",
+    glass_sheen="rgba(255,255,255,0)",
 )
 
 # ── 浅色底座「纸窗」（视觉语言 v2, 2026-11-01 用户拍板, 计划书 §3.1）──
@@ -108,84 +107,80 @@ DARK_BASE = BasePalette(
 #    < 卡片 #fffdf6(0.970) —— 计划书初稿 #fdfbf4 起点比抽屉亮, 阶梯反了,
 #    已按门禁回写（§3.1 表同步更正）。text_hint #8a8168 对 bg_end 实测 3.30。
 LIGHT_BASE = BasePalette(
-    bg_start="#faf5e8", bg_end="#efe9d8",
-    bg_card="#fffdf6", bg_hover="#f6f2e4",
-    bg_input="#f3eee0",
-    overlay_bg="#fcf8ec", overlay_shadow="rgba(66,60,48,0.14)",
-    bg_container="#fcf8ec",
-    text_primary="#33302a", text_secondary="#6a6252", text_hint="#8a8168",
-    border="#dad3c2", border_soft="#e6e0d2",
-    scrollbar_bg="#efead9", scrollbar_thumb="#d8d1bc",
-    error="#d93a52", success="#1e9e63", warning="#b97f18",
-    # 氛围层（v2 新增）: 月白水洗（zhongguose 月白 #d6ecf0 调出）+ 暖纸光
-    ambient_tint="rgba(214,236,240,0.55)", ambient_warm="rgba(240,220,170,0.35)",
-    # Liquid Glass 双缘 + 光泽（浅色高光更亮、底缘用暖紫灰替代纯黑）
-    glass_edge_top="rgba(255,255,255,0.75)", glass_edge_bottom="rgba(66,50,90,0.06)",
-    glass_sheen="rgba(255,255,255,0.42)",
+    bg_start="#F4F2EE", bg_end="#F4F2EE",       # v3「台面」: 纸白单底
+    bg_card="#FFFFFF", bg_hover="#EFEDE8",
+    bg_input="#FFFFFF",
+    overlay_bg="#FBFAF7", overlay_shadow="rgba(0,0,0,0.10)",
+    bg_container="#EDEAE4",
+    text_primary="#1B1C1E", text_secondary="#55595F", text_hint="#787D85",
+    border="#DCD8D0", border_soft="#E9E5DD",
+    scrollbar_bg="rgba(0,0,0,0)", scrollbar_thumb="#CFCAC1",
+    error="#C4342F", success="#1B7F52", warning="#9A6A12",
+    ambient_tint="rgba(0,0,0,0)", ambient_warm="rgba(0,0,0,0)",
+    glass_edge_top="#E9E5DD", glass_edge_bottom="rgba(0,0,0,0.04)",
+    glass_sheen="rgba(255,255,255,0)",
 )
 
 BASES: Mapping[str, BasePalette] = MappingProxyType({"dark": DARK_BASE, "light": LIGHT_BASE})
 
 # ── 角色专属色（spec §2.1, 经用户逐角色确认）──
 ACCENTS: Mapping[str, PersonaAccent] = MappingProxyType({
+    # v3「台面」: primary 只做点缀/选中态（深底上需亮到 4.5:1）,
+    # bubble_me_stops 两端同色 = 实心气泡（白字对比 >= 4.5, 相对亮度 <= 0.185）。
     "silver_wolf": PersonaAccent(
         key="silver_wolf", label="银狼",
-        primary="#6f7bff", primary_glow="rgba(111,123,255,0.25)",
-        light_primary="#4f5bd5",
-        secondary="#4dd2ff", tertiary="#e2e8f0",
-        bubble_me_stops=("#4a3fd0", "#6f7bff"), bubble_me_text="#ffffff",
-        emphasis_stops=("#6f7bff", "#9fa8ff"),
+        primary="#8B94FF", primary_glow="rgba(139,148,255,0.18)",
+        light_primary="#3F49C4",
+        secondary="#7C8A9A", tertiary="#B9C2CC",
+        bubble_me_stops=("#4A54D2", "#4A54D2"), bubble_me_text="#FFFFFF",
+        emphasis_stops=("#4A54D2", "#3F49C4"),
         bg_override=None,
-        light_bubble_me_stops=("#4f5bd5", "#7b6ff0"),
-        light_emphasis_stops=("#4f5bd5", "#8a7cf0"),
+        light_bubble_me_stops=("#3F49C4", "#3F49C4"),
+        light_emphasis_stops=("#3F49C4", "#3340A8"),
     ),
     "flare": PersonaAccent(
         key="flare", label="流萤",
-        primary="#2ee6d6", primary_glow="rgba(46,230,214,0.22)",
-        light_primary="#0d9589",   # 对比度修正: 对 bg_card/bg_start/bg_end 3.70/3.36/3.13 (原 #0e9d90 对 bg_end 仅 2.85)
-        secondary="#d0b070", tertiary=None,
-        bubble_me_stops=("#1f8f86", "#3fc9b8"), bubble_me_text="#03221f",
-        emphasis_stops=("#2ee6d6", "#e9f8f5"),
+        primary="#3FD3C4", primary_glow="rgba(63,211,196,0.18)",
+        light_primary="#0B746C",
+        secondary="#9A8F6E", tertiary=None,
+        bubble_me_stops=("#0E7A72", "#0E7A72"), bubble_me_text="#FFFFFF",
+        emphasis_stops=("#0E7A72", "#0C7F76"),
         bg_override=None,
-        light_bubble_me_stops=("#18a99c", "#5fd8cb"),
-        light_emphasis_stops=("#0d9589", "#8fe8dd"),   # 起点与 light_primary 同步(三锚点 3.70/3.36/3.13); 原 #0e9d90 对 bg_end 仅 2.85
+        light_bubble_me_stops=("#0C7F76", "#0C7F76"),
+        light_emphasis_stops=("#0C7F76", "#0A6A63"),
     ),
     "kelsier": PersonaAccent(
         key="kelsier", label="凯尔希",
-        primary="#b9c2c9", primary_glow="rgba(185,194,201,0.22)",
-        light_primary="#7b8692",   # 对比度修正: 对 bg_card/bg_start/bg_end 3.71/3.37/3.14 (原 #86929f 对 bg_end 仅 2.68, 仅白底达标)
-        secondary="#2fae7a", tertiary="#c9a961",
-        bubble_me_stops=("#4a5a63", "#7d8f99"), bubble_me_text="#ffffff",
-        emphasis_stops=("#8b98a5", "#c9d2d9"),
+        primary="#B6C4CC", primary_glow="rgba(182,196,204,0.16)",
+        light_primary="#4A5A63",
+        secondary="#7E8F86", tertiary="#A89362",
+        bubble_me_stops=("#4A5A63", "#4A5A63"), bubble_me_text="#FFFFFF",
+        emphasis_stops=("#4A5A63", "#3B4A52"),
         bg_override=None,
-        light_bubble_me_stops=("#5f6f7a", "#7b8a97"),   # 对比度修正: 亮端压暗(亮度<=0.30), 原 #93a2ae 对白字仅 2.62
-        light_emphasis_stops=("#5f6f7a", "#86929f"),   # 浅色加深版(原 #8b98a5 对白底仅 2.94 不达标)
+        light_bubble_me_stops=("#4A5A63", "#4A5A63"),
+        light_emphasis_stops=("#4A5A63", "#3B4A52"),
     ),
     "puresis": PersonaAccent(
         key="puresis", label="普瑞赛斯",
-        primary="#a98cf0", primary_glow="rgba(169,140,240,0.25)",
-        light_primary="#6a48c8",
-        secondary="#ffffff", tertiary=None,
-        # 气泡亮端压暗(亮度<=0.30, 保持色相): 原 #a98cf0 对白字仅 2.73
-        bubble_me_stops=("#5b3fb0", "#8f6fd8"), bubble_me_text="#ffffff",
-        emphasis_stops=("#a98cf0", "#ffffff"),
-        bg_override=("#34313f", "#282533"),   # v2 墨空底上的紫黑变体（2026-11-01, 仅深色）
-        light_bubble_me_stops=("#6a48c8", "#8f6fd8"),
-        light_emphasis_stops=("#6a48c8", "#c9b6ff"),
+        primary="#B49BFF", primary_glow="rgba(180,155,255,0.18)",
+        light_primary="#6A48C8",
+        secondary="#C9C2D8", tertiary=None,
+        bubble_me_stops=("#6A48C8", "#6A48C8"), bubble_me_text="#FFFFFF",
+        emphasis_stops=("#6A48C8", "#553A9E"),
+        bg_override=None,
+        light_bubble_me_stops=("#6A48C8", "#6A48C8"),
+        light_emphasis_stops=("#6A48C8", "#553A9E"),
     ),
-    # 大肥鱼(DeepSeek 鲸鱼娘): 主色取她那条围裙上的鲸蓝, 次级是白蕾丝/白腹,
-    # 第三色是水花青。深色底 #0b0f16 上 #4d9fe8 对比 6.7; 浅色档 #1f6fb5 对白底
-    # 5.3、对 bg_end #e9ecf5 4.7 —— 都过 4.5(正文级), 对比度门禁逐条盖着。
     "dafeiyu": PersonaAccent(
         key="dafeiyu", label="大肥鱼",
-        primary="#4d9fe8", primary_glow="rgba(77,159,232,0.24)",
-        light_primary="#1f6fb5",
-        secondary="#ffffff", tertiary="#7fd6e8",
-        bubble_me_stops=("#1b5a94", "#3f8fd6"), bubble_me_text="#ffffff",
-        emphasis_stops=("#4d9fe8", "#a9d4f5"),
+        primary="#6FB6F2", primary_glow="rgba(111,182,242,0.18)",
+        light_primary="#1F6FB5",
+        secondary="#9FB3C2", tertiary="#7FD6E8",
+        bubble_me_stops=("#1F6FB5", "#1F6FB5"), bubble_me_text="#FFFFFF",
+        emphasis_stops=("#1F6FB5", "#175A93"),
         bg_override=None,
-        light_bubble_me_stops=("#1f6fb5", "#2a72b8"),
-        light_emphasis_stops=("#1f6fb5", "#7fb8e8"),
+        light_bubble_me_stops=("#1F6FB5", "#1F6FB5"),
+        light_emphasis_stops=("#1F6FB5", "#175A93"),
     ),
 })
 
@@ -198,10 +193,10 @@ BUBBLE_ME_ANGLE = 130    # 用户气泡渐变角度(消费方: glass_decor.glass
 # 所以把值改成 180 追认竖直、并让渲染**真的读它**(见 bg_gradient_line), spec §3.1/§3.2 同步更正。
 # 消费门禁: tests/test_chat_theme_switch.py 的两条(拨动本常量, 断表跟不跟、像素转不转轴)。
 BG_ANGLE = 180
-EMPHASIS_TEXT = "#100f0f"  # 强调件(渐变徽记)文字色: v2 取 Flexoki ink(墨), 与纸窗正文同源; 浅端 >=3.0 实测最低 8.6+
-RADIUS = MappingProxyType({"card": 16, "bubble": 16, "bubble_tail": 6, "button": 10, "input": 20, "drawer": 20})
-SPACING = (4, 8, 12, 16, 24, 32)
-FONT_SIZES = MappingProxyType({"body": 15, "sub": 13, "hint": 11})
+EMPHASIS_TEXT = "#FFFFFF"  # v3: 强调件上的文字只走白/黑两选一
+RADIUS = MappingProxyType({"card": 10, "bubble": 10, "bubble_tail": 3, "button": 8, "input": 10, "drawer": 0})
+SPACING = (4, 8, 12, 16, 24, 32, 40, 48)   # 8 档, 基数 4
+FONT_SIZES = MappingProxyType({"display": 22, "title": 17, "body": 15, "sub": 13, "hint": 11})
 
 # 设计稿基准(px) —— 全部字号换算的唯一基准常数。user base == 它时, 缩放是恒等
 # 映射(设计值即像素值), 故既有 13px 契约零漂移。此前这个 13 散在 styles 的

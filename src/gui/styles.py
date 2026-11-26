@@ -484,31 +484,18 @@ def color_alpha(hex_color: str, alpha: int) -> str:
 
 
 def get_menu_style() -> str:
-    # v2(2026-11-01 批 N4): 菜单是次级界面最后一块旧 Theme 取色 —— 迁令牌,
-    # 深/浅跟随当前模式, 角色强调色跟随 PersonaAccent。
+    """右键菜单样式（v3：实底 + 1px 边，无圆角浮岛）。"""
+    from .theme_v3 import MENU_QSS
     t = resolved_tokens()
-    return f"""
-        QMenu {{
-            background: {t['overlay_bg']};
-            color: {t['text_primary']};
-            border: 1px solid {t['border']};
-            padding: 6px;
-            border-radius: 10px;
-        }}
-        QMenu::item {{
-            padding: 8px 28px;
-            border-radius: 6px;
-        }}
-        QMenu::item:selected {{
-            background: {t['bg_hover']};
-            color: {t['text_primary']};
-        }}
-        QMenu::separator {{
-            height: 1px;
-            background: {t['border_soft']};
-            margin: 4px 10px;
-        }}
-    """
+    return MENU_QSS % {
+        "menu_bg": t["overlay_bg"],
+        "text_primary": t["text_primary"],
+        "border": t["border"],
+        "border_soft": t["border_soft"],
+        "hover": t["bg_hover"],
+        # 菜单字号跟用户设置走（原先是字面 13px，改字号对菜单无效）
+        "menu_font_px": chat_font_px(t["font_sizes"]["sub"]),
+    }
 
 
 def get_titlebar_style() -> str:
@@ -582,72 +569,8 @@ def get_titlebar_style() -> str:
 
     本函数只管色/形, 与 #GlassCallStatus 那批同口径。
     """
-    tok = resolved_tokens()
-    return f"""
-        QWidget#titleBar {{
-            background: {tok['bg_container']};
-            border-top-left-radius: 8px;
-            border-top-right-radius: 8px;
-        }}
-        QLabel#titleBarLogo {{
-            color: {tok['primary']};
-            background: transparent;
-            border: none;
-        }}
-        QLabel#titleBarTitle {{
-            color: {tok['text_primary']};
-            background: transparent;
-            border: none;
-            letter-spacing: 4px;
-        }}
-        QLabel#titleBarPersona,
-        QLabel#titleBarWechat {{
-            color: {tok['text_hint']};
-            background: transparent;
-            border: none;
-        }}
-        QLabel#titleBarPersona {{
-            margin-left: 8px;
-        }}
-        /* 微信状态: 只认属性, 不认内联表 —— WeChatController 改的是 wxState
-           属性(改完 unpolish/polish), 色由这里下发。这样状态色跟得上主题/人设
-           切换, 也**不会**在标签上留内联表压过本条。
-           注意 `idle`(未连接/停止)**故意不列**: 它取上面那条基础 text_hint。 */
-        QLabel#titleBarWechat[wxState="connecting"],
-        QLabel#titleBarWechat[wxState="scanned"] {{
-            color: {tok['warning']};
-        }}
-        QLabel#titleBarWechat[wxState="qr"] {{
-            color: {tok['primary']};
-        }}
-        QLabel#titleBarWechat[wxState="connected"] {{
-            color: {tok['success']};
-        }}
-        QLabel#titleBarWechat[wxState="expired"],
-        QLabel#titleBarWechat[wxState="error"] {{
-            color: {tok['error']};
-        }}
-        QPushButton#titleBarSettings,
-        QPushButton#titleBarMin,
-        QPushButton#titleBarClose {{
-            background: transparent;
-            color: {tok['text_hint']};
-            border: none;
-            border-radius: {tok['radius']['button']}px;
-        }}
-        QPushButton#titleBarSettings:hover {{
-            color: {tok['primary']};
-            background: {color_alpha(tok['primary'], 10)};
-        }}
-        QPushButton#titleBarMin:hover {{
-            color: {tok['text_secondary']};
-            background: {color_alpha(tok['text_secondary'], 10)};
-        }}
-        QPushButton#titleBarClose:hover {{
-            color: {tok['error']};
-            background: {color_alpha(tok['error'], 10)};
-        }}
-    """
+    from .theme_v3 import titlebar_qss
+    return titlebar_qss()
 
 
 def get_persona_header_style() -> str:
@@ -662,13 +585,8 @@ def get_persona_header_style() -> str:
     (实拍过, 变体 C)。`border-bottom` 还是旧 Theme 的 `divider`, 与条**下沿**那道
     3px(`sw_decor.NeonDivider`)是两件事: 那道在条与头部**之间**, 这道在头部**底下**。
     """
-    tok = resolved_tokens()
-    return f"""
-        QWidget#personaHeader {{
-            background: {tok['bg_container']};
-            border-bottom: 1px solid {tok['border_soft']};
-        }}
-    """
+    from .theme_v3 import persona_header_qss
+    return persona_header_qss()
 
 # 角色头部三条文字: (属性名, 令牌键, 附加声明)
 # 这张表是**对外契约** —— main_window 的构造期与刷新型两个调用点都按它下发。

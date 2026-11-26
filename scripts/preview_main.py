@@ -136,7 +136,7 @@ def _sandbox(tmp: Path):
     memory_service._memory_dir = lambda: mem
     # 四个延迟回调必须挡: 真跑起来就是打网络 / 起微信桥接 / 拉天气 / 写项目根下的
     # data/cache/db_state.json(沙箱外)。QTimer.singleShot 的静态定时器停不掉, 只能换实现。
-    for name in ("_auto_start_wechat", "_check_api_health",
+    for name in ("_check_api_health",
                  "_update_realtime_info", "_db_health_check"):
         setattr(main_window.MainWindow, name, lambda self: None)
     # 托盘的 QSystemTrayIcon 与出图无关: 四个组合会留四个托盘图标, 换空实现

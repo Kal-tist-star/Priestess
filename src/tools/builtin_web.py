@@ -46,6 +46,20 @@ from .spec import (
 
 logger = logging.getLogger(__name__)
 
+# RFC 2544 基准测试段。Clash / mihomo 等代理默认拿 198.18.0.0/15 做 fake-ip：
+# 开代理的机器上**任何域名**都解析到这里，若按"私网"拒掉，open_url 会整条废掉
+# （2026-11-12 本机实测：example.com → 198.18.0.144，网页工具全红）。它不是任何
+# 真实内网设备会占的段（私有地址是 10/8、172.16/12、192.168/16），放行不放松
+# SSRF 主防线 —— 真正的内网段仍然全拒。
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _blocked_ip(ip) -> bool:
+    """这个 IP 是否落在"她不该去戳"的范围里。"""
+    if ip.version == 4 and ip in _FAKE_IP_NET:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 
@@ -103,7 +117,7 @@ def _private_reason(host: str) -> str:
     except ValueError:
         pass
     else:
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if _blocked_ip(ip):
             return f"不许访问内网地址（{host}）"
         return ""
     # 域名：解析一次，任何一个私网结果都拒（CDN 场景多结果很常见）
@@ -116,7 +130,7 @@ def _private_reason(host: str) -> str:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if _blocked_ip(ip):
             return f"不许访问内网地址（{host}）"
     return ""
 

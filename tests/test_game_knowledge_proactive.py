@@ -51,23 +51,24 @@ def test_g2_game_event_consumption():
     screen.matched_keywords = []
     screen.current_game = "deltaforce_beacon"
     screen.battle_status = "active"
-    screen.pending_events = [{"type": "combat_start", "ts": 0}]
+    now = datetime(2026, 9, 22, 20, 0, 0)
+    screen.pending_events = [{"type": "combat_start", "ts": now.timestamp()}]
     pro = ProactiveSystem.__new__(ProactiveSystem)
     pro._persona = "银狼"
     pro._screen = screen
     pro._last_game_event = None
-    now = datetime(2026, 9, 22, 20, 0, 0)
     result = ProactiveSystem._check_game_event(pro, now)
     assert result is not None
     assert result["type"] == "游戏事件" and result["priority"] == 0.9
     assert result["content"], "模板内容非空"
-    assert screen.pending_events == [], "消费后队列清空"
+    assert screen.pending_events == [result["game_event"]]
+    pro._last_game_event = now  # 已送达后进入独立冷却
     # 冷却 60s: 再有事件也不触发
-    screen.pending_events = [{"type": "combat_end", "ts": 0}]
+    screen.pending_events = [{"type": "combat_end", "ts": now.timestamp() + 30}]
     assert ProactiveSystem._check_game_event(pro, now + timedelta(seconds=30)) is None
-    assert screen.pending_events == [], "冷却期内事件放弃(防积压突刺)"
+    assert screen.pending_events  # 候选检查不会消费事件
     # 冷却过后恢复(重新放事件 —— 冷却期按设计已清空)
-    screen.pending_events = [{"type": "combat_end", "ts": 0}]
+    screen.pending_events = [{"type": "combat_end", "ts": now.timestamp() + 61}]
     assert ProactiveSystem._check_game_event(pro, now + timedelta(seconds=61)) is not None
 
 

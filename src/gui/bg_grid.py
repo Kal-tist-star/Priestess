@@ -1,7 +1,7 @@
 """背景效果 V4 — 六边形/网格/点阵底纹 + 漂移动画 + 多层叠加
 
 模式:
-- MODE_HEX:  六边形蜂窝底纹（默认）
+- MODE_DOT:  点阵底纹（默认，2026-10-31 对齐 mockup-方向D；六边形退役为可选档）
 - MODE_GRID: 方格底纹
 - MODE_DOT:  点阵底纹
 """
@@ -38,7 +38,7 @@ class BackgroundGrid(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._mode = MODE_HEX
+        self._mode = MODE_DOT   # 2026-10-31: 布局 D 贴面 —— 预览图是点阵不是蜂窝
         self._drift_offset = 0.0
         self._drift_x = 0.0
         self._drift_y = 0.0

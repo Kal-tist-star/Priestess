@@ -117,6 +117,9 @@ FAST = (
     # 批次 5e: 大肥鱼入库 —— 加载白名单/定稿三点进 prompt/语言技能不回落
     # 银狼(串腔事故)/采样参数/生活日程/edge-tts 路由 (2026-10-25)
     "test_persona_dafeiyu.py",
+    # 普瑞塞斯语言层校准 (2026-11-03): 不报数字做关心 / 台词与
+    # default_personas 定稿同源 / 沉默是正式选项 / 不涨成第二份人设
+    "test_persona_puresis_lang.py",
     # 她先开口 (2026-10-26): 观察员只记账不拍板/群渠道物理存在性/
     # 群求助频控/渠道自选解析 —— 所有判断归她, 护栏管节奏
     "test_proactive_qq.py",
@@ -131,6 +134,11 @@ FAST = (
     "test_realtime_info.py",
     "test_qq_bridge.py",
     "test_qq_responder.py",
+    # QQ 多开(2026-11-03): 单桥语义不变 / 一个号一个桥 / 坏一条不连坐 / 状态文件按 persona 分
+    "test_qq_multi_bridge.py",
+    # 角色卡「接上 QQ」(2026-11-03): 点按钮只写请求不就地起桥 / 严格取号不借号 /
+    # 起桥后四张列表等长 / 端口撞车说清是谁占的 / 主桥不许在这里断
+    "test_bridge_control.py",
     # B4 语音消息: 该发才发 / 合成失败补投文字 / 隐私闸整条不发 (2026-10-23)
     "test_qq_voice.py",
     # B4 发说说: 一天一条 / 窗口外不发 / 发送失败素材留着 (2026-10-23)
@@ -237,6 +245,16 @@ FAST = (
     # 外加规格自检（描述太短、schema 不是 object、参数缺 description、
     # 同名重复注册）与分组开关（computer 组不随升级自动出现）。
     "test_tools_spec.py",
+    # dsh 外部 agent 工具(2026-11-02): 21 用例 / 2.2s，不联网、不起子进程
+    # (假 _Proc + tmp data 根)。守三件"错了会真出事"的东西：owner_only 让群
+    # 里看不见它(群消息会飞到别人屏幕上)/cwd 只能在 workspace 内(边界一破
+    # 等于整个盘)/状态机四种措辞(把"还在跑"说成"跑完了"比说错失败严重得多)。
+    "test_tools_dsh.py",
+    # ComfyUI 工具(2026-11-02): 13 用例 / 2.4s，不起服务、不联网、不碰显卡
+    # (server_up/_post 全被 monkeypatch，state 落 tmp data 根)。守的是 UI 格式
+    # → API 格式那一层：控件顺序对位、seed 后面 control_after_generate 要跳过
+    # (错一格服务端不报错，只是拿错的步数去跑)、连线的 link 要变成 [节点, 槽位]。
+    "test_tools_comfy.py",
     # 工具循环(2026-10-27): 12 用例 / 1.0s，假 api_client 不联网。守的是
     # "先看一眼再决定"的多拍边界——步数上限(G-T1)/同名同参不重跑(G-T2)/
     # 参数坏掉回给她自己改(G-T3)/跑完没正文要补一句(G-T4)/provider 不支持
@@ -274,7 +292,20 @@ FAST = (
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
 KNOWN_SLOW = (
+    "test_startup_loading.py",  # 启动阻断、按需模型与跨线程加载
+    "test_reply_pipeline.py",  # 普通/流式共享工具、记忆、取消与订阅契约
+    "test_request_context.py",  # 四提供商请求边界与取消，异步客户端替身
+    "test_reply_requests.py",  # 真实聊天区与桌面请求生命周期
+    "test_reply_scope.py",  # 跨 await / GUI 归属，含 Qt 导入
+    "test_state_lock.py",  # 真实跨进程争用，不放提交前快档
+    "test_qq_card_online_state.py",  # 角色卡 Qt 在线状态
+
     "test_chat_glass.py",
+    "test_chat_history.py",  # 历史分页/滚动锚/原位主题，真实Qt布局与延迟回调
+    "test_chat_composer.py",  # A2a 输入确认、草稿和失败重试，真实Qt交互
+    "test_input_flow.py",  # A2a 后台提交、取消和图片入口
+    "test_input_persistence.py",  # A2a SQLite迁移、锁竞争和提交去重
+    "test_desktop_restore.py",  # A2a 精确恢复、导航保存与退出边界
     "test_fonts_bundled.py",     # v2 随包字体: 注册行为要真 Qt QFontDatabase
     "test_chat_theme_switch.py",
     "test_glass_drawer.py",
@@ -302,6 +333,14 @@ KNOWN_SLOW = (
     # 断言强度一点没降, 只是从"每次提交前跑"改成"慢档跑"。
     "test_outbox.py",
     "test_tts_switch.py",
+    # GPT-SoVITS 音色目录(2026-11-26): 假运行时 + 一次 setup 1.1s, 断言全在
+    # 纯逻辑层(自定义 catbar 参数、重启后复检、并发切音色的拒绝路径)。
+    # **够快本该进 FAST**, 但 FAST 已钉在 125 满额, 依 test_pet_enabled_flag.py
+    # 先例放慢档; 真要提它进快档, 先腾一个名额再挪。
+    "test_gpt_sovits_voices.py",
+    # 主动投递(2026-11-26): 桌面/QQ 双通道、重试与重启、失败落库,
+    # 全程假件不建窗口, 17 用例里本文件只占 0.3s —— 同样因 FAST 满额才放这。
+    "test_proactive_delivery.py",
 )
 
 # 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到

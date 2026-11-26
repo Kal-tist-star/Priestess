@@ -87,6 +87,7 @@ async def chat_with_tools(
     allowed_dangers=None,
     allow_plain_fallback: bool = True,
     exclude_tools=None,
+    plain_fallback=None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """带工具的一次对话。返回 ``(最终文本, 工具轨迹)``。
 
@@ -96,11 +97,16 @@ async def chat_with_tools(
     work = [dict(m) for m in messages]
     trace: List[Dict[str, Any]] = []
 
+    async def plain(context):
+        if plain_fallback is not None:
+            return await plain_fallback(context)
+        return await api_client.chat(messages=context, persona=persona, scene=scene)
+
     specs = registry.subset(groups=groups, entry=entry,
                             owner_only_ok=ctx.owner_ok(),
                             allowed_dangers=allowed_dangers)
     if not specs:
-        text = await api_client.chat(messages=messages, persona=persona, scene=scene)
+        text = await plain(messages)
         return text, trace
 
     schemas = [s.to_openai_schema() for s in specs]
@@ -115,7 +121,7 @@ async def chat_with_tools(
             if not allow_plain_fallback:
                 raise ToolUnsupportedError(str(reply.unsupported))
             logger.info("工具调用被降级（%s），走纯文本路径", reply.unsupported)
-            text = await api_client.chat(messages=messages, persona=persona, scene=scene)
+            text = await plain(messages)
             return text, trace
 
         if not reply.tool_calls:
@@ -180,9 +186,12 @@ async def chat_with_tools(
     # 工具都跑完了，她一句正文都没说 —— 主人那边会是空白。用已完整的上下文
     # 再要一句总结（不带工具表，逼她说话）。
     try:
-        text = await api_client.chat(messages=work, persona=persona, scene=scene)
+        text = await plain(work)
         return (text or ""), trace
     except Exception as exc:      # noqa: BLE001 - 收尾失败也不能让整轮消失
+        from .reply_generation import ReplyStreamInterrupted
+        if isinstance(exc, ReplyStreamInterrupted):
+            raise
         logger.warning("工具后补正文失败: %s", exc)
         return last, trace
 

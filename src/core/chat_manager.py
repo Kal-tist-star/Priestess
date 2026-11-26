@@ -11,16 +11,19 @@ from datetime import datetime
 
 from ..utils.text_cleaner import clean_for_storage
 
-from ..models.chat_message import ChatMessage, ChatSession
+from ..models.chat_message import ChatMessage, ChatSession, is_silent_reply
 
 from .api_client import APIClient
 
 from ..services.storage_service import StorageService
+from ..services.storage_input import UserMessageSaveError as UserMessageSaveError
 
 from ..services.summary_service import SummaryService
 
 from ..utils.logger import get_logger
 
+from .reply_scope import ReplyScopeMixin, bound_reply, check_reply_cancelled
+from .reply_generation import ReplyStreamInterrupted, ReplySaveError
 from .chat_parts.service_getters import ServiceGettersMixin
 from .chat_parts.contact_view import ContactViewMixin
 from .chat_parts.text_postprocess import TextPostprocessMixin
@@ -180,7 +183,7 @@ def _proactive_search(text: str, persona_name: str) -> str:
     return ""
 
 
-class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, GameMiscMixin, SessionOpsMixin, PromptContextMixin, PostReplyFanoutMixin):
+class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, GameMiscMixin, SessionOpsMixin, PromptContextMixin, PostReplyFanoutMixin):
 
     """聊天管理器
 
@@ -230,6 +233,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         self._emotion_trackers = {}    # 每人设独立轨迹
 
         self._mood_engines = {}        # 每人设独立心情
+
+        self._homeostases = {}         # 每人设独立内稳态（能量/社交/新鲜感/疲劳）
 
         self._relationship_stages = {} # 每人设独立关系（B1 P1 起键 = (persona, contact_id)）
 
@@ -309,14 +314,29 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
                          trust_tier: int = None, *, sender_id: str = None,
                          sender_name: str = None, group_id: str = None,
                          is_group: bool = False,
-                         at_self: bool = False) -> Optional[ChatMessage]:
+                         at_self: bool = False, submission_id: str = None) -> ChatMessage:
 
-        """记录一条用户消息。B1 P1: contact_id/trust_tier 写进 metadata —— 那是
-        "这条话是谁说的"唯一落点；都不给时与今天逐字节相同（只有 is_game_mode）。"""
-
+        """同步提交入口；成功提交后才更新内存和输入后处理。"""
         self._ensure_session()
+        session = self.current_session
+        message = self.prepare_user_message(
+            content, contact_id, trust_tier, sender_id=sender_id,
+            sender_name=sender_name, group_id=group_id, is_group=is_group,
+            at_self=at_self, submission_id=submission_id)
+        committed, inserted = self.storage.commit_user_message(
+            session, message, message.metadata['submission_id'])
+        return self.accept_user_message(session, committed, inserted)
 
-        metadata = {"is_game_mode": self.is_game_mode}
+    def prepare_user_message(self, content: str, contact_id: str = None,
+                             trust_tier: int = None, *, sender_id: str = None,
+                             sender_name: str = None, group_id: str = None,
+                             is_group: bool = False, at_self: bool = False,
+                             submission_id: str = None) -> ChatMessage:
+        """构造待提交输入，不修改会话；桌面可仅把存储步骤交给后台线程。"""
+        import uuid
+
+        metadata = {"is_game_mode": self.is_game_mode,
+                    "submission_id": submission_id or uuid.uuid4().hex}
 
         if contact_id:
             metadata["contact_id"] = contact_id
@@ -333,20 +353,38 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         if at_self:
             metadata["at_self"] = True
 
-        message = ChatMessage(role="user", content=content, metadata=metadata)
-        self.current_session.add_message(message)
-        self.storage.add_message(self.current_session.id, message)
-        # 立即保存会话，确保 PC/微信双向同步
-        self.storage.save_session(self.current_session)
-        try:  # A 线 P3 收敛: 她刚被理了, "没人回应"计数归零
-            self._get_proactive(self.current_session.persona_id).note_user_reply()
-        except Exception:
-            pass
+        return ChatMessage(role="user", content=content, metadata=metadata)
+
+    def accept_user_message(self, session, message, inserted) -> ChatMessage:
+        """在调用线程确认提交；同一提交编号不会重复追加或触发副作用。"""
+        submission_id = (message.metadata or {}).get('submission_id')
+        existing = next((item for item in session.messages
+                         if submission_id and (item.metadata or {}).get('submission_id') == submission_id), None)
+        if existing is not None:
+            return existing
+        session.add_message(message)
+        if not inserted:
+            return message
+        from ..utils.contact_ids import is_owner_contact
+        meta = message.metadata or {}
+        contact = meta.get("contact_id") or (session.metadata or {}).get("contact_id")
+        if not meta.get("is_group") and is_owner_contact(contact, session.persona_id):
+            try:
+                self._get_proactive(session.persona_id).note_user_reply()
+                self._get_episodic(session.persona_id).observe_follow_up(
+                    message.content, message.timestamp, submission_id=submission_id or "",
+                    previous=session.messages[-2].content if len(session.messages) >= 2 else "")
+            except Exception:
+                logger.exception("更新主动联系状态失败")
         try:  # A 线 P4: 她在忙且是不可打断的事, 你连着说两句她就放下手柄
-            who = self.current_session.persona_id
+            who = session.persona_id
             if self._get_life_sim(who).note_user_tapped():
                 self._get_mood_engine(who).apply_event(
                     1.0, source="interrupted", weight=1.0 / 3.0)
+        except Exception:
+            pass
+        try:  # 内稳态: 有人说话了 = 社交被喂了一口, 同时消耗一点精力
+            self._get_homeostasis(session.persona_id).satisfy("chat")
         except Exception:
             pass
         return message
@@ -404,7 +442,18 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
         return result.messages
 
 
-    async def get_ai_response(self) -> Optional[ChatMessage]:
+    def _commit_reply(self, message):
+        """正文确认落库后才进入内存与后处理；会话元数据失败独立反馈。"""
+        session = self.current_session
+        if not self.storage.add_message(session.id, message):
+            raise ReplySaveError("回复保存失败，请检查数据库状态")
+        session.add_message(message)
+        if not self.storage.save_session(session):
+            message.metadata["session_save_failed"] = True
+        return message
+
+    @bound_reply
+    async def get_ai_response(self, *, _generation=None) -> Optional[ChatMessage]:
 
         if not self.current_session or not self.current_session.messages:
 
@@ -458,15 +507,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
             recent = self.current_session.get_last_n_messages(max_history * 2)
 
-            api_messages = [msg.to_api_format() for msg in recent]
-
-        # 清理旧消息中的动作描述（不污染AI上下文）
-
-        for m in api_messages:
-
-            if m["role"] == "assistant":
-
-                m["content"] = self._humanize_response(m["content"])
+            api_messages = [msg.to_api_format() for msg in recent if not is_silent_reply(msg)]
 
 
 
@@ -474,7 +515,8 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
         analyzer = self._get_emotion_analyzer()
 
-        history_dicts = [{"role": m.role, "content": m.content} for m in recent]
+        history_dicts = [{"role": m.role, "content": m.content}
+                         for m in recent if not is_silent_reply(m)]
 
         user_emotion = analyzer.analyze(last_user_msg.content, history_dicts)
 
@@ -593,7 +635,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
         conv_mode_mgr = self._get_conversation_mode(persona.name)
 
-        conv_mode = conv_mode_mgr.update(
+        conv_mode_mgr.update(
 
             last_user_msg.content, user_emotion,
 
@@ -625,43 +667,26 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
 
 
-        # 沉默决策（现在由人格核心的驱动力参与决策）
+        # 先看对方这句在接什么。群里上一条提议可能是对另一位成员说的。
+        from ..services.intent_engine import detect_intent, intent_to_prompt_hint
 
-        proactive = self._get_proactive(persona.name)
+        turn_history = [] if (last_user_msg.metadata or {}).get("is_group") else history_dicts
+        intent_result = detect_intent(last_user_msg.content, turn_history)
+        reply = intent_result["reply"]
+        if reply is None:
+            reply = self._get_proactive(persona.name).should_reply(last_user_msg.content, mood_engine.mood)
+        if not reply:
 
-        if not proactive.should_reply(last_user_msg.content, mood_engine.mood):
-
-            # 不回复——但仍然记录情感和记忆
-
-            silence_msg = ChatMessage(
+            # 用户输入已单独提交；静默是本轮结果，并无助手发言可入库。
+            return ChatMessage(
 
                 role="assistant",
 
-                content="[已读不回]",
+                content="",
 
                 metadata={"is_game_mode": self.is_game_mode, "persona": persona.name, "silence": True}
 
             )
-
-            self.current_session.add_message(silence_msg)
-
-            self.storage.add_message(self.current_session.id, silence_msg)
-
-            mem = self._get_memory()
-
-            if mem:
-
-                try:
-
-                    mem.record_exchange(persona.name, last_user_msg.content, "[沉默]")
-
-                except Exception:
-
-                    pass
-
-            return silence_msg
-
-
 
         mem = self._get_memory()
 
@@ -671,7 +696,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
             mem, persona.name,
 
-            is_call_mode=False, is_local=self._is_local,
+            is_call_mode=bool(_generation and _generation.is_call_mode), is_local=self._is_local,
 
             emotion_state=user_emotion,
 
@@ -809,13 +834,11 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
 
 
-        # 意图识别
-
-        from ..services.intent_engine import detect_intent, intent_to_prompt_hint
-
-        intent_result = detect_intent(last_user_msg.content, history_dicts)
-
+        from config.persona_language_skills import build_turn_language_hint
         intent_hint = intent_to_prompt_hint(intent_result)
+        language_hint = build_turn_language_hint(
+            persona.name, intent_result["intent"], last_user_msg.content
+        ) if intent_hint or intent_result["intent"] == "chat" else ""
 
 
 
@@ -823,7 +846,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
             f"\n\n[此刻{now}。你对面的情绪:{user_emotion.discrete}。你心情:{mood_engine.mood}]\n"
 
-            f"{intent_hint}"
+            + "\n".join(hint for hint in (intent_hint, language_hint) if hint)
 
         )
 
@@ -868,7 +891,10 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
             # 局部 import 是刻意的 —— 工具层是可选的，装不上也要能聊天。
             from .tool_reply import reply_with_tools
 
-            response_text = await reply_with_tools(self, persona_copy, api_messages)
+            response_text = await reply_with_tools(
+                self, persona_copy, api_messages,
+                **({"generation": _generation} if _generation is not None else {}))
+            check_reply_cancelled()
 
 
 
@@ -933,20 +959,16 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
                                 "content": f"[系统搜索结果]\n{search_result}\n\n如果搜索结果和对话有关就用它回复，无关就忽略它继续聊。"})
 
-                            response_text = await self.api_client.chat(
-
-                                messages=api_messages,
-
-                                persona=persona_copy,
-
-                                is_game_mode=self.is_game_mode
-
-                            )
+                            from .tool_reply import plain_reply
+                            response_text = await plain_reply(
+                                self, persona_copy, api_messages, generation=_generation)
 
                             response_text = de_ai.process(response_text, persona=persona.name, mood=mood_engine.mood)
 
+                except ReplyStreamInterrupted:
+                    raise
                 except Exception as e:
-
+                    check_reply_cancelled()
                     logger.warning(f"搜索失败: {e}")
 
 
@@ -960,6 +982,7 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
             # 全程干净, 情绪只活在 metadata 里, 微信一行都不用改。
 
             clean_text, pet_emotion = clean_for_storage(response_text)
+            check_reply_cancelled()
 
 
 
@@ -991,23 +1014,20 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
             )
 
-            self.current_session.add_message(ai_message)
-
+            self._commit_reply(ai_message)
             self._note_sticker_usage(ai_message, persona.name)
-
-            # B2.1: QQ 会话的回复投进 outbox 等主人审; 桌面端 scope=None 直接返回
-
-            self._route_reply_outbound(getattr(ai_message, "content", "") or "", persona.name)
-
-            self.storage.add_message(self.current_session.id, ai_message)
-
-            # 立即保存会话，确保 PC/微信双向同步
-
-            self.storage.save_session(self.current_session)
+            try:
+                self._route_reply_outbound(ai_message.content or "", persona.name)
+            except Exception:
+                ai_message.metadata["outbound_failed"] = True
+                logger.exception("回复已保存，但出站路由失败")
 
             # 自动生成会话标题
 
-            self._maybe_update_session_title()
+            try:
+                self._maybe_update_session_title()
+            except Exception:
+                logger.exception("回复已保存，但会话标题更新失败")
 
 
 
@@ -1019,43 +1039,59 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
             # 就该是清洗后的正文(与入库那条同一个口径)。
 
-            self._run_post_reply_fanout(
+            try:
+                self._run_post_reply_fanout(
 
-                persona=persona,
+                    persona=persona,
 
-                last_user_msg=last_user_msg,
+                    last_user_msg=last_user_msg,
 
-                clean_text=clean_text,
+                    clean_text=clean_text,
 
-                response_text=response_text,
+                    response_text=response_text,
 
-                user_emotion=user_emotion,
+                    user_emotion=user_emotion,
 
-                emotion_trend=emotion_trend,
+                    emotion_trend=emotion_trend,
 
-                mood_engine=mood_engine,
+                    mood_engine=mood_engine,
 
-                relationship=relationship,
+                    relationship=relationship,
 
-                episodic=episodic,
+                    episodic=episodic,
 
-                mem=mem,
+                    mem=mem,
 
-                anchor_svc=anchor_svc,
+                    anchor_svc=anchor_svc,
 
-                _scope=_scope,
+                    _scope=_scope,
 
-            )
-
-
+                )
+            except Exception:
+                ai_message.metadata["post_reply_failed"] = True
+                logger.exception("回复已保存，但部分回复后处理失败")
 
 
             return ai_message
 
 
 
-        except Exception as e:
+        except ReplyStreamInterrupted as error:
+            check_reply_cancelled()
+            body = de_ai.process(error.text, persona=persona.name, mood=mood_engine.mood)
+            clean_text, pet_emotion = clean_for_storage(body)
+            partial = ChatMessage(role="assistant", content=clean_text, metadata={
+                "is_game_mode": self.is_game_mode, "persona": persona.name,
+                "reply_status": "partial", "pet_emotion": pet_emotion,
+            })
+            self._commit_reply(partial)
+            error.message = partial
+            raise
 
+        except ReplySaveError:
+            raise
+        except Exception as e:
+            check_reply_cancelled()
             logger.error(f"AI 回复失败: {e}")
 
             err_msg = ChatMessage(
@@ -1156,266 +1192,52 @@ class ChatManager(ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, G
 
         persona_name = self.current_session.persona_id
 
+        from ..utils.contact_ids import is_owner_contact
+        if not is_owner_contact(self._current_contact_scope(persona_name), persona_name):
+            return None
         proactive = self._get_proactive(persona_name)
 
-        return proactive.check()
-
-
-
-    async def get_ai_response_stream(self, is_call_mode: bool = True, is_game_mode: bool = None):
-
-        """流式获取 AI 回复——逐句 yield，用于通话模式即时 TTS
-
-
-
-        ⚠️ **已知边界(F6)**: 落库/落记忆的那一份走 `clean_for_storage`(与主路径同一个
-
-        出口), 但 **yield 出去的句子不保证干净** —— yield 的粒度是**句**, 而
-
-        `[情绪:开心]` 是整段回复的尾巴, 边流边剥就得猜"这个 `[` 是标记还是正文"。
-
-        所以通话模式的 TTS 可能把标记念出来。要收口只能在"标记不可能跨句"这个前提下
-
-        做, 而那是个会随模型输出漂移的假设, 本批不动。
-
-
-
-        ⚠️ 本函数**当前零调用者**(全仓 grep `get_ai_response_stream` 只有这一处定义)。
-
-        下面这版清洗是为"以后接上不会漏标记"设的, 不是修一个现网症状 —— 别把这次改动
-
-        当成"通话模式已验收"。
-
-        """
-
-        if not self.current_session or not self.current_session.messages:
-
-            return
-
-
-
-        last_user_msg = None
-
-        for msg in reversed(self.current_session.messages):
-
-            if msg.role == "user":
-
-                last_user_msg = msg
-
-                break
-
-        if not last_user_msg:
-
-            return
-
-
-
-        persona = self.persona_manager.get_persona(self.current_session.persona_id)
-
-        if not persona:
-
-            return
-
-
-
-        cfg = self._get_config()
-
-        # 优先使用摘要
-
-        api_messages = SummaryService.build_messages_with_summary(self.current_session)
-
-        if not api_messages:
-
-            max_history = min(cfg.config.max_history // 2, 100) or 10
-
-            recent = self.current_session.get_last_n_messages(max_history * 2)
-
-            api_messages = [msg.to_api_format() for msg in recent]
-
-        else:
-
-            recent = self.current_session.messages[-(len(api_messages)):]
-
-
-
-        mem = self._get_memory()
-
-
-
-        # 情感上下文（流式模式也注入）
-
-        analyzer = self._get_emotion_analyzer()
-
-        history_dicts = [{"role": m.role, "content": m.content} for m in recent]
-
-        user_emotion = analyzer.analyze(last_user_msg.content, history_dicts)
-
-        tracker = self._get_emotion_tracker(persona.name)
-
-        emotion_trend = tracker.update(user_emotion)
-
-        mood_engine = self._get_mood_engine(persona.name)
-
-        _scope = self._current_contact_scope(persona.name)
-        _state_scope = self._current_person_scope(persona.name)
-        relationship = self._get_relationship(persona.name, _state_scope)
-
-        episodic = self._get_episodic(persona.name, _scope)
-
-
-
-        # 人格核心（同样用于流式模式）
-
-        mood_engine.update(user_emotion, 0.5)
-
-        personality_core = self._get_personality_core(persona.name)
-
-        drive_behavior = personality_core.update(
-
-            user_emotion, mood_engine.mood, 0.5,
-
-            relationship_stage=relationship.get_stage() if relationship else "stranger",
-
-            intimacy=relationship.intimacy if relationship else 0,
-
-            trust=relationship.trust if relationship else 0,
-
-            chemistry=relationship.chemistry if relationship else 0,
-
-        )
-
-
-
-        full_prompt = self._build_full_system_prompt(
-
-            persona.get_system_prompt(is_local=self._is_local), mem, persona.name,
-
-            is_call_mode=is_call_mode, is_local=self._is_local,
-
-            emotion_state=user_emotion, emotion_trend=emotion_trend,
-
-            mood_engine=mood_engine, relationship=relationship, episodic=episodic,
-
-            personality_core=personality_core, drive_behavior=drive_behavior,
-
-        )
-
-
-
-        import copy
-
-        persona_copy = copy.copy(persona)
-
-        persona_copy.system_prompt = full_prompt
-
-
-
-        # 水位闸：流式这条路径与非流式共用同一道（2026-10-28）
-        api_messages = self._fit_context(api_messages, full_prompt, persona_copy)
-
-
-
-        full_text = ""
-
+        # 2026-10-30：主动频率跟着她的状态走。累极了就不打扰（"她都不想说话
+        # 了还在准点找你"是最出戏的一类 bug），想找人时把间隔缩短。
+        # 拿不到档案时 bias=0.5 → 间隔 1800 秒，与历史行为完全一致。
+        gap = None
         try:
-
-            async for sentence in self.api_client.chat_stream(
-
-                messages=api_messages,
-
-                persona=persona_copy,
-
-                is_game_mode=self.is_game_mode if is_game_mode is None else is_game_mode,
-
-                is_call_mode=True
-
-            ):
-
-                # 通话模式下也过滤动作描述（只保留情绪标签）
-
-                import re as _re2
-
-                clean = _re2.sub(r'（[^）]{1,15}）', '', sentence).strip()
-
-                content = clean or sentence
-
-                full_text += content
-
-                yield content
-
-
-
-            clean_text, _pet_emotion = clean_for_storage(full_text)
-
-
-
-            ai_message = ChatMessage(
-
-                role="assistant",
-
-                content=clean_text,
-
-                metadata={
-
-                    "is_game_mode": self.is_game_mode,
-
-                    "persona": persona.name,
-
-                    "temperature": persona.temperature,
-
-                }
-
+            from ..services.behavior_profile import (
+                PROACTIVE_MUTE_BELOW,
+                proactive_gap_seconds,
             )
 
-            self.current_session.add_message(ai_message)
+            bias = self._get_behavior_profile(persona_name).proactive_bias
+            if bias < PROACTIVE_MUTE_BELOW:
+                return None
+            gap = proactive_gap_seconds(bias)
+        except Exception:
+            pass
 
-            self._note_sticker_usage(ai_message, persona.name)
-
-            self.storage.add_message(self.current_session.id, ai_message)
-
-            self._route_reply_outbound(getattr(ai_message, "content", "") or "", persona.name)
-
-            if mem:
-
-                try:
-
-                    mem.record_exchange(persona.name, last_user_msg.content, clean_text)
-
-                except Exception:
-
-                    pass
+        return proactive.check(min_gap_sec=gap)
 
 
 
-        except Exception as e:
+    @bound_reply
+    async def get_ai_response_events(self, is_call_mode=False, is_game_mode=None):
+        """共享对话流程的输出订阅：逐句预览 + 正式结果/中断事件。"""
+        from contextlib import aclosing
+        from .reply_generation import reply_events
+        async with aclosing(reply_events(self, is_call_mode=is_call_mode,
+                                        is_game_mode=is_game_mode)) as events:
+            async for event in events:
+                yield event
 
-            logger.error(f"流式 AI 回复失败: {e}")
-
-            if full_text.strip():
-
-                clean_text, _pet_emotion = clean_for_storage(full_text)
-
-                ai_message = ChatMessage(
-
-                    role="assistant",
-
-                    content=clean_text,
-
-                    metadata={"is_game_mode": self.is_game_mode, "persona": persona.name}
-
-                )
-
-                self.current_session.add_message(ai_message)
-
-                self._note_sticker_usage(ai_message, persona.name)
-
-                self.storage.add_message(self.current_session.id, ai_message)
-
-                self._route_reply_outbound(full_text.strip(), persona.name)
-
-                yield full_text.strip()
-
-            raise
-
-
-
+    @bound_reply
+    async def get_ai_response_stream(self, is_call_mode=True, is_game_mode=None):
+        """兼容逐句接口；正式结果由 get_ai_response_events 的 completed 提供。"""
+        from contextlib import aclosing
+        async with aclosing(self.get_ai_response_events(
+                is_call_mode=is_call_mode, is_game_mode=is_game_mode)) as events:
+            async for event in events:
+                if event.kind == "sentence":
+                    yield event.text
+                elif event.kind == "partial":
+                    raise event.error
+                elif event.message and (event.message.metadata or {}).get("is_error"):
+                    raise RuntimeError(event.message.content)

@@ -20,6 +20,8 @@
 import os
 import random
 import time
+from datetime import datetime
+from pathlib import Path
 from PyQt6.QtWidgets import (
     QWidget, QLabel, QMenu, QVBoxLayout, QGraphicsDropShadowEffect,
 )
@@ -31,6 +33,7 @@ from .chibi_pet import _AVATAR_FILES          # 头像文件名只存一份, 别
 from .dpi import scale_pixmap
 from .design_tokens import FONT_SIZES
 from .pet_animation import FramePlayer
+from .pet_bubble import PetBubble
 from .styles import color_alpha, px_mono_font, resolved_tokens
 
 
@@ -64,7 +67,13 @@ class DesktopOverlay(QWidget):
         "love":  "Sticker PPG 15 Firefly 04.png",
     }
 
-    ASSETS_DIR = project_root() / "assets"   # 图源按角色走 PERSONA_ART 的**子目录名**
+    # ── 素材根 ──────────────────────────────────────────────────────────
+    # 默认就是仓库里的 assets/（图源按角色走 PERSONA_ART 的**子目录名**）。
+    # 允许用环境变量 PURESIS_ASSET_ROOT 整体换根，原因很实在：这台机器的工作目录
+    # 对**低完整性子进程**只读（DSH 沙箱给命令行的是 Low IL 令牌，而 D:\普瑞塞斯
+    # 没挂 Low 强制标签），脚本化抽帧只能先落到别处，再整体指过来。
+    # 换根只改"去哪儿找"，表里的相对路径（pet/dafeiyu）一个字都不用动。
+    ASSETS_DIR = Path(os.environ.get("PURESIS_ASSET_ROOT") or (project_root() / "assets"))
 
     # ── 角色 → 图源 (子目录, {情绪: 文件名}) ─────────────────────────────
     # 银狼/流萤有整套贴纸; 凯尔希/普瑞赛斯目前**只有一张头像**(assets/avatars),
@@ -74,11 +83,18 @@ class DesktopOverlay(QWidget):
     # 一处就是"名字对上了图对不上", 正是这次报障的形态)。
     KELSER_ART = {"idle": _AVATAR_FILES["凯尔希"]}
     PRIESTESS_ART = {"idle": _AVATAR_FILES["普瑞赛斯"]}
+    # 大肥鱼没有贴纸也没有头像, 只有 dsh-pet 那套 webm 抽出来的帧
+    # (assets/pet/dafeiyu, 256×256 RGBA)。静态回落取 Relax 的首帧:
+    # 动画那条路走得通时根本用不到它 —— 用不到不等于可以不写, assets/ 不进版本库,
+    # 全新 clone 上帧是空的, 这条回落就是"宁可回落也不白屏"的兜底。
+    DAFEIYU_ART = {"idle": "frame_000.png"}
     PERSONA_ART = {
         "银狼":     ("chibi", EMOTIONS),
         "流萤":     ("chibi", FIREFLY_EMOTIONS),
         "凯尔希":   ("avatars", KELSER_ART),
         "普瑞赛斯": ("avatars", PRIESTESS_ART),
+        # 子目录可以带层级: _update_image 用 Path 拼接, "pet/dafeiyu/Relax" 直接落到那套帧里
+        "大肥鱼":   ("pet/dafeiyu/Relax", DAFEIYU_ART),
     }
 
     # ── 角色 → 可换的外观(有序, 第一个是默认) ────────────────────────────
@@ -101,10 +117,24 @@ class DesktopOverlay(QWidget):
             ("sale14",  "时遗",   "pet/003_kalts_sale14"),
             ("kalts2",  "思衡托", "pet/1052_kalts2"),
         ),
+        # 大肥鱼那套不是方舟 Spine 渲的, 是 dsh-pet 插件 101 个 vp9 webm 里的五个抽出帧
+        # (待机呼吸休闲 / 点击回应-开心跃动 / 原地漂浮踏步 / 原地小憩沉眠 / 深度思考碎碎念)。
+        # 抽帧脚本与去黑底算法见 docs/ 下 dafeiyu 素材笔记; 目录名故意对齐
+        # ANIM_IDLE/SIT/SLEEP/MOVE/INTERACT 五个常量 ⇒ 换装/闲置三档/互动全都不用改代码。
+        # 只有一档: 它没有第二套皮肤。
+        "大肥鱼": (
+            ("default", "默认", "pet/dafeiyu"),
+        ),
     }
 
-    # 可播的动画名。方舟那套基建小人**一共就这 6 个动作, 且全是姿势不是表情**
-    # (模型只有 1 套皮肤, `data.skins.length == 1`, 没有表情差分)。所以不拿它们
+    # 哪些外观有**完整抽帧**（241 帧/动作）放在仓库外面。名字是登记表里 rel 的末段。
+    # 为什么只有它：assets/pet/dafeiyu 那套是早期等间隔抽的 32 帧，播起来快 7.5 倍；
+    # 全量抽帧一共产 25423 张、约 1.7GB，塞不进版本库，也写不进这台机器的
+    # `D:\普瑞塞斯`（低完整性级别进程只读），所以放在 `D:\AI\pet_frames` 由
+    # `PURESIS_FULL_FRAMES` 指过来。
+    FULL_FRAME_OUTFITS = ("dafeiyu",)
+
+    # 可播的动画名。方舟那套基建小人**一共就这 6 个动作, 且全是姿势不是表情**    # (模型只有 1 套皮肤, `data.skins.length == 1`, 没有表情差分)。所以不拿它们
     # 硬套情绪 —— 表里没有的情绪一律回落 ANIM_IDLE, 这是素材缺口的**如实**写法。
     ANIM_IDLE, ANIM_SIT, ANIM_SLEEP = "Relax", "Sit", "Sleep"
     ANIM_MOVE, ANIM_INTERACT = "Move", "Interact"
@@ -144,6 +174,80 @@ class DesktopOverlay(QWidget):
     REST_LADDER = (ANIM_IDLE, ANIM_SIT, ANIM_SLEEP)
     SIT_AFTER, SLEEP_AFTER = 30.0, 90.0
 
+    # ── 动作库：大肥鱼那套 106 个动作 ──────────────────────────────────
+    # 方舟三套是 Spine 渲的，只有 5 个姿势；大肥鱼那套是从 dsh-pet 插件的 **106 个
+    # vp9 webm 全量抽帧**来的，所以它才"闲得下来也找得到事做"。下面三张表只管大肥鱼：
+    # 别的角色 play() 直接返回 False，静默跳过，原有链路一行不动。
+    #
+    # 触发口只有三个，全挂在**已有的闲置状态机**上，不新开线程、不新开表：
+    #   ① 戳一下   → CLICK_REACTIONS 随机一条，播完靠 finished 回闲置档
+    #   ② 节日/饭点 → FESTIVAL_EGGS / MEAL_EGGS 命中就先播那个
+    #   ③ 纯闲得慌 → EGG_POOL 随机
+    #
+    # ⚠️ 只在**待机档空闲时**触发（判据是 `_player.name in ANIM_LOOPING`）：正在演
+    #    互动或上一个彩蛋时不打断 —— 与 `_on_idle_tick` 让台的理由是同一条。
+    # ⚠️ 表里的名字必须和 `assets/pet/dafeiyu/<名字>/` 目录逐字一致；写错不会报错，
+    #    只是 `play()` 返回 False 静默跳过（素材是可选增强，这是既定口径）。
+    CLICK_REACTIONS = (
+        ANIM_INTERACT, "点击回应-害羞惊讶", "点击回应-傲娇生气",
+        "点击回应-挠痒咯咯笑", "点击回应-元气挥手",
+    )
+    EGG_POOL = (
+        "东张西望", "照镜子", "撸猫", "哈欠连天", "超大伸懒腰", "悠闲哼歌",
+        "轻快摇摆舞", "轻快记录", "原地敲击桌面互动", "打瞌睡被惊醒",
+        "被吓一跳", "原地重力下蹲压缩", "原地专心玩魔方", "螃蟹走路",
+        "玩游戏气急败坏", "吹气球", "摇扇纳凉", "小幅度原地360度旋转展示",
+        "偷吃零食被抓住", "大口吃零食", "碎碎念-擦桌碎碎念", "碎碎念-对屏碎碎念",
+        "碎碎念-发呆碎碎念", "鲸鱼吐泡泡特效", "萌化小幽灵",
+        # 「工作状态-*」和「写代码」原来只在右键菜单里躺着，自动池一条都不收 ——
+        # 素材摆着不用，看着就像她除了卖萌什么都不干。收进来当普通动作
+        # （dsh-pet 里它们也就是权重池里的普通动画，不是事件驱动，README:63/81）。
+        "工作状态-垂头叹气冒汗", "工作状态-忙碌点按", "工作状态-清点归档",
+        "工作状态-雀跃庆祝", "工作状态-思考冒泡", "工作状态-原地踱步张望",
+        "写代码",
+    )
+    # 「余额-*」不进自动池：那六条是在**报钱包档位**（袋空/满溢/数金皱眉），
+    # 随机播出来等于跟用户说了一句假话。它们只走「查看余额」那条真取数的路，
+    # 现在留在右键菜单里可以手动点名。
+
+    # 公历节日（农历的按公历近似落点，差几天无所谓 —— 彩蛋是"今天有点不一样"，
+    # 不是节气公告；写死精确日期反而每年都要改）。
+    FESTIVAL_EGGS = {
+        "01-01": ("写福字", "收红包", "放烟花"),
+        "01-15": ("吃腊八粥",),
+        "02-14": ("凭空生花",),
+        "03-08": ("优雅女仆舞",),
+        "05-05": ("吃粽子",),
+        "06-01": ("可爱宅舞", "吹气球"),
+        "07-07": ("穿针乞巧",),
+        "08-15": ("中秋赏月吃月饼", "放孔明灯"),
+        "09-09": ("吃重阳糕", "插茱萸赏菊"),
+        "10-31": ("讨糖南瓜灯", "萌化小幽灵"),
+        "12-24": ("装点圣诞树", "拆礼物"),
+        "12-25": ("装点圣诞树", "拆礼物"),
+    }
+    MEAL_EGGS = {
+        7: "吃早餐", 8: "晨间刷牙", 11: "是啊，吃什么", 12: "吃午餐",
+        15: "大口吃零食", 18: "吃晚餐", 21: "偷吃零食被抓住", 23: "吃汤圆",
+    }
+    # 内置碎碎念池（没接 provider，或 provider 这次没话可说时用）。
+    # 大肥鱼那几条照抄 `DesktopPet._get_idle_message` 的语气 —— 同一个角色在两个
+    # 模块里说话不像，用户一耳朵就听出来了。
+    IDLE_LINES = {
+        "大肥鱼": ("哦。", "喂食呢？", "还活着？", "戳什么戳。", "……", "这破键盘。", "你忙你的。"),
+        "银狼": ("无聊……", "打个游戏？", "你人呢", "啧"),
+        "普瑞赛斯": ("你在吗？", "……", "有点想你"),
+        "凯尔希": ("在忙？", "有空吗", "嗯"),
+        "流萤": ("在做什么呀？", "好久没聊了呢", "嘿嘿"),
+        "默认": ("在吗",),
+    }
+    # ── 手动点名（定调 12 的第 4 个触发口：右键「表演个动作」） ──────────
+    # 分组规则是**纯机械**的：共享前缀的进同名子菜单，其余按排序切成
+    # ACTION_MENU_CHUNK 一块、子菜单标题写"首项 … 末项"。不发明分类学 ——
+    # 101 个动作里"写代码"算工作还是玩，谁说了都不算，分错类比不分类更糟。
+    ACTION_PREFIX_GROUPS = ("点击回应", "碎碎念", "工作状态", "余额", "吃")
+    ACTION_MENU_CHUNK = 25      # 一屏放得下的条数（~24px/条 × 25 ≈ 600px）
+
     def __init__(self, persona: str = "银狼", parent=None):
         super().__init__(parent)
         self._persona = persona
@@ -164,6 +268,7 @@ class DesktopOverlay(QWidget):
         self._outfit = ""
         self._outfit_menu = None         # 换装子菜单(可用外观 < 2 时是 None)
         self._outfit_group = None        # 它的 QActionGroup(同一时刻只有一个勾)
+        self._action_menu = None         # 「表演个动作」子菜单(没动作库时是 None)
 
         # 窗口属性
         self.setWindowFlags(
@@ -189,6 +294,10 @@ class DesktopOverlay(QWidget):
         # 尺寸定下来之后再装载动画, 并重刷一遍 —— 装上了就切进动画那条路
         self._load_animation()
         self._update_image(self._current_emotion)
+        # 「表演个动作」子菜单要问播放器"有哪些动作"(_init_menu 那会儿 _player
+        # 还没建), 所以在这里同步 —— 时机与 _sync_outfit_menu(在 _init_menu 里)
+        # 不同, 理由写在那边的方法注释里
+        self._sync_action_menu()
 
         # 初始位置（右下角）
         screen = self.screen().availableGeometry()
@@ -207,6 +316,21 @@ class DesktopOverlay(QWidget):
         self._idle_timer = QTimer(self)
         self._idle_timer.timeout.connect(self._on_idle_tick)
         self._idle_timer.start(1000)
+
+        # 动作库彩蛋：单发的自调度表（每次醒了重掷一个 5~12 分钟的间隔）。
+        # 只在**大肥鱼**那套 106 个动作上生效，别的角色 play() 直接 False。
+        self._egg_timer = QTimer(self)
+        self._egg_timer.setSingleShot(True)
+        self._egg_timer.timeout.connect(self._fire_egg)
+        self._schedule_egg()
+
+        # 活动上报钩子：宿主（主窗）把它接到内稳态上，"她自己玩/自己歇"才回血
+        self._activity_hook = None
+
+        # 头顶气泡（独立窗口 —— 本窗口的尺寸就是宠物本体，气泡得长到它外面去）
+        self._bubble = PetBubble()
+        # 说话内容来源（`set_say_provider` 挂；没挂就走 IDLE_LINES）
+        self._say_provider = None
 
         # 注意：此窗口基于 UpdateLayeredWindow 绘制，逐帧移动/缩放会触发
         # UpdateLayeredWindowIndirect 报错并刷屏日志，故不做弹跳/呼吸等物理动画
@@ -255,6 +379,13 @@ class DesktopOverlay(QWidget):
 
         chat_action = self._menu.addAction("💬 打开聊天")
         chat_action.triggered.connect(self.double_clicked.emit)
+
+        # 「喂一口」和「说句话」= dsh-pet 那套喂食/碎碎念的最小可用版：
+        # 点一下她真的会吃起来、并且出一句声。没有亲密度数值，不假装有。
+        feed_action = self._menu.addAction("🍚 喂一口")
+        feed_action.triggered.connect(self.feed)
+        speak_action = self._menu.addAction("🗣 说句话")
+        speak_action.triggered.connect(self._speak)
 
         self._menu.addSeparator()
 
@@ -334,10 +465,14 @@ class DesktopOverlay(QWidget):
         """
         self._persona = persona
         self._name_label.setText(persona)
+        bubble = getattr(self, "_bubble", None)
+        if bubble is not None:
+            bubble.dismiss()            # 上一句是上一位说的，换人就得咽回去
         self._load_animation()          # 换角色先换动画源, 再照新角色出图
         self._update_image(self._current_emotion)
         self.apply_theme()
         self._sync_outfit_menu()        # 外观表是按角色查的 —— 换了角色就得重建
+        self._sync_action_menu()        # 动作库也是 —— 换成没素材的角色, 菜单要摘掉
         # ⚠️ 这里**不重置 self._outfit**: 它是用户偏好, 换角色只是换个地方解析它
         # (见 _outfit_entry)。重置的话 凯尔希(时遗)→银狼→凯尔希 回来就变回默认了。
 
@@ -521,6 +656,7 @@ class DesktopOverlay(QWidget):
             return False
         self._load_animation()
         self._update_image(self._current_emotion)
+        self._sync_action_menu()    # 换装换了动画源, 可演的动作集可能跟着变
         # 只挪勾选, **不重建 QMenu 对象**(它就是 apply_theme 写样式表的那个对象)
         if self._outfit_group is not None:
             want = self.outfit()
@@ -546,9 +682,45 @@ class DesktopOverlay(QWidget):
     # ── 动画那条路 ──────────────────────────────────────────────────────
 
     def _animation_model(self):
-        """当前外观的动画帧集目录; 这个角色没登记就是 None"""
+        """当前外观的动画帧集目录; 这个角色没登记就是 None
+
+        优先用**完整抽帧**目录（每个动作 241 帧 = 原片全长，速度和 dsh-pet 一致），
+        找不到才回落到仓库里那套 32 帧。32 帧是早期从 241 帧里等间隔抽的，按 24fps
+        播只要 1.33 秒 —— 同一个动作快 7.5 倍，看着像按了快进。
+        """
         entry = self._outfit_entry()
-        return None if entry is None else self.ASSETS_DIR / entry[2]
+        if entry is None:
+            return None
+        rel = entry[2]
+        base = Path(rel).name                      # 例如 "dafeiyu"
+        # 只有**仓库里这套还在**时才去找完整版：不然换素材根/空目录的用例
+        # （测试、以及用户自定义的外观）会被外面的 241 帧套抢走。
+        if base in self.FULL_FRAME_OUTFITS and (self.ASSETS_DIR / rel / self.ANIM_IDLE).is_dir():
+            for root in self._full_frame_roots():
+                cand = root / base if (root / base).is_dir() else root
+                if (cand / self.ANIM_IDLE).is_dir():
+                    return cand
+        return self.ASSETS_DIR / rel
+
+    def _full_frame_roots(self) -> list:
+        """完整抽帧的可选根目录（按顺序试）
+
+        为什么不在 assets 里：这台机器上 `D:\\普瑞塞斯` 对写进程是只读的(低完整性
+        级别写不进没有 Low 强制标签的目录), 所以全量抽帧只能落在外面的盘上, 由
+        `PURESIS_FULL_FRAMES` 指回来。空了就当没有, 回落旧素材。
+        """
+        raw = [os.environ.get("PURESIS_FULL_FRAMES"), r"D:\AI\pet_frames"]
+        out = []
+        for p in raw:
+            if not p:
+                continue
+            try:
+                d = Path(p)
+                if d.is_dir():
+                    out.append(d)
+            except OSError:
+                continue
+        return out
 
     def _load_animation(self):
         """按当前角色重装动画源。没登记 / 没帧 / 帧读不出来 ⇒ _has_anim=False 走静态图
@@ -616,6 +788,63 @@ class DesktopOverlay(QWidget):
             return self.ANIM_SIT
         return self.ANIM_IDLE
 
+    def set_activity_hook(self, hook) -> None:
+        """接一个 `hook(kind: str)`：'novelty' = 她自己玩了一会儿，'rest' = 她歇着了"""
+        self._activity_hook = hook
+
+    def say(self, text: str, msec: int = 10_000) -> None:
+        """头顶冒一句话（碎碎念、主动搭话、点睛都走这一个口）
+
+        `msec` 是**展示时长**不是生成间隔 —— dsh-pet 那个气泡就是 10 秒散
+        （README:71），照抄这个数。文字为空时什么都不做。
+        """
+        bubble = getattr(self, "_bubble", None)
+        if bubble is None or not (text or "").strip():
+            return
+        bubble.say(text, msec, self.frameGeometry())
+
+    def set_say_provider(self, fn) -> None:
+        """接一个 `fn() -> str`：想让她说得像本人就挂个生成器（可以走 LLM）
+
+        返回空串/抛异常都当"这次没话说"，回落到内置文案 —— 桌宠说话是
+        锦上添花，**不能**因为上游模型超时就让桌宠不吭声或者卡住。
+        """
+        self._say_provider = fn
+
+    def _speak(self, text: str = "") -> None:
+        """没给词就现找一句：provider > 内置池 > 「……」"""
+        if not (text or "").strip():
+            prov = getattr(self, "_say_provider", None)
+            if prov is not None:
+                try:
+                    text = prov() or ""
+                except Exception:
+                    text = ""
+        if not (text or "").strip():
+            pool = self.IDLE_LINES.get(self._persona) or self.IDLE_LINES["默认"]
+            text = random.choice(pool)
+        self.say(text)
+
+    def feed(self) -> bool:
+        """喂一口：随便挑一道"吃"的动作演一遍，演上了顺手说句话
+
+        只挑素材里真有的那几道（本套 106 个动作里"吃-*"占了十几条），一条都
+        没有就不装样子 —— 静默返回 False，让菜单点了别误以为喂过了。
+        """
+        if not self._has_anim:
+            return False
+        dishes = sorted({n for n in self.MEAL_EGGS.values() if n in self._player.animations()})
+        if not dishes:
+            return False
+        self._player.stop()                 # 连喂两口要看两次咀嚼，不重头等于没反应
+        if not self._player.play(random.choice(dishes), loop=False):
+            return False
+        self._current_emotion = "happy"
+        self._poke()
+        self._notify_activity("novelty")
+        self._speak()
+        return True
+
     def _on_idle_tick(self):
         """闲置档到点了就换姿势。
 
@@ -637,6 +866,9 @@ class DesktopOverlay(QWidget):
             return
         for name in (want, self.ANIM_IDLE):
             if self._player.play(name, loop=True):
+                if name != self.ANIM_IDLE:
+                    # 坐下/睡着 = 真的歇下来了，内稳态在这条路上回血
+                    self._notify_activity("rest")
                 return
 
     def poke(self) -> bool:
@@ -650,8 +882,192 @@ class DesktopOverlay(QWidget):
                                                  # 都不会让"戳一下"变成"不重置")
         if not self._has_anim:
             return False
+        # 有动作库的角色走"五条点击回应随机一条"；没有的照旧走 Interact 那一个动作
+        if self._has_egg_lib() and self._play_click_reaction():
+            return True
         self.set_emotion("happy", restart=True)
         return self._player.name == self.ANIM_INTERACT
+
+    # ── 动作库彩蛋（大肥鱼那套 106 个动作） ─────────────────────────────
+
+    def _has_egg_lib(self) -> bool:
+        """当前角色有没有动作库 —— 判据是"表里第一个名字真的能播"
+
+        ⚠️ 不写 `persona() == "大肥鱼"`：那等于把"谁有素材"这件事记死在代码里，
+        以后谁再挂一套 webm 抽帧要改两处。素材在不在盘上，问播放器最准。
+        """
+        return self._has_anim and self.EGG_POOL[0] in self._player.animations()
+
+    def _schedule_egg(self):
+        """掷下一次彩蛋的时间（5~12 分钟）。单发表每次醒来自己重掷一次"""
+        if getattr(self, "_egg_timer", None) is None:
+            return
+        self._egg_timer.start(random.randint(5 * 60, 12 * 60) * 1000)
+
+    def _fire_egg(self):
+        """到点了：能演就演一个，然后重新掷下一次"""
+        try:
+            self._play_egg()
+        finally:
+            self._schedule_egg()
+
+    def _pick_egg(self):
+        """挑一个：节日 > 饭点 > 随便一个。挑不到返回 None"""
+        now = datetime.now()
+        fest = self.FESTIVAL_EGGS.get(now.strftime("%m-%d"))
+        if fest and random.random() < 0.7:
+            return random.choice(fest)
+        meal = self.MEAL_EGGS.get(now.hour)
+        if meal and random.random() < 0.5:
+            return meal
+        return random.choice(self.EGG_POOL)
+
+    def _play_egg(self) -> bool:
+        """演一个彩蛋动作（非循环，播完靠 finished 回闲置档）
+
+        ⚠️ 三条不许演：没动作库 / 正在被拖 / **当前不在待机档**。最后一条覆盖了
+        "正在演互动"和"上一个彩蛋还没演完"，否则点一下会被彩蛋当场吞掉。
+        """
+        if not self._has_egg_lib() or self._dragging:
+            return False
+        if self._player.name not in self.ANIM_LOOPING:
+            return False
+        name = self._pick_egg()
+        played = bool(name) and self._player.play(name, loop=False)
+        if played:
+            self._notify_activity("novelty")
+            # 「碎碎念-*」那三条本来就是"她在嘟囔"的动画 —— 只演动作不出声，
+            # 等于默片。顺手冒一句，动作和话才对得上。
+            if name.startswith("碎碎念"):
+                self._speak()
+        return played
+
+    def _notify_activity(self, kind: str) -> None:
+        """把"她刚刚自己做了什么"报给宿主（内稳态靠这个回血）
+
+        桌宠只管演，不持有 ChatManager —— 挂个回调让主窗接线。没接就静默，
+        因为离屏测试和预览脚本都会构造裸 overlay。
+        """
+        hook = getattr(self, "_activity_hook", None)
+        if hook is None:
+            return
+        try:
+            hook(kind)
+        except Exception:
+            pass
+
+    def _play_click_reaction(self) -> bool:
+        """戳一下的反应：从五条"点击回应-*"里随机一条
+
+        `stop()` 是必须的 —— `FramePlayer.play()` 遇到"同名且正在播"会**不重头**，
+        连戳两下就得看到两遍反应（"戳一下没反应"是这类交互最容易被报的缺陷）。
+        """
+        self._player.stop()
+        name = random.choice(self.CLICK_REACTIONS)
+        if not self._player.play(name, loop=False):
+            return False
+        self._current_emotion = "happy"
+        return True
+
+    # ── 手动点名（右键「表演个动作」，定调 12 的第 4 个触发口） ──────────
+
+    def _performable_actions(self) -> list:
+        """当前角色**可以点名**演的动作全集（排除 5 个系统姿势），排序稳定
+
+        排除 Interact/Move/Relax/Sit/Sleep：它们是闲置状态机的骨架档，不是
+        "表演" —— 混进列表里，用户点"Sit"会跟闲置档打架（finished 不发，
+        永远回不了闲置节奏）。
+        """
+        if not self._has_egg_lib():
+            return []
+        system = {self.ANIM_IDLE, self.ANIM_SIT, self.ANIM_SLEEP,
+                  self.ANIM_MOVE, self.ANIM_INTERACT}
+        return sorted(n for n in self._player.animations() if n not in system)
+
+    def perform_action(self, name: str) -> bool:
+        """手动点名演一个动作。返回是否真的演上了
+
+        与彩蛋那条路的「三条不许演」**刻意不同**：彩蛋是她自己起兴，不许吞掉
+        用户正在看的东西（所以要求"当前在待机档"）；点名是用户指名的，正在演
+        的让台（stop() 重头）。照旧不破的两条：没动作库不演、被拖在手里不演
+        （拎着的时候演不了任何东西，拖完也不补 —— 补演一个用户没再确认的动作
+        才是惊吓）。播完靠 finished 回闲置档。
+        """
+        if not self._has_egg_lib() or self._dragging:
+            return False
+        self._player.stop()
+        if not self._player.play(name, loop=False):
+            return False
+        self._current_emotion = "happy"
+        self._poke()                        # 有人在看，闲置计时归零
+        self._notify_activity("novelty")    # 她表演了一场 = 新鲜感有进项
+        return True
+
+    def _play_random_action(self) -> bool:
+        """「随机来一个」：在可点名的动作里掷一条（含前缀组，不含系统姿势）"""
+        avail = self._performable_actions()
+        if not avail:
+            return False
+        return self.perform_action(random.choice(avail))
+
+    def _sync_action_menu(self):
+        """按当前角色重建「🎭 表演个动作」子菜单 —— 挂点与换装菜单同拍
+
+        与 _sync_outfit_menu 的两个不同：
+        · **整个重建**而不是 clear() 重填 —— 它有二层子菜单，QMenu.clear() 只摘
+          action 不销毁子菜单对象，反复同步会漏一批隐藏的顶层窗口；
+        · 同步时机在 `_player` 建好之后（构造期要问"有哪些动作"），见 __init__。
+        没动作库 ⇒ 连子菜单一起摘掉，菜单与加这个功能之前逐字相同。
+        """
+        old = self._action_menu
+        self._action_menu = None
+        if old is not None:
+            self._menu.removeAction(old.menuAction())
+            old.deleteLater()
+
+        avail = self._performable_actions()
+        if not avail:
+            return
+
+        menu = QMenu("🎭 表演个动作", self._menu)
+        # 与 _menu / _outfit_menu 同名同表：子菜单弹出是独立顶层窗口，
+        # objectName 对不上就一条 QSS 都匹配不上（见 _sync_outfit_menu 那段）
+        menu.setObjectName("PetMenu")
+        menu.setStyleSheet(self._menu_qss())
+        rand = menu.addAction("🎲 随机来一个")
+        rand.triggered.connect(self._play_random_action)
+        menu.addSeparator()
+
+        taken = set()
+        for prefix in self.ACTION_PREFIX_GROUPS:
+            names = [n for n in avail if n.startswith(prefix)]
+            if names:
+                taken.update(names)
+                self._add_action_chunk(menu, prefix, names)
+        rest = [n for n in avail if n not in taken]
+        for i in range(0, len(rest), self.ACTION_MENU_CHUNK):
+            chunk = rest[i:i + self.ACTION_MENU_CHUNK]
+            # 标题写"首项 … 末项"：纯机械切出来的块没有语义名可起，
+            # 让范围自己说话，翻起来不用点开每个都看一遍
+            self._add_action_chunk(menu, f"{chunk[0]} … {chunk[-1]}", chunk)
+
+        if self._outfit_menu is not None:
+            self._menu.insertMenu(self._outfit_menu.menuAction(), menu)
+        else:
+            self._menu.addMenu(menu)
+        self._action_menu = menu
+
+    def _add_action_chunk(self, parent_menu, title: str, names: list):
+        """往父菜单挂一个动作块（二层子菜单）。名字走闭包实参，不靠标签反查"""
+        sub = QMenu(title, parent_menu)
+        sub.setObjectName("PetMenu")
+        sub.setStyleSheet(self._menu_qss())
+        for name in names:
+            act = sub.addAction(name)
+            act.triggered.connect(
+                lambda _checked=False, n=name: self.perform_action(n))
+        parent_menu.addMenu(sub)
+        return sub
 
     def _random_emotion(self):
         """随机切换表情(表按**当前角色**取: 单图角色只有 idle 一档, 等于不切)"""
@@ -711,6 +1127,9 @@ class DesktopOverlay(QWidget):
             return                           # 按住没挪窝: 这还算"戳", 见 mouseReleaseEvent
         self._moved = True
         self.move(target)
+        bubble = getattr(self, "_bubble", None)
+        if bubble is not None:
+            bubble.follow(self.frameGeometry())   # 气泡跟着宠物走，别留在原地
         # 拎着就走 —— 原地走循环, **不做逐帧位移**(桌面浮层那条 UpdateLayeredWindow
         # 约束还在, 见 __init__ 末尾)。没渲 Move 时 play() 返回 False, 安静留着当前画面
         if self._has_anim:
@@ -744,6 +1163,7 @@ class DesktopOverlay(QWidget):
         super().showEvent(event)
         self._poke()                         # 现身本身就算"有人在", 别一露面就坐着
         self._idle_timer.start(1000)
+        self._schedule_egg()                 # 藏起来的这段不算数, 现身重新计时
         if self._has_anim:
             self._update_image(self._current_emotion)
 
@@ -752,6 +1172,10 @@ class DesktopOverlay(QWidget):
         super().hideEvent(event)
         self._player.stop()
         self._idle_timer.stop()
+        self._egg_timer.stop()
+        bubble = getattr(self, "_bubble", None)
+        if bubble is not None:
+            bubble.dismiss()                 # 宠物都藏了，气泡还飘着就成鬼了
 
     def show_and_dance(self):
         """显示并切换开心表情"""

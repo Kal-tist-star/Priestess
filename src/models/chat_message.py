@@ -5,6 +5,13 @@ from datetime import datetime
 from typing import Dict, Any
 
 
+def is_silent_reply(message) -> bool:
+    """识别未发言的助手回合，兼容旧会话里的占位消息。"""
+    return (getattr(message, "role", None) == "assistant"
+            and (bool((message.metadata or {}).get("silence"))
+                 or message.content == "[已读不回]"))
+
+
 @dataclass
 class ChatMessage:
     """聊天消息"""
@@ -35,10 +42,11 @@ class ChatMessage:
 
     def to_api_format(self) -> Dict[str, str]:
         """转换为API需要的格式"""
-        return {
-            "role": self.role,
-            "content": self.content
-        }
+        content = self.content
+        description = (self.metadata or {}).get("image_description")
+        if self.role == "user" and description:
+            content += f"\n\n[用户图片内容: {description}]"
+        return {"role": self.role, "content": content}
 
     def __str__(self) -> str:
         """字符串表示"""

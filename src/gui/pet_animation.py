@@ -68,8 +68,29 @@ def find_animations(model_dir):
     return out
 
 
-# (帧目录, 边长) → [QPixmap]；见模块 docstring「为什么缓存是模块级的」
+# (帧目录, 边长, dpr) → [QPixmap]；见模块 docstring「为什么缓存是模块级的」
+#
+# 上限是**按帧数**算的，不是按套数：dafeiyu 那套现在每个动作 241 帧
+# （webm 全量抽帧，24fps 播 = 原速 10 秒；旧版只抽 32 帧却仍按 24fps 播，
+# 等于 7.5 倍速 —— 见 scripts/extract_pet_frames.py 的 docstring）。
+# 120px 的帧每张 ~57KB，1500 帧 ≈ 86MB，够装两三个大动作又不至于把内存吃满。
 _SCALED = {}
+_SCALED_ORDER = []
+_SCALED_FRAME_BUDGET = 1500
+
+
+def _evict_scaled():
+    """按 LRU 把缓存压回预算内；被逐出的套下次 load_scaled 会重新从盘上取
+
+    队尾是刚用过的，**永远不逐**：哪怕预算被调得比单套还小，也得让当前这套留下，
+    否则 load_scaled 每次都把自己刚装好的帧扔出去，播放立刻变空白。
+    """
+    total = sum(len(v) for v in _SCALED.values())
+    while total > _SCALED_FRAME_BUDGET and len(_SCALED_ORDER) > 1:
+        key = _SCALED_ORDER.pop(0)
+        frames = _SCALED.pop(key, None)
+        if frames is not None:
+            total -= len(frames)
 
 
 def load_scaled(frames_dir, size):
@@ -82,6 +103,12 @@ def load_scaled(frames_dir, size):
     key = (str(frames_dir), int(size), dpr)
     hit = _SCALED.get(key)
     if hit is not None:
+        # 命中就挪到队尾 —— 正在播的那一套不许被下一个动作挤掉
+        try:
+            _SCALED_ORDER.remove(key)
+        except ValueError:
+            pass
+        _SCALED_ORDER.append(key)
         return hit
     out = []
     for f in sorted(Path(frames_dir).glob("frame_*.png")):
@@ -90,6 +117,8 @@ def load_scaled(frames_dir, size):
             continue            # 单帧坏了不该让整只消失，跳过它继续
         out.append(scale_pixmap(pm, int(size), int(size), dpr=dpr))
     _SCALED[key] = out
+    _SCALED_ORDER.append(key)
+    _evict_scaled()
     return out
 
 

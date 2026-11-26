@@ -36,8 +36,22 @@ class _Proactive:
     def __init__(self, topic=None):
         self._topic = topic
 
+    last_group = None
+
+    def group_contact_at(self):
+        return self.last_group
+
     def check(self):
         return self._topic
+
+    def reserve(self, topic):
+        return True
+
+    def queue_delivery(self, topic):
+        return True
+
+    def release(self, topic):
+        pass
 
 
 class _Session:
@@ -63,16 +77,22 @@ class _CM:
     def _get_proactive(self, persona):
         return self._proactive
 
-    def switch_persona(self, persona, contact_id=None):
-        self.switched_to.append((persona, contact_id))
+    @property
+    def persona_manager(self):
+        return self
 
-    def add_user_message(self, content, contact_id=None, trust_tier=None):
-        self.added.append(content)
+    def get_persona(self, name):
+        return name
 
-    async def get_ai_response(self):
-        return _R(self._reply_text)
+    @property
+    def api_client(self):
+        return self
 
-    def get_qq_reply_sink(self):
+    async def chat(self, messages, character):
+        self.added.append(messages[0]["content"])
+        return self._reply_text
+
+    def get_qq_reply_sink(self, persona):
         return self._sink
 
 
@@ -80,7 +100,8 @@ class _Sink:
     def __init__(self):
         self.sent = []
 
-    def submit_reply(self, contact_id, text):
+    def submit_reply(self, contact_id, text, *, proactive=None):
+        self.ticket = proactive
         self.sent.append((contact_id, text))
         return 1
 
@@ -141,7 +162,7 @@ def test_gp2b_fire_prompt_facts_only(tmp_path=None):
     for i in range(6):
         t.note("醉了 好爱你 嘿嘿嘿嘿嘿嘿", now=datetime(2026, 10, 26, 2, i))
     sink = _Sink()
-    cm = _CM("嗯。", sink=sink)
+    cm = _CM("嗯。", topic={"content": "想找主人"}, sink=sink)
     pq = ProactiveQq(_Settings(), cm, owner_state=t)
     _run(pq.fire(now=datetime(2026, 10, 26, 2, 6)))
     assert cm.added, "生成没发生"
@@ -205,6 +226,8 @@ def test_gp6_group_help_rate_limited():
     pq = ProactiveQq(_Settings(group_autonomy=True), cm,
                      group_id="1129168602")
     _run(pq.fire())
+    from datetime import datetime
+    cm._proactive.last_group = datetime.now()  # 第一条已经由渠道确认
     _run(pq.fire())   # 两拍之内第二次
     group_sends = [1 for cid, _ in sink.sent if cid == "qq:group:1129168602"]
     assert len(group_sends) == 1, f"群被投了 {len(group_sends)} 次——频控失效"

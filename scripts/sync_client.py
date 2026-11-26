@@ -11,36 +11,36 @@
   SSH 端口转发已建立:
   ssh -N -L 8765:127.0.0.1:8765 user@your-server-ip
 
-────────────────────────────────────────────────────────────────────────
-2026-10-28 修「pull 会静默吃掉聊天记录」
-
-  改前：`resp = requests.get(...)` 之后直接 `tmp.replace(local_path)` —— 无条件覆盖本地。
-  注释里写着"备份 → 写入"，代码里没有备份。A 机聊完 50 条，B 机跑一次 pull 就没了，
-  无提示、无回收站。而且 chats.db 是 WAL 库，整字节搬过来的可能是撕裂的事务状态。
-
-  改后：下载 → 校验（db 走 integrity_check 且必须非空、json 必须能解析）→
-        留档（db 用 sqlite3 的 backup API，不是 copy2；CLAUDE.md 记着 WAL 下 copy2
-        实测丢 5/1149 条）→ 原子换名。任一步失败，本地文件一个字节都不动。
-
-  仍未解决（另案）：多端并发修改的冲突检测。现在是"后写赢"，但至少每次覆盖都可回滚。
+拉取仅自动追加兼容快照中的新记录，冲突文件保存在 data/backups。
 """
 
 import sys
-import os
+import hashlib
 import json
-import shutil
 import sqlite3
 import time
 import logging
 import argparse
-from pathlib import Path
+import tempfile
+from uuid import uuid4
+from pathlib import Path, PureWindowsPath
+from urllib.parse import quote
 
 import requests
 
 log = logging.getLogger("SyncClient")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from src.utils.path_utils import data_root
+from src.services.sync_snapshot import (
+    append_snapshot, export_snapshot, install_memory_snapshot, install_new_snapshot, keep_conflict,
+)
+from src.utils.atomic_json import load_json_or, save_json_atomic
+from src.utils.state_lock import state_lock
+
+DATA_DIR = data_root()
 MEMORIES_DIR = DATA_DIR / "memories"
 CHATS_DB = DATA_DIR / "chats.db"
 BACKUP_DIR = DATA_DIR / "backups"
@@ -59,7 +59,29 @@ def _files_to_sync() -> list[tuple[str, Path]]:
 
 
 def _url(host: str, port: int, path: str) -> str:
-    return f"http://{host}:{port}/{path.lstrip('/')}"
+    return f"http://{host}:{port}/" + quote(path.lstrip("/"))
+
+
+def _pull_files(host, port):
+    files = dict(_files_to_sync())
+    response = requests.get(_url(host, port, "memories"), timeout=30)
+    if response.status_code == 404:  # 旧版服务仅支持逐文件读取
+        return files
+    response.raise_for_status()
+    names = response.json()
+    if not isinstance(names, list):
+        raise ValueError("无效的远端记忆文件清单")
+    root = MEMORIES_DIR.resolve()
+    for name in names:
+        if (not isinstance(name, str) or not name.endswith(".json") or name.startswith(".")
+                or any(c in '<>:"/\\|?*' or ord(c) < 32 for c in name)
+                or PureWindowsPath(name).is_reserved()):
+            raise ValueError("清单含有不受支持的文件名")
+        local = root / name
+        if local.resolve().parent != root or local.is_symlink():
+            raise ValueError("记忆文件超出本地同步范围")
+        files[f"memories/{name}"] = local
+    return files
 
 
 def _verify_blob(remote_path: str, path: Path) -> str | None:
@@ -100,28 +122,6 @@ def _verify_blob(remote_path: str, path: Path) -> str | None:
     return f"未知类型，拒绝覆盖: {remote_path}"
 
 
-def _backup_local(path: Path, stamp: str) -> Path:
-    """覆盖前留档到 data/backups/，返回留档路径。
-
-    sqlite 走 Connection.backup()（原子、WAL-safe），其它文件 copy2 即可。
-    """
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    bak = BACKUP_DIR / f"{path.name}.pre-pull-{stamp}"
-    if path.suffix == ".db":
-        src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        try:
-            dst = sqlite3.connect(bak)
-            try:
-                src.backup(dst)
-            finally:
-                dst.close()
-        finally:
-            src.close()
-    else:
-        shutil.copy2(path, bak)
-    return bak
-
-
 def _prune_backups(keep: int = KEEP_BACKUPS) -> None:
     """每个原始文件只留最近 keep 份留档。"""
     if not BACKUP_DIR.exists():
@@ -134,17 +134,31 @@ def _prune_backups(keep: int = KEEP_BACKUPS) -> None:
             old.unlink(missing_ok=True)
 
 
+def _baseline_file(url):
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return DATA_DIR / "sync-state" / (key + ".json")
+
+
 def pull(host: str, port: int) -> bool:
-    """从服务器下载数据文件：先校验、再留档、最后原子替换。"""
+    """拉取数据库和记忆，独立处理每个文件，保留分叉。"""
     ok = True
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     MEMORIES_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex
 
-    for remote_path, local_path in _files_to_sync():
-        staging = local_path.with_suffix(local_path.suffix + ".incoming")
+    try:
+        files = _pull_files(host, port)
+    except (OSError, ValueError) as exc:
+        log.warning("读取远端文件清单失败 %s", exc)
+        return False
+
+    for remote_path, local_path in files.items():
+        staging = local_path.with_suffix(local_path.suffix + "." + stamp + ".incoming")
         try:
-            resp = requests.get(_url(host, port, remote_path), timeout=30)
+            url = _url(host, port, remote_path)
+            baseline = _baseline_file(url)
+            base = load_json_or(baseline, None) if remote_path.endswith(".json") else None
+            resp = requests.get(url, timeout=30)
             if resp.status_code == 404:
                 log.debug(f"  - {remote_path} (服务器不存在)")
                 continue
@@ -163,11 +177,25 @@ def pull(host: str, port: int) -> bool:
                 ok = False
                 continue
 
-            if local_path.exists():
-                bak = _backup_local(local_path, stamp)
-                log.debug(f"  留档 {bak.name}")
-
-            staging.replace(local_path)
+            if remote_path.endswith(".json"):
+                with state_lock(baseline):
+                    if load_json_or(baseline, None) != base:
+                        log.info("并发同步已更新基线，忽略旧请求 %s", remote_path)
+                        staging.unlink(missing_ok=True)
+                        continue
+                    elif install_memory_snapshot(local_path, staging, BACKUP_DIR, base, pulling=True):
+                        save_json_atomic(baseline, hashlib.sha256(resp.content).hexdigest())
+                    else:
+                        ok = False
+                        continue
+            elif not local_path.exists():
+                install_new_snapshot(staging, local_path)
+            elif remote_path.endswith(".db"):
+                if not append_snapshot(local_path, staging, BACKUP_DIR):
+                    keep_conflict(staging, local_path, BACKUP_DIR)
+                    ok = False
+                    continue
+            staging.unlink(missing_ok=True)
             log.info(f"  ✓ {remote_path} ({len(resp.content) / 1024:.1f} KB)")
 
         except requests.ConnectionError:
@@ -199,8 +227,20 @@ def push(host: str, port: int) -> bool:
             continue
         try:
             url = _url(host, port, remote_path)
-            with open(local_path, "rb") as f:
-                resp = requests.post(url, data=f, timeout=30)
+            with tempfile.TemporaryDirectory() as tmp:
+                if remote_path.endswith(".json"):
+                    baseline = _baseline_file(url)
+                    with state_lock(baseline):
+                        blob = local_path.read_bytes()
+                        base = load_json_or(baseline, "")
+                        resp = requests.post(url, data=blob, headers={"X-Sync-Base": base}, timeout=30)
+                        if resp.status_code == 200:
+                            save_json_atomic(baseline, hashlib.sha256(blob).hexdigest())
+                else:
+                    upload = Path(tmp) / "upload.db"
+                    export_snapshot(local_path, upload)
+                    with open(upload, "rb") as f:
+                        resp = requests.post(url, data=f, timeout=30)
             if resp.status_code == 200:
                 log.info(f"  ✓ {remote_path}")
             else:

@@ -432,31 +432,38 @@ class PixelLabel(QLabel):
 # ============================================================
 
 class NeonBadge(QLabel):
-    """霓虹标签 — 圆角 + 发光底色"""
+    """小字标签 — v3 起是**纯文字**：无底色、无描边、无圆角、无内边距块。
+
+    v2 那套（半透明底 + 1px 描边 + 11px 圆角胶囊）是"霓虹"语汇的残留：一个
+    标签占掉 22px 高、自带三层视觉，而它承载的信息只有两个字。v3 把它压成
+    18px 高的一行角色色小字 —— 层级靠色和字重，不靠盒子。
+
+    保留 `set_color()` API：`_refresh_titlebar` / `_update_persona_header` /
+    `_refresh_theme_surfaces` 三处调用点不改（颜色跟着角色与主题走这件事没变，
+    变的只是"用几层视觉去表达它"）。
+    """
 
     def __init__(self, text="", color="#00e5ff", parent=None):
         super().__init__(text, parent)
         self._color = color
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setFixedHeight(22)
-        # "mono_legacy" 不是笔误 —— 本件原走 `_try_mono_font`, 候选表比 MONO_FAMILIES
-        # 少一个 "Cascadia Code" 且**从不缩放**。那个 ⚠️ 明写着别合并两端; P6 保留
-        # 候选表差异, 只把"从不缩放"(⇒ 任何字号设置都到不了它)这条病修掉。
-        # 字重走登记(F3 2026-09-16): 自带表里那句 `QLabel { … font-weight: 600 }`
-        # 是同一个 QFont 的**第二个**写入者, 且 QSS 赢 ⇒ 登记形同虚设(F3 之前
-        # 本门禁看不见"自带表 + 裸类型选择器"这一形态)。600(=75)与 bold(=75)同值。
-        apply_px_font(self, 9, "mono_legacy", bold=True)
+        self.setFixedHeight(18)
+        # 字重走登记：自带表里不写 font-weight（一个属性只许一个写入者）。
+        apply_px_font(self, 10, "mono_legacy", bold=True)
         self._update_style()
 
     def _update_style(self):
         c = self._color
+        # 选择器限定到本控件自己的 objectName —— 裸 `QLabel` 在本子树里等于
+        # `*{…}`，会把子孙一起扫进去（豁免清单只放行叶子件，而这条仍按叶子件写）。
+        name = self.objectName() or "NeonBadge"
         self.setStyleSheet(f"""
-            QLabel {{
-                background: {color_alpha(c, 15)};
+            #{name} {{
+                background: transparent;
                 color: {c};
-                border: 1px solid {color_alpha(c, 30)};
-                border-radius: 11px;
-                padding: 2px 10px;
+                border: none;
+                padding: 0;
+                letter-spacing: 0.5px;
             }}
         """)
 

@@ -21,6 +21,8 @@
 
 import json
 import random
+from uuid import uuid4
+from ..utils.state_lock import locked_state
 from datetime import datetime, timedelta
 from typing import Optional
 from ..utils.path_utils import data_root
@@ -92,8 +94,15 @@ class ProactiveSystem:
         self._refresh()
         return self._last_proactive
 
-    def check(self) -> Optional[dict]:
+    @locked_state
+    def check(self, min_gap_sec: Optional[int] = None) -> Optional[dict]:
         """检查是否应该主动发消息
+
+        Args:
+            min_gap_sec: 这一次的最小间隔（秒）。None = 用默认 30 分钟。
+                情绪把"她现在多想找人"折算成间隔后从这儿传进来（见
+                `behavior_profile.proactive_gap_seconds`）—— 状态不该只写进
+                prompt 当形容词，它得能真的改变定时器。
 
         Returns:
             None 如果不需要主动发消息
@@ -102,10 +111,11 @@ class ProactiveSystem:
         now = datetime.now()
         self._refresh()
 
-        # 最少间隔30分钟
+        # 最少间隔（默认 30 分钟，可由调用方按她此刻的状态收窄或放宽）
+        gap_limit = _MIN_GAP_SEC if min_gap_sec is None else int(min_gap_sec)
         if self._last_proactive:
             gap = (now - self._last_proactive).total_seconds()
-            if gap < _MIN_GAP_SEC:
+            if gap < gap_limit:
                 return None
 
         # 收敛：没人理的时候，她当天的话会变少（A 线 P3）
@@ -115,56 +125,137 @@ class ProactiveSystem:
         streak = self._unanswered_streak
 
         # 检查各触发条件（按优先级排序）
-        checks = [
-            # 分享在最前："她有事说"应压过"她催你出现"（设计稿 §7.4）
-            self._check_share(now),
-            self._check_game_event(now),       # 游戏大事件（批次 10「她在观战」）
-            self._check_night_care(now),       # 深夜关心
-            self._check_morning(now),           # 早安
-            self._check_mealtime(now),          # 饭点
-            # 连续 3 条没人回就不再催问 —— 只留"有必要说的"那几类
-            None if streak >= _STREAK_SUPPRESS_LONELY else self._check_loneliness(now),
-            self._check_follow_up(),            # 事件追询
-            self._check_random(now),            # 随机触发
-        ]
-
-        for result in checks:
-            if result:
-                self._last_proactive = now
-                self._note_sent(now)
-                # 发出去了但还没人回 —— 收敛计数 +1（有人回时 note_user_reply 归零）
-                self._unanswered_streak += 1
-                self._save()
-                return result
-
-        self._last_check = now
-        self._save()
+        if self._pending(now):
+            return None
+        checks = [self._check_share, self._check_game_event, self._check_follow_up,
+                  self._check_night_care, self._check_morning, self._check_mealtime]
+        if streak < _STREAK_SUPPRESS_LONELY:
+            checks.append(self._check_loneliness)
+        checks.append(self._check_random)
+        for check in checks:
+            result = check(now)
+            if result and self._period_available(result, now):
+                return {**result, "delivery_id": uuid4().hex,
+                        "previous_delivery": self._data.get("last_delivery"),
+                        "created_at": now.isoformat()}
         return None
 
-    def ack_proactive(self, result: Optional[dict]) -> None:
-        """确认一条主动消息**真的投递出去了** —— 该打的一次性标记在这里打。
+    def _period_available(self, result, now):
+        kind = result.get("type")
+        if kind not in ("早安", "午饭", "晚饭", "晚安"):
+            return True
+        return self._data.get("greeting_days", {}).get(kind) != self._day_key(now)
 
-        目前只有"分享"需要：`_check_share` 只挑不标，因为"挑中"不等于
-        "发出去"。GUI 在 `display_ai_response` 之后调本方法；没调就说明
-        那条消息没送到，素材留着下次再说。
-        """
-        if not result or result.get("type") != "分享":
-            return
-        event_id = result.get("event_id")
-        if not event_id or self._life is None:
-            return
-        try:
-            self._life.mark_shared(event_id)
-        except Exception:
-            pass
+    def _pending(self, now):
+        if (self._data.get("pending_until") or "") <= now.isoformat():
+            return False
+        topic = self._data.get("pending_topic")
+        return not topic or self.topic_current(topic)
 
-    # ── 无人回应收敛（A 线 P3）──
+    def topic_current(self, result, *, delivered=False):
+        event = result.get("game_event")
+        if event and datetime.now().timestamp() - event["ts"] > self._GAME_EVENT_COOLDOWN_SEC:
+            return False
+        if not result.get("episode"):
+            return True
+        return self._episodic.follow_up_current(result, delivered=delivered)
 
+    @locked_state
+    def reserve(self, result):
+        """桌面和 QQ 争用同一个人设投递位。过期的生成任务可以自动让位。"""
+        self._refresh()
+        now = datetime.now()
+        if (self._pending(now) or self._data.get("last_delivery") != result["previous_delivery"]
+                or now - datetime.fromisoformat(result["created_at"]) > timedelta(minutes=5)
+                or (self._last_user_reply_at and self._last_user_reply_at.isoformat() > result["created_at"])
+                or not self._period_available(result, now) or not self.topic_current(result)):
+            return False
+        self._data.update(pending=result["delivery_id"],
+                          pending_topic=({k: result[k] for k in ("episode", "revision")}
+                                         if result.get("episode") else None),
+                          pending_until=(now + timedelta(minutes=5)).isoformat())
+        self._save()
+        return True
+
+    @locked_state
+    def queue_delivery(self, result):
+        self._refresh()
+        if not self.can_deliver(result):
+            return False
+        from .outbox import STALE_HOURS
+        self._data["pending_until"] = (datetime.now() + timedelta(hours=STALE_HOURS)).isoformat()
+        self._save()
+        return True
+
+    def can_deliver(self, result):
+        self._refresh()
+        token = result["delivery_id"]
+        delivered = token == self._data.get("last_delivery")
+        held = token == self._data.get("pending") and self._pending(datetime.now())
+        return (delivered or held) and self.topic_current(result, delivered=delivered)
+
+    @locked_state
+    def release(self, result):
+        self._refresh()
+        if self._data.get("pending") == result["delivery_id"]:
+            self._data.update(pending=None, pending_until=None)
+            self._save()
+
+    def group_contact_at(self):
+        self._refresh()
+        value = self._data.get("group_contact_at")
+        return datetime.fromisoformat(value) if value else None
+
+    @locked_state
+    def ack_proactive(self, result, *, owner=True, sent_at=None):
+        """渠道确认可在重启后重放；同一逻辑消息的多个气泡只占一次额度。"""
+        # 上次回执若在另一个存储操作中途失败，必须从已提交状态重放。
+        self._load()
+        token = result["delivery_id"]
+        now = sent_at or datetime.now()
+        receipts = self._data.setdefault("receipts", {})
+        if token not in receipts:
+            if self._last_proactive is None or now >= self._last_proactive:
+                self._last_proactive = now
+                self._data["last_delivery"] = token
+            kind = result.get("type")
+            if kind in ("早安", "午饭", "晚饭", "晚安"):
+                days = self._data.setdefault("greeting_days", {})
+                days[kind] = max(days.get(kind, ""), self._day_key(now))
+            self._note_sent(now)
+            if self._data.get("pending") == token:
+                self._data.update(pending=None, pending_until=None, pending_topic=None)
+            if result.get("event_id") and self._life:
+                self._life.mark_shared(result["event_id"])
+            if result.get("game_event") and self._screen:
+                self._last_game_event = now
+                events = self._screen.pending_events
+                if result["game_event"] in events:
+                    del events[:events.index(result["game_event"]) + 1]
+            receipts[token] = []
+        channel = "owner" if owner else "group"
+        if channel not in receipts[token]:
+            if owner:
+                if not self._last_user_reply_at or self._last_user_reply_at <= now:
+                    self._unanswered_streak += 1
+                if result.get("episode"):
+                    self._episodic.mark_asked(result)
+            else:
+                self._data["group_contact_at"] = max(self._data.get("group_contact_at", ""),
+                                                     now.isoformat())
+            receipts[token].append(channel)
+        if owner and result.get("wish_id") and "wish" not in receipts[token]:
+            from .wishlist import mark_asked
+            mark_asked(self._persona, result["wish_id"], now=now)
+            receipts[token].append("wish")
+        self._data["receipts"] = dict(list(receipts.items())[-100:])
+        self._save()
+
+    @locked_state
     def note_user_reply(self, now: Optional[datetime] = None) -> None:
         """用户回话了 —— 收敛计数归零。
 
-        由 `ChatManager.add_user_message` 调用：任何一条进来的消息都算"她
-        被理了"，不管是 QQ 上的陌生人还是主人。注意这里**不碰**
+        仅由主人的真实私聊入站调用。注意这里**不碰**
         `_last_proactive`（那是发送节流，不是"被理了"）。
 
         先 `_refresh()` 再清零：`_save()` 是整份覆盖，不先采纳对方的写入就会
@@ -172,11 +263,10 @@ class ProactiveSystem:
         """
         self._refresh()
         now = now or datetime.now()
-        changed = self._unanswered_streak != 0
         self._unanswered_streak = 0
         self._last_user_reply_at = now
-        if changed:
-            self._save()
+        self._data.update(pending=None, pending_until=None, pending_topic=None)
+        self._save()
 
     def share_cooldown_min(self) -> int:
         """当前该隔多久才分享一次 —— 没人理就越拉越开。"""
@@ -395,20 +485,23 @@ class ProactiveSystem:
         if self._last_game_event:
             gap = (now - self._last_game_event).total_seconds()
             if gap < self._GAME_EVENT_COOLDOWN_SEC:
-                self._screen.pending_events.clear()  # 冷却期内事件直接放弃, 防积压突刺
                 return None
         if not self._screen.pending_events:
             return None
         event = self._screen.pending_events[-1]  # 最新事件
-        self._screen.pending_events.clear()
-        self._last_game_event = now
+        event_time = event.get("ts", 0)
+        if now.timestamp() - event_time > self._GAME_EVENT_COOLDOWN_SEC:
+            return None
+        if (self._last_game_event and
+                event_time < self._last_game_event.timestamp() + self._GAME_EVENT_COOLDOWN_SEC):
+            return None
         templates = self._GAME_EVENT_TEMPLATES.get(
             event["type"],
             ["看见画面有动静，打完这波跟我说一声。"],
         )
         return {
             "content": random.choice(templates),
-            "type": "游戏事件",
+            "type": "游戏事件", "game_event": event,
             "priority": 0.9,
         }
 
@@ -470,35 +563,24 @@ class ProactiveSystem:
 
     # ── 事件追询 ──
 
-    def _check_follow_up(self) -> Optional[dict]:
-        """事件追询——追问上次提到的事"""
+    def _check_follow_up(self, now: datetime) -> Optional[dict]:
         if not self._episodic:
             return None
-
-        follow_ups = self._episodic.get_follow_ups()
-        if not follow_ups:
+        due = self._episodic.get_follow_ups(now)
+        if not due:
             return None
-
-        # 选择最老的待跟进事件
-        oldest = min(follow_ups, key=lambda e: e.timestamp)
-
-        # 至少过了一天才追问
-        try:
-            ep_time = datetime.fromisoformat(oldest.timestamp)
-            if (datetime.now() - ep_time).days < 1:
-                return None
-        except Exception:
-            return None
-
-        # 生成追问消息
-        content = self._generate_follow_up(oldest.user_msg, oldest.tags)
-        self._episodic.mark_resolved(oldest)
-
-        return {"content": content, "type": "追问", "priority": 0.6}
+        episode = min(due, key=lambda e: e.timestamp)
+        topic = episode.follow_up_topic
+        content = self._generate_follow_up(episode.user_msg, [topic] if topic else episode.tags)
+        if topic:
+            content = (f"{topic}的时候，开场还顺利吗？" if "开场" in episode.user_msg
+                       else f"之前说的{topic}，后来怎么样了？")
+        return {"content": content, "type": "追问", "priority": 0.6,
+                "episode": episode.timestamp, "revision": episode.follow_up_revision}
 
     def _generate_follow_up(self, original_msg: str, tags: list) -> str:
         """生成自然的追问消息"""
-        topic = tags[0] if tags else "那个事"
+        topic = tags[1] if len(tags) > 1 else "事"
 
         persona_templates = {
             "银狼": [
@@ -605,10 +687,11 @@ class ProactiveSystem:
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._data = data if isinstance(data, dict) else {}
-            if data.get("last_proactive"):
-                self._last_proactive = datetime.fromisoformat(data["last_proactive"])
+            raw_delivery = data.get("last_proactive")
+            self._last_proactive = datetime.fromisoformat(raw_delivery) if raw_delivery else None
             self._unanswered_streak = int(data.get("unanswered_streak", 0) or 0)
             raw = data.get("last_user_reply_at")
+            self._last_user_reply_at = None
             if raw:
                 try:
                     self._last_user_reply_at = datetime.fromisoformat(raw)
@@ -623,6 +706,7 @@ class ProactiveSystem:
         try:
             self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
             data = {
+                **self._data,
                 "persona": self._persona,
                 "last_proactive": self._last_proactive.isoformat() if self._last_proactive else None,
                 "last_check": datetime.now().isoformat(),
@@ -641,5 +725,6 @@ class ProactiveSystem:
                 self._file_sig = self._persistence_path.stat().st_mtime_ns
             except OSError:
                 self._file_sig = None
-        except Exception:
-            pass
+        except OSError:
+            self._file_sig = None
+            raise

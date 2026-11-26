@@ -9,6 +9,7 @@ import anthropic
 import openai
 from ..models.config import THINKING_POLICY, THINKING_EFFORT_BY_SCENE
 from ..models.persona import Persona
+from ..services.behavior_profile import profile_for
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -106,23 +107,25 @@ class ToolReply:
 
 
 def _with_system(persona, messages):
-    """把 persona 的 system 补到 messages 最前面（不动调用方的列表）。
+    """人设放在首位，保留历史摘要、早报等附加 system 上下文。
 
-    `chat_tools` 早期直接把调用方给的 messages 原样发出去，而调用方
-    （`chat_manager.api_messages`）里只装 user/assistant —— **人设、记忆、风格
-    约束一条都没进工具回路**。症状是「一调工具就退回通用助手腔」：客服腔开场、
-    markdown 列表、句长四五十字，而同一轮的纯文本路径（`_chat_with_*` 会自己
-    拼 system）完全正常。
-
-    2026-10-29 真模型抽查（replay-002，`scripts/sim`）发现的正是这个：加权 1.85
-    → fail，扣满 persona/tone 两维。纯文本路径的同一份 prompt 在 `build()` 里
-    **构建正确**（`build_style_tail` 门禁钉着），它只是没被这条路用上。
+    只去掉与人设完全相同的重复项，不修改调用方的列表。
     """
     sys_text = getattr(persona, "system_prompt", "") or ""
     if not sys_text:
         return list(messages)
     return ([{"role": "system", "content": sys_text}]
-            + [m for m in messages if m.get("role") != "system"])
+            + [m for m in messages
+               if not (m.get("role") == "system" and m.get("content") == sys_text)])
+
+
+def _system_context(base_prompt, messages):
+    """不接受 system 消息的适配器，将附加上下文并入独立 system 参数。"""
+    parts = [base_prompt] if base_prompt else []
+    parts.extend(m["content"] for m in messages
+                 if m.get("role") == "system" and m.get("content")
+                 and m["content"] != base_prompt)
+    return parts
 
 
 class APIClient:
@@ -210,6 +213,9 @@ class APIClient:
         """统一的 provider 选择 + 可用性回退"""
         name = self.config_manager.config.default_provider
         provider = PROVIDER_MAP.get(name, APIProvider.DEEPSEEK)
+        if provider == APIProvider.LOCAL:
+            # 显式本地模式在首次请求时准备，不能因尚未加载而静默改发云端。
+            return provider
         if not self.is_available(provider):
             available = self.get_available_providers()
             if available:
@@ -233,6 +239,14 @@ class APIClient:
         )
         if scene is None:
             scene = "call" if is_call_mode else ("game" if is_game_mode else "base")
+
+        # 情绪/体力决定这一轮说多少。只在 base 场景生效 —— 通话和游戏要的是
+        # 反应速度，把首字延迟加到实时语音里就是故障。
+        profile = profile_for(persona, max_tokens)
+        if scene == "base":
+            max_tokens = profile.max_tokens
+            if profile.first_token_delay > 0:
+                await asyncio.sleep(profile.first_token_delay)
 
         try:
             async for sentence in self._stream_sentences(messages, persona, max_tokens,
@@ -284,8 +298,7 @@ class APIClient:
             client = self.openai_client if provider == APIProvider.OPENAI else self.deepseek_client
             model = (self.config_manager.config.openai_model if provider == APIProvider.OPENAI
                      else self.config_manager.config.deepseek_model)
-            oai_msgs = [{"role": "system", "content": persona.system_prompt}]
-            oai_msgs.extend([m for m in messages if m["role"] != "system"])
+            oai_msgs = _with_system(persona, messages)
 
             async for text in self._stream_openai_real(
                 client, model, oai_msgs, max_tokens, persona,
@@ -365,8 +378,8 @@ class APIClient:
 
         if _is_async_openai(client):
             # 原生异步：没有线程、没有队列、没有 call_soon_threadsafe
+            stream = await client.chat.completions.create(**kwargs)
             try:
-                stream = await client.chat.completions.create(**kwargs)
                 async for chunk in stream:
                     if chunk.choices:
                         c = getattr(chunk.choices[0].delta, "content", None)
@@ -375,6 +388,8 @@ class APIClient:
             except Exception as e:
                 logger.error(f"[API] Stream error: {e}")
                 raise
+            finally:
+                await stream.close()
             return
 
         # ── 兜底：同步客户端 / 测试替身 ──
@@ -414,13 +429,12 @@ class APIClient:
 
     async def _stream_local_real(self, messages, persona, max_tokens):
         """本地模型流式推理"""
-        from .local_llm_queue import LocalLLMQueue
-        q = LocalLLMQueue.get_instance_sync()
-        if q is None:
-            raise RuntimeError("本地模型未初始化")
+        from ..services.local_model_runtime import ensure_local_model
+        q = await ensure_local_model(self.config_manager)
         async for sentence in q.chat_stream(
             messages=[{"role": m["role"], "content": m["content"]} for m in messages if m["role"] != "system"],
-            system_prompt=persona.get_system_prompt(is_local=True),
+            system_prompt="\n\n".join(_system_context(
+                persona.get_system_prompt(is_local=True), messages)),
             max_tokens=max_tokens,
             temperature=persona.temperature,
         ):
@@ -450,7 +464,7 @@ class APIClient:
         kw["output_config"] = {"effort": effort}
         return kw
 
-    def _claude_system(self, persona):
+    def _claude_system(self, persona, messages=()):
         """把 system 包成带 cache_control 的块（P2-3 prompt cache）。
 
         人设 system prompt 每轮**逐字节相同**，正是缓存最划算的对象：命中后
@@ -462,13 +476,15 @@ class APIClient:
         也没有这个字段），传了反而可能被拒。
         """
         text = getattr(persona, "system_prompt", "") or ""
-        if not text:
-            return text
-        return [{
+        blocks = [{
             "type": "text",
             "text": text,
             "cache_control": {"type": "ephemeral"},
-        }]
+        }] if text else []
+        # 变化的摘要放在缓存人设之后，保留上下文且不改变缓存前缀。
+        blocks.extend({"type": "text", "text": part}
+                      for part in _system_context("", messages) if part != text)
+        return blocks or ""
 
     async def _stream_claude_real(self, messages, persona, max_tokens, thinking=None,
                                   scene="base"):
@@ -480,7 +496,7 @@ class APIClient:
         kw = dict(
             model=self.config_manager.config.claude_model,
             max_tokens=max_tokens,
-            system=self._claude_system(persona), messages=claude_msgs,
+            system=self._claude_system(persona, messages), messages=claude_msgs,
             **extra,
         )
 
@@ -561,6 +577,10 @@ class APIClient:
             scene = "game" if is_game_mode else "base"
 
         max_tokens = persona.get_max_tokens_for_mode(is_game_mode)
+        if scene == "base":
+            # 与 chat_stream 同一套口径：状态决定说多少。非流式没有"首字延迟"
+            # 这回事（一次返回完），所以这里只取 max_tokens。
+            max_tokens = profile_for(persona, max_tokens).max_tokens
         max_retries = self.config_manager.config.max_retries
         timeout = self.config_manager.config.request_timeout or 30
         thinking = resolve_thinking_mode(scene, self._thinking_config())
@@ -750,7 +770,7 @@ class APIClient:
         kw = dict(
             model=self.config_manager.config.claude_model,
             max_tokens=max_tokens,
-            system=self._claude_system(persona), messages=claude_msgs,
+            system=self._claude_system(persona, messages), messages=claude_msgs,
             **extra,
         )
 
@@ -767,8 +787,7 @@ class APIClient:
     async def _chat_with_openai(self, messages, persona, max_tokens, thinking=None,
                                 scene="base") -> str:
         model = self.config_manager.config.openai_model
-        oai_msgs = [{"role": "system", "content": persona.system_prompt}]
-        oai_msgs.extend(messages)
+        oai_msgs = _with_system(persona, messages)
         sampling_off = (thinking is True) or (thinking is None and _is_reasoning_model(model))
         extra = (self._thinking_kwargs(model, bool(thinking), False, scene)
                  if thinking is not None else {})
@@ -793,13 +812,12 @@ class APIClient:
 
     async def _chat_with_local(self, messages, persona, max_tokens) -> str:
         """本地模型非流式推理"""
-        from .local_llm_queue import LocalLLMQueue
-        q = LocalLLMQueue.get_instance_sync()
-        if q is None:
-            raise RuntimeError("本地模型未初始化")
+        from ..services.local_model_runtime import ensure_local_model
+        q = await ensure_local_model(self.config_manager)
         return await q.chat(
             messages=[{"role": m["role"], "content": m["content"]} for m in messages if m["role"] != "system"],
-            system_prompt=persona.get_system_prompt(is_local=True),
+            system_prompt="\n\n".join(_system_context(
+                persona.get_system_prompt(is_local=True), messages)),
             max_tokens=max_tokens,
             temperature=persona.temperature,
         )
@@ -807,8 +825,7 @@ class APIClient:
     async def _chat_with_deepseek(self, messages, persona, max_tokens, thinking=None,
                                   scene="base") -> str:
         model = self.config_manager.config.deepseek_model
-        dk_msgs = [{"role": "system", "content": persona.system_prompt}]
-        dk_msgs.extend(messages)
+        dk_msgs = _with_system(persona, messages)
 
         if thinking is None:
             thinking = resolve_thinking_mode("base", self._thinking_config())

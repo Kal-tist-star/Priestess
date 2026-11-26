@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>情绪面板 v4</title>
+<style>
+  :root{
+    --bg:#0e1014; --line:rgba(255,255,255,.08);
+    --ink:#e8ecf2; --ink2:#9aa4b2; --hint:#5d6673; --accent:#6f7bff;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:#0b0d10;font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{padding:16px;display:flex;justify-content:center}
+
+  .panel{
+    position:relative;width:760px;height:396px;border-radius:14px;overflow:hidden;
+    background:var(--bg);border:1px solid var(--line);box-shadow:0 20px 56px rgba(0,0,0,.6);
+  }
+  .panel::before{
+    content:"";position:absolute;left:-140px;top:-180px;width:440px;height:440px;border-radius:50%;
+    background:radial-gradient(circle,rgba(111,123,255,.18),rgba(111,123,255,0) 70%);pointer-events:none;
+  }
+
+  .head{position:relative;display:flex;align-items:center;justify-content:space-between;
+        padding:13px 20px 11px;border-bottom:1px solid var(--line)}
+  .head h1{font-size:12px;font-weight:600;letter-spacing:.16em;color:var(--hint)}
+  .live{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink2)}
+  .dot{width:5px;height:5px;border-radius:50%;background:#3fbf7f;box-shadow:0 0 7px rgba(63,191,127,.9)}
+
+  .body{position:relative;display:flex;height:calc(100% - 43px)}
+
+  /* ── 左：她 ── */
+  .who{width:178px;flex:none;padding:16px 14px 14px;display:flex;flex-direction:column;align-items:center;
+       border-right:1px solid var(--line)}
+  .avatar{width:88px;height:88px;border-radius:50%;object-fit:cover;
+          border:1.5px solid rgba(111,123,255,.40);box-shadow:0 0 0 4px rgba(111,123,255,.06),0 8px 20px rgba(0,0,0,.5)}
+  .pname{margin-top:9px;font-size:14px;font-weight:600;color:var(--ink)}
+  .pmood{margin-top:2px;font-size:11px;color:var(--accent);letter-spacing:.1em}
+
+  .vital{position:relative;width:68px;height:68px;margin-top:12px}
+  .vital svg{transform:rotate(-90deg)}
+  .vtxt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .vtxt b{font:600 15px/1 ui-monospace,Consolas,monospace;color:var(--ink)}
+  .vtxt i{font-style:normal;font-size:9px;letter-spacing:.13em;color:var(--hint);margin-top:2px}
+
+  .lenbox{margin-top:auto;width:100%}
+  .lenbox .k{font-size:9.5px;letter-spacing:.12em;color:var(--hint)}
+  .lenbox .v{display:block;margin-top:4px;font:500 12px/1 ui-monospace,Consolas,monospace;color:var(--ink2)}
+  .lenbox .v b{color:var(--ink);font-size:13px}
+  .lenbar{margin-top:7px;height:3px;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden}
+  .lenbar i{display:block;height:100%;width:57%;border-radius:2px;
+            background:linear-gradient(90deg,var(--accent),rgba(111,123,255,.45))}
+
+  /* ── 右：状态 ── */
+  .main{flex:1;padding:15px 20px 13px;display:flex;flex-direction:column;min-width:0}
+
+  .says{font-size:14px;line-height:1.55;color:#cbd4e2;padding-left:10px;
+        border-left:2px solid rgba(111,123,255,.55)}
+  .says em{font-style:normal;color:var(--ink);font-weight:600}
+
+  .round{display:flex;margin-top:14px}
+  .rcol{flex:1;padding:0 14px;border-left:1px solid var(--line)}
+  .rcol:first-child{padding-left:0;border-left:0}
+  .rcol b{display:block;font:600 20px/1 ui-monospace,Consolas,monospace;color:var(--ink)}
+  .rcol b small{font-size:11px;font-weight:400;color:var(--ink2)}
+  .rcol span{display:block;margin-top:5px;font-size:10px;color:var(--hint);letter-spacing:.07em}
+
+  .lower{display:flex;gap:16px;margin-top:16px;flex:1;min-height:0}
+
+  .vitals{flex:1;max-width:344px;display:flex;flex-direction:column;justify-content:center;gap:12px;min-width:0}
+  .vrow{display:grid;grid-template-columns:44px 1fr 38px;align-items:center;gap:10px}
+  .vrow .lab{font-size:11px;color:var(--ink2)}
+  .vrow .track{position:relative;height:7px;border-radius:4px;background:rgba(255,255,255,.065)}
+  .vrow .fill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--accent)}
+  .vrow .tick{position:absolute;top:-3px;bottom:-3px;width:1.5px;background:rgba(232,236,242,.55);border-radius:1px}
+  .vrow .num{font:500 11px/1 ui-monospace,Consolas,monospace;color:var(--ink);text-align:right}
+  .vrow.cold .fill{background:#8b93a3}
+  .vrow.cold .num{color:var(--ink2)}
+  .vrow.ok .fill{opacity:.40}
+
+  /* 性格雷达 */
+  .radarbox{width:176px;flex:none;margin-left:auto;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .radarbox .cap{font-size:9.5px;letter-spacing:.15em;color:var(--hint);margin-bottom:1px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="panel">
+    <div class="head">
+      <h1>情 绪 与 身 体</h1>
+      <div class="live"><span class="dot"></span>认知心跳 20s · 上次 4 秒前</div>
+    </div>
+
+    <div class="body">
+      <aside class="who">
+        <img class="avatar" src="file:///D:/普瑞塞斯/ai_chat_companion/assets/avatars/silver_wolf.png" alt="">
+        <div class="pname">银狼</div>
+        <div class="pmood">平 静</div>
+
+        <div class="vital">
+          <svg width="68" height="68">
+            <circle cx="34" cy="34" r="29.5" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="5"/>
+            <circle cx="34" cy="34" r="29.5" fill="none" stroke="#6f7bff" stroke-width="5"
+                    stroke-linecap="round" stroke-dasharray="185" stroke-dashoffset="80"/>
+          </svg>
+          <div class="vtxt"><b>57%</b><i>活力</i></div>
+        </div>
+
+        <div class="lenbox">
+          <span class="k">回 复 长 度</span>
+          <span class="v"><b>0.57 ×</b> → 简短</span>
+          <div class="lenbar"><i></i></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <p class="says">你现在很累，<em>反应会慢半拍</em>，不想多费脑子。另外能量也不足。</p>
+
+        <div class="round">
+          <div class="rcol"><b>4645<small>/8192</small></b><span>TOKEN 上限</span></div>
+          <div class="rcol"><b>+0.91<small>s</small></b><span>首字延迟</span></div>
+          <div class="rcol"><b>37<small>%</small></b><span>主动倾向</span></div>
+        </div>
+
+        <div class="lower">
+          <div class="vitals">
+            <div class="vrow"><span class="lab">能量</span>
+              <div class="track"><div class="fill" style="width:35%"></div><div class="tick" style="left:80%"></div></div>
+              <span class="num">.35</span></div>
+            <div class="vrow"><span class="lab">社交</span>
+              <div class="track"><div class="fill" style="width:22%"></div><div class="tick" style="left:60%"></div></div>
+              <span class="num">.22</span></div>
+            <div class="vrow"><span class="lab">新鲜感</span>
+              <div class="track"><div class="fill" style="width:10%"></div><div class="tick" style="left:50%"></div></div>
+              <span class="num">.10</span></div>
+            <div class="vrow cold"><span class="lab">疲劳</span>
+              <div class="track"><div class="fill" style="width:62%"></div><div class="tick" style="left:10%"></div></div>
+              <span class="num">.62</span></div>
+          </div>
+
+          <div class="radarbox">
+            <div class="cap">性 格 · 驱 力</div>
+            <svg id="radar" width="172" height="150"></svg>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var axes = [
+    ["好奇", .72], ["主张", .41], ["求信", .35],
+    ["独立", .58], ["玩心", .66], ["保护", .28]
+  ];
+  var cx = 86, cy = 74, R = 50;
+  var NS = "http://www.w3.org/2000/svg";
+  var svg = document.getElementById("radar");
+
+  function pt(i, r){
+    var a = (-90 + i * 60) * Math.PI / 180;
+    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  }
+  function el(n, attrs){
+    var e = document.createElementNS(NS, n);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  [1, .66, .33].forEach(function(f, idx){
+    var pts = axes.map(function(_, i){ var p = pt(i, R * f); return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+    svg.appendChild(el("polygon", {
+      points: pts, fill: "none",
+      stroke: "rgba(255,255,255," + (idx === 0 ? .12 : .055) + ")", "stroke-width": 1
+    }));
+  });
+  axes.forEach(function(_, i){
+    var p = pt(i, R);
+    svg.appendChild(el("line", {
+      x1: cx, y1: cy, x2: p[0].toFixed(1), y2: p[1].toFixed(1),
+      stroke: "rgba(255,255,255,.05)", "stroke-width": 1
+    }));
+  });
+  var dpts = axes.map(function(a, i){ var p = pt(i, R * a[1]); return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+  svg.appendChild(el("polygon", {
+    points: dpts, fill: "rgba(111,123,255,.24)", stroke: "#6f7bff", "stroke-width": 1.6,
+    "stroke-linejoin": "round"
+  }));
+  axes.forEach(function(a, i){
+    var p = pt(i, R * a[1]);
+    svg.appendChild(el("circle", { cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: 2.1, fill: "#aab3ff" }));
+
+    var lp = pt(i, R + 14);
+    var t = el("text", {
+      x: lp[0].toFixed(1), y: lp[1].toFixed(1),
+      "text-anchor": "middle", "dominant-baseline": "middle",
+      fill: "#5d6673", "font-size": "9", "font-family": "Microsoft YaHei"
+    });
+    t.textContent = a[0];
+    svg.appendChild(t);
+  });
+})();
+</script>
+</body>
+</html>

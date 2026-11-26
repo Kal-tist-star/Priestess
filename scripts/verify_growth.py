@@ -95,7 +95,7 @@ def main():
     shutil.copy2(ROOT / "data" / "chats.db", tmp / "chats.db")
     from src.gui import graph_canvas
     graph_canvas._default_db_path = lambda: tmp / "chats.db"
-    for name in ("_auto_start_wechat", "_check_api_health",
+    for name in ("_check_api_health",
                  "_update_realtime_info", "_db_health_check"):
         setattr(main_window.MainWindow, name, lambda self: None)
     main_window.MainWindow.init_tray = lambda self: setattr(self, "tray_icon", None)

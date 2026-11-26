@@ -107,7 +107,7 @@ def _sandbox(tmp: Path):
     mem.mkdir(parents=True, exist_ok=True)
     memory_service._memory_dir = lambda: mem
     # 四个延迟回调必须挡: 真跑起来就是打网络 / 起微信桥接 / 拉天气 / 写项目根下的 data/
-    for name in ("_auto_start_wechat", "_check_api_health",
+    for name in ("_check_api_health",
                  "_update_realtime_info", "_db_health_check"):
         setattr(main_window.MainWindow, name, lambda self: None)
     main_window.MainWindow.init_tray = lambda self: setattr(self, "tray_icon", None)

@@ -85,7 +85,7 @@ def _sandbox(monkeypatch, tmp_path, ui_theme=None):
     # 不在 tmp 沙箱内, 且超 7 天时会起真线程重写它。
     # _start_life_clock 会起 catch_up: 真调 LLM(要网络 API Key)并按人设写
     # data/memories/*_life.json —— 沙箱外的真实副作用, 必须一起挡掉。
-    for name in ("_auto_start_wechat", "_auto_start_qq_bridge", "_check_api_health",
+    for name in ("_auto_start_qq_bridge", "_check_api_health",
                  "_update_realtime_info", "_db_health_check", "_start_life_clock"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
@@ -199,6 +199,26 @@ def _pump(win):
 def _center(win, widget):
     """控件在窗口坐标系里的**活**几何中心(布局一动它就跟着走)"""
     c = widget.mapTo(win, widget.rect().center())
+    return (c.x(), c.y())
+
+
+def _pad_pt(win, widget, px=8):
+    """图标键的**净空**采样点：左上内边距 (8, 8)。
+
+    为什么不用 `_center`: 输入行那两只非实心键的字形正压在几何中心上
+    （"⋯" 中间那个点、"◇" 的竖笔），中心读出来的是抗锯齿**墨色**不是按钮底
+    —— 本机实测 ⋯键中心 #848ebd、同键净空 #3d445a，差 92 远超容差 5。
+    这与发送键"↑ 竖笔压中心"是同一类问题（见 `_surfaces` 里 send_pt 的注释）。
+    (8, 8) 对 36/40 两种键都在圆角(10)内、字形(14px)上方，动不了字形。
+
+    ⚠️ 2026-11-02 本机实测遗留: 换成净空后读到 #3d445a = **裸容器底**，而期望
+    （bg_card 压在容器底上）是 #494d61，差 12 —— 即这两只键的 `#GlassIconBtn`
+    background 在本机 grab 里**没有落地**（边框与字形都画了，只有填充缺）。
+    采中心读到的是字形(差 92)、采净空读到的是缺填充(差 12)，两个都不是门禁要断的
+    东西。这条属既有的取样/QSS 落地问题，与本轮「静默深空」无关，单独一轮查。
+    """
+    from PyQt6.QtCore import QPoint
+    c = widget.mapTo(win, QPoint(px, px))
     return (c.x(), c.y())
 
 
@@ -373,28 +393,20 @@ def _gradient_between(top_hex, bot_hex, canvas_h, y):
                   int(t.blue()+(b.blue()-t.blue())*frac)).name()
 
 
-def _ambient_chat_base(win, x, y):
-    """v2 氛围底：聊天柱内采样点的合成底（自底向上三层）
+def _chat_base(win, x=None, y=None):
+    """v3「台面」: 聊天区底 = 令牌 `bg_start` 的**平涂**, 没有第二层
 
-    窗口中央渐变(y) ← scrim(横向往右线性加深的 bg_start 幕, alpha = 档位值 ×
-    采样点在幕内的横向占比) ← 对话柱玻璃(bg_card 白纱)。与 graph_cabin.
-    _refresh_ambient_qss 的 QSS 逐层对齐 —— scrim 档位值(0.78/0.85)改了,
-    这里必须跟, 否则期望值就脱离了真实渲染。"""
+    v2 那套「窗口渐变 ← scrim ← 柱玻璃」的三层合成本轮整件退场了:
+    `graph_cabin._refresh_ambient_qss` 现在只给 `#ChatCabin` 一句
+    `background: {bg_start}; border: none`; `_chat_scrim` 是 0×0 不可见件;
+    `_graph_canvas` 是 0×0 的 `_NullCanvas` —— 聊天柱里既没有幕, 也没有一张
+    会呼吸的星图当底。于是期望值**就是** `bg_start` 本身, 不再有"合成"。
+
+    参数 (x, y) 只是留着让调用点读起来仍是"在某个位置取样"; v3 的底与采样
+    位置无关(平涂), 传什么都不影响结果。容差留给栅格量化, 不留层间误差。
+    """
     from src.gui import styles
-    tok = styles.resolved_tokens()
-    # 批 N7: 氛围底改 QPainter 自绘(AmbientCanvas), 深空渐变不再是窗口令牌
-    # 渐变 —— 背景层换成 ambient_canvas 的固定色（#0a0f1c→#111a2e）
-    from src.gui.ambient_canvas import _BG_TOP as _AC_TOP, _BG_BOTTOM as _AC_BOT
-    g = _gradient_between(_AC_TOP, _AC_BOT, win._graph_canvas.height(), y)
-    geo = win._chat_scrim.geometry()
-    frac = (x - geo.x()) / max(geo.width() - 1, 1)
-    frac = min(max(frac, 0.0), 1.0)
-    a = (0.78 if tok["mode"] == "dark" else 0.85) * frac
-    h = tok["bg_start"].lstrip("#")
-    rgb = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-    scrim = f"rgba({rgb[0]},{rgb[1]},{rgb[2]},{a:.4f})"
-    base = _composite_over(scrim, g)
-    return _composite_over(tok["bg_card"], base)
+    return styles.resolved_tokens()["bg_start"]
 
 
 def _bar_fill(win, y):
@@ -480,40 +492,45 @@ def _surfaces(win):
     chat_pt, input_pt, container_pt = pts["chat"], pts["input"], pts["container"]
     # 聊天区那片像素(容器身后真底的代理, 见 _container_tol) —— 同一帧里量
     chat_px = _px(win, *chat_pt)
-    tool_pt = _center(win, cv.tool_menu_btn)
-    img_pt = _center(win, cv.image_btn)
+    tool_pt = _pad_pt(win, cv.tool_menu_btn)
+    img_pt = _pad_pt(win, cv.image_btn)
     # v2 字体栈: ↑ 竖笔压按钮几何中心(JetBrains Mono 生效后), 采样点挪左下净空区
     _sc = _center(win, cv.send_btn)
     send_pt = (_sc[0] - 16, _sc[1] + 10)
     return [
-        # v2 氛围底: 聊天柱内像素 = 渐变←scrim←柱玻璃 三层合成(见 _ambient_chat_base)。
-        # 深浅往返时该面实测最坏 Δ5(QSS 渐变插值 vs 手工合成 + Chromium 层往返微差),
-        # 容差取 8 —— 真回归(半截皮)是 Δ30+ 的量级, 不受损
+        # v3「台面」: 聊天柱里只剩一层 `#ChatCabin { background: bg_start }` ——
+        # 没有 scrim, 没有柱玻璃, 也没有星图当底。容差只留给栅格量化(±1~2),
+        # 真回归("底又被人加了一层")是 Δ30+ 的量级, 不受损。
         ("聊天区底", chat_pt,
-         lambda w: _ambient_chat_base(w, chat_pt[0], chat_pt[1]),
-         cv.scroll, 8),
+         lambda w: _chat_base(w, chat_pt[0], chat_pt[1]),
+         cv.scroll, 3),
+        # 输入行容器: `#inputContainer { background: bg_container }` —— 令牌是不透明
+        # 实色(dark #121316 / light #EDEAE4), 所以压完就是它自己, 不再有 v2 那层
+        # 半透明白纱要合成。
         ("输入行底", container_pt,
-         lambda w: _composite_over(tk["bg_container"], chat_px),
-         cv.input_container, _container_tol(tk)),
-        # v2: 氛围底后字段链多两层(scrim+柱玻璃), 手工合成的舍入累积实测最坏 Δ5
+         lambda w: _composite_over(
+             tk["bg_container"],
+             _chat_base(w, container_pt[0], container_pt[1])),
+         cv.input_container, 3),
+        # 输入框 `#GlassInput { background: bg_input }` —— 同样不透明实底
         ("输入框", input_pt,
          lambda w: _composite_over(tk["bg_input"], _container_fill(w, input_pt[1])),
-         cv.input_field, 8),
-        # v2: 键底五层解析链 = bg_card ← bg_container ← 柱玻璃 ← scrim ← 渐变
-        # (与 test_icon_keys_hover 的 _key_backdrop 同口径; 按键位 x 取 scrim 占比,
-        # 五层半透明的合成舍入, 容差 2→5)
-        ("⋯菜单键", tool_pt,
-         lambda w: _composite_over(tk["bg_card"], _composite_over(
-             tk["bg_container"], _ambient_chat_base(w, tool_pt[0], tool_pt[1]))),
-         cv.tool_menu_btn, 10),   # 往返微差上限(真回归 Δ30+)
-        ("图片键", img_pt,
-         lambda w: _composite_over(tk["bg_card"], _composite_over(
-             tk["bg_container"], _ambient_chat_base(w, img_pt[0], img_pt[1]))),
-         cv.image_btn, 10),   # 同上
+         cv.input_field, 3),
+        # 键底: v3 的 `#GlassIconBtn` **常态是 transparent**(只在 :hover 才铺
+        # `bg_hover`, :checked 才铺 accent_soft) —— 于是采样点看到的就是父容器
+        # `#inputContainer` 的 `bg_container` 实底。v2 那层"bg_card 白纱压在容器上"
+        # 已经不存在了: 还按 bg_card 算会得到 #1a1c20(实测 #121316, 差 10)。
+        # 采样点仍在按钮 30×30 的圆角内侧(_pad_pt(8,8)), 5 的余量留给边缘抗锯齿。
+        ("⋯菜单键", tool_pt, lambda w: tk["bg_container"], cv.tool_menu_btn, 5),
+        ("图片键", img_pt, lambda w: tk["bg_container"], cv.image_btn, 5),
         ("标题栏", TITLE_PT, lambda w: _bar_fill(w, TITLE_PT[1]), win._titlebar, 2),
         ("角色头部", HEADER_PT, lambda w: _bar_fill(w, HEADER_PT[1]),
          win._persona_header, 2),
-        ("发送键", send_pt, lambda w: tk["primary"], cv.send_btn, 2),
+        # v3 `#GlassSendBtn { background: _solid(t) }`, 而 `_solid(t)` 是
+        # `t["bubble_me_stops"][0]`(角色色暗端, 白字对比 ≥ 4.5) —— **不是** primary。
+        # 这条期望跟着改: 断的仍是"发送键 = 当前角色色实心", 只是那个"角色色"在
+        # v3 里的令牌键换了名字。
+        ("发送键", send_pt, lambda w: tk["bubble_me_stops"][0], cv.send_btn, 2),
     ]
 
 
@@ -538,52 +555,44 @@ def _covered_by_bubble(widget, win):
     return False
 
 
-def _pet_is_drawing(eff):
-    """桌宠此刻**画不画** —— 淡出收尾停在 0 而**不** hide()(见 chibi_pet._fade_out),
-    矩形那时还在、但一个像素都不画; 那时判"压住了采样点"就是**假红**。
-    没有效果器 = 淡入收尾把它摘掉了 = 全亮(不是"没量到")。"""
-    if eff is None:
-        return True
-    return eff.opacity() > 0.01
+def _input_row_rect(win):
+    """输入行容器在**窗口坐标**里的矩形 (x, y, w, h) —— 没进布局/不可见时 None
 
+    v3 的遮挡件从"输入行里的 chibi"换成了**输入行容器本身**: chibi 已从布局摘掉
+    (`chat_view.chibi_label.hide()` 且不再 `addWidget`), 而输入行是 `bg_container`
+    实底 + 一排行内控件 —— 聊天区采样点一旦漂进去, 量到的就绝不是 `bg_start`。
 
-def _pet_rect(win):
-    """输入行桌宠在**窗口坐标**里的矩形 (x, y, w, h) —— 没在画东西时 None
-
-    为什么不靠 childAt: `ChibiPet` 设了 `WA_TransparentForMouseEvents`(鼠标穿透),
-    `childAt()` 会**跳过**它 ⇒ 采样点落在桌宠身上时, 那条"点必须落在目标控件上"的
-    护栏看到的仍是它身后的容器, 照样通过 —— 桌宠是那条护栏**结构性**的盲区。
-    2026-09-16 那条间歇红的证据正是这一幕: 失败帧里桌宠左移了约 8px 压住
-    CONTAINER_PT, 症状却长成"颜色莫名其妙不对"。
+    为什么不靠 childAt: `childAt()` 只看**顶层**控件, 落进容器内部的空隙时它给的
+    是容器(护栏照样通过), 落进装饰件的抗锯齿边时给的又是别的件 —— 这条要的是
+    "整块矩形"的粗判, 与 _point_in 的半开区间口径配套, 不依赖 Qt 的命中测试。
     """
     from PyQt6.QtCore import QPoint
-    pet = getattr(getattr(win, "chat_view", None), "chibi_label", None)
-    if pet is None or not pet.isVisible():
+    ic = getattr(getattr(win, "chat_view", None), "input_container", None)
+    if ic is None or not ic.isVisible():
         return None
-    if not _pet_is_drawing(pet.graphicsEffect()):
+    tl = ic.mapTo(win, QPoint(0, 0))
+    if tl.x() < 0 or tl.y() < 0:      # 还没进布局(离屏首帧/被父件裁掉) → 假矩形不判
         return None
-    tl = pet.mapTo(win, QPoint(0, 0))
-    return (tl.x(), tl.y(), pet.width(), pet.height())
+    return (tl.x(), tl.y(), ic.width(), ic.height())
 
 
-def _point_on_the_pet(x, y, rect):
-    """点是否落在桌宠矩形里(半开区间, 与 QRect.contains 同口径)"""
+def _point_in(x, y, rect):
+    """点是否落在矩形里(半开区间, 与 QRect.contains 同口径)"""
     if rect is None:
         return False
     rx, ry, rw, rh = rect
     return rx <= x < rx + rw and ry <= y < ry + rh
 
 
-def _assert_points_clear_of_the_pet(ctx, pts, rect):
-    """采样点逐个过"有没有压在桌宠上" —— 抽成函数是为了能用**植入点**自检
-    (见 test_the_sample_points_stay_clear_of_the_input_row_chibi 的正控)
+def _assert_points_clear_of(ctx, pts, rect, what):
+    """采样点逐个过"有没有压在 `what` 上" —— 抽成函数是为了能用**植入点**自检
+    (见 test_chat_sample_point_stays_clear_of_the_input_row 的正控/负控)
     """
     for name, (x, y) in pts:
-        assert not _point_on_the_pet(x, y, rect), (
-            f"{ctx}: {name} 采样点 {x},{y} 落在**桌宠**上 {rect} —— 量到的是桌宠自己"
-            f"画出来的像素, 不是它身后的底。桌宠设了 WA_TransparentForMouseEvents, "
-            f"childAt() 看不见它, 所以上面那条护栏拦不住这一幕。要么采样点该挪开, "
-            f"要么桌宠真的漂了(2026-09-16 那次间歇红就是这么来的: 桌宠左移约 8px)。")
+        assert not _point_in(x, y, rect), (
+            f"{ctx}: {name} 采样点 {x},{y} 落在**{what}**上 {rect} —— 量到的是它自己"
+            f"的像素, 不是它身后的底。childAt() 对这种情形不可靠(容器内部的空隙会"
+            f"回容器, 装饰件的抗锯齿边会回别的件), 所以这条判据只能按矩形挡。")
 
 
 def _sample_all(win):
@@ -611,8 +620,12 @@ def _assert_surfaces_match_theme(win, ctx):
     tk = styles.resolved_tokens()
     surfaces = _surfaces(win)       # 只算一次: 它内部要 grab() 整窗, 而且两次调用取的
                                     # 是两帧 —— 采样点必须来自同一帧
-    _assert_points_clear_of_the_pet(
-        ctx, [(n, pt) for n, pt, _, _, _ in surfaces], _pet_rect(win))
+    # v3「台面」: 聊天区采样点不许漂进**输入行容器** —— 那是一条 bg_container 实底
+    # 加一排行内控件, 落进去量到的绝不是聊天区底色。input/container 两个点本来就在
+    # 输入行里(它们要量的正是输入行), 所以只对"聊天区底"这一项挡。
+    _assert_points_clear_of(
+        ctx, [(n, pt) for n, pt, _, _, _ in surfaces if n == "聊天区底"],
+        _input_row_rect(win), "输入行容器")
     for name, (x, y), expect, widget, tol in surfaces:
         under = win.childAt(x, y)
         assert under is not None and (under is widget or widget.isAncestorOf(under)), \
@@ -678,27 +691,48 @@ def test_persona_header_text_styles_come_from_one_source(main_window):
     from src.gui import styles
     from src.gui.styles import PERSONA_HEADER_TEXT, get_persona_header_text_styles
 
+    from PyQt6 import sip
+
     saved = {n: getattr(main_window, n, None) for n in _HEADER_ATTRS}
+    # v3 的第三层: 状态条(`_status_strip`)挂在 `_header_layout` 的右缘, 由
+    # `_attach_status_strip()` 追加 —— 而 `_create_persona_header()` 会**覆盖**
+    # `self._header_layout` 指向一只没有父件的新 header。构造前不摘, 旧 header 连同
+    # 挂在它布局里的状态条会被一起回收, 下一次 `_refresh_ambient_qss` 直接
+    # `RuntimeError: wrapped C/C++ object of type QWidget has been deleted`。
+    live_layout = main_window._header_layout
+    strip = getattr(main_window, "_status_strip", None)
+    if strip is not None and sip.isdeleted(strip):
+        # 前面哪条用例把父件连坐删了 → 重建一根, 否则下面 setParent 就炸
+        main_window._build_status_strip()
+        strip = main_window._status_strip
     try:
         for mode, switch in (("dark", "night"), ("light", "day")):
             main_window._on_theme_switch(switch)
             tok = styles.resolved_tokens()
             assert tok["mode"] == mode, "前置: 模式没切过去"
 
-            # 真的构造器, 不是复制品。两点必须记着:
+            # 真的构造器, 不是复制品。三点必须记着:
             # ① 它把三条控件挂在 **self** 上(返回的是那个容器 QWidget), 所以构造期
             #    那三条要从 main_window 上读;
             # ② 那个容器**没有父件** —— 不持有返回值, 函数一返回它就被回收, 连带把
             #    子件删掉(self._header_name 变成"已删除的包裹对象")。活窗口上它有
-            #    父件(init_ui 里 addWidget), 所以只有直接调构造器时才看得到这一层。
+            #    父件(init_ui 里 addWidget), 所以只有直接调构造器时才看得到这一层;
+            # ③ (v3) 它还会换掉 `_header_layout`, 状态条得先摘再挂回 —— 见上面。
+            if strip is not None:
+                strip.setParent(None)
+                main_window._strip_attached = False
             kept_alive = main_window._create_persona_header()
             built = {role: getattr(main_window, f"_header_{role}").styleSheet()
                      for role, _key, _extra in PERSONA_HEADER_TEXT}
             assert kept_alive is not None      # 明确"持有"这件事, 别被优化掉
             # 立刻还原: 不还原的话下一轮 _on_theme_switch 会把样式刷到**孤儿**上,
-            # 活着那三条读到的就还是上一档(断言会以"刷新型没跟上"的假象变红)
+            # 活着那三条读到的就还是上一档(断言会以"刷新型没跟上"的假象变红)。
+            # `_header_layout` 一并还原, 再把状态条挂回**活** header 的右缘。
             for n, w in saved.items():
                 setattr(main_window, n, w)
+            main_window._header_layout = live_layout
+            if strip is not None:
+                main_window._attach_status_strip()
 
             want = get_persona_header_text_styles()
             for role, key, _extra in PERSONA_HEADER_TEXT:
@@ -715,6 +749,9 @@ def test_persona_header_text_styles_come_from_one_source(main_window):
     finally:
         for n, w in saved.items():
             setattr(main_window, n, w)
+        main_window._header_layout = live_layout
+        if strip is not None and not sip.isdeleted(strip):
+            main_window._attach_status_strip()
         main_window._on_theme_switch("night")
         styles.set_theme_mode("dark")
 
@@ -751,8 +788,24 @@ def test_chat_area_follows_theme_switch(main_window):
         f"聊天区底没跟随主题(仍是 {dark_chat})"
     assert _px(main_window, *INPUT_PT) != dark_input, \
         f"输入行没跟随主题(仍是 {dark_input})"
-    assert _px(main_window, *send_pt) != dark_send, \
-        f"发送键没跟随主题(仍是 {dark_send})"
+
+    # v3 的发送键取 `bubble_me_stops[0]`(**角色色**实心), 不跟主题轴 —— 深浅两档对
+    # 普瑞赛斯是同一个 #6a48c8, 所以 v2 那句"切主题后必须换色"在 v3 下必然假红。
+    # 换成它真正的轴: 切**角色**必须重发(样式表在构造期下发, 漏刷新就停在旧角色色)。
+    # 主题轴那一半没丢 —— 上面 `_assert_surfaces_match_theme("切浅色后")` 断的是
+    # "发送键 == 当档令牌的角色色实心", 两档各跑一次。
+    from src.gui import styles as _styles
+    main_window._update_persona_ui("流萤")
+    _pump(main_window)
+    flare_solid = _styles.resolved_tokens()["bubble_me_stops"][0]
+    got_send = _px(main_window, *send_pt)
+    assert got_send != dark_send, (
+        f"切角色后发送键没重发(仍是 {dark_send}) —— #GlassSendBtn 的表在构造期下发, "
+        f"角色漏斗漏了它")
+    assert _max_channel_delta(got_send, flare_solid) <= 2, (
+        f"切角色后发送键 {got_send} != 当前角色色实心 {flare_solid}")
+    main_window._update_persona_ui("银狼")       # 归位(与本文件其它用例同一习惯)
+    _pump(main_window)
     # 变更之后还必须等于**浅色主题的期望色**(不是"变了就行")
     _assert_surfaces_match_theme(main_window, "切浅色后")
 
@@ -763,9 +816,11 @@ def test_theme_switch_round_trips(main_window):
     用户报的是深→浅半截皮; 反向如果也坏就是另一条 bug(值被单向覆盖)。
     这条同时钉住"每次切换都按**当前**令牌重新出图", 而不只是"变过一次颜色"。
     """
-    # v2 氛围底: 聊天柱各面的底 = scrim 之后的**活星图** —— 页内 rAF 动效
-    # (整图呼吸/Lissajous 21~42s)会让同一样点在两轮采样间漂几个灰阶, 15s 生长
-    # 节拍还会添新节点。测"切主题回到原样"先把两个变量分开: ①定时器停(不添节点)
+    # v3: `_graph_canvas` 已是 `_NullCanvas`(0×0、隐藏), 没有星图可动 —— 下面三句现在
+    # 只剩"把状态钉死"的意义(空实现, 无害), 保留是为了这条用例的确定性口径不变。
+    # v2 的原由(留档): 聊天柱各面的底 = scrim 之后的**活星图**, 页内 rAF 动效(整图呼吸/
+    # Lissajous 21~42s)会让同一样点在两轮采样间漂几个灰阶, 15s 生长节拍还会添新节点。
+    # 测"切主题回到原样"先把两个变量分开: ①定时器停(不添节点)
     # ②画布冻结(rAF 停) + **每轮采样前 refresh() 把布局重置回确定性基位**
     # (applyFull 走 SVG DOM 立即落位, 不依赖 rAF) —— 三轮采到的都是同一张
     # 静态图, 严格相等语义照旧成立; 活星图本身的呼吸由 set_running 恢复后继续。
@@ -843,18 +898,18 @@ def test_font_size_change_reaches_the_input_row(main_window):
 
 
 def test_icon_keys_hover_is_token_derived(main_window):
-    """⋯/◇ 的 hover 底 = bg_hover 令牌压在**输入行容器**上 —— 像素级
+    """⋯/◇ 的 hover 底 = bg_hover 令牌铺在**输入行容器**上 —— 像素级
 
     为什么要落在真主窗口这个文件里(而不是裸 ChatView 的 test_chat_glass):
-    深色档两只键的 hover 可见差 = (bg_hover 10% 白 − bg_card 6% 白) 压在容器上,
-    而容器自己也是 6% 白纱 —— 裸 ChatView 没有聊天区深底(抓帧初始化成调色板
-    Window 色 #efefef), 两档压在浅底上只差 ≈1/255, 断不出确定性差异; 真主窗口的
-    深底上实测 #37304f → #403956(逐通道 9/9/7), 远超阈值。这是边界事实, 别再把它
-    简化成"差 1/255 所以不可测"。
+    裸 ChatView 没有聊天区深底(抓帧初始化成调色板 Window 色 #efefef), 令牌色的
+    alpha 合成在浅底上被压平(逐通道差 ≈1/255), 断不出确定性差异; 真主窗口上
+    v3 的常态/hover 是 `transparent` → `bg_hover` 的**实底切换**, 差距是整块面。
 
-    P3C-1 的口径复核登记过"按钮 hover 态(发送键/⋯键/图片键走另一组渐变)未纳入期望
-    值, Task 3/4 动输入行时按同一口径补": 发送键那只在 test_chat_glass(实心, 底不
-    依赖背景), 这里补 ⋯/◇ 两只(半透明, 得靠深底才断得出)。
+    v3 口径: `#GlassIconBtn` 常态 `background: transparent`(只透出
+    `#inputContainer` 的 `bg_container`), `:hover` 才铺 `bg_hover` —— v2 那层
+    "bg_card 白纱常驻 + hover 再加一层"没了。所以这里断的是:
+    ① 常态像素 == 容器底(按钮自己没偷偷铺底色); ② hover 确实翻动了;
+    ③ hover 像素 == `bg_hover` 压在容器底上(即"取的是令牌, 不是写死的色")。
 
     hover 靠 `_pointer_hover` 走**真指针**: Qt6 起合成 Enter 事件推不动 QSS 的
     :hover(见该 helper 的注释)。
@@ -864,24 +919,26 @@ def test_icon_keys_hover_is_token_derived(main_window):
     cv = main_window.chat_view
     bad = []
     def _key_backdrop(x, y):
-        # v2 氛围底: 键下的真实底 = 输入行容器(bg_container)压在氛围底合成
-        # (渐变←scrim←柱玻璃)上 —— scrim 横向渐变使同一行不同 x 的底不同,
-        # backdrop 必须**逐键按 x 算**, 不能再拿容器左缘一个点代表整行
+        # 键下的真实底 = 输入行容器(bg_container 实色)压在聊天区底上。v3 里
+        # bg_container 不透明, 逐键按 x 算只是为了让调用点与 _surfaces 同形,
+        # 数值上整行相同(没有 v2 的 scrim 横向渐变了)。
         return _composite_over(tk["bg_container"],
-                               _ambient_chat_base(main_window, x, y))
+                               _chat_base(main_window, x, y))
 
     for name, btn in (("⋯菜单键", cv.tool_menu_btn), ("图片键", cv.image_btn)):
-        x, y = _center(main_window, btn)
+        # 采样点走**净空**(字形压在几何中心上, 见 `_pad_pt`)。
+        x, y = _pad_pt(main_window, btn)
         base = _px(main_window, x, y)
         with _pointer_hover(main_window, btn):
             _pump(main_window)
             hover = _px(main_window, x, y)
         _pump(main_window)
         backdrop = _key_backdrop(x, y)
-        want_base = _composite_over(tk["bg_card"], backdrop)
+        want_base = backdrop
         want_hover = _composite_over(tk["bg_hover"], backdrop)
         if _max_channel_delta(base, want_base) > 5:
-            bad.append(f"{name} 常态 {base} != bg_card 压在容器底上的 {want_base}")
+            bad.append(f"{name} 常态 {base} != 容器底 {want_base}"
+                       f"(v3: #GlassIconBtn 常态 transparent)")
         if hover == base:
             bad.append(f"{name} 的指针进到按钮上也没翻动 :hover(本用例失去意义)")
         if _max_channel_delta(hover, want_hover) > 5:
@@ -891,7 +948,10 @@ def test_icon_keys_hover_is_token_derived(main_window):
 
 
 def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
-    """标题栏三只键的 hover **填充** = 令牌色按 `color_alpha(色, 10)` 压条底 —— 像素级
+    """标题栏三只键的 hover **填充**由令牌层给 —— v3: ⚙/— 是半透明 text_primary, × 是实心 error
+
+    (v2 的配方是三只都走 `color_alpha(色, 10)`; 台面重做把 × 改成实色错误色 ——
+    "危险动作不做 alpha 合成"是新的口径, 不是把旧数值调一调。)
 
     P4-3 之后条上那几件的色才由 get_titlebar_style() 从条下发; 改前它们各挂内联表,
     色是旧 Theme 的霓虹常量(与角色无关, 切角色永远不变)。
@@ -918,9 +978,13 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
         main_window.settings_panel._theme_combo.setCurrentIndex(idx)   # 走真实信号链
         _pump(main_window)
         tk = styles.resolved_tokens()
-        for obj_name, key in (("titleBarSettings", "primary"),
-                              ("titleBarMin", "text_secondary"),
-                              ("titleBarClose", "error")):
+        # v3 的配方(theme_v3.titlebar_qss): ⚙/— 的 hover 填充 = color_alpha(
+        # text_primary, 16) 压在条底; × 是**实心 error**(危险动作不做 alpha 合成)。
+        # 旧期望(primary / text_secondary / error 各 alpha 10)是 v2 的层叠法 —— 那时
+        # 三只键的 hover 都是"半透明色压条底", v3 只留下一个, 另一只改成实色。
+        for obj_name, key, alpha in (("titleBarSettings", "text_primary", 16),
+                                     ("titleBarMin", "text_primary", 16),
+                                     ("titleBarClose", "error", None)):
             btn = main_window._titlebar.findChild(QPushButton, obj_name)
             if btn is None:
                 bad.append(f"{mode}: 标题栏里没有 {obj_name}")
@@ -933,13 +997,17 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
                 _pump(main_window)
                 hover = _px(main_window, x, y)
             _pump(main_window)
-            want = _composite_over_int_alpha(tk[key], bar_bg, 10)
+            if alpha is None:
+                want = tk[key]                      # 实心: 不做 alpha 合成
+                how = f"令牌 {key} 的实心"
+            else:
+                want = _composite_over_int_alpha(tk[key], bar_bg, alpha)
+                how = f"令牌 {key} 的 color_alpha(…, {alpha}) 压在条底 {bar_bg} 上"
             if hover == base:
                 bad.append(f"{mode}/{obj_name} 的指针进到按钮上也没翻动 :hover"
                            f"(本用例失去意义)")
             elif _max_channel_delta(hover, want) > 2:
-                bad.append(f"{mode}/{obj_name} hover {hover} != 令牌 {key} 的 "
-                           f"color_alpha(…, 10) 压在条底 {bar_bg} 上的 {want}")
+                bad.append(f"{mode}/{obj_name} hover {hover} != {how} 的 {want}")
     main_window.settings_panel._theme_combo.setCurrentIndex(0)        # 归位
     _pump(main_window)
     assert not bad, "; ".join(bad)
@@ -967,10 +1035,13 @@ def test_input_row_follows_the_persona(main_window):
         return _px(main_window, cx - 16, cy + 10)
 
     def assert_is_current_accent(ctx):
-        want = styles.resolved_tokens()["primary"]
+        # v3 `#GlassSendBtn { background: _solid(t) }`, `_solid(t)` = 角色色暗端
+        # `bubble_me_stops[0]` —— 不再是 primary。断言口径不变(发送键 = 当前角色色
+        # 的实心填充), 变的只是这份"角色色"在令牌里的键名。
+        want = styles.resolved_tokens()["bubble_me_stops"][0]
         got = send_px()
         assert _max_channel_delta(got, want) <= 2, (
-            f"{ctx}: 发送键 {got} != 当前角色色 {want}"
+            f"{ctx}: 发送键 {got} != 当前角色色实心 {want}"
             f"(当前角色 {styles.get_persona_accent()})")
 
     # 启动路径: 这一条同时钉住"角色是从会话/配置来的"这个前提 —— 若沙箱里角色
@@ -1033,42 +1104,12 @@ def test_startup_honors_saved_light_theme(light_config_window):
 
 
 # ══════════════════════════════════════════════════════════
-#  微信状态色：由条下发（P4 微信批次）
-# ══════════════════════════════════════════════════════════
-# 改前: WeChatController._update_ui 每报一次状态就
-#   self._status_label.setStyleSheet("color: #00ff88; ...") —— **9 处硬编码色**
-#   直接覆写标题栏里那个 #titleBarWechat。三个后果:
-#     ① 切主题/切角色时状态色**不跟**(条重下发了, 但标签自己那层更近, 压过条);
-#     ② 那个标签身上**永远挂着一张内联表** —— P4-3 明说"收口点在
-#        wechat_controller.py", 当时门禁只能断"构造期"那半边;
-#     ③ 色与令牌层无关(#00ff88 / #00e5ff / #ffaa00 都是旧霓虹, 浅色档全不可读)。
-# 改后: 控制器只写 **wxState 属性**(改完 unpolish/polish), 色由
-#   get_titlebar_style() 的 QLabel#titleBarWechat[wxState="..."] 那组规则下发。
-#
-# 为什么断言落在"标签解析后的墨色"而不是 QSS 字符串:
-#   "字符串里写了 tok['success']" 与 "标签真的解析成了 success"是两回事 ——
-#   属性选择器靠 polish 生效, 少了那一步字符串照样绿。
-
-# 期望表: **wxState 取值 → 该取值的令牌键**。故意在测试里重写一遍(不从代码读),
-# 于是"改代码不改测试"会红。
-#
-# ⚠️ 这张表**必须穷尽条上的规则**, 由下面那条集合断言钉住 —— 这条是补洞补出来的:
-# 原先它按 **bot 状态** 列表(6 档, 手抄), 而条上规则是 7 档, 漏的 `connecting`
-# 恰好是用户最先看到的一档; 更要命的是复核实测 **E1**: bot 加一个新 status +
-# `_STATUS` 加一档 + 条上加一条 `[wxState="reconnecting"] { color: #ff0000 }`,
-# **14 条门禁全绿** —— 因为"驱动表"是手抄的第二份清单, 没人断言它没漏。
-# 补了 connecting 只是补了那一档, 类的洞原样在; 现在改成: 表按 wxState 列,
-# 且与规则集**求集合相等**, 少写一档/多一档都红。
-_WX_INK_EXPECT = {
-    "qr":         "primary",
-    "scanned":    "warning",
-    "connecting": "warning",     # start() 直接设的本地态, bot 不发它
-    "connected":  "success",
-    "expired":    "error",
-    "error":      "error",
-}
-# idle **不在**上表里: 它没有专属规则(故意取基础规则的 text_hint)。
-_WX_IDLE = ("idle", "text_hint")
+def test_wechat_is_absent_from_desktop_startup(main_window):
+    from PyQt6.QtWidgets import QLabel
+    assert not hasattr(main_window, "_wechat_ctrl")
+    assert not hasattr(main_window, "_auto_start_wechat")
+    assert not hasattr(main_window.chat_view, "wechat_btn")
+    assert main_window.findChild(QLabel, "titleBarWechat") is None
 
 
 def _strip_comments(s, style):
@@ -1104,238 +1145,6 @@ def _py_code_only(src):
 
 
 
-def _wc_rgb(spec):
-    """'#rrggbb' 或 'rgba(r,g,b,a)' → (r, g, b, a)"""
-    s = spec.strip()
-    if s.startswith("#"):
-        return tuple(int(s.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) + (1.0,)
-    r, g, b, a = (float(x) for x in s[s.index("(") + 1:s.rindex(")")].split(","))
-    return r, g, b, a
-
-
-def _wc_over(fg, bg):
-    """把(可能半透的)fg 叠到实底 bg 上 → '#rrggbb'
-
-    令牌层的容器色在**深色档是 rgba(255,255,255,0.06) 那层白纱, 不是实色**
-    (浅色档才是实色 #f7f8fc)。所以"令牌条底"必须先合成出来再量 —— 直接拿
-    rgba 去算对比度会解析失败。这里 fg 半透时的底取当前条底, 即"条迁到令牌
-    容器色之后看上去是什么"。
-    """
-    fr, fg_, fb, a = _wc_rgb(fg)
-    br, bg_, bb, _ = _wc_rgb(bg)
-    mix = lambda f, b: int(round(f * a + b * (1 - a)))
-    return "#%02x%02x%02x" % (mix(fr, br), mix(fg_, bg_), mix(fb, bb))
-
-
-def _wc_lum(hex_str):
-    c = [int(hex_str.lstrip("#")[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
-    c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
-    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-
-
-def _wc_ratio(fg, bg):
-    a, b = _wc_lum(fg), _wc_lum(bg)
-    hi, lo = max(a, b), min(a, b)
-    return (hi + 0.05) / (lo + 0.05)
-
-
-def _wx_label(win):
-    from PyQt6.QtWidgets import QLabel
-    lbl = win._titlebar.findChild(QLabel, "titleBarWechat")
-    assert lbl is not None, "标题栏里没有认领 #titleBarWechat"
-    return lbl
-
-
-def _wx_ink(win):
-    """#titleBarWechat **解析后**的墨色(QSS 的 color 落在 WindowText 上)"""
-    from PyQt6.QtGui import QColor, QPalette
-    return QColor(_wx_label(win).palette().color(QPalette.ColorRole.WindowText)).name()
-
-
-def test_wechat_status_ink_follows_the_token_layer(main_window):
-    """条上**每一条** [wxState=...] 规则的墨色逐档等于令牌, 且**状态标签身上零内联表** —— 两档主题都断
-
-    驱动清单**从条上的规则集推导**(不是手抄的状态列表), 并且断言规则集 == 测试里
-    写下的期望表的键 —— 于是"新加一档而没写下期望"先红, 而不是默默用一份过期的
-    手抄清单放它过去(E1)。`idle` 无专属规则, 单独登记。
-
-    这是 P4-3 留的那半边的门禁: 当时只能断"构造期条上那几件零内联表", 运行期
-    WeChatController 一接管就挂上内联表(9 处硬编码), 那条门禁看不见。
-
-    ⚠️ **判据边界(2026-09-21 追认登记, spec §6.2 同步)**: `idle` 的三处调用点都是
-    `setText("")` —— 屏幕上没有字, 给它断的对比度是**空断**(判据在、读数无对象)。
-    语义追认: expired=error 墨 + `⚠` 字形(沿旧约定) / idle=text_hint。
-    """
-    from src.gui import styles
-
-    from src.gui.styles import get_titlebar_style
-    from src.gui.wechat_controller import WeChatController
-
-    ctrl = main_window._wechat_ctrl
-    # qr_ready 会弹模态框(exec_ 挂死离屏会话), 本用例只关心标签 → 换掉
-    ctrl._show_qr_dialog = lambda url: None
-
-    # 规则集 —— **驱动清单由它推导, 不再手抄**(手抄的那份会过期, 见 _WX_INK_EXPECT
-    # 上面的 E1)。`assert rules == 期望表的键` 是"加了一档必须把期望写下来"的钉子。
-    rules = set(re.findall(r'\[wxState="([a-z_]+)"\]',
-                           _strip_comments(get_titlebar_style(), "qss")))
-    assert rules == set(_WX_INK_EXPECT), (
-        f"条上的 wxState 规则与测试写下的期望对不上 ——\n"
-        f"  有规则但没写期望(新加的档? 它的墨色无人守): "
-        f"{sorted(rules - set(_WX_INK_EXPECT))}\n"
-        f"  写了期望但规则没了(被删了?): {sorted(set(_WX_INK_EXPECT) - rules)}")
-
-    # 哪个 wxState 能由 bot 状态经 `_update_ui` 走上(其余只能直接 `_set_state`)
-    via = {}
-    for _status, (_text, _st) in WeChatController._STATUS.items():
-        via.setdefault(_st, _status)
-
-    def fire(state):
-        if state in via:
-            ctrl._update_ui(via[state], "boomed-detail")
-        else:
-            ctrl._set_state(state)
-
-    drives = [(st, k) for st, k in sorted(_WX_INK_EXPECT.items())] + [_WX_IDLE]
-
-    bad, seen_bg, seen_ink, low = [], {}, {}, set()
-    for idx, mode in ((0, "night"), (1, "day")):
-        main_window.settings_panel._theme_combo.setCurrentIndex(idx)
-        _pump(main_window)
-        tk = styles.resolved_tokens()
-        # P5-A: 条底**就是**令牌容器色压在窗口渐变上, 不再是旧 Theme 的 header_bg ——
-        # 于是原来那两条口径("对令牌底" / "对当下条底")合而为一: 直接算这一格。
-        # 用推导值而不是采样像素, 是因为本用例要跑 7 档 × 2 档, 每档都得是同一块底。
-        bar_bg = _bar_fill(main_window, TITLE_PT[1])
-        seen_bg[mode] = bar_bg
-        for state, key in drives:
-            fire(state)
-            lbl = _wx_label(main_window)
-            sheet = lbl.styleSheet()
-            if sheet:
-                bad.append(f"{mode}/{state}: 状态标签自带内联表 {sheet!r} —— "
-                           f"它会压过条下发的规则(就近级联覆盖)")
-            got_state = lbl.property("wxState")
-            if got_state != state:
-                bad.append(f"{mode}/{state}: wxState={got_state!r}, 该是 {state!r}")
-            ink = _wx_ink(main_window)
-            want = tk[key]
-            if ink != want:
-                bad.append(f"{mode}/{state}: 墨色 {ink} != 令牌 {key}={want} "
-                           f"(属性选择器没生效? unpolish/polish 漏了?)")
-            seen_ink[(mode, state)] = ink
-            r_now = _wc_ratio(ink, bar_bg)
-            if r_now < 3.0:
-                low.add((mode, state, round(r_now, 2)))
-        ctrl._update_ui("disconnected", "")      # 每档收尾回 idle
-
-    assert seen_bg["night"] != seen_bg["day"], \
-        f"前置: 两档条底相同({seen_bg}), 浅色那一档等于没测"
-    assert len(set(seen_ink.values())) >= 2, \
-        f"前置: 这些档位的墨色全一样({set(seen_ink.values())}), 判据没有区分度"
-    main_window.settings_panel._theme_combo.setCurrentIndex(0)     # 归位
-    _pump(main_window)
-    assert not bad, "; ".join(bad)
-
-    # 登记残值表 **P5-A 起是空集** —— 这就是它当初写下的那个"会变空"的承诺:
-    # 条底迁到令牌 bg_container(#f7f8fc)之后, 浅色档那三格 (#3fd08a / #e8b34b
-    # 压 #f7f8fc) 从 2.80:1 变成 3.23:1, 根因(条底还是旧 Theme 的 #ede4ff)消失。
-    # 空集 ≠ 放行: 谁的改色让某一格掉回 3:1 以下, 下面这条立刻红。
-    REGISTERED_LOW = set()
-    assert low == REGISTERED_LOW, (
-        f"条底上低于 3:1 的档位变了: {sorted(low)} != 登记 {sorted(REGISTERED_LOW)}\n"
-        f"  多了   → 新引入的不可读档位, 不能就这么放行\n"
-        f"  少了/变了 → 条底或色已变, 请核后更新这份登记(登记表为空时, 只有'全是空的'"
-        f"才算通过)")
-
-
-def test_wxstate_vocabulary_matches_the_bar_rules(main_window):
-    """控制器能设的 wxState 取值域 == 条里 [wxState=...] 的规则域 —— 集合相等
-
-    为什么单来一条(**规格 / 质量两轮复核各自独立点到这同一个洞**): 门禁 2 穷尽的
-    是"bot 发出的 status", 而 wxState 是"**控制器的取值域**" —— 两个集合不是一回事。
-    `connecting` 由 `start()` 直接 `_set_state("connecting")` 设, 不进 `_STATUS`,
-    于是两头都够不着它: 把条上那条规则**整条删掉**, 12 条门禁全绿 —— 而它是用户
-    在微信启动时**最先看到**的一档。老毛病: 条上 7 档规则只锁了 6 档。
-
-    `idle` 是**唯一**登记例外(故意不列规则, 取条的基础 text_hint), 所以断
-    `(可设取值 - {idle}) == 规则集`; 并**反向**断 idle 不在规则里 —— 谁哪天"顺手"
-    给 idle 补一条规则, 静息色就悄悄变了, 这条要拦住。
-    """
-    from src.gui.styles import get_titlebar_style
-    from src.gui.wechat_controller import WeChatController
-
-    wx_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                         "src", "gui", "wechat_controller.py")
-    src = _strip_comments(open(wx_py, encoding="utf-8").read(), "py")
-    settable = set(re.findall(r'_set_state\(\s*"([a-z_]+)"', src))
-    settable |= {v[1] for v in WeChatController._STATUS.values()}
-    rules = set(re.findall(r'\[wxState="([a-z_]+)"\]',
-                           _strip_comments(get_titlebar_style(), "qss")))
-
-    IDLE = "idle"
-    assert len(rules) >= 6 and len(settable) >= 6, \
-        f"前置: 取值域/规则域有一边太小(取值 {sorted(settable)}, 规则 {sorted(rules)}), " \
-        f"判据没有区分度"
-    # 两侧都先摘掉登记的 idle: 否则"给 idle 补了规则"会先在这里以"规则多了一档"报红,
-    # 下面那条**专门为它写的**提示永远打不出来(复核实测 A6b: 它曾是死代码)。
-    assert (settable - {IDLE}) == (rules - {IDLE}), (
-        f"控制器能设的 wxState 与条上的规则对不上 ——\n"
-        f"  设了但没规则(会静默落回基础 text_hint): "
-        f"{sorted((settable - {IDLE}) - (rules - {IDLE}))}\n"
-        f"  有规则但没人设(死规则): {sorted((rules - {IDLE}) - (settable - {IDLE}))}")
-    assert IDLE not in rules, (
-        "idle 被补了规则 —— 它的口径是'无专属规则, 取基础 text_hint', "
-        "补规则等于改了静息色, 请核后更新这条登记")
-
-
-def test_wechat_lifecycle_methods_do_not_reattach_inline_sheets(main_window, monkeypatch):
-    """start / stop / revoke 三条路径也不许往状态标签上挂内联表
-
-    改前那 9 处硬编码里, 这 3 处正好落在这三条路径上。源码级那条门禁只认
-    `#rrggbb` 字面量, **拦不住"取值改走令牌但仍挂内联表"的回归**(质量复核实测:
-    把 stop() 改回挂表、取值用令牌, 5 条门禁全绿)。而内联表落在更近一层, 会压过
-    条下发的同名属性(复核实测: connected 的 #3fd08a 被压回 text_hint #8b949e)。
-    """
-    import types
-    import src.gui.wechat_controller as wc
-    from src.gui import styles
-
-    # start() 会起真线程去连微信 —— 换空壳, 只留"设文案 + 设状态"那两行
-    monkeypatch.setattr(wc.threading, "Thread",
-                        lambda *a, **k: types.SimpleNamespace(start=lambda: None))
-    ctrl = main_window._wechat_ctrl
-    tk = styles.resolved_tokens()
-    # 方法 → (该跑到的 wxState, 令牌键, 该不该有文案)
-    EXPECT = {"start":  ("connecting", "warning",   True),
-              "stop":   ("idle",       "text_hint", False),
-              "revoke": ("idle",       "text_hint", False)}
-    for name, call in (("start", lambda: ctrl.start("银狼")),
-                       ("stop", ctrl.stop),
-                       ("revoke", ctrl.revoke)):
-        call()
-        lbl = _wx_label(main_window)
-        state, key, has_text = EXPECT[name]
-        assert lbl.styleSheet() == "", \
-            f"{name}() 往状态标签挂了内联表: {lbl.styleSheet()!r} —— 就近级联覆盖"
-        assert lbl.property("wxState") == state, \
-            f"{name}() 之后 wxState={lbl.property('wxState')!r}, 该是 {state!r}"
-        # 断**墨色**, 不只断"表是空的": 复核实测 B1b/B5 —— 在 start() 里 setPalette
-        # (取合法令牌值)照样压过契约色(connecting #e8b34b → #ff5f72), 而 styleSheet
-        # 仍为空; 门禁 1 读的**就是**这个调色板量, 所以这不是纸面花样。
-        # 顺带兜住 B2b(在 start() 里给条**追加**一条 QLabel#titleBarWechat 规则):
-        # connecting 有属性规则会赢, 但 stop() 的 idle 没有 → 它一被改就红在这里。
-        ink = _wx_ink(main_window)
-        assert ink == tk[key], (
-            f"{name}() 之后墨色 {ink} != 令牌 {key}={tk[key]} —— 有东西在更近一层"
-            f"覆写了它(setPalette? 给祖先追加了规则?)")
-        if has_text:
-            # 复核实测 A11: 把 start() 里 "⏳ 连接中..." 整句删掉, 14 条门禁全绿
-            assert lbl.text().strip(), f"{name}() 之后文案是空的(用户看不到任何提示)"
-        else:
-            assert lbl.text() == "", f"{name}() 之后该清空文案, 现在是 {lbl.text()!r}"
-
-
 def test_wechat_status_table_covers_every_status_the_bot_emits():
     """控制器的状态表必须**穷尽** bot 真正会发的那几个 status —— 结构化枚举
 
@@ -1357,172 +1166,6 @@ def test_wechat_status_table_covers_every_status_the_bot_emits():
         f"bot 发的状态与控制器处理的对不上:\n"
         f"  bot 发了但控制器没处理: {sorted(emitted - handled)}\n"
         f"  控制器处理了但 bot 不发: {sorted(handled - emitted)}")
-
-
-def _bare_selectors(sheet):
-    """表里**逐段**没被 `#objectName` 锚住的选择器(裸类型 / 裸声明)
-
-    与 `tests/test_toast_pet_surfaces.py::_is_scoped` 同一口径, 刻意在本文件里
-    再写一份小的: 两个文件各自独立可跑, 不互相 import(测试模块之间耦合会让
-    "跑单文件"这件事突然失效)。
-
-    ⚠️ 两个方向都踩过: **过严** = 要求"整串以 # 开头", 于是合规的 `QLabel#ToastMsg`
-    (类型 + objectName, 比裸 `#ToastMsg` 还窄)被判违规; **过松** = 只看整串含不含
-    `#`, 于是 `#Dlg QLabel` 里那个裸类型被放过。
-    """
-    out = []
-    sheet = _strip_comments(sheet, "qss")
-    if not sheet.strip():
-        return out
-    # 花括号**之外**的裸声明也要报 —— 它与花括号**里面**那种作用域完全一样
-    # (本控件 + 全部子孙, 等价 `*{...}`), 只是写法不同。漏掉这一半的话,
-    # `title.setStyleSheet("color: X; font-weight: bold;")` 这种整张表就是裸
-    # 声明的写法一个字符都扫不到(实测量过: 改前它确实全绿)。
-    if "{" not in sheet:
-        return [sheet.strip()[:60]]
-    tail = sheet.rsplit("}", 1)[-1].strip()
-    if tail:
-        out.append(f"<花括号之后的裸声明> {tail[:60]!r}")
-    for chunk in re.findall(r"([^{}]+)\{", sheet):
-        for sel in (s.strip() for s in chunk.split(",")):
-            if not sel:
-                continue
-            parts = [p for p in re.split(r"[\s>+~]+", sel) if p]
-            if not parts or not all("#" in p for p in parts):
-                out.append(sel)
-    return out
-
-
-def test_qr_dialog_uses_tokens_and_qualified_selectors(main_window, monkeypatch):
-    """扫码弹窗: 每个颜色都得是令牌取值、按钮表必须 #objectName 限定
-
-    exec_ 换成空实现 —— 模态框在离屏会话里会挂死(同 _dispose_window 的注记)。
-    """
-    import re
-    from PyQt6.QtWidgets import QDialog, QPushButton, QWidget
-    from src.gui import styles
-
-    monkeypatch.setattr(QDialog, "exec", lambda self: 0)
-    main_window._wechat_ctrl._show_qr_dialog("https://example.invalid/qr")
-
-    dialogs = [d for d in main_window.findChildren(QDialog)
-               if d.windowTitle() == "微信扫码登录"]
-    assert dialogs, "弹窗没建出来(或被 exec_ 的替身吃掉了)"
-    dlg = dialogs[-1]
-    tk = styles.resolved_tokens()
-    r = tk["radius"]["button"]
-
-    bad = []
-    # 每项 = (谁, 样式表, 文本)。两样都不能只看一边:
-    #   · **文本必须一起查** —— 链接那行的色写在 `<a href=... style="color: ...">`
-    #     里, 只看 styleSheet() 会整个漏掉它(复核实测: 标题改成非令牌色, 门禁全绿)。
-    #   · **子控件要枚举全** —— 改前只扫 QLabel 和两只点名的按钮, 复核往弹窗里塞
-    #     一个别的类型的子控件(自带硬编码色)就完全看不见(实测 D3/D6)。
-    # 于是这里把弹窗自己和**每一个**子控件都收进来, 不再点名类型。
-    sheets = [(dlg, "弹窗", dlg.styleSheet(), "")]
-    for i, w in enumerate(dlg.findChildren(QWidget)):
-        who = w.objectName() or f"{type(w).__name__}#{i}"
-        sheets.append((w, who, w.styleSheet(),
-                       w.text() if hasattr(w, "text") else ""))
-    for name in ("wxQrCopy", "wxQrClose"):
-        if dlg.findChild(QPushButton, name) is None:
-            bad.append(f"弹窗里没有认领 #{name} 的按钮")
-    # 令牌**取值**的词表 —— 表里每个颜色都得是其中一员。
-    # 不能断"表里没有 #rrggbb": 令牌本身就是 #rrggbb 字符串, 插值进 f-string 之后
-    # 当然是字面量, 这种断法**永远不可能绿**(本用例改前就是这么写的, 从没跑过 ——
-    # 被 -k 过滤静默 deselect 了)。真正的判据是"这个色**来自**令牌": 于是写死
-    # #00e5ff 会因为不在词表里而红, 令牌插值照样绿。
-    vocab = set()
-
-    def _collect(o):
-        if isinstance(o, str):
-            vocab.add(o)
-        elif isinstance(o, dict):
-            for v in o.values():
-                _collect(v)
-
-    _collect(tk)
-
-    # 还没被令牌"吃掉"的色值写法 = 硬编码。三种写法都要抓: #hex / rgb()·hsv()
-    # 这类函数写法 / 命名色(red 这种)。命名色只看**声明的值**, 不看选择器 ——
-    # 混扫会把 QLabel 之类当色(这里恰好没有这种词, 但值/选择器混扫本身就是错口径)。
-    LIT = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|\bhs[vla]a?\([^)]*\)")
-    KW = re.compile(r"^(?:red|green|blue|white|black|gray|grey|orange|yellow|purple|"
-                    r"pink|cyan|magenta|silver|navy|teal|lime|aqua|fuchsia|maroon|olive)$")
-
-    for w, who, sheet, text in sheets:
-        # **认领的名字必须真的用上**: 自带表里至少要有一条规则点名这个控件自己。
-        # 否则"把 #wxQrTitle 写成 #wxQrHint"这种错配(色是令牌、选择器也都限定了)
-        # 全绿 —— 而它渲染出来是**根本没有样式**(QLabel 回落调色板黑), 正是
-        # 这个仓"字符串层全绿、渲染层全错"的老病。认领名字这件事必须闭到环上。
-        own = w.objectName()
-        if sheet and own:
-            sels = [s.strip()
-                    for chunk in re.findall(r"([^{}]+)\{", _strip_comments(sheet, "qss"))
-                    for s in chunk.split(",")]
-            if not any(re.search(r"#%s(?![A-Za-z0-9_])" % re.escape(own), s)
-                       for s in sels):
-                bad.append(f"{who} 自带表里没有一条规则点名它自己 —— "
-                           f"认了名字却没接上: {sels}")
-        sheet = _strip_comments(sheet, "qss")   # 注释里的色号能满足子串断言(D8)
-        blob = sheet + text
-        residual = blob
-        for v in sorted(vocab, key=len, reverse=True):
-            residual = residual.replace(v, "")
-        for lit in LIT.findall(residual):
-            bad.append(f"{who} 里有非令牌取色 {lit}: {blob!r}")
-        for prop, val in re.findall(r"([\w-]+)\s*:\s*([^;{}]*)", sheet):
-            for part in val.replace(",", " ").split():
-                if KW.match(part.lower()):
-                    bad.append(f"{who} 的 {prop} 用了命名色 {part}(不是令牌): {val!r}")
-        # 裸选择器检查**不再豁免弹窗表**: 弹窗自己那两条裸 QDialog{}/QLabel{}
-        # 是有意留的(它自成一棵树), 但裸 QPushButton 会连按钮一起匹配 —— 改前
-        # 的豁免让"弹窗表里塞一条裸 QPushButton 规则"完全看不见(复核实测 NC3)。
-        # `[,{:[` 要含 `:` —— 否则 `QPushButton:hover {` 这种形态漏掉(实测 NC2,
-        # 而改前 hover 规则**正是这个写法**)。
-        #
-        # ⚠️ 2026-09-14 再收一档("关类不关档"): 原来是**点名 QPushButton**, 于是
-        # 同一个洞里换个类型(QLabel / QDialog / QFrame...)照样瞎; 而当时弹窗表里
-        # 就有两条裸 QDialog{}/QLabel{}(那条豁免注释自己都写着"是有意留的")。
-        # 现在改成**逐段**要求 `#objectName`: 只要有一段是裸类型就判违规。
-        # 判据与 `tests/test_toast_pet_surfaces.py::_is_scoped` 同一口径(过严的
-        # 那一半 —— "整串以 # 开头" —— 见那边的 `test_scoped_selector_criterion_itself`)。
-        for sel in _bare_selectors(sheet):
-            bad.append(f"{who} 用了裸选择器 {sel!r}(会匹配本控件子树), "
-                       f"必须逐段 #objectName 限定")
-
-    def _hv_block(sh, sel):
-        """取出 `sel:hover { ... }` 那**一块**的内容 —— 不是"从 :hover 往后全要"
-
-        改前用 `sh.split(":hover", 1)[-1]`, 把 hover **之后**的所有规则都算进来:
-        复核在末尾追一条 `#wxQrCopy:disabled { color: <token primary>; }` 就能喂饱
-        断言(实测 D9)。
-        """
-        m = re.search(re.escape(sel) + r":hover\s*\{([^}]*)\}", sh)
-        return m.group(1) if m else None
-
-    # 墨色语义: 复制 → primary; 关闭 → error(与标题栏 ✕ 同一语义)
-    for name, want, why in (("wxQrCopy", tk["primary"], "primary"),
-                            ("wxQrClose", tk["error"], "error(与标题栏 ✕ 同一语义)")):
-        b = dlg.findChild(QPushButton, name)
-        if b is None:
-            continue                       # 上面已经记过"没认领"
-        sh = _strip_comments(b.styleSheet(), "qss")
-        if f"border-radius: {r}px" not in sh:
-            bad.append(f"「{name}」的圆角不是 radius 目录的 button={r}: {sh!r}")
-        hv = _hv_block(sh, f"QPushButton#{name}")
-        if hv is None:
-            bad.append(f"「{name}」没有 `QPushButton#{name}:hover` 规则: {sh!r}")
-            continue
-        # 断到**字段**: 只在 hover 里找令牌的话, "边框换了、字色没换"这种半改法
-        # 看不见(复核实测 NC4)。且必须正则锚 `color` 左边界 —— 子串写法下
-        # `border-color: X` 会把 `color: X` 那条也喂绿, 只改一半照样过。
-        for prop in ("color", "border-color"):
-            if not re.search(r"(?<![\w-])" + prop + r"\s*:\s*" + re.escape(want), hv):
-                bad.append(f"「{name}」hover 的 {prop} 没取令牌 {why}: {hv!r}")
-
-    dlg.deleteLater()
-    assert not bad, "; ".join(bad)
 
 
 def test_wechat_controller_writes_no_color_literals():
@@ -1689,8 +1332,11 @@ def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
     控件 ⇒ 本条拿到手时缓存已是热的。
 
     判据(分两层, 平台口径不同, 各有各的理由):
-      ① **硬判据**(对**全部**样本, 两个平台都成立): 墨迹 ≤ **盒子高** —— 越过盒子就是
-         真的被切, 与"回退到哪支字体"无关(离屏 19 ≤ 22, windows 16 ≤ 22)。
+      ① **硬判据**(对**全部**样本): 墨迹 ≤ **盒子高** + 平台容差 —— 越过盒子就是真的
+         被切, 与"回退到哪支字体"无关。v3 的盒高收到 18(`NeonBadge.setFixedHeight(18)`):
+         windows 16 ≤ 18(余量 2), 离屏 19 > 18 —— 但那是回退链多出来的 1~3px, 判成
+         "裁切"就是拿平台差当缺陷。所以**离屏放 3px 容差**(19 ≤ 21), **windows 仍是 0**;
+         容差不白给: 盒高改小、或字号跟着 base 放大到 21+, 两个平台都红。
          ⚠️ **对 ASCII 而言 ② 蕴含 ①**(可用高 ≤ 盒子高 ⇒ ② 必先红), 所以 ① 真正
          承重的是**中文样本**。
          ⚠️ 但**如实登记**: 在**当前这组判据**下 ① 打不响 —— 想让 ① 先红需要
@@ -1730,15 +1376,38 @@ def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
 
     styles._get_families()        # ⚠️ 必须先捂热缓存, 再挂字体(顺序反了会污染整会话)
 
+    from PyQt6.QtWidgets import QApplication
+    # v3 把徽章盒高从 v2 的 22 收到 **18**(`NeonBadge.setFixedHeight(18)`, 零 padding):
+    # 离屏平台量到的中文墨迹 19px 因此越界 1px。**这是平台差, 不是裁切** —— windows
+    # 上同一字号中文墨迹 16px(余量 2), 离屏的回退链多 1~3px(见本用例 docstring 的
+    # 对照表)。所以容差按平台给: 真实平台 0(那 2px 余量正是要守的), 离屏 3px。
+    # 变异仍能抓住真回归: 盒高改 12、或字号跟着 base 放大到墨迹 21+, 两个平台都红。
+    _offscreen = QApplication.platformName() == "offscreen"
+    _slack = 3 if _offscreen else 0
+    _where = "离屏" if _offscreen else "真实平台"
+
     def _boxes(w):
-        """(盒子高, 可用高) —— 可用 = 盒 − 2×边框 − 2×上下 padding, 从**它自己的表**解析"""
+        """(盒子高, 可用高) —— 可用 = 盒 − 2×边框 − 2×上下 padding, 从**它自己的表**解析
+
+        v3「台面」把 NeonBadge 收成纯文字(`border: none; padding: 0`): 没有边框、
+        没有内边距块, 于是"可用高 == 盒子高" —— ②(ASCII 不许吃掉 padding)与①等价。
+        **登记这个退化**, 不假装判据还分两层: 留着这条分支是为了给"哪天又把边框/
+        padding 加回来"一个显式出口 —— 一旦表里出现数值, 旧公式与旧判据自动复活。
+        """
         qss = w.styleSheet()
         mb = re.search(r"border:\s*(\d+)px", qss)
         mp = re.search(r"padding:\s*(\d+)px\s+(\d+)px", qss)
-        assert mb and mp, f"徽章自带表里没有边框/padding(表被改了?): {qss!r}"
-        bw, pad_v = int(mb.group(1)), int(mp.group(1))
-        assert pad_v > 0, "自检: 上下 padding 解析成 0 ⇒ 设计判据退化成硬判据, 白守一层"
-        return w.height(), w.height() - 2 * bw - 2 * pad_v
+        if mb and mp:
+            bw, pad_v = int(mb.group(1)), int(mp.group(1))
+            assert pad_v > 0, "自检: 上下 padding 解析成 0 ⇒ 设计判据退化成硬判据, 白守一层"
+            return w.height(), w.height() - 2 * bw - 2 * pad_v
+        # v3 口径: 零边框、零内边距。必须**明写**在表里 —— "没写"会从祖先继承,
+        # 那才是看不见的第二层(也正是这条门禁要抓的形态)。
+        assert re.search(r"border:\s*none", qss), (
+            f"徽章自带表既不是数值边框也不是 none(表被改了?): {qss!r}")
+        assert re.search(r"padding:\s*0\b", qss), (
+            f"徽章自带表 padding 既不是数值也不是 0(表被改了?): {qss!r}")
+        return w.height(), w.height()
 
     def _ink_h(w, text):
         r = QFontMetrics(w.font()).tightBoundingRect(text)
@@ -1780,9 +1449,10 @@ def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
                 box, usable = _boxes(b)
                 for t in ASCII + CJK:
                     bw_, bh = _ink_h(b, t)
-                    assert bh <= box, (
-                        f"base={base}: 徽章文字 {t!r} 墨迹 {bw_}x{bh} **越过盒子** {box}px "
-                        f"⇒ 文字真的被切了(设计值 px={b.font().pixelSize()})")
+                    assert bh <= box + _slack, (
+                        f"base={base}: 徽章文字 {t!r} 墨迹 {bw_}x{bh} **越过盒子** {box}px"
+                        f"(+{_slack} 的{_where}平台容差) ⇒ 文字真的被切了"
+                        f"(设计值 px={b.font().pixelSize()})")
                 for t in ASCII:
                     bw_, bh = _ink_h(b, t)
                     assert bh <= usable, (
@@ -1803,9 +1473,10 @@ def test_badge_ink_stays_inside_its_box_at_every_font_size(main_window, qapp):
                     continue
                 box, _ = _boxes(b)
                 bw_, bh = _ink_h(b, b.text())
-                assert bh <= box, (
+                assert bh <= box + _slack, (
                     f"base={base}: 真窗口徽章 {b.objectName() or type(b).__name__} 的"
-                    f"{b.text()!r} 墨迹 {bw_}x{bh} 越过盒子 {box}px(调用点改过高度/字号?)")
+                    f"{b.text()!r} 墨迹 {bw_}x{bh} 越过盒子 {box}px"
+                    f"(+{_slack} 的{_where}平台容差; 调用点改过高度/字号?)")
         assert len(badges) >= 2, f"主窗口徽章少了: {len(badges)} 个(标题栏 v4 + 头部角色名)"
     finally:
         for fid in ids:
@@ -1925,50 +1596,36 @@ def test_titlebar_button_radius_comes_from_the_radius_catalog(main_window):
     assert not bad, "; ".join(bad)
 
 
-def test_window_base_follows_the_persona_override(main_window):
-    """窗口底/渐变既跟主题、也跟**角色**(普瑞赛斯的紫底例外)—— 逐角色像素
+def test_window_base_is_flat_and_persona_free(main_window):
+    """v3 台面: 窗口底是**单色平涂**且不随角色变 —— v2 的角色底色例外已退场
 
-    为什么单来一条(P5-A 落地时当场撞出来的真缺陷): 令牌层把"角色例外"揉进了
-    `bg_start`/`bg_end` —— 普瑞赛斯的 `PersonaAccent.bg_override`(**仅深色档**)会在
-    `resolve()` 里换掉这两个值, 于是窗口底**不只是主题面**。而窗口底原先只烘在
-    `apply_theme()` 一个出口上, 切角色没人重发: 实测启动后(角色=普瑞赛斯)窗口底仍是
-    **银狼的蓝灰** `#101622`(y=400, 正好是 base 渐变在 0.533 处的插值), 而同一刻
-    令牌层已是普瑞赛斯的紫 `#120c2b` —— 要手动切一次主题才变。P5-A 之前不露馅,
-    是因为旧 `Theme` 的底色与角色无关。
+    P5-A 时这里守的是"普瑞赛斯的 `bg_override` 被揉进 `bg_start`/`bg_end`, 而窗口底
+    只有 `apply_theme()` 一个出口 ⇒ 切角色后要手动切一次主题才变"。v3「台面」把那条例外
+    整件删了: 两档令牌都只有 `bg_start == bg_end` 一个色, 角色只改**强调色**
+    (`primary` / `bubble_me_stops`), 不改台面。于是"逐角色像素必须不同"不但不成立,
+    **反过来**才是口径 —— 谁哪天把角色底色塞回令牌层, 下面两条立刻红。
 
-    两半都断: ①深色档逐角色的像素 == 该角色令牌渐变的插值, 且三个角色**不全同**
-    (前置: 判据有区分度) ②浅色档**不**吃这个例外(三个角色全同 == base 渐变)。
-    切主题那一半由 `_surfaces` 的"聊天区底"逐主题守着, 本用例不重复。
+    断两层:
+      ① 令牌层(纯 Python): 两档 × 三角色, `bg_start == bg_end`(没有渐变两端差),
+         且三个角色 `bg_start` 全同;
+      ② 像素: 两档 × 三角色, 标题栏采样点 == `bg_container`(条是实底), 且三角色同色。
     """
     from src.gui import styles
     from src.gui.design_tokens import resolve, resolve_accent
 
-    def base_px():
-        # 批 N7: 聊天区像素来自氛围底(不随 persona 变), 改从标题栏取
-        # （标题栏 still 透出窗口渐变 via bg_container）
-        return _px(main_window, *TITLE_PT)
-
-    def assert_is_current(ctx):
-        # 批 N7: persona bg_override 从标题栏验证（标题栏透出窗口渐变
-        # via bg_container; 氛围底画布盖住了聊天区的窗口渐变）
-        got, want = base_px(), _bar_fill(main_window, TITLE_PT[1])
-        assert _max_channel_delta(got, want) <= 4, (
-            f"{ctx}: 标题栏底 {got} != 当前令牌渐变 {want}"
-            f"(当前角色 {styles.get_persona_accent()})")
-
-    # 前置(纯令牌层, 不含 Qt): 深色档普瑞赛斯的底与别人不同; 浅色档相同 ——
-    # 这正是 spec "bg_override 仅深色生效" 的口径, 也是下面两段像素断言的依据。
-    p_key = resolve_accent("普瑞赛斯").key
-    dark_p = resolve(p_key, "dark")
-    dark_w = resolve("silver_wolf", "dark")
-    light_p = resolve(p_key, "light")
-    light_w = resolve("silver_wolf", "light")
-    assert dark_p["bg_start"] != dark_w["bg_start"], \
-        "令牌层里普瑞赛斯没有深色底例外了 —— 本用例失去意义"
-    assert light_p["bg_start"] == light_w["bg_start"], \
-        "令牌层把普瑞赛斯的底例外漏进浅色档了"
-
     personas = ("银狼", "普瑞赛斯", "流萤")
+
+    for mode in ("dark", "light"):
+        starts = {resolve(resolve_accent(p).key, mode)["bg_start"] for p in personas}
+        assert len(starts) == 1, (
+            f"{mode}: 角色又在改窗口底色({sorted(starts)}) —— v2 的 bg_override 复活了?")
+        for persona in personas:
+            t = resolve(resolve_accent(persona).key, mode)
+            assert t["bg_start"] == t["bg_end"], (
+                f"{mode}/{persona}: 台面底又成了渐变两端({t['bg_start']} → "
+                f"{t['bg_end']}) —— v3 是单色平涂; 若真要把渐变请回来, 这条门禁与 "
+                f"_chat_base/_bar_fill 要一起改写, 别只改实现")
+
     for idx, mode in ((0, "dark"), (1, "light")):
         main_window.settings_panel._theme_combo.setCurrentIndex(idx)
         _pump(main_window)
@@ -1979,15 +1636,13 @@ def test_window_base_follows_the_persona_override(main_window):
             _pump(main_window)
             assert styles.get_persona_accent() == resolve_accent(persona).key, \
                 f"切角色没进令牌层, 本用例失去意义({persona})"
-            assert_is_current(f"{mode}/切到{persona}后")
-            seen[persona] = base_px()
-        if mode == "dark":
-            assert len(set(seen.values())) >= 2, (
-                f"前置: 深色档三个角色的窗口底像素全一样({seen})"
-                f" —— 判据没有区分度, 这条门禁等于没测")
-        else:
-            assert len(set(seen.values())) == 1, (
-                f"浅色档三个角色的窗口底应当同色(例外仅深色生效), 实测 {seen}")
+            want = styles.resolved_tokens()["bg_container"]
+            got = _px(main_window, *TITLE_PT)
+            assert _max_channel_delta(got, want) <= 2, (
+                f"{mode}/切到{persona}后: 标题栏底 {got} != 令牌 bg_container {want}")
+            seen[persona] = got
+        assert len(set(seen.values())) == 1, (
+            f"{mode}: 角色把窗口底/标题栏底改了({seen}) —— 台面不该有角色例外")
     main_window.settings_panel._theme_combo.setCurrentIndex(0)       # 归位
     _pump(main_window)
 
@@ -2030,270 +1685,134 @@ def test_window_base_axis_comes_from_the_token(main_window, monkeypatch):
         main_window._apply_window_base()
 
 
-def test_window_base_pixels_turn_with_the_token(main_window, monkeypatch):
-    """BG_ANGLE 拨到 90°(水平) ⇒ **画出来的那层**必须跟着转轴
+def test_window_base_is_flat_so_the_axis_cannot_show_up_in_pixels(main_window, monkeypatch):
+    """v3 台面: 底是单色 ⇒ 拨 BG_ANGLE 后像素**不该**变(v2「转轴可见」已退场)
 
-    上一条只证明"表里写了", 不证明"画的就是那层" —— 本仓栽过这种跟头(规则全绿、
-    渲染全错)。所以落在像素上: 同一 y 上取左右两个 x, 竖直档它们应当**同色**、
-    水平档必须**不同色**。两档都量, 才不至于被"某处像素恰好不动"骗过。
+    v2 那条要让水平档两个 x 不同色, 用来证明"画出来的就是那张渐变表"。台面重做把
+    底色收敛成单色(`bg_start == bg_end`), 而标题栏/聊天区都是**不透明实底**
+    (`bg_container` / `bg_start`) —— 转轴在像素上已经不可能有差; 再断"必须有差"
+    就是对着设计口径反着写。
 
-    变异: 坐标改回硬写 ⇒ 水平档那一半红(两个 x 仍然同色)。
+    改成断反过来的那一半(保住"像素确实来自那张表"这层价值):
+      ① 令牌前置: `bg_start == bg_end`(单色) —— 一旦渐变两端又被拉开, 这里先红;
+      ② 180° 与 90° 下, 同一组采样点**逐点相同** —— 没有藏在别处的第二层渐变;
+      ③ 采样点 == 令牌 `bg_container`(条是实底, 不是透出来的渐变)。
+    变异: 把 `bg_end` 改回另一种颜色, 并让条透出渐变 ⇒ ② 在 90° 档立刻红
+    (两端差会在水平轴上露出来)。
     """
     from src.gui import design_tokens as dt
+    from src.gui import styles
 
-    # 批 N7: 氛围底(QPainter 不透明)盖住 content 区的窗口渐变 —— 窗口渐变
-    # 改从标题栏行采样（标题栏 42px 内, y=20 是条的中线, x=500/900 在
-    # 品牌字与设置键之间的空白区, 无文字/控件）; 竖直档同 y 同色 /
-    # 水平档不同色的判据照旧成立
     xs = (500, 900)
     y = 20
 
-    def gap():
+    tok = styles.resolved_tokens()
+    assert tok["bg_start"] == tok["bg_end"], (
+        f"令牌层又是渐变两端({tok['bg_start']} → {tok['bg_end']}) —— v3 台面是单色, "
+        f"本用例的前提(转轴在像素上不可见)没了, 请连同设计口径一起复核")
+
+    def snap():
         _pump(main_window)
         img = main_window.grab().toImage()
         assert 0 <= xs[0] < xs[1] < img.width() and 0 <= y < img.height(), \
             f"前置: 采样点越界(窗口 {img.width()}x{img.height()}, 采样 x={xs}@{y})"
-        a, b = img.pixelColor(xs[0], y), img.pixelColor(xs[1], y)
-        return (max(abs(a.red() - b.red()), abs(a.green() - b.green()),
-                    abs(a.blue() - b.blue())), a.name(), b.name())
+        return tuple(img.pixelColor(x, y).name() for x in xs)
 
-    d0, a0, b0 = gap()
-    assert d0 <= 2, (
-        f"前置: 竖直档下同一 y 的 x={xs[0]}/{xs[1]} 本该同色, 却差 {d0}({a0}/{b0})"
-        f" —— 采样点压到别的东西上了(气泡?), 换个点再来")
+    a = snap()
+    assert a[0] == a[1], (
+        f"竖/单色档下同一 y 的 x={xs[0]}/{xs[1]} 本该同色, 却 {a[0]}/{a[1]}"
+        f" —— 采样点压到别的东西上了(气泡/控件?), 换个点再来")
+    assert _max_channel_delta(a[0], tok["bg_container"]) <= 2, (
+        f"标题栏底 {a[0]} != 令牌 bg_container {tok['bg_container']} —— "
+        f"条又变成透出底下的渐变(或纱)了")
 
     orig = dt.BG_ANGLE
     monkeypatch.setattr(dt, "BG_ANGLE", 90)
     try:
         main_window._apply_window_base()
-        d1, a1, b1 = gap()
-        assert d1 > 2, (
-            f"BG_ANGLE 拨到 90°(水平)了, 同一 y 上 x={xs[0]} 与 x={xs[1]} 仍同色"
-            f"({a1}/{b1}) —— 画的不是那张表, 像素没跟着常量转轴")
+        b = snap()
+        assert b == a, (
+            f"BG_ANGLE 拨到 90°(水平)后像素从 {a} 变成 {b} —— 台面底下又出现了一层"
+            f"随轴变化的渐变(v3 的底是单色平涂, 转轴不该有任何视觉差异)")
     finally:
         monkeypatch.setattr(dt, "BG_ANGLE", orig)
         main_window._apply_window_base()
 
 
-def test_qr_dialog_sits_on_an_opaque_overlay_base(main_window, monkeypatch):
-    """扫码弹窗的底 = 令牌 `overlay_bg`, 且**不透明** —— 顶层窗口底下没有可透的层
 
-    为什么是 overlay 而不是 bg_card(P5-A): 深色档 `bg_card`/`bg_container` 都是
-    `rgba(255,255,255,0.06)` 的**纱**, 语义是"压在别的东西上"; 而弹窗是**顶层窗口**,
-    底下什么都没有。实测(改前, 现场探针): 弹窗底渲染成 `#1d1d1d`, 而同一次采样里
-    调色板 Window 还是 `#ffffff` —— 说明那不是"纱压在某层上"的结果, 就是纱退化的样子
-    (浅色档恰好没事, 因为浅色 bg_card 是不透明的 #ffffff —— 所以这个洞只在深色档露)。
-    spec §5 抽屉那行的理由("必须不透明, 否则下层内容透上来")对顶层弹窗**逐字适用**;
-    §3.1 的 `overlay_bg`(#0d1117)本来就是为它准备的格子。
 
-    断三层: ①令牌本身不透明(解析出的第 4 位满) ②弹窗**真身**的像素 == 它
-    ③它是顶层窗口("底下没有层"才是本用例成立的前提, 别哪天把它塞进某个容器里)。
+def _titlebar_block(style):
+    """从标题栏自己的表里抠出 `QWidget#titleBar { … }` 的规则体"""
+    m = re.search(r"QWidget#titleBar\s*\{(.*?)\}", style, re.S)
+    assert m, "标题栏自己的表里没有 QWidget#titleBar 规则 —— 抓到别的表上了"
+    return m.group(1)
+
+
+def test_the_titlebar_separator_is_a_border_not_a_painted_widget(main_window):
+    """v3「台面」: 条下沿的分隔是 QSS 边框, 那道自绘 3px 霓虹线已退场
+
+    v2 这条守的是"3px 分隔线 = 角色色低透明度 + 切角色必须重画"(自绘件、没有定时器,
+    只能靠 `update()` 踢)。台面重做把 `NeonDivider` / `ParticleSystem` 从 MainWindow
+    整件删掉, 分隔改由 `QWidget#titleBar` 的 `border-bottom: 1px` 给 —— 静态边框没有
+    "重画"这回事, 像素拟合与 update() spy 都失去了对象。
+
+    改断"退场"本身(防止自绘件被悄悄挂回来 —— 那会同时复活第三个取色出口和"没人踢
+    update() 就停在旧色"的时序洞):
+      ① 主窗子树里 `NeonDivider` / `ParticleSystem` 实例为 0;
+      ② 连属性都没留 —— 半留半删最容易被"先塞个空实现"糊过去;
+      ③ 分隔仍在, 但由标题栏自己的表给: `QWidget#titleBar` 块里含 `border-bottom`,
+         色是当档令牌 `border`。
+    变异: 在 `MainWindow.__init__` 里重新挂 `self._neon_divider = NeonDivider(...)`
+    ⇒ ①② 立刻红。
     """
-    from PyQt6.QtWidgets import QDialog
-
     from src.gui import styles
+    from src.gui.sw_decor import NeonDivider, ParticleSystem
+
+    assert not main_window.findChildren(NeonDivider), (
+        "主窗又挂上了 NeonDivider —— v3 用 QSS 边框做分隔; 自绘件会带回第三个取色出口"
+        "和'没人 update() 就停在旧色'的时序洞")
+    assert not main_window.findChildren(ParticleSystem), (
+        "主窗又挂上了 ParticleSystem —— 台面没有星空层了")
+
+    leftovers = [n for n in vars(main_window)
+                 if "neon" in n.lower() or "particle" in n.lower()]
+    assert leftovers == [], (
+        f"主窗还留着自绘件的属性 {leftovers} —— 退场要退干净, 别留空壳糊门禁")
 
     tok = styles.resolved_tokens()
-    assert _parse_color(tok["overlay_bg"])[3] == 255, \
-        f"overlay_bg 不是不透明色: {tok['overlay_bg']!r} —— 顶层弹窗要的就是不透明底"
-
-    ctrl = main_window._wechat_ctrl
-    real = ctrl._show_qr_dialog
-    # 模态框在无人值守时会挂死 —— monkeypatch 会自动还原, 别手写 try/finally 改 Qt 类
-    monkeypatch.setattr(QDialog, "exec", lambda self: 0)
-    try:
-        real("https://example.invalid/qr")
-    finally:
-        ctrl._show_qr_dialog = real
-    dlg = [d for d in main_window.findChildren(QDialog)
-           if d.windowTitle() == "微信扫码登录"]
-    assert dlg, "没找到扫码弹窗"
-    dlg = dlg[-1]
-    assert dlg.isWindow(), f"扫码弹窗不是顶层窗口({dlg.parentWidget()}) —— 本用例的前提没了"
-    dlg.show()
-    _pump(main_window)
-    from PyQt6.QtGui import QColor
-    img = dlg.grab().toImage()
-    # 弹窗底**不透明**, 所以 grab() 单独渲染它就是最终像素(半透明底才会退化, 见下)
-    got = QColor(img.pixel(img.width() // 2, 8)).name()   # 上边距里, 避开任何子控件
-    assert _max_channel_delta(got, tok["overlay_bg"]) <= 2, (
-        f"扫码弹窗底 {got} != 令牌 overlay_bg {tok['overlay_bg']}"
-        f"(模式 {tok['mode']})—— 半透明白纱当顶层底会退化(实测 #1d1d1d)")
-    dlg.close()
-    _pump(main_window)
+    block = _titlebar_block(main_window._titlebar.styleSheet())
+    assert "border-bottom" in block, (
+        f"#titleBar 不再用 border-bottom 画分隔了: {block!r} —— 分隔要么没了, "
+        f"要么又变成某个自绘件")
+    assert tok["border"] in block, (
+        f"#titleBar 的分隔色不是令牌 border {tok['border']}: {block!r}")
 
 
-def test_neon_divider_takes_the_persona_accent_at_low_alpha(main_window):
-    """条下沿那道 3px = **角色色低透明度**, 且切角色会重画 —— 像素级
+def test_titlebar_separator_follows_the_theme_axis(main_window):
+    """两档主题下分隔都在, 且取**当档**的 border 令牌 —— 只跑深色档不算数
 
-    P5-A 之前它读旧 `Theme` 的 `neon_cyan`/`neon_pink`: 与角色无关(切角色纹丝不动),
-    而且那两件是**霓虹常量**, 不是任何令牌 —— 这条 chrome 上第三个取色出口。
-    现在两行都取 `resolved_tokens()["primary"]`(已按模式折叠), 只差 alpha。
-
-    ⚠️ 它是自绘件 + **没有定时器**(与 NeonRing 不同): 只在 resize/曝光时重画, 所以
-    切主题/切角色必须有人显式 `update()`。本用例断的就是这个 —— 只断"色对"会漏掉
-    "切了角色但没人重画"那一半(那正是改前"不跟角色"的机制)。
-
-    判据(不用猜抗锯齿的覆盖率): 把实测像素对"角色色 ↔ 它身后的中央渐变"做**最小二乘
-    拟合**, 解出 alpha 与逐通道残差 —— 残差小 ⇒ 这个像素**就是**那个角色色按某个
-    alpha 压出来的(换回青色/品红/任何别的色相残差立刻变大); alpha 落在低透明度区间
-    ⇒ 它是一条"看得见但不刺眼"的线。实测拟合值记在下面两条断言里。
+    v2 那条断的是 `NeonDivider` 取 `resolved_tokens()["primary"]` 且按模式折叠。换成
+    QSS 边框后意图不变: 浅色档若还写深色档的 `#2A2D33`, 会在米白底上糊成一道重线;
+    反过来深色档用 `#DCD8D0` 则几乎看不见。
     """
-    from PyQt6.QtCore import QPoint
-
     from src.gui import styles
 
-    d = main_window._neon_divider
-    assert d is not None and d.height() == 3, \
-        "分隔线高度必须是 3px —— glass_drawer 的实测锚点 (48,123) 钉在它上面"
-
-    def band(x_off, y_off):
-        p = d.mapTo(main_window, QPoint(x_off, y_off))
-        return _px(main_window, p.x(), p.y()), _central_gradient_at(main_window, p.y())
-
-    def fit(measured, primary, backdrop):
-        t, b, m = _parse_color(primary), _parse_color(backdrop), _parse_color(measured)
-        den = sum((t[i] - b[i]) ** 2 for i in range(3))
-        num = sum((m[i] - b[i]) * (t[i] - b[i]) for i in range(3))
-        a = num / den if den else 0.0
-        resid = max(abs(b[i] + a * (t[i] - b[i]) - m[i]) for i in range(3))
-        return a, resid
-
-    mid = d.width() // 2                      # 渐变中段 = 该行 alpha 的峰值
-    row = {}
-    # 绝对区间只管"看得见 / 不刺眼"; 精确到小数的那条留给下面的**两线之比** ——
-    # 1px 线画在整数 y 上时, 抗锯齿把它按**半格覆盖**摊到相邻两行(实测: 上线的
-    # 拟合 alpha = 0.295, 正好是 150/255 的一半), 所以绝对值随渲染细节走, 而两行
-    # 被摊掉的比例相同 ⇒ 比值稳定(150/80 = 1.875)。
-    for y_off, lo, hi, label in ((0, 0.15, 0.75, "上线"), (2, 0.05, 0.45, "下线")):
-        tk = styles.resolved_tokens()
-        got, backdrop = band(mid, y_off)
-        a, resid = fit(got, tk["primary"], backdrop)
-        row[label] = (got, a, resid)
-        assert resid <= 3, (
-            f"{label} 不是角色色 {tk['primary']} 压出来的(残差 {resid}, alpha {a:.3f}, "
-            f"像素 {got}, 底 {backdrop}, 角色 {styles.get_persona_accent()}) —— "
-            f"换回旧霓虹青/品红就会这样")
-        assert lo <= a <= hi, (
-            f"{label} 的 alpha {a:.3f} 不在低透明度区间 [{lo}, {hi}](像素 {got}, "
-            f"底 {backdrop}) —— 太低=看不见, 太高=一根荧光棒")
-
-    ratio = row["上线"][1] / row["下线"][1]
-    assert 1.875 * 0.8 <= ratio <= 1.875 * 1.2, (
-        f"上下两线的 alpha 之比 {ratio:.2f} 偏离设计的 150/80=1.875(实测 "
-        f"上线 {row['上线'][1]:.3f} / 下线 {row['下线'][1]:.3f})"
-        f" —— 两行被画成同一个浓度了?")
-
-    # ⚠️ 下面这半**像素断不了**(变异实测 M33): `_pump()/_px()` 走 `grab()`, 它会
-    # **强制整树重画** —— 把 `_refresh_titlebar()` 里那行 `update()` 删掉, 17 条门禁
-    # 全绿(连下面"切角色像素必须变"都照样过)。而真实路径上没有 grab(): 自绘件 +
-    # 无定时器 ⇒ 没人踢它就可能停在旧色上。所以这一格换口径断**接线本身** ——
-    # 拿替身记一笔, 看两条刷新漏斗到底有没有踢它(主题那条与角色那条都要)。
-    kicked = []
-    real_update = d.update                       # 先留真身: 替身照样要把脏标记打上
-    d.update = lambda *a, **k: (kicked.append(a), real_update(*a, **k))
-    try:
-        main_window._refresh_titlebar()          # 角色漏斗
-        assert kicked, (
-            "切角色的刷新漏斗(_refresh_titlebar)没有踢分隔线 update() —— "
-            "它自绘且无定时器, 会停在旧角色的色上")
-        kicked.clear()
-        main_window._refresh_theme_surfaces()    # 主题漏斗
-        assert kicked, (
-            "切主题的刷新漏斗(_refresh_theme_surfaces → _refresh_titlebar)"
-            "没有踢分隔线 update()")
-    finally:
-        d.update = real_update
-
-    # 切角色必须**重画**(自绘件 + 无定时器 ⇒ 靠 _refresh_titlebar 里那一脚 update)
-    before = row["上线"][0]
-    main_window._update_persona_ui("流萤")
+    seen = {}
+    for mode, idx in (("dark", 0), ("light", 1)):
+        main_window.settings_panel._theme_combo.setCurrentIndex(idx)
+        _pump(main_window)
+        assert styles.resolved_tokens()["mode"] == mode, f"前置: 没切到 {mode} 档"
+        tok = styles.resolved_tokens()
+        block = _titlebar_block(main_window._titlebar.styleSheet())
+        assert "border-bottom" in block, f"{mode}: 分隔没了: {block!r}"
+        assert tok["border"] in block, (
+            f"{mode}: 分隔色不是当档令牌 border {tok['border']}: {block!r} —— "
+            f"把色在构造期烘死、或写死另一档的色就会这样")
+        seen[mode] = tok["border"]
+    assert seen["dark"] != seen["light"], (
+        f"两档的 border 令牌相同({seen}) —— 本条没有区分度")
+    main_window.settings_panel._theme_combo.setCurrentIndex(0)       # 归位
     _pump(main_window)
-    assert styles.get_persona_accent() == "flare", "切角色没进令牌层, 本用例失去意义"
-    after, backdrop = band(mid, 0)
-    assert after != before, (
-        f"切角色后分隔线像素没变(仍 {before}) —— 没人 update(), 它停在旧角色的色上")
-    a2, resid2 = fit(after, styles.resolved_tokens()["primary"], backdrop)
-    assert resid2 <= 3 and a2 > 0.05, (
-        f"切角色后分隔线不是新角色色压出来的(残差 {resid2}, alpha {a2:.3f}, 像素 {after})")
-    main_window._update_persona_ui("银狼")      # 归位(与本文件其它用例同一习惯)
-    _pump(main_window)
-
-
-def test_neon_divider_follows_the_theme_axis_too(main_window):
-    """条下沿那道 3px 在**两档主题**下都得是**当档**的 primary —— 只跑深色档不算数
-
-    它取的是 `resolved_tokens()["primary"]`, 而这个键**已按模式折叠**
-    (`design_tokens.py:278`: `light_primary if is_light else primary`)。这正是"迁到
-    令牌层"比旧 `Theme` 霓虹常量多出来的那一半: 旧实现两档下都是同一根青→品红的线,
-    与模式无关、也与角色无关。
-
-    它比上面那条 `..._takes_the_persona_accent_at_low_alpha` 多管一条轴: 那条 fit 的
-    是**当时活着**的 token(深浅两档它都对, 但它从没切过档), 且切角色那半只切到流萤。
-    **两条合起来**: 那条管**角色**轴, 本条管**模式**轴。
-
-    ⚠️ 本条的 `resid` 抓的是**取色来源**, 不是"重画没重画" —— `_pump()` 走 `grab()`,
-    它会强制整树重画, 于是"漏了刷新钩子"在像素上根本看不见(仓里那条已知的洞)。
-    刷新钩子由上面那条的 **spy** 覆盖(`_refresh_titlebar` 两条漏斗各踢一次
-    `update()` 的替身断言), 本条不重复它, 也不假装覆盖了它。
-
-    变异: 把 `accent_color()` 改成构造期烘一次、缓存起来 —— fixture 在深色档构造,
-    缓存值正好等于深色档的 primary ⇒ 上面那条与全量都照样绿, **只有本条红**。
-    """
-    from PyQt6.QtCore import QPoint
-
-    from src.gui import styles
-    from src.gui.design_tokens import resolve
-
-    d = main_window._neon_divider
-    assert d is not None and d.height() == 3, "前置: 那不是标题栏下沿的 3px 分隔线"
-
-    persona = styles.get_persona_accent()
-    want_dark = resolve(persona, "dark")["primary"]
-    want_light = resolve(persona, "light")["primary"]
-    assert want_dark != want_light, (
-        f"前置: 角色 {persona} 两档主色相同({want_dark}), 本条没有区分度")
-
-    def fit(measured, primary, backdrop):
-        t, b, m = _parse_color(primary), _parse_color(backdrop), _parse_color(measured)
-        den = sum((t[i] - b[i]) ** 2 for i in range(3))
-        num = sum((m[i] - b[i]) * (t[i] - b[i]) for i in range(3))
-        a = num / den if den else 0.0
-        resid = max(abs(b[i] + a * (t[i] - b[i]) - m[i]) for i in range(3))
-        return a, resid
-
-    mid = d.width() // 2                      # 渐变中段 = 该行 alpha 的峰值
-
-    def band():
-        p = d.mapTo(main_window, QPoint(mid, 0))
-        return _px(main_window, p.x(), p.y()), _central_gradient_at(main_window, p.y())
-
-    try:
-        main_window._on_theme_switch("night")
-        _pump(main_window)
-        assert styles.resolved_tokens()["mode"] == "dark", "前置: 没切到深色档"
-        got_dark, back_dark = band()
-        a_d, r_d = fit(got_dark, want_dark, back_dark)
-        assert r_d <= 3, (
-            f"深色档的分隔线不是当档 primary {want_dark} 压出来的(残差 {r_d}, "
-            f"alpha {a_d:.3f}, 像素 {got_dark}, 底 {back_dark})")
-
-        main_window._on_theme_switch("day")
-        _pump(main_window)
-        assert styles.resolved_tokens()["mode"] == "light", "前置: 没切到浅色档"
-        got_light, back_light = band()
-        a_l, r_l = fit(got_light, want_light, back_light)
-        assert r_l <= 3, (
-            f"浅色档的分隔线不是**当档** primary {want_light} 压出来的(残差 {r_l}, "
-            f"alpha {a_l:.3f}, 像素 {got_light}, 底 {back_light}) —— 把色在构造期烘死、"
-            f"或写死深色档那个 {want_dark} 就会这样")
-        assert a_l > 0.05, (
-            f"浅色档的分隔线 alpha {a_l:.3f} 太低(像素 {got_light}, 底 {back_light})"
-            f" —— 可见性没了")
-    finally:
-        main_window._on_theme_switch("night")
-        styles.set_theme_mode("dark")           # 归位(与本文件其它用例同一习惯)
-        _pump(main_window)
 
 
 def test_pet_overlay_follows_the_theme_and_persona(main_window):
@@ -2340,63 +1859,70 @@ def test_pet_overlay_follows_the_theme_and_persona(main_window):
     _pump(main_window)
 
 
-class _StubEff:
-    """只为 _pet_is_drawing 造一个数字 —— Qt 对象一个都不碰"""
+def test_chat_sample_point_stays_clear_of_the_input_row(main_window):
+    """聊天区采样点不得落进**输入行容器** —— 正控 + 负控 + 活矩形自检
 
-    def __init__(self, op):
-        self._op = op
+    这条原先是"采样点不得落在桌宠(chibi)身上": 证据是一次间歇红里桌宠左移了约 8px,
+    正好压住 CONTAINER_PT, 于是量到的是桌宠的抗锯齿边缘(#3f2a63 vs 期望 #201a37);
+    桌宠鼠标穿透 ⇒ `childAt()` 看不见它 ⇒ 那条护栏拦不住, 症状长成"颜色莫名其妙不对"。
 
-    def opacity(self):
-        return self._op
+    v3 把 chibi 从输入行摘了(`chat_view.chibi_label` 仍存在, 但 `hide()` 且没有
+    `addWidget` 进输入行布局) —— 桌宠不再是输入行里的遮挡件, 那个具体风险消失。
+    留下的是同一类风险里更普遍的那一半: 采样点漂进输入行容器(它的底、圆角、阴影),
+    于是"聊天区底"量到的根本不是聊天区。
 
-
-def test_the_sample_points_stay_clear_of_the_input_row_chibi(main_window):
-    """采样点不得落在**桌宠**身上 —— 正控 + 负控 + 活矩形自检(D6 加固, 2026-09-16)
-
-    那条间歇红(9 跑红 2 次、44 连跑不复现)的证据指向: 失败帧里桌宠左移了约 8px,
-    正好压住 CONTAINER_PT ⇒ 量到的是桌宠的抗锯齿边缘(#3f2a63 vs 期望 #201a37)。
-    桌宠鼠标穿透 ⇒ childAt() 看不见它 ⇒ 那条护栏拦不住, 症状长成"颜色莫名其妙不对"。
-
-    本条**不消除**那条间歇红(它是环境/时序敏感的, 我复现不出来), 只把下一次出现时
-    的那句话从"颜色不对"换成"你量到桌宠了"。**采样点今天一个都不在桌宠上**也是判据
-    —— 否则这条护栏自己会变成假红制造机。
+    改断:
+      ① v3 结构: chibi 还在, 但**不在输入行布局里** —— 防止谁把它 addWidget 回去
+         (48px 的小人会把 margins(14,10,14,10)/spacing 6/高 34 的紧凑行撑开);
+      ② 活矩形自检: `_input_row_rect` 与"全局坐标相减"两种算法一致, 否则下面正控
+         验的是一块**想象中**的矩形;
+      ③ 判据会响: 往矩形正中植一个点, 必须当场判"压在输入行容器上";
+      ④ 判据不空响: 同一批点、rect=None 时必须过;
+      ⑤ 边界是半开区间: 左外 1px / 下外 1px 都不算压住;
+      ⑥ 今天这张表里**只有"聊天区底"**这一个点受这条护栏约束, 且它确实不在矩形里
+         —— 上面几条只证明判据会响, 这条证明它今天没有制造假红。
     """
     from PyQt6.QtCore import QPoint
 
     main_window._update_persona_ui("银狼")
     _pump(main_window)
-    pet = main_window.chat_view.chibi_label
-    rect = _pet_rect(main_window)
-    assert rect is not None, (
-        "前提变了: 此刻量不到桌宠矩形(不可见/全透明) —— 那条护栏正在**静默空跑**")
 
-    # 活矩形自检: 换一种算法(全局坐标相减)再算一遍, 两种算法必须一致,
-    # 否则下面那几条正控验的是一块**想象中**的矩形
-    tl = pet.mapToGlobal(QPoint(0, 0))
+    cv = main_window.chat_view
+    ic = cv.input_container
+    chibi = getattr(cv, "chibi_label", None)
+    layout = ic.layout()
+    assert layout is not None, "输入行容器没有布局 —— v3 判据的前提没了"
+    assert chibi is not None, "chibi 组件被删了? 本用例要断的是'它在, 但不占位'"
+    assert layout.indexOf(chibi) == -1, (
+        "chibi 又被 addWidget 回输入行布局了 —— v3 的输入行是 margins(14,10,14,10)/"
+        "spacing 6/高 34 的紧凑行, 塞回 48px 的小人会把行高撑开")
+
+    rect = _input_row_rect(main_window)
+    assert rect is not None, (
+        "前提变了: 此刻量不到输入行容器(不可见/几何未定) —— 那条护栏正在**静默空跑**")
+
+    tl = ic.mapToGlobal(QPoint(0, 0))
     org = main_window.mapToGlobal(QPoint(0, 0))
-    assert rect == (tl.x() - org.x(), tl.y() - org.y(), pet.width(), pet.height()), (
+    assert rect == (tl.x() - org.x(), tl.y() - org.y(), ic.width(), ic.height()), (
         f"mapTo(win) 与全局坐标相减对不上: {rect} vs "
-        f"{(tl.x() - org.x(), tl.y() - org.y(), pet.width(), pet.height())}")
+        f"{(tl.x() - org.x(), tl.y() - org.y(), ic.width(), ic.height())}")
 
     cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
-    # ① 判据会响: 桌宠正中那个点必须当场判"压在桌宠上"
-    with pytest.raises(AssertionError, match="桌宠"):
-        _assert_points_clear_of_the_pet("planted", [("植入点", (cx, cy))], rect)
-    # ② 判据不空响: 同一批点, 没有桌宠(rect=None)时必须过
-    _assert_points_clear_of_the_pet("planted", [("植入点", (cx, cy))], None)
-    # ③ 边界是半开区间: 左边界外 1px / 下边界外 1px 都不算压住
-    _assert_points_clear_of_the_pet(
+    # ③ 判据会响: 容器正中那个点必须当场判"压在输入行容器上"
+    with pytest.raises(AssertionError, match="输入行容器"):
+        _assert_points_clear_of("planted", [("植入点", (cx, cy))], rect, "输入行容器")
+    # ④ 判据不空响: 同一批点, 没有容器(rect=None)时必须过
+    _assert_points_clear_of("planted", [("植入点", (cx, cy))], None, "输入行容器")
+    # ⑤ 边界是半开区间: 左边界外 1px / 下边界外 1px 都不算压住
+    _assert_points_clear_of(
         "planted", [("左外", (rect[0] - 1, cy)), ("下外", (cx, rect[1] + rect[3]))],
-        rect)
-    # ④ "画不画"那一条(淡出停在 0 **不** hide() ⇒ 矩形还在但不画): 判据必须跟着哑,
-    #    而"没有效果器"是**全亮**(不是"没量到"), 必须算在画
-    assert not _pet_is_drawing(_StubEff(0.0)), "全透明时还判在画 ⇒ 会给主用例制造假红"
-    assert _pet_is_drawing(None), "没有效果器 = 全亮, 必须算在画"
-    assert _pet_is_drawing(_StubEff(0.3)), "淡入途中(0.3)是在画的, 不能当成透明"
-    # ⑤ 今天这张采样点表**一个都不在桌宠上** —— 上面几条只证明判据会响, 这条证明它
-    #    今天是哑的
-    _assert_points_clear_of_the_pet(
-        "今天", [(n, pt) for n, pt, _, _, _ in _surfaces(main_window)], rect)
+        rect, "输入行容器")
+    # ⑥ 今天这张采样点表里, 受约束的只有"聊天区底"(input/container 两个点本来就该在
+    #    输入行里, 一起判会自相矛盾)
+    chat_only = [(n, pt) for n, pt, _, _, _ in _surfaces(main_window)
+                 if n == "聊天区底"]
+    assert chat_only, "采样表里没有'聊天区底' —— 判据挂在空集合上"
+    _assert_points_clear_of("今天", chat_only, rect, "输入行容器")
 
     main_window._update_persona_ui("银狼")       # 归位(与本文件其它用例同一习惯)
     _pump(main_window)

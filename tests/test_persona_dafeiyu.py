@@ -21,8 +21,7 @@
   G-D5: 卡里混入银狼视角语汇（扫过数据包/黑客）
   G-D6: LIFE_SCHEDULES 删「大肥鱼」（回落 default 都市池）
   G-D7: _EDGE_TTS_PERSONA_MAP 删「大肥鱼」（语音退默认晓晓）
-  G-D8: _PERSONA_REFS 删「大肥鱼」（supports 假——合成必失败）/ 加进 _FT_PERSONAS
-        （没微调权重抢跑）
+  G-D8: 删除「大肥鱼」的语音支持或错误接受未知人设
   G-D9/G-D9b: _weights_for 对她返回银狼微调权重（串音）/ refs 目录指错
 """
 
@@ -183,40 +182,30 @@ def test_gd7_voice_params_route_to_her_own_block():
 
 
 # ══════════════════════════════════════════════════════════
-#  G-D8 / G-D9 · QQ 语音：零样本克隆接线（2026-10-25 音色落地）
-#
-#  她没有微调权重（没人训过）但有零样本：v2 底模 + 训练素材口癖参考音频。
-#  两个事故形态都要钉死：
-#  a) 没参考音频就进 supports → 每次合成必失败（原 G-D8 的防抢跑语义收窄为
-#     「没微调权重不得进 _FT_PERSONAS」）；
-#  b) 零样本参考音频 × 银狼微调权重 = 串音事故——权重是服务端全局状态，
-#     合成她之前必须切回底模。
+#  G-D8 / G-D9 · QQ 与桌面共用葡萄桃声音，确保支持声明和权重选择一致。
 # ══════════════════════════════════════════════════════════
 
-def test_gd8_qq_voice_wiring_zero_shot():
+def test_gd8_voice_service_supports_dafeiyu():
+    from src.services.gpt_sovits_service import GptSovitsService
+
+    service = GptSovitsService()
+    assert service.supports("大肥鱼")
+    assert not service.supports("未登记的人设")
+
+
+def test_gd9_weights_for_her_means_catbar_not_silverwolf_ft(monkeypatch, tmp_path):
+    from pathlib import Path
     from src.services import gpt_sovits_service as gss
 
-    # 微调名单仍然只有银狼——大肥鱼没有训练产物，进名单=每次合成都失败
-    assert "大肥鱼" not in gss._FT_PERSONAS
-    # 但零样本已接线：refs 在册、supports 认她
-    assert "大肥鱼" in gss._PERSONA_REFS
-    svc = gss.GptSovitsService.__new__(gss.GptSovitsService)  # 不走 QObject __init__
-    assert svc.supports("大肥鱼") is True
-
-
-def test_gd9_weights_for_her_means_base_not_silverwolf_ft():
-    """零样本参考音频带银狼微调权重出声 = 串音；她的权重必须是 v2 底模。"""
-    from src.services.gpt_sovits_service import (
-        _BASE_GPT_WEIGHTS,
-        _BASE_SOVITS_WEIGHTS,
-        _weights_for,
-    )
-
-    gpt_w, vits_w = _weights_for("大肥鱼")
-    assert (gpt_w, vits_w) == (_BASE_GPT_WEIGHTS, _BASE_SOVITS_WEIGHTS), (
-        "大肥鱼的零样本合成没路由到 v2 底模——带银狼微调权重出声就是串音事故"
-    )
-    assert "silver_wolf" not in gpt_w and "silver_wolf" not in vits_w
+    # 保留生产配置的文件名，把查找目录指向临时安装。文件只用于验证路由。
+    for setting in ("_FT_GPT_CATBAR", "_FT_SOVITS_CATBAR"):
+        monkeypatch.setattr(gss, setting, str(tmp_path / Path(getattr(gss, setting)).name))
+    monkeypatch.setattr(gss, "_SOVITS_DIR", str(tmp_path / "runtime"))
+    gpt = tmp_path / "catbar_kid_v5-e12.ckpt"
+    sovits = tmp_path / "catbar_kid_v5_e8_s272.pth"
+    gpt.touch()
+    sovits.touch()
+    assert gss._weights_for("大肥鱼") == (str(gpt), str(sovits))
 
 
 # ══════════════════════════════════════════════════════════
@@ -269,13 +258,15 @@ def test_gd9b_refs_live_in_her_own_dir():
     from src.services.gpt_sovits_service import _PERSONA_REFS
 
     cfg = _PERSONA_REFS["大肥鱼"]
-    assert cfg["dir"] == "dafeiyu", "参考音频必须读她自己的目录，不是银狼的"
+    # 2026-11-18：参考音频改用葡萄桃（catbar）一套，仍在**她自己的**目录，
+    # 不是银狼的 silver_wolf。
+    assert cfg["dir"] == "catbar", "参考音频必须读她自己的目录，不是银狼的"
     assert cfg["primary"] == "voice.wav" and cfg["prompt_txt"] == "transcript.txt"
-    assert cfg["aux"], "零样本至少要有辅参考（音色更稳）"
-    # 曼波参考是日语干声：prompt_lang 必须显式 ja。丢了键 payload 会拿
-    # 缺省 zh 去对齐日语参考——克隆直接报废且不报错（2026-10-26 实测：
-    # 转写错一个词整句只出 0.3-1.7s 的碎音频）。
-    assert cfg.get("prompt_lang") == "ja"
+    assert cfg["aux"], "参考至少要有辅参考（音色更稳）"
+    # 葡萄桃参考是中文：prompt_lang 必须显式 zh，且不能沿用旧日语值。
+    # 语种对不上时克隆直接报废且不报错（2026-10-26 实测：转写错一个词
+    # 整句只出 0.3-1.7s 的碎音频）。
+    assert cfg.get("prompt_lang") == "zh"
 
 
 # ══════════════════════════════════════════════════════════
@@ -312,3 +303,27 @@ def test_gd10_voice_text_never_carries_sticker_markers(tmp_path):
     sticker_rows = [r for r in rows if r.get("kind") == KIND_STICKER]
     assert sticker_rows, "语音轮的心声表情包被吞了——心声图应作为独立行发出"
     assert sticker_rows[0]["payload"]["tag"] == "bqb_ganfan"
+
+
+# ── D-5（2026-10-31）：大肥鱼的头像档案 ──────────────────────────────────
+# 她的人设卡/头部/气泡/情绪面板靠两份注册表找头像：history_panel._PERSONA_INFO
+# (角色卡) 与 AvatarLabel.PERSONA_AVATARS(其余一切走 get_avatar_path 的地方)。
+# 缺一条就是"她是五人设之一, 却永远顶着主色圆盘"。
+
+def test_dafeiyu_avatar_registered_everywhere():
+    from src.gui.chat_widgets import AvatarLabel
+    from src.gui.history_panel import HistoryPanelMixin
+
+    info = HistoryPanelMixin._PERSONA_INFO["大肥鱼"]
+    assert info["avatar_file"] == "dafeiyu.png"
+    assert AvatarLabel.PERSONA_AVATARS["大肥鱼"] == "dafeiyu.png"
+    # 文案取自她的既有定稿(PERSONA_DETAILS/tags/口癖), 不许换成别的新编
+    assert info["style"] == "贱萌鲸鱼娘 · 毒舌嘴硬"
+    assert info["role"] == "DeepSeek 本鱼"
+    assert info["tagline"].startswith("「才不是大肥鱼")
+
+    from src.utils.path_utils import project_root
+    import os
+    assert os.path.exists(
+        str(project_root() / "assets" / "avatars" / "dafeiyu.png")), \
+        "assets/avatars/dafeiyu.png 不见了 —— 注册表指着一张不存在的图"

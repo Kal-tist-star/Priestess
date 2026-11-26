@@ -106,6 +106,32 @@ def test_ssrf_dns_resolves_private(monkeypatch):
     assert "内网" in bw.url_reject_reason("https://evil.example.com/steal")
 
 
+# 198.18.0.0/15 是 RFC 2544 的基准测试段, 现实里被 Clash / Surge 这类 fake-ip
+# 代理拿去当"域名 → 假地址"的映射池。2026-11-12 实测: 本机开着 fake-ip 时
+# example.com 解析到 198.18.0.144, 旧口径把它算私网 → 所有 open_url 全被拒,
+# 报"不许访问内网地址（example.com）"。这两条钉住: 假地址放行, 真内网照拒。
+def test_fake_ip_literal_is_not_private():
+    assert bw.url_reject_reason("https://198.18.0.144/x") == ""
+
+
+def test_ssrf_dns_fake_ip_is_not_private(monkeypatch):
+    """DNS 给出 fake-ip 段地址时放行 —— 这是 fake-ip 代理机器上的正常形态。"""
+    import socket
+
+    def fake_getaddrinfo(host, port):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("198.18.0.144", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    assert bw.url_reject_reason("https://example.com/page") == ""
+    # 同一条解析链上给出真内网, 仍然要拒
+    monkeypatch.setattr(
+        socket, "getaddrinfo",
+        lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                             ("192.168.1.1", 0))])
+    assert "内网" in bw.url_reject_reason("https://example.com/page")
+
+
 # ── web_search ──────────────────────────────────────────────
 
 

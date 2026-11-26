@@ -39,20 +39,38 @@ class ProactiveQq:
         self._owner_state = owner_state   # OwnerStateTracker，可 None
         self._group_id = str(group_id or "")
         self._lock: Optional[asyncio.Lock] = None
-        self._group_help_last: Optional[datetime] = None
+        self._candidate = None
         # 愿望清单（设计稿 §D）：None = 走模块函数（测试注入替身）
         self._wishes = wishes
 
     # ── core 拍钟接口 ─────────────────────────────────────
 
+    def _my_persona(self) -> str:
+        """这条主动消息算谁的。
+
+        2026-11-03 起优先取 `settings.persona` —— 主动消息是**她的号**发出
+        去的，身份必须跟那个号绑死。原来取 `current_session.persona_id`，
+        桌面正跟普瑞塞斯聊天时，银狼那条主动消息会顶着普瑞塞斯的身份、
+        经银狼的号发给主人。
+        """
+        own = str(getattr(self._settings, "persona", "") or "").strip()
+        if own:
+            return own
+        cur = getattr(self._cm, "current_session", None) if self._cm else None
+        return str(getattr(cur, "persona_id", "") or "") if cur else ""
+
     def due(self, now: Optional[datetime] = None) -> bool:
-        """这一拍她有没有说话的余地（ProactiveSystem 全套护栏判定）。"""
+        """预览本拍话题，由 fire 争用投递位。"""
+        self._candidate = None
         if not self._cm or not self._cm.current_session:
             return False
+        persona = self._my_persona()
+        if not persona:
+            return False
         try:
-            proactive = self._cm._get_proactive(
-                self._cm.current_session.persona_id)
-            return proactive.check() is not None
+            proactive = self._cm._get_proactive(persona)
+            self._candidate = proactive.check()
+            return self._candidate is not None
         except Exception:
             return False
 
@@ -69,19 +87,46 @@ class ProactiveQq:
         `now` 供确定性测试注入（观察淡出/群频控都按它算），缺省真实时间。
         """
         cm = self._cm
-        persona = cm.current_session.persona_id
+        persona = self._my_persona()
+        if not persona:
+            return None
         owner_uin = str(getattr(self._settings, "owner_uin", "") or "")
         if not owner_uin:
             return None   # 物理边界：没有收件人
 
-        # 1) 话题来源：ProactiveSystem 的意愿（分享/深夜关心/…），可能为空
-        try:
+        async with self._ensure_lock():
             proactive = cm._get_proactive(persona)
-            topic = proactive.check()
-        except Exception:
-            topic = None
-        topic_text = (topic or {}).get("content") or ""
+            topic, self._candidate = self._candidate, None
+            topic = topic or proactive.check()
+            if not topic or not proactive.reserve(topic):
+                return None
+            queued = False
+            try:
+                sink = cm.get_qq_reply_sink(persona)
+                if sink is None:
+                    return None
+                owner_msg, group_msg = await self._compose(persona, topic, now)
+                if not proactive.queue_delivery(topic):
+                    return None
+                owner = f"qq:{owner_uin}"
+                group = f"qq:group:{self._group_id}"
+                target = None
+                if owner_msg and sink.submit_reply(owner, owner_msg, proactive=topic):
+                    queued = True
+                    target = owner
+                if group_msg and self._group_allowed() and self._group_help_ok(proactive, now):
+                    if sink.submit_reply(group, group_msg, proactive=topic):
+                        queued = True
+                        target = target or group
+                return target
+            finally:
+                if not queued:
+                    proactive.release(topic)
 
+    async def _compose(self, persona, topic, now):
+        topic_text = topic["content"]
+        if topic.get("episode"):
+            return topic_text, ""  # 私聊事项只向同一位主人跟进。
         # 2) 观察块：她注意到的事实（可能为空——那就是普通主动消息）
         obs_block = ""
         if self._owner_state is not None:
@@ -97,12 +142,9 @@ class ProactiveQq:
         # 2b) 愿望清单（设计稿 §D）：她真刷到过、真看中的东西，作为事实给出。
         # G-W3：愿望**不是**"没余地也能说话"的理由 —— 只有 ProactiveSystem
         # 已经给了余地（check() 非 None）时它才出场，护栏一层都不绕过。
-        wish_block, wish_id = "", ""
-        if topic is not None:
-            wish_block, wish_id = self._wish_block(persona, now=now)
-
+        wish_block, wish_id, wish_item = self._wish_block(persona)
         if not topic_text and not obs_block and not wish_block:
-            return None    # 没话题没观察——她这拍本来就无事可说
+            return "", ""
 
         # 3) 生成：说什么、发给谁，都是她定。渠道标记按约定解析。
         prompt = (
@@ -116,40 +158,26 @@ class ProactiveQq:
               "不用任何标记；两边都要说就各写一段。"
         )
 
-        async with self._ensure_lock():
-            cm.switch_persona(persona, contact_id=f"owner:{persona}")
-            cm.add_user_message(prompt, contact_id=f"owner:{persona}",
-                                trust_tier=0)
-            response = await cm.get_ai_response()
-
-        content = (getattr(response, "content", "") or "").strip()
+        content = await self._generate(persona, prompt)
         if not content:
-            return None
-
-        # 4) 渠道解析与投递（物理护栏在这里执行）
+            return "", ""
         owner_msg, group_msg = self._split_channels(content)
-        sink = cm.get_qq_reply_sink()
-        if sink is None:
-            return None
-        delivered = None
-        if owner_msg:
-            sink.submit_reply(f"qq:{owner_uin}", owner_msg)
-            delivered = f"qq:{owner_uin}"
-            # 她真的开口了才记账（设定 `asked_at` 让答复判定有窗口）——
-            # 这不是判断，是"我开过口"这个事实本身。
-            if wish_id:
-                self._mark_asked(persona, wish_id, now=now)
-        if group_msg and self._group_allowed():
-            if self._group_help_ok():
-                sink.submit_reply(f"qq:group:{self._group_id}", group_msg)
-                self._group_help_last = now or datetime.now()
-                delivered = delivered or f"qq:group:{self._group_id}"
-        return delivered
+        if wish_id and wish_item and wish_item in owner_msg:
+            topic.update(wish_id=wish_id, wish_item=wish_item)
+        return owner_msg, group_msg
+
+    async def _generate(self, persona, prompt):
+        # 内部写作任务不进聊天历史，不触发入站、记忆、工具和普通回复路由。
+        character = self._cm.persona_manager.get_persona(persona)
+        text = await self._cm.api_client.chat([{"role": "user", "content": prompt}], character)
+        from ..utils.text_cleaner import extract_pet_emotion
+        body, _ = extract_pet_emotion(text or "")
+        return body.strip()
 
     # ── 愿望清单（设计稿 §D）────────────────────────────────
 
-    def _wish_block(self, persona: str, now=None):
-        """清单里她最想要的一件 → (事实块, id)。没有 → ("", "")。
+    def _wish_block(self, persona: str):
+        """清单里她最想要的一件 → (事实块, id, 名称)。
 
         块里只有**事实**：东西是什么、在哪看到的她（出处）。要不要提、
         怎么提，一个字都不写。读挂了 → 空块（观测件纪律）。
@@ -157,7 +185,7 @@ class ProactiveQq:
         try:
             wish = self._wish_top(persona)
             if not wish:
-                return "", ""
+                return "", "", ""
             why = wish.get("why") or ""
             origin = wish.get("from_title") or ""
             text = (
@@ -168,25 +196,15 @@ class ProactiveQq:
                 + "\n这只是你现在心里的一个念头。要不要提、怎么提、绕不绕弯，"
                   "由你自己决定。"
             )
-            return text, str(wish.get("id") or "")
+            return text, str(wish.get("id") or ""), str(wish.get("item") or "")
         except Exception:  # noqa: BLE001 —— 读清单坏了不拖这拍
-            return "", ""
+            return "", "", ""
 
     def _wish_top(self, persona: str):
         if self._wishes is not None:
             return self._wishes.top_wish(persona)
         from .wishlist import top_wish
         return top_wish(persona)
-
-    def _mark_asked(self, persona: str, wish_id: str, now=None) -> None:
-        try:
-            if self._wishes is not None:
-                self._wishes.mark_asked(persona, wish_id, now=now)
-                return
-            from .wishlist import mark_asked
-            mark_asked(persona, wish_id, now=now)
-        except Exception:  # noqa: BLE001
-            pass
 
     # ── 渠道解析与物理护栏 ────────────────────────────────
 
@@ -214,9 +232,10 @@ class ProactiveQq:
         return bool(self._group_id) and bool(
             getattr(self._settings, "group_autonomy", False))
 
-    def _group_help_ok(self, now: Optional[datetime] = None) -> bool:
+    def _group_help_ok(self, proactive, now: Optional[datetime] = None) -> bool:
         now = now or datetime.now()
-        if self._group_help_last is None:
+        last = proactive.group_contact_at()
+        if last is None:
             return True
-        gap = (now - self._group_help_last).total_seconds() / 60
+        gap = (now - last).total_seconds() / 60
         return gap >= _GROUP_HELP_COOLDOWN_MIN

@@ -122,8 +122,34 @@ def _judge_prompt(term: str, example: str, search_text: str) -> str:
         f"「{example[:80]}」。\n\n"
         f"搜索到的资料：\n{search_text[:1200]}\n\n"
         "根据资料给出这个词在这个语境里的释义，一到两句话，说人话。"
-        "资料对不上或没有把握就只输出 UNKNOWN，不要猜。"
+        "资料对不上或没有把握就只输出 UNKNOWN，不要猜。\n\n"
+        # 2026-11-02：只存释义，她就只是「知道」这个词，不会「用」——记忆里躺着
+        # 一条词典，说出口的还是通用表达。要的是能直接搬到嘴边的句子，所以让
+        # 释义和用法一起回来，按固定两行输出（解析在 _split_verdict 里，容错）。
+        "另外造一句她能直接说出口的话：不超过 15 个字，像群里顺口接的一句，"
+        "别解释这个词本身，别写成例句展示。\n"
+        "严格按两行输出：\n"
+        "释义：<一句话释义>\n"
+        "例句：<一句她能说的话>"
     )
+
+
+def _split_verdict(text: str) -> Tuple[str, str]:
+    """把判定输出拆成（释义，用法例句）。
+
+    模型不一定守格式，所以退路是「整段当释义、例句留空」—— 空例句只是回到
+    改动前的效果，不能让它变成学不到词。
+    """
+    raw = str(text or "").strip()
+    meaning, sample = raw, ""
+    m = re.search(r"释义[：:]\s*(.+)", raw)
+    if m:
+        meaning = m.group(1).strip()
+    s = re.search(r"例句[：:]\s*(.+)", raw)
+    if s:
+        sample = s.group(1).strip().strip("「」\"'")
+    return meaning, sample
+
 
 
 def _parse_json_array(text: str) -> List[Dict[str, Any]]:
@@ -233,9 +259,11 @@ async def learn_due(chat_manager, persona_name: str,
             except Exception as exc:  # noqa: BLE001
                 logger.debug("slang 释义判定失败: %s", exc)
                 continue
-            meaning = str(verdict or "").strip()
-            if "UNKNOWN" in meaning[:20] or not (
-                    _MEANING_LEN[0] <= len(meaning) <= _MEANING_LEN[1]):
+            raw = str(verdict or "").strip()
+            if "UNKNOWN" in raw[:20]:
+                continue
+            meaning, sample = _split_verdict(raw)
+            if not (_MEANING_LEN[0] <= len(meaning) <= _MEANING_LEN[1]):
                 continue
             from ..services.keyword_extractor import extract_keywords
             kw = extract_keywords(f"{term} {meaning}") or {}
@@ -245,7 +273,10 @@ async def learn_due(chat_manager, persona_name: str,
                 storage.save_memory(
                     persona_id=persona_name,
                     user_msg=example or f"（群里有人在用「{term}」）",
-                    ai_msg=f"（这里的「{term}」是网络用语，意思是：{meaning}）",
+                    ai_msg=(f"（这里的「{term}」是网络用语，意思是：{meaning}）"
+                            if not sample else
+                            f"（这里的「{term}」是网络用语，意思是：{meaning}。"
+                            f"她自己会这样用：「{sample}」）"),
                     keywords=keywords,
                     topics=kw.get("topics") or [],
                     category="日常",

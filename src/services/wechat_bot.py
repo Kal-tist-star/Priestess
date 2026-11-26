@@ -1006,19 +1006,3 @@ class WechatBot:
         self.bot_id = ""
         self._notify("disconnected", "已退出登录，下次需重新扫码")
         log.info("Token 已清除")
-
-
-# ── 独立启动入口 ────────────────────────────────────────
-
-
-async def main():
-    bot = WechatBot(persona_name="银狼")
-    try:
-        await bot.run()
-    except KeyboardInterrupt:
-        log.info("收到中断信号")
-        bot.stop()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
