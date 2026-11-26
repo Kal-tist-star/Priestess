@@ -371,7 +371,7 @@ def test_overlay_set_persona_swaps_animation_source(qapp, tmp_path):
 #  ③ 真素材(没有就 skip —— 见文件头)
 # ══════════════════════════════════════════════════════════════════════
 
-def _real_outfit_roots():
+def _framed_outfit_roots():
     """盘上**真有帧的每一套**: {(角色, key): {动画名: 帧目录}}
 
     ⚠️ 从**注册表**遍历, 不硬写某一套的目录名。原来这里写死 `pet/003_kalts`, 于是
@@ -388,6 +388,36 @@ def _real_outfit_roots():
             if anims:
                 out[(persona, key)] = anims
     return out
+
+
+def _real_outfit_roots():
+    """`_framed_outfit_roots()` 里**已经写下取景声明**的那些: 帧在 ≠ 可校验
+
+    manifest.json 是**渲染期**写下的声明(scale / batch / offset / bounds)。没有它,
+    "多套共用一个缩放""同批偏移一致""manifest 声称多大 ↔ 帧里真画多大"这三条**无从
+    谈起** —— 旧写法 `_manifests()` 会直接 `assert mf.is_file()`, 于是把"这套还没
+    渲染声明"误报成"这套取景坏了"。
+
+    所以: 只拿有声明的外观去验取景; **有帧无声明**的那套不许悄悄溜走 —— 它必须
+    登记在 `FRAMING_UNVERIFIED` 里, 由 `test_framing_unverified_registry_is_still_live`
+    看着(补上 manifest 后那条会红, 逼人删条目)。
+    """
+    return {pair: anims for pair, anims in _framed_outfit_roots().items()
+            if any((d / "manifest.json").is_file() for d in anims.values())}
+
+
+# 有帧、但**一个 manifest 都没有**的外观: (角色, key) → 为什么暂时验不了取景。
+# 口径同 OUTFIT_EXEMPT: 具名、带理由、且**能失效** —— 补上 manifest 后
+# test_framing_unverified_registry_is_still_live 会红, 逼人把条目删掉。
+FRAMING_UNVERIFIED = {
+    ("大肥鱼", "default"): (
+        "111 个动作各 241 帧, 全部由 scripts/extract_pet_frames.py 抽出 —— 那个脚本"
+        "**每个动作独立算 scale**(`scale = CANVAS / max(h, w)`), 且根本不写 manifest。"
+        "与凯尔希那套 render.js 产物的契约(跨套共用一个 scale + batch/offset 声明)"
+        "不同源: 照现状补 manifest 会得到 111 个互不相等的 scale, 当场撞"
+        "'取景没共享, 切动画会跳大小'。要让它进这三条门禁, 前提是拿原始素材按统一"
+        "取景重抽这一整套(26751 帧), 属于资产生成管线的活, 不在本批。"),
+}
 
 
 # 明确豁免: (角色, key) → {缺的动作: 为什么}
@@ -806,6 +836,29 @@ def test_outfit_exemptions_are_still_live():
                 f"{pair} 的 {anim} 其实已经渲出来了 —— 把这条豁免删掉, "
                 f"否则它盖住的不只是这一档")
             assert len(why) > 20, f"{pair}/{anim} 的豁免没写清理由"
+
+
+def test_framing_unverified_registry_is_still_live():
+    """`FRAMING_UNVERIFIED` 不许**腐烂**, 也不许**漏登**
+
+    取景三件套(共用缩放 / 同批偏移 / 像素对得上)只对**写下 manifest 声明**的外观
+    成立。所以 `_real_outfit_roots()` 把"有帧无声明"的那套让出去了 —— 但让出去
+    必须留字据: ① 盘上每个"有帧、一个 manifest 都没有"的外观都得在这张表里
+    (漏登 = 一套外观静默脱离门禁); ② 表里每一条都必须**仍然**是那个状态
+    (补上 manifest 之后它就该进真门禁, 这条条目必须删掉, 否则它成了永久的挡箭牌);
+    ③ 每条都写了理由。
+    """
+    framed = _framed_outfit_roots()
+    verified = _real_outfit_roots()
+    if not framed:
+        pytest.skip("本机没有渲染好的帧(assets/ 不进版本库)")
+    actually_unverified = {pair for pair in framed if pair not in verified}
+    assert actually_unverified == set(FRAMING_UNVERIFIED), (
+        "有帧无 manifest 的外观与登记表对不上:\n"
+        f"  漏登(脱离取景门禁却没人知道): {sorted(actually_unverified - set(FRAMING_UNVERIFIED))}\n"
+        f"  过期(已经能验了, 把条目删掉): {sorted(set(FRAMING_UNVERIFIED) - actually_unverified)}")
+    for pair, why in FRAMING_UNVERIFIED.items():
+        assert len(why) > 40, f"{pair} 的登记没写清理由"
 
 
 # ══════════════════════════════════════════════════════════════════════

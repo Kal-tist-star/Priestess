@@ -1103,8 +1103,13 @@ _ENTRY_MODULES = {
     # `graph_cabin` 不再 import 它, 改为直接预加载 QtWebEngineWidgets(WebEngine
     # 必须在 QApplication 之前初始化)。文件零导入, 同样待删。
     "src/gui/starmap_window.py": "v3 星图并入记忆页, 独立窗退役; 待删",
+    # 2026-11-12 微信 GUI 半边摘除: `MainWindow` 不再建 `WeChatController`
+    # (`_auto_start_wechat` 那处单拍也一并没了), 于是文件零导入。桥接本体
+    # (`wechat_bot.py`) 已下线, 但这一半还牵着 8 条主题门禁与标题栏状态灯的
+    # 像素基线 —— 整文件删除要连门禁与基线一起动, 留给专批; 本批只登记欠账。
+    "src/gui/wechat_controller.py": "微信 GUI 半边已摘除但文件未删(牵 8 条主题门禁); 待专批下线",
 }
-_ENTRY_MODULE_COUNT = 3
+_ENTRY_MODULE_COUNT = 4
 
 
 def _script_source_files():
@@ -1386,7 +1391,8 @@ def main_window(qapp, tmp_path, monkeypatch):
     # —— 不在 tmp 沙箱内; 且该文件超过 7 天时会起真实线程去重写它(日期相关的沙箱逃逸,
     # 实测它确实在会话里跑过: 日志"数据库健康: 0.0MB, 9表")。
     for name in ("_auto_start_qq_bridge", "_check_api_health",
-                 "_update_realtime_info", "_db_health_check", "_start_life_clock"):
+                 "_update_realtime_info", "_db_health_check", "_start_life_clock",
+                 "_configure_gpt_runtime"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
     # 记录构造期 resolved_tokens() 实际返回的角色色 —— 头像环的断言只能钉
@@ -2899,6 +2905,14 @@ _WINDOW_OPACITY_SITES = {
            " WindowStaysOnTopHint` + WA_TranslucentBackground)⇒ setWindowOpacity 真生效, "
            "不是子控件那种静默空转。它是 QTimer 一拍拍改不透明度(30ms×15 拍 ≈450ms), "
            "属**淡出** —— spec §3.5 没给淡入淡出设上界, 只给位置滑入设了。"),
+    # 2026-11-12 桌宠气泡: `PetBubble` 也是**真·顶层窗口**(pet_bubble.py:39-42
+    # `FramelessWindowHint | WindowStaysOnTopHint | Tool | WindowTransparentForInput`
+    # + WA_TranslucentBackground), 所以两处 setWindowOpacity 都真生效。
+    # 它画在桌宠旁边、独立于主窗, 不能挂进主窗的 opacity —— 必须自己是一个窗口。
+    ("src/gui/pet_bubble.py", "PetBubble", "__init__"): (
+        1, "PetBubble 是顶层气泡窗口(见上), 构造时先归零再淡入"),
+    ("src/gui/pet_bubble.py", "PetBubble", "say"): (
+        1, "同上: 每次说话重新拉起淡入动画, 起点取当前 windowOpacity"),
 }
 
 
@@ -3957,8 +3971,15 @@ def test_clear_all_messages_opens_the_confirm_dialog(main_window, qapp, monkeypa
     assert session is not None, "前置: 没有当前会话"
     session.messages.append(object())            # 一条假消息, 只验证"被清掉"
     saved = []
-    monkeypatch.setattr(main_window.chat_manager.storage, "save_session",
-                        lambda s: saved.append(s))
+
+    def _fake_save(s, incremental=True):
+        # 真契约: 实现要求 save_session 返回真值才继续清内存(先落库再动内存)。
+        # 旧桩只 `saved.append(s)`、隐式返回 None ⇒ 实现走"清空失败"分支、
+        # 消息原样留着 —— 门禁红得对, 是桩没跟上契约。
+        saved.append((s, incremental))
+        return True
+
+    monkeypatch.setattr(main_window.chat_manager.storage, "save_session", _fake_save)
     asked = []
     monkeypatch.setattr(QMessageBox, "exec",
                         lambda self: (asked.append(self), QMessageBox.StandardButton.Yes)[1])
@@ -3967,7 +3988,13 @@ def test_clear_all_messages_opens_the_confirm_dialog(main_window, qapp, monkeypa
 
     assert asked, "确认框根本没弹出来(路径在半路抛异常, 与迁移残留同一签名)"
     assert session.messages == [], "确认后消息没有被清空"
-    assert saved == [session], "清空后没有落库"
+    # 清空路径上还有别的保存(切会话/刷新视图都会增量落库), 所以只挑全量那次看:
+    # 门禁要钉的是"清空确实以 incremental=False 落了一次空消息表"。
+    full = [(s, inc) for s, inc in saved if inc is False]
+    assert len(full) == 1, f"清空必须且只走一次全量落库, 实际 {len(full)} 次(全部保存: {saved})"
+    # 落库的是 `copy(session)` 的副本(先改副本再动内存), 比 id 与内容, 不比身份。
+    assert full[0][0].id == session.id, "落库的必须是同一个会话"
+    assert full[0][0].messages == [], "落库的那份必须是空消息表, 否则旧消息还在库里"
 
 
 def test_delete_session_confirm_is_tokenized(main_window, qapp, monkeypatch):

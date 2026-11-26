@@ -86,7 +86,8 @@ def _sandbox(monkeypatch, tmp_path, ui_theme=None):
     # _start_life_clock 会起 catch_up: 真调 LLM(要网络 API Key)并按人设写
     # data/memories/*_life.json —— 沙箱外的真实副作用, 必须一起挡掉。
     for name in ("_auto_start_qq_bridge", "_check_api_health",
-                 "_update_realtime_info", "_db_health_check", "_start_life_clock"):
+                 "_update_realtime_info", "_db_health_check", "_start_life_clock",
+                 "_configure_gpt_runtime"):
         monkeypatch.setattr(_mw.MainWindow, name, lambda self: None)
 
     # 令牌层是**模块级全局状态**, 构造前显式归位, 让每个用例从同一个起点出发
