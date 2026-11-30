@@ -749,6 +749,14 @@ class SettingsPanel(QWidget):
 
     def _open_memory_manager(self):
         """打开记忆管理对话框（角色列表来自 PersonaManager, 多角色接口化）"""
+        parent = self.parent()
+        open_memory = getattr(parent, "_on_nav_memory", None)
+        if callable(open_memory):
+            open_memory(None)
+            page = getattr(parent, "_memory_page", None)
+            if page is not None:
+                page.focus_directory()
+            return
         try:
             from .memory_manager_dialog import MemoryManagerDialog
             pm = self.parent().persona_manager if self.parent() is not None else None
@@ -766,6 +774,10 @@ class SettingsPanel(QWidget):
         人设筛选按主窗口当前人设预选；取不到就落到"全部"——面板自己会从库里
         列出所有人设，不依赖调用方给对参数。
         """
+        open_starmap = getattr(self.parent(), "_open_starmap", None)
+        if callable(open_starmap):
+            open_starmap()
+            return
         try:
             from .graph_panel import GraphPanel
 

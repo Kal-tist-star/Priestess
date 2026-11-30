@@ -105,6 +105,9 @@ QWidget#settingsPanel {{
     font-weight: 600;
     padding: 2px 0;
 }}
+#GlassSectionTitle[memoryTitle="true"] {{
+    font-size: {scaled_px(t['font_sizes']['title'], base_px)}px;
+}}
 #GlassSettingHint {{
     color: {t['text_secondary']};
     background: transparent;
@@ -324,6 +327,9 @@ QWidget#settingsPanel {{
 #GlassNav::item:selected {{
     color: {t['text_primary']};
     background: {accent_soft};
+}}
+#GlassNav[memoryDirectory="true"]::item {{
+    padding: 4px 8px;
 }}
 
 /* ══ 图标栏（Rail） ══════════════════════════════════════════════

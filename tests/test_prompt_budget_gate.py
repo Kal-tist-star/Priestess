@@ -68,6 +68,18 @@ def _realistic_kwargs():
     )
 
 
+def test_current_topic_notes_are_relevant_and_reach_dafeiyu():
+    question = "我喊了一遍咒语糖葫芦，店员说我少念了一层。"
+    audit = {}
+    dafeiyu = PromptBuilder.build("角色", "大肥鱼", user_query=question, audit=audit)
+    assert ("p1", "conversation_knowledge") in audit["sections"]
+    assert "一长串配料" in dafeiyu and "jingxuan.douyin.com" in dafeiyu
+    assert "9050 Pro" not in dafeiyu
+    assert "当前话题背景" not in PromptBuilder.build("角色", "银狼", user_query=question)
+    assert "当前话题背景" not in PromptBuilder.build("角色", "大肥鱼", user_query="嘉豪今天帮我拿快递了")
+    assert "11:56" in PromptBuilder.build("角色", "大肥鱼", user_query="神舟24号几点对接？")
+
+
 # ── G-B1: 记忆/生活段必须保送 P1，四个人设全到场 ─────────────────────
 
 def test_gb1_memories_reach_every_persona():

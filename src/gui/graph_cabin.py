@@ -224,10 +224,14 @@ class GraphCabinMixin:
 
     def _graph_on_persona(self, persona_name: str):
         self._refresh_ambient_qss()
+        if getattr(self, "_memory_open", False):
+            self._sync_memory_page()
 
     def _graph_on_theme(self):
         self._refresh_ambient_qss()
         self._apply_ambient_geometry()
+        if getattr(self, "_memory_open", False):
+            self._sync_memory_page()
 
     def _graph_on_window_state(self):
         pass

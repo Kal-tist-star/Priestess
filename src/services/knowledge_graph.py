@@ -225,6 +225,7 @@ def _open_readonly(db_path: str | Path) -> sqlite3.Connection:
 def load_memories(
     db_path: str | Path,
     personas: list[str] | None = None,
+    *, owner_id: str | None = None,
 ) -> list[dict]:
     """读出参与绘图的记忆行（已解析 entity_tags）。只读。"""
     conn = _open_readonly(db_path)
@@ -244,9 +245,17 @@ def load_memories(
             sql += ", " + ", ".join(extra)
         sql += " FROM memories"
         params: list[object] = []
+        conditions = []
         if personas:
-            sql += " WHERE persona_id IN (" + ",".join("?" * len(personas)) + ")"
+            conditions.append("persona_id IN (" + ",".join("?" * len(personas)) + ")")
             params.extend(personas)
+        if owner_id:
+            if not {"owner_id", "visibility"}.issubset(have):
+                return []   # 此旧库没有可用于确认联系人范围的字段
+            conditions.append("(owner_id = ? OR (visibility = 'shared' AND owner_id = 'world:' || persona_id))")
+            params.append(owner_id)
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
         sql += " ORDER BY significance DESC, id DESC LIMIT ?"
         params.append(MAX_MEMORY_NODES)
         rows = conn.execute(sql, params).fetchall()
@@ -304,6 +313,7 @@ def build_graph(
     personas: list[str] | None = None,
     *,
     all_personas: list[str] | None = None,
+    owner_id: str | None = None,
 ) -> GraphData:
     """组装节点与边。
 
@@ -312,7 +322,7 @@ def build_graph(
       传全量名单时，A 的记忆里提到没被选中的人设 B，边仍会被标成 cross
       （否则"两只鱼互聊"最关键的观测物会因为你只选了 A 而消失）。
     """
-    memories = load_memories(db_path, personas)
+    memories = load_memories(db_path, personas, owner_id=owner_id)
     picked = personas or sorted({m["persona"] for m in memories})
     roster = list(dict.fromkeys(list(all_personas or []) + list(picked)))
 

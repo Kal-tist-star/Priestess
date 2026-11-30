@@ -56,6 +56,63 @@ def _rows():
     ]
 
 
+def test_memory_workbench_search_selection_and_scope_without_webengine(qapp, tmp_path):
+    from src.gui.memory_workbench import MemoryWorkbench
+    from src.services.knowledge_graph import memory_key
+    from src.services.storage_service import StorageService
+
+    path = tmp_path / "workbench.db"
+    storage = StorageService(path)
+    for contact, detail in (("qq:group:1", "群一的灯塔笔记"), ("qq:group:2", "群二的灯塔笔记")):
+        storage.save_memory("银狼", "灯塔项目", detail, ["灯塔"], [], category="项目",
+                            owner_id=contact, visibility="private")
+    storage.save_memory("大肥鱼", "美食约定", "明天一起吃鱼", ["美食"], [], category="日常")
+    page = MemoryWorkbench(db_path=path, persona="银狼", all_personas=["银狼", "大肥鱼"], enable_view=False)
+    page.sync_scope("银狼", "qq:group:1")
+    assert list(page._tree_items) == [memory_key(1)]
+
+    page._search.setText("灯塔")
+    page._search.returnPressed.emit()
+    assert "群一的灯塔笔记" in page._detail.toPlainText()
+    assert page.canvas._focused_key == memory_key(1)
+
+    page._search.setText("没这条记忆")
+    assert page._state.text() == "没有匹配的记忆"
+    page.canvas._on_node_selected(memory_key(1))
+    assert not page._search.text()
+    assert page._tree.currentItem() is page._tree_items[memory_key(1)]
+
+    page.sync_scope("银狼", "qq:group:2")
+    assert list(page._tree_items) == [memory_key(2)]
+    assert not page._detail.toPlainText()
+    page.sync_scope("大肥鱼")
+    assert list(page._tree_items) == [memory_key(3)]
+    page.sync_scope("大肥鱼", "qq:group:3")
+    assert page._state.text() == "这个范围还没有记忆"
+    page.close()
+
+
+def test_directory_can_locate_memory_outside_initial_map(qapp, tmp_path):
+    from datetime import datetime
+    from src.gui.graph_canvas import GraphCanvas, MAX_CANVAS_NODES
+    from src.services.knowledge_graph import KIND_CORE, memory_key
+
+    path = tmp_path / "many.db"
+    stamp = datetime.now().isoformat(timespec="minutes")
+    _make_db(path, [(i, "银狼", f"记录 {i}", "收到", "日常", "平静", 0.6, stamp, 0, 0, "{}")
+                    for i in range(1, MAX_CANVAS_NODES + 5)])
+    canvas = GraphCanvas(path, "银狼", enable_view=False, page_mode=True)
+    canvas.refresh()
+    outside = next(key for key in (memory_key(i) for i in range(1, MAX_CANVAS_NODES + 5))
+                   if key not in canvas._rendered_keys)
+    canvas.focus_node(outside)
+    nodes = json.loads(canvas._bridge._pending_full)["nodes"]
+    assert len(nodes) == MAX_CANVAS_NODES
+    assert any(node["kind"] == KIND_CORE for node in nodes)
+    assert any(node["key"] == outside for node in nodes)
+    canvas.close()
+
+
 # ── ① payload（纯函数） ─────────────────────────────────────────────────
 
 def test_payload_carries_nodes_edges_and_stats():

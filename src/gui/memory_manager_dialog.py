@@ -18,7 +18,7 @@ from ..services.memory_admin import MemoryAdminService, CATEGORIES, category_lab
 class MemoryManagerDialog(QDialog):
     """记忆管理: 角色切换 + 分类切换 + 条目列表 + 删除/清空（均带确认）"""
 
-    def __init__(self, persona_manager, parent=None):
+    def __init__(self, persona_manager, parent=None, *, persona=None):
         super().__init__(parent)
         self._admin = MemoryAdminService()
         self._pm = persona_manager
@@ -35,6 +35,8 @@ class MemoryManagerDialog(QDialog):
         role_row.addWidget(QLabel("角色:"))
         self._role_combo = QComboBox()
         self._role_combo.addItems(self._personas)
+        if persona in self._personas:
+            self._role_combo.setCurrentText(persona)
         self._role_combo.currentTextChanged.connect(self._reload)
         role_row.addWidget(self._role_combo, stretch=1)
         layout.addLayout(role_row)

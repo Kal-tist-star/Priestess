@@ -173,6 +173,7 @@ def payload_from_graph(data: kg.GraphData, positions: dict, *, accent: str,
             "x": round(pos[0], 1), "y": round(pos[1], 1),
             "r": radius_for(n.kind, n.weight),
             "used": bool(n.used), "fresh": n.key in fresh,
+            "timesUsed": n.used,
             "showLabel": n.kind != kg.KIND_MEMORY,
             "detail": n.detail or "",
             # `sal` 以前取的是 weight(节点显示权重, 用来定半径), 卡片上却写着
@@ -302,6 +303,9 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   .node.dim{opacity:.86}
   .node.faded{opacity:.07}
   .node:hover circle.body{stroke-width:2.2}
+  .node.selected circle.body{stroke:var(--acc);stroke-width:2.2}
+  .node.selected text{opacity:1}
+  body.page .node.memory:not(.selected) text{display:none}
   .node circle.freshring{fill:none;stroke:var(--acc);stroke-width:1.5}
   .spawn-ring{fill:none;stroke:var(--acc);stroke-opacity:.6;stroke-width:1.5;
     transform-box:fill-box;transform-origin:center;animation:spawnRing 3.2s ease-out forwards}
@@ -333,9 +337,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
     box-shadow:inset 0 1px 0 var(--edgeT),inset 0 -1px 0 var(--edgeB),0 8px 24px rgba(0,0,0,var(--sh))}
   #card .k{font-size:__FS_KIND__px;color:var(--acc);letter-spacing:.18em}
+  #card-close{float:right;cursor:pointer;color:var(--ink2);background:transparent;
+    border:1px solid var(--line);border-radius:4px;padding:0 7px;font:inherit}
+  #card-close:hover,#card-close:focus-visible{color:var(--ink);border-color:var(--acc)}
   #card .nm{font-size:__FS_NAME__px;font-weight:600;margin-top:4px;line-height:1.4}
   #card .dt{font-size:__FS_CARD__px;line-height:1.7;color:var(--ink2);margin-top:7px;
     display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+  body.page #card .dt{display:block;white-space:pre-wrap;max-height:144px;overflow:auto}
   #card .sal{height:3px;border-radius:2px;background:var(--line);margin-top:10px;overflow:hidden}
   #card .sal i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2));border-radius:2px}
   #card .meta{display:flex;justify-content:space-between;margin-top:6px;
@@ -352,6 +360,16 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     font-size:__FS_LEGEND__px;color:var(--ink3);align-items:center}
   /* ── 氛围底形态(page_mode=False): HUD 紧凑化, 让位 rail 与聊天柱 ── */
   body:not(.page) .search{display:none}
+  body.page .search{display:none}
+  body.page .brand{display:none}
+  body.page{color-scheme:dark}
+  body.page.ink{color-scheme:light}
+  @media (max-width: 680px){
+    body.page #stats{display:none}
+    body.page #card{width:min(360px, calc(100% - 64px));top:auto;bottom:12px;
+      max-height:42vh;overflow:auto}
+    body.page #legend{display:none}
+  }
   body:not(.page) .brand{left:84px;top:10px}
   body:not(.page) #stats{display:none}   /* 与 brand 玻璃卡重叠; 节点数在主窗状态条 */
   body:not(.page) #card{left:84px;bottom:44px;right:auto;top:auto;width:300px}
@@ -377,6 +395,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 </div>
 <div id="stats" class="hud glass"></div>
 <aside id="card" aria-live="polite">
+  <button id="card-close" type="button" aria-label="关闭记忆详情">×</button>
   <div class="k" id="dc-kind"></div><div class="nm" id="dc-nm"></div>
   <div class="dt" id="dc-dt"></div>
   <div class="sal" id="dc-sal-row" style="display:none"><i id="dc-sal"></i></div>
@@ -410,6 +429,7 @@ var clock = 0, running = true, dragging = null;
 var PULSE = {chain: null, t0: 0, next: 1100};
 var HL = {}, accent = "#7f97ff";
 var bridge = null;
+var pageMode = document.body.classList.contains("page"), selectedKey = "";
 var VIEW = {cx: null, cy: null, w: 0};   /* viewBox 状态; cx/cy=null = 首次按窗口中心推导
    （N6 实测: 初始 (0,0) 会把 viewBox 拉到负象限, 整张星图"缩"进右下角） */
 
@@ -437,6 +457,8 @@ function applyFull(d){
     document.body.classList.toggle("ink", d.mode === "light");
   }
   NODES = d.nodes.slice(); EDGES = d.edges.slice();
+  selectedKey = "";
+  VIEW = {cx: null, cy: null, w: 0};
   NODES.forEach(orbits);
   build();
   var s = d.stats || {};
@@ -450,7 +472,7 @@ function applyFull(d){
     return n.kind === "memory" && (n.sig || 0) >= 0.6; }).length;
   var cores = NODES.filter(function(n){ return n.kind === "core"; }).length;
   document.getElementById("stats").innerHTML =
-    '<div><em>真实记忆光点</em><b>' + total + '</b></div>' +
+    '<div><em>记忆</em><b>' + total + '</b></div>' +
     '<div><em>长期记忆</em><b>' + longm + '</b></div>' +
     '<div><em>人格核心</em><b class="acc">' + cores + '</b></div>';
   document.documentElement.style.setProperty("--accent", accent);
@@ -523,14 +545,20 @@ function build(){
       g.appendChild(ring);
     }
     var tx = null;
-    if (n.showLabel !== false && (n.kind !== "memory" || n.label)){
+    if ((n.showLabel !== false || pageMode) && (n.kind !== "memory" || n.label)){
       tx = document.createElementNS(NS, "text");
       tx.textContent = n.label || "";
       g.appendChild(tx);
     }
     g.addEventListener("mouseenter", function(){ focusOn(n); });
-    g.addEventListener("mouseleave", function(){ clearFocus(); });
-    g.addEventListener("click", function(){ showCard(n); });
+    g.addEventListener("mouseleave", function(){
+      if (pageMode && nodeEl[selectedKey]) focusOn(nodeEl[selectedKey].n);
+      else clearFocus();
+    });
+    g.addEventListener("click", function(){
+      if (pageMode) selectNode(n.key, false, true);
+      else showCard(n);
+    });
     svg.appendChild(g);
     nodeEl[n.key] = {n: n, g: g, c: c, tx: tx,
                      halo: g.querySelector("circle[fill]"),
@@ -563,7 +591,7 @@ function focusOn(n){
     p.classList.toggle("hot", hot);
     p.classList.toggle("dim", !hot && !e.cross);
   });
-  showCard(n);
+  if (!pageMode) showCard(n);
 }
 function clearFocus(){
   NODES.forEach(function(o){
@@ -577,7 +605,7 @@ function clearFocus(){
 }
 
 var KIND_NAMES = {core: "人设核心 · 观测者", entity: "实体", memory: "记忆事件"};
-function showCard(n){
+function showCard(n, notify){
   document.getElementById("dc-kind").textContent =
     (KIND_NAMES[n.kind] || n.kind) + (n.used ? " · 被用上" : "");
   document.getElementById("dc-nm").textContent = n.label || (n.kind === "memory" ? "记忆碎片" : n.key);
@@ -591,7 +619,7 @@ function showCard(n){
     row.style.display = "none";
   }
   document.getElementById("dc-used").textContent =
-    n.used ? ("被用上 " + n.used + " 次") : "尚未被引用";
+    n.used ? ("被用上 " + n.timesUsed + " 次") : "尚未被引用";
   /* v6: 详情卡字段（记忆表里都有，以前没往上传）。
      时间戳统一裁到分钟 —— 库里存的是 ISO 带微秒（2026-10-29T15:56:18.964296），
      整串塞进 300px 宽的卡只会被省略号吃掉后半段，读的人要的只是"哪天几点"。 */
@@ -609,9 +637,35 @@ function showCard(n){
   put("dc-emo", n.emo);
   put("dc-src", n.sid ? ("对话 " + String(n.sid).slice(0, 8)) : "");
   document.getElementById("card").style.display = "block";
-  if (bridge) bridge.on_node_selected(n.key);
+  if (bridge && notify !== false) bridge.on_node_selected(n.key);
 }
 function hideCard(){ document.getElementById("card").style.display = "none"; }
+
+function selectNode(key, center, notify){
+  var previous = nodeEl[selectedKey], hit = nodeEl[key];
+  if (previous) previous.g.classList.remove("selected");
+  selectedKey = hit ? key : "";
+  if (!hit){
+    clearFocus(); hideCard();
+    if (bridge && notify === true) bridge.on_node_selected("");
+    return;
+  }
+  hit.g.classList.add("selected");
+  focusOn(hit.n);
+  showCard(hit.n, notify);
+  if (center) centerSelection(hit.n);
+}
+document.getElementById("card-close").addEventListener("click", function(){ selectNode("", false, true); });
+
+function centerSelection(n){
+  if (VIEW.w > 700) VIEW.w = 700;
+  var box = document.getElementById("card").getBoundingClientRect();
+  var scale = (VIEW.w || Math.max(600, window.innerWidth)) / Math.max(1, window.innerWidth);
+  var bottomCard = window.innerWidth <= 680;
+  VIEW.cx = n.x + (bottomCard ? 0 : box.width * scale / 2);
+  VIEW.cy = n.y + (bottomCard ? box.height * scale / 2 : 0);
+  applyView();
+}
 
 /* ── 搜索定位（Obsidian 的 Ctrl+K） ── */
 var searchbox = document.getElementById("searchbox");
@@ -653,7 +707,10 @@ svg.addEventListener("wheel", function(ev){
   VIEW.w = w;
   applyView();
 }, {passive:false});
-window.addEventListener("resize", applyView);
+window.addEventListener("resize", function(){
+  if (pageMode && nodeEl[selectedKey]) centerSelection(nodeEl[selectedKey].n);
+  else applyView();
+});
 
 svg.addEventListener("pointerdown", function(ev){
   var g = ev.target.closest ? ev.target.closest(".node") : null;
@@ -843,6 +900,7 @@ function highlight(id, on){
 function bridgeGraphicFull(s){ applyFull(JSON.parse(s)); }
 function applyGraphicDelta(s){ applyDelta(JSON.parse(s)); }
 function setRunningState(s){ running = (s === "true"); }
+function bridgeSelectNode(key){ selectNode(key, true, false); }
 
 if (typeof QWebChannel !== "undefined" && typeof qt !== "undefined"){
   new QWebChannel(qt.webChannelTransport, function(ch){
@@ -961,6 +1019,8 @@ class GraphCanvas(QWidget):
     """
 
     node_selected = pyqtSignal(str)
+    graph_changed = pyqtSignal(object)
+    view_failed = pyqtSignal()
 
     def __init__(self, db_path=None, persona: str | None = None,
                  parent=None, enable_view: bool | None = None,
@@ -969,16 +1029,21 @@ class GraphCanvas(QWidget):
         super().__init__(parent)
         self._db_path = db_path if db_path is not None else _default_db_path()
         self._persona = persona
+        self._owner_id = None
+        self._data = kg.GraphData()
+        self._focused_key = ""
+        self._rendered_keys = set()
         self._all_personas = all_personas
         # v2 批 N6: page_mode=True = 深空星仪独立页(搜索/统计/固定信息卡全套 HUD);
         # False = 主窗氛围底的紧凑形态(星图是背景, HUD 让位给聊天)。
         self._page_mode = bool(page_mode)
         self._bridge = _Bridge(self)
-        self._bridge.node_selected.connect(self.node_selected)
+        self._bridge.node_selected.connect(self._on_node_selected)
         self._current_keys: set[str] = set()
         self._current_pos: dict = {}
         self._placeholder = None
         self._view = None
+        self._view_failed = False
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1026,13 +1091,18 @@ class GraphCanvas(QWidget):
         self.layout().addWidget(view)
 
     def _on_load_finished(self, ok: bool):
-        if not ok or self._view is None:
+        if self._view is None:
+            return
+        if not ok:
+            self._view_failed = True
+            self.view_failed.emit()
             return
         self._bridge._run_js = lambda code: self._view.page().runJavaScript(code)
         self._bridge.flush_pending()
+        self._bridge._push("bridgeSelectNode", self._focused_key)
 
     def has_view(self) -> bool:
-        return self._view is not None
+        return self._view is not None and not self._view_failed
 
     def ensure_view(self):
         """占位 → 真视图的升级口（main_window 在需要时调）。"""
@@ -1040,14 +1110,31 @@ class GraphCanvas(QWidget):
 
     # ── 数据 ──
 
-    def set_persona(self, name: str):
+    def set_persona(self, name: str, *, owner_id=None):
         """整图切换（定调 3）：换人设 = 换一整张图，不留上一张的任何东西。"""
         self._persona = name
+        self._owner_id = owner_id
+        self._focused_key = ""
         self._current_keys = set()
         self._current_pos = {}
         self._bridge._pending_full = None
         self._bridge._pending_delta = None
         self.refresh()
+
+    def _on_node_selected(self, key: str):
+        if key and self._page_mode and key not in self._rendered_keys:
+            return
+        self._focused_key = key
+        self.node_selected.emit(key)
+
+    def focus_node(self, key: str):
+        if key and self._data.node(key) is None:
+            return
+        self._focused_key = key
+        if key and key not in self._rendered_keys:
+            self._render_graph(self._data)
+        elif self._view is not None:
+            self._bridge._push("bridgeSelectNode", key)
 
     def resizeEvent(self, event):  # noqa: N802 - Qt 命名
         """画布宽显著变化（如星图窗从 640 默认尺寸撑到真实尺寸）→ 重排一次。
@@ -1073,16 +1160,29 @@ class GraphCanvas(QWidget):
         **先筛再布局**：只把要画的节点交给布局算法。拿 127 个算完再筛到 48，
         空出来的位置不会重新分配，画面会中间挤、四周空。
         """
-        data = self._load_graph()
-        if data is None:
-            return
+        data = self._load_graph() or kg.GraphData()
+        self._data = data
+        self._current_keys = {n.key for n in data.nodes}
+        self._render_graph(data)
+        self.graph_changed.emit(data)
+
+    def _render_graph(self, data):
         keep = pick_nodes(data)
+        if self._focused_key not in self._current_keys:
+            self._focused_key = ""
+        elif self._focused_key not in keep:
+            candidates = [n for n in data.nodes if n.key in keep and n.kind != kg.KIND_CORE]
+            if len(keep) >= MAX_CANVAS_NODES and candidates:
+                keep.remove(min(candidates, key=lambda n: (n.weight, n.key)).key)
+            keep.add(self._focused_key)
         view = subset_graph(data, keep)
+        self._rendered_keys = keep
         positions = kg.layout(view, self._canvas_w(), self._canvas_h())
         self._layout_w = self._canvas_w()      # 布局绑定的画布宽(resize 重排判据)
-        self._current_keys = {n.key for n in data.nodes}
         self._current_pos = positions
-        self._bridge.python_load(self._payload(data, positions))
+        self._bridge.python_load(self._payload(view, positions))
+        if self._focused_key:
+            self._bridge._push("bridgeSelectNode", self._focused_key)
 
     def grow(self):
         """增量生长（定调 2）：库里长出新记忆 → 新节点带呼吸环进场，
@@ -1125,7 +1225,7 @@ class GraphCanvas(QWidget):
         try:
             if self._persona:
                 return kg.build_graph(self._db_path, [self._persona],
-                                      all_personas=self._all_personas)
+                                      all_personas=self._all_personas, owner_id=self._owner_id)
             return kg.build_graph(self._db_path,
                                   all_personas=self._all_personas)
         except Exception:

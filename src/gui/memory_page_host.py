@@ -24,16 +24,41 @@ class MemoryPageHostMixin:
         page = getattr(self, "_memory_page", None)
         if page is not None:
             return page
-        from .graph_canvas import GraphCanvas
+        from .memory_workbench import MemoryWorkbench
 
         personas = [p.name for p in self.persona_manager.get_all_personas()]
         persona = (getattr(self.chat_manager.current_session, "persona_id", None)
                    or (personas[0] if personas else "银狼"))
-        page = GraphCanvas(all_personas=personas, persona=persona, page_mode=True)
-        page.setParent(self._mw_content)
+        page = MemoryWorkbench(db_path=self.chat_manager.storage.db_path, persona=persona,
+                               all_personas=personas, parent=self._mw_content)
+        page.manage_requested.connect(self._manage_from_memory_page)
         page.hide()
         self._memory_page = page
         return page
+
+    def _manage_from_memory_page(self):
+        from .memory_manager_dialog import MemoryManagerDialog
+
+        MemoryManagerDialog(self.persona_manager, parent=self._memory_page,
+                            persona=self._current_persona_name()).exec()
+        self._sync_memory_page()
+
+    def _sync_memory_page(self):
+        page = getattr(self, "_memory_page", None)
+        if page is None:
+            return
+        session = self.chat_manager.current_session
+        persona = getattr(session, "persona_id", None) or self._current_persona_name()
+        owner = (getattr(session, "metadata", None) or {}).get("contact_id") or None
+        page.apply_palette()
+        page.sync_scope(persona, owner)
+
+    def _reflow_memory_page(self):
+        page = getattr(self, "_memory_page", None)
+        if page is not None and page.isVisible():
+            rect = self._memory_page_rect()
+            if rect is not None:
+                page.setGeometry(rect)
 
     def _memory_page_rect(self) -> QRect | None:
         """记忆页矩形 = 内容区去掉左栏那一条（rail 不能被原生窗口盖住）。"""
@@ -54,6 +79,8 @@ class MemoryPageHostMixin:
         page.setGeometry(rect)
         page.show()
         page.raise_()
+        self._sync_memory_page()
+        page.canvas.set_running(True)
         # ⚠️ 只藏 chat_view，**不藏 _chat_cabin**。
         # cabin 是布局里那根 stretch=1 的柱子：一 hide，QHBoxLayout 就只剩
         # rail 一个可见项，剩余空间没有接收者，Qt 会把 rail 居中 ——
@@ -73,6 +100,7 @@ class MemoryPageHostMixin:
         if page is None or not page.isVisible():
             return
         page.hide()
+        page.canvas.set_running(False)
         self._memory_open = False
         cv = getattr(self, "chat_view", None)
         if cv is not None:

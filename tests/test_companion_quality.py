@@ -30,7 +30,7 @@ from src.core.prompt_builder import PromptBuilder
 from src.services.de_ai_processor import DeAIPostProcessor
 from src.services.persona_drift_detector import PersonaDriftDetector
 from src.services.storage_service import StorageService
-from src.services.intent_engine import detect_intent
+from src.services.intent_engine import detect_intent, intent_to_prompt_hint
 
 _FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "quality_replay.json")
@@ -40,6 +40,9 @@ _FIXTURE = json.loads(
 @pytest.mark.parametrize(("previous", "current", "intent", "reply"), [
     ("今天怎么了？", "方案又被退了，别给建议，我就想说两句", "vent", True),
     ("嗯，你说。", "算了，你帮我看看开头吧", "ask", True),
+    ("嗯，你说。", "等等，我改主意了。对方只说目标太空，没提别的问题。给我一句今天能改的开头。", "ask", True),
+    ("嗯，你说。", "先别给建议，不过给我一版更具体的提纲。", "ask", True),
+    ("要我帮你写开头吗？", "可以给我一段开头。算了，先听我说。", "vent", True),
     ("想听听我的主意吗？", "不用给我什么建议", "vent", True),
     ("要不要看看别的做法？", "但是我不想让你提建议", "vent", True),
     ("我听着。", "别只听我吐槽，帮我拿个主意", "ask", True),
@@ -55,6 +58,16 @@ def test_conversational_turn_uses_observed_context(previous, current, intent, re
     history = [{"role": "assistant", "content": previous}, {"role": "user", "content": current}]
     result = detect_intent(current, history)
     assert (result["intent"], result["reply"]) == (intent, reply)
+
+
+def test_reply_hints_ground_vent_and_draft_in_this_turn():
+    vent = intent_to_prompt_hint(detect_intent("方案又被退了。我现在只想吐槽两句，先别分析。"))
+    assert "第一句接住对方刚说的具体遭遇" in vent
+    assert "按对方主动提到的细节接话" in vent
+    ask = intent_to_prompt_hint(detect_intent("给我一句今天能改的开头。"))
+    assert "遵守对方指定的长度" in ask
+    assert "整条回复只发那一句成稿" in ask
+    assert "未知的对象、数字和期限用有名称的占位符" in ask
 
 
 @pytest.fixture()

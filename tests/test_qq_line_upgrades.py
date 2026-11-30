@@ -307,7 +307,7 @@ def _sl_ctx(tmp_path, monkeypatch):
 def test_sl1_learns_into_plain_memory(tmp_path, monkeypatch):
     st = _sl_ctx(tmp_path, monkeypatch)
     _seed_group(st, "qq:group:123",
-                ["这个新梗真的 lol 了"] * 5 + ["随便聊聊"])
+                ["这个新梗真的绝绝子新版了"] * 5 + ["随便聊聊"])
     api = _FakeAPI([
         '[{"term": "绝绝子新版", "example": "这个新梗真的 lol 了"}]',
         "形容特别好、值得冲，是夸赞用法。",
@@ -319,8 +319,9 @@ def test_sl1_learns_into_plain_memory(tmp_path, monkeypatch):
     # 模块内是延迟 import，直接 monkeypatch builtin_web.search_web 即可
     learned = asyncio.run(sl.learn_due(_CM(st, api), PERSONA))
     assert learned == ["绝绝子新版"]
-    rows = st.search_memories(PERSONA, ["绝绝子新版"], limit=3)
+    rows = st.search_memories(PERSONA, ["绝绝子新版"], limit=3, owner_id="qq:group:123")
     assert rows and "网络用语" in rows[0]["ai_msg"]
+    assert not st.search_memories(PERSONA, ["绝绝子新版"], owner_id="qq:group:456")
     # 客观抽取：剥离人格（system 是抽取器不是她）+ extract 场景
     assert api.calls and "信息抽取器" in api.calls[0]["system"]
     assert all(c["scene"] == "extract" for c in api.calls)
@@ -338,7 +339,7 @@ def _fake_search(query):
 
 def test_sl2_unknown_and_search_failure_do_not_learn(tmp_path, monkeypatch):
     st = _sl_ctx(tmp_path, monkeypatch)
-    _seed_group(st, "qq:group:123", ["又是一堆群聊"] * 6)
+    _seed_group(st, "qq:group:123", ["又是一堆群聊里的神秘词"] * 6)
     import src.tools.builtin_web as bw
     # 搜索挂 → 不学，且不烧释义调用
     api = _FakeAPI(['[{"term": "神秘词", "example": "又是一堆群聊"}]'])
@@ -409,3 +410,42 @@ def test_sl5_format_drift_falls_back_instead_of_dropping_the_word():
         "形容离谱", "这波真抽象")
     # 引号是模型常带的壳，剥掉才不会在记忆里出现「「这波」」
     assert sl._split_verdict("释义：形容离谱\n例句：「这波真抽象」")[1] == "这波真抽象"
+
+
+def test_group_words_reach_the_right_prompt_after_learning_and_consolidation(tmp_path, monkeypatch):
+    from src.services.memory_consolidator import MemoryConsolidator
+    import src.tools.builtin_web as bw
+
+    storage = _sl_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(bw, "search_web", _fake_search)
+    first, second, newest = "qq:group:123", "qq:group:456", "qq:group:789"
+    _seed_group(storage, first, ["这是鳞币"] * 6)
+    _seed_group(storage, newest, ["随便聊聊"])
+    api = _FakeAPI(['[{"term":"鳞币"}]', "释义：鳞片形状的纪念币\n例句：给我也铸一枚"])
+    assert asyncio.run(sl.learn_due(_CM(storage, api), PERSONA)) == ["鳞币"]
+    _seed_group(storage, second, ["又有鳞币了"] * 6)
+    api = _FakeAPI(['[{"term":"鳞币"}]', "释义：周末聚餐时发的饭票\n例句：先发饭票再开桌"])
+    assert asyncio.run(sl.learn_due(_CM(storage, api), PERSONA)) == ["鳞币"]
+    assert MemoryConsolidator()._merge_similar(PERSONA, storage) == 0
+    storage.save_memory(PERSONA, "灯塔项目的桌面私聊", "主人在桌面的私事", ["灯塔", "项目"], [],
+                        significance=0.9, owner_id=f"owner:{PERSONA}", visibility="private")
+
+    def prompt(contact_id=None, query="怎么又说鳞币啊", audit=None):
+        context = ContactContext(owner_id=contact_id, is_group=True, trust_tier=0) if contact_id else None
+        return PromptBuilder.build("角色", PERSONA, user_query=query, storage=storage,
+                                   contact_context=context, audit=audit)
+
+    audit = {}
+    first_prompt = prompt(first, audit=audit)
+    assert ("p1", "conversation_knowledge") in audit["sections"]
+    assert "鳞片形状的纪念币" in first_prompt and "周末聚餐" not in first_prompt
+    assert "主人在桌面的私事" not in prompt(first, "之前的灯塔项目怎么样了")
+    assert "周末聚餐时发的饭票" in prompt(second)
+    assert "本群用语" not in prompt(newest)
+    assert "鳞片形状的纪念币" not in prompt()
+    assert "主人在桌面的私事" in prompt(query="之前的灯塔项目怎么样了")
+    assert "本群用语" not in prompt(first, "吃饭没有")
+
+    row = sl.matching_group_slang(storage, PERSONA, first, "鳞币")[0]
+    storage.update_memory_policy(row["id"], proactive_use="no")
+    assert "鳞片形状的纪念币" not in prompt(first)

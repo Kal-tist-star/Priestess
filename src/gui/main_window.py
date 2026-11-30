@@ -777,6 +777,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
     def resizeEvent(self, event):
         """窗口尺寸变化: 重排打开的抽屉 + 应用断点(spec §4.2)"""
         super().resizeEvent(event)
+        self._reflow_memory_page()
         from .layout_breakpoints import layout_mode
         self._layout_mode = layout_mode(self.width())
         # 转达给输入行工具组(P3C-4)。拖窗口时本事件**每个像素**都会到, 跨档判断

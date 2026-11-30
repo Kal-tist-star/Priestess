@@ -830,7 +830,10 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
         api_messages[-1] = dict(api_messages[-1])
 
-        now = datetime.now().strftime("%Y年%m月%d日 %H:%M")
+        # 倾诉时，钟点很容易被当成新的话题。用户自己提到的时间仍保留在正文。
+        turn_time = ""
+        if intent_result["intent"] != "vent":
+            turn_time = f"此刻{datetime.now().strftime('%Y年%m月%d日 %H:%M')}。"
 
 
 
@@ -844,9 +847,9 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
         style_hint = (
 
-            f"\n\n[此刻{now}。你对面的情绪:{user_emotion.discrete}。你心情:{mood_engine.mood}]\n"
+            f"\n\n[{turn_time}你对面的情绪:{user_emotion.discrete}。你心情:{mood_engine.mood}]\n"
 
-            + "\n".join(hint for hint in (intent_hint, language_hint) if hint)
+            + "\n".join(hint for hint in (language_hint, intent_hint) if hint)
 
         )
 

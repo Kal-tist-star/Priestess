@@ -144,6 +144,9 @@ class MemoryConsolidator:
 
 
 
+                # 群聊用语由学习器按群和词去重。同一个词在别的群可能有另一种意思。
+                from .slang_learner import SLANG_CATEGORY
+
                 # 获取最近30天内的记忆（最多1000条避免内存爆炸）
 
                 cutoff = (datetime.now() - timedelta(days=30)).isoformat()
@@ -156,13 +159,13 @@ class MemoryConsolidator:
 
                     FROM memories
 
-                    WHERE persona_id = ? AND timestamp > ?
+                    WHERE persona_id = ? AND timestamp > ? AND category IS NOT ?
 
                     ORDER BY timestamp DESC
 
                     LIMIT 1000
 
-                """, (persona, cutoff))
+                """, (persona, cutoff, SLANG_CATEGORY))
 
 
 
@@ -341,13 +344,15 @@ class MemoryConsolidator:
             with storage._get_connection() as conn:
                 cursor = conn.cursor()
                 cutoff = (datetime.now() - timedelta(days=30)).isoformat()
+                from .slang_learner import SLANG_CATEGORY
+
                 cursor.execute("""
                     SELECT id, user_msg, keywords, significance, evidence_count
                     FROM memories
-                    WHERE persona_id = ? AND timestamp > ?
+                    WHERE persona_id = ? AND timestamp > ? AND category IS NOT ?
                     ORDER BY timestamp DESC
                     LIMIT 200
-                """, (persona, cutoff))
+                """, (persona, cutoff, SLANG_CATEGORY))
                 rows = cursor.fetchall()
             if len(rows) < 2:
                 return 0

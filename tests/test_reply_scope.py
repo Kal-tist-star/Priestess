@@ -42,6 +42,29 @@ def make_manager(tmp_path, monkeypatch):
     return cm
 
 
+@pytest.mark.parametrize(("user_text", "includes_clock", "expected_hint"), [
+    ("已经凌晨三点了，方案还是被退。我只想吐槽，先别分析。", False, "第一句接住"),
+    ("给我一句今天能改的开头。", True, "只发那一句成稿"),
+])
+def test_last_message_carries_current_conversation_intent(
+        tmp_path, monkeypatch, user_text, includes_clock, expected_hint):
+    cm = make_manager(tmp_path, monkeypatch)
+    cm.add_user_message(user_text)
+    monkeypatch.setattr(cm, "_run_post_reply_fanout", MagicMock())
+    sent = []
+
+    async def capture(_, persona, messages, **kwargs):
+        sent.append(messages[-1]["content"])
+        return "收到。"
+
+    monkeypatch.setattr("src.core.tool_reply.reply_with_tools", capture)
+    reply = asyncio.run(cm.get_ai_response())
+    assert reply.content == "收到。"
+    assert len(sent) == 1 and sent[0].startswith(user_text)
+    assert ("\n\n[此刻" in sent[0]) is includes_clock
+    assert expected_hint in sent[0]
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_reply_keeps_original_session_and_contact(tmp_path, monkeypatch, stream):
     cm = make_manager(tmp_path, monkeypatch)

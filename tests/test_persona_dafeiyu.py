@@ -110,6 +110,17 @@ def test_gd2b_constraints_echo_the_traits():
     assert "25字" in c
 
 
+def test_dafeiyu_chat_examples_keep_the_joke_grounded():
+    prompt = _sys_prompt()
+    assert "捏住这句话里最具体的那个细节" in prompt
+    assert "有没有刷到、看过、亲手做过，都按实际记录来说" in prompt
+    assert "没看到 你贴段我看看" in prompt
+    assert "以他说的新版本为准" in prompt
+    assert "对方从吐槽转到办事，就按最后一句的要求来" in prompt
+    assert "你：团建时间调整通知" in prompt
+    assert "（其实在摸鱼）忙着训练 AGI" not in prompt
+
+
 # ══════════════════════════════════════════════════════════
 #  G-D3 · 采样参数：高 temperature + 双 penalty 压「哦」复读机
 # ══════════════════════════════════════════════════════════

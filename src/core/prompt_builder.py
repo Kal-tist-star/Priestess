@@ -461,8 +461,17 @@ class PromptBuilder:
             if ep_context:
                 sections.append(("p1", "episodic", ep_context))
 
+        from ..services.conversation_knowledge import build_knowledge_context
+        from ..services.slang_learner import SLANG_CATEGORY
+
+        group_id = contact_context.owner_id if group_view else None
+        knowledge, group_terms = build_knowledge_context(persona_name, user_query, storage, group_id)
+        if knowledge:
+            sections.append(("p1", "conversation_knowledge", knowledge))
+
         # 记忆数据库检索 — 使用混合检索器（Phase 2）
         if storage and user_query:
+            related = []
             try:
                 from ..services.memory_retriever import HybridMemoryRetriever
                 relationship_stage = relationship.get_stage() if relationship else "stranger"
@@ -478,26 +487,25 @@ class PromptBuilder:
                     relationship_stage=relationship_stage,
                     topic_context=topic_text,
                     limit=5,
-                    # 群聊只检索群内记忆；非主人私聊只检索这个人的记忆；
-                    # 主人路径不传（保持与 P1 之前逐字节相同）。
+                    # 群里的发言者即使是主人，检索范围也仍是群。
                     owner_id=(contact_context.owner_id
                               if contact_context is not None
-                              and not contact_context.is_owner else None),
+                              and (group_view or not contact_context.is_owner) else None),
                 )
+                related = [row for row in related if row.get("category") != SLANG_CATEGORY]
                 if related:
-                    # 回访闭环·记账半边（2026-10-27）：这轮她眼前摆了哪些记忆，
-                    # 记在 storage 上；回复落库后由 confirm_reply_usage 对账，
-                    # 真用上的 used_count +1（检索到不算，用上才算）。
-                    try:
-                        storage.note_injection(related)
-                    except Exception as exc:
-                        logger.debug("注入记账失败（不影响检索）: %s", exc)
                     sections.append(("p1", "memory_retrieval",
                         format_related_memories(related)))
             except Exception as exc:
                 # 记忆检索失败 ≠ 可以静默：她这轮没有记忆可用，必须留痕
                 #（2026-10-24：旧代码 except pass，检索坏了连日志都没有）
                 logger.warning("记忆检索段构建失败，本轮未注入检索记忆: %s", exc)
+
+            # 真用上的记忆才计使用次数。空列表同时清掉上一轮的注入记录。
+            try:
+                storage.note_injection(related + group_terms)
+            except Exception as exc:
+                logger.debug("注入记账失败（不影响检索）: %s", exc)
 
         if mem:
             ctx = mem.build_deep_context(persona_name, query=user_query)
