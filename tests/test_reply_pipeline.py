@@ -228,7 +228,7 @@ def test_model_receives_spoken_history_verbatim_without_silence(tmp_path, monkey
 
 @pytest.mark.parametrize(("previous", "user", "expected_hint"), [
     ("要我陪你练一遍面试开头吗？", "嗯", "答应了你上一句的提议"),
-    ("怎么了？", "别给建议，我就想说两句", "听对方把这件事说下去"),
+    ("怎么了？", "别给建议，我就想说两句", "先听，等对方开口要建议再给"),
     ("你担心面试吗？", "不是我面试，是我妹妹", "按更正后的说法"),
 ])
 def test_explicit_turn_reaches_model_even_when_mood_prefers_silence(

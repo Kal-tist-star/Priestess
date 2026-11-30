@@ -942,7 +942,7 @@ _UNPRODUCED_CONTRACTS = {
 # 一起算是 17/29。数字变了先看方向 —— 变多=契约面变窄(有人删了消费者)**或新增契约自带
 # 唯一生产点**, 变少=变宽 —— 再更新这里与用例 docstring。(2026-09-12 首测 13/25;
 # 2026-09-17 #8 前半立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 两个数各 +1)
-_SINGLE_PRODUCER_READING = 12  # A2a: 草稿重试复用 GlassSecondaryBtn，生产点从1增至2
+_SINGLE_PRODUCER_READING = 11  # 2026-11-30: 某契约组件增加了第二个消费者
 
 
 def _app_source_files():
