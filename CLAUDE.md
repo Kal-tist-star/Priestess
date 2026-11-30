@@ -25,10 +25,16 @@ PyQt6 桌面 AI 聊天伴侣。多角色人设 + 语音 + 屏幕感知 + 游戏�
 
 ```bash
 python main.py                 # 跑应用（pythonw main.py 无控制台）
-python -m pytest tests/ -q     # 全量测试 —— **唯一入口**
+python -m pytest tests/ -q     # 全量测试 —— **唯一入口**（2172 个测试，约 5-6 分钟）
                                # ⚠️ 根目录**没有** test_gui.py / test_api.py / test_speech_recognition.py
                                #    （旧文档让跑的那几个不存在，别找了）
-python -m pytest tests/test_chat_glass.py -q -k "关键词"    # 单文件/单用例
+
+# 快速验证（开发时推荐）
+python -m pytest tests/test_chat_glass.py -q              # UI 契约层（约 10s）
+python -m pytest tests/test_reply_pipeline.py -q          # 回复管线（约 5s）
+python -m pytest tests/test_smoke_glass.py -q             # 冒烟测试（约 2s）
+
+python -m pytest tests/test_chat_glass.py -q -k "关键词"  # 单文件/单用例
 python scripts/preview_main.py      # 整窗预览（四角色 × 深浅）
 python scripts/probe_bubble_clip.py # 现场探针：**退出码 != 0 就是有缺陷**
 python scripts/token_ledger.py      # 会话 token 账单（只读；口径与实测基线写在 docstring 里）
