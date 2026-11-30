@@ -58,3 +58,5 @@ venv/
 
 # 运行时角色锁（core 守护进程持有）
 instance-core.lock
+*.bak*
+*_dsh_*
