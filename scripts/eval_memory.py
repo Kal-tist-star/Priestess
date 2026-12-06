@@ -171,10 +171,15 @@ def main(argv=None):
     tmp = tempfile.mkdtemp(prefix="memory_eval_")
     storage = StorageService(db_path=os.path.join(tmp, "chats.db"))
     seed_storage(storage, data)
+
     retriever = None
     if args.semantic:
-        from src.services.semantic_memory import SemanticEmbedder
+        from src.services.semantic_memory import SemanticEmbedder, ensure_index
+        embedder = SemanticEmbedder.instance()
+        # 同步建索引：等待完成后再检索（否则异步回填导致查询时索引为空）
+        ensure_index(storage, data.get("persona", PERSONA), embedder)
         retriever = HybridMemoryRetriever(use_semantic=True)
+
     results, aggregates = evaluate(storage, data, limit=args.limit,
                                    retriever=retriever)
 
@@ -183,9 +188,18 @@ def main(argv=None):
     report = render_report(results, aggregates, meta)
     print(report)
 
-    out_md = args.out_md or "F:/workbuddy__workfile/deliverables/记忆检索基线-2026-09-21.md"
-    out_json = args.out_json or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "memory_eval_baseline.json")
+    # 输出到项目内 deliverables/ 目录，文件名带真实时间戳
+    if args.out_md is None:
+        deliverables_dir = os.path.join(_ROOT, "deliverables")
+        os.makedirs(deliverables_dir, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y-%m-%d-%H%M")
+        out_md = os.path.join(deliverables_dir, f"记忆检索基线-{timestamp}.md")
+        out_json = os.path.join(deliverables_dir, f"记忆检索基线-{timestamp}.json")
+    else:
+        out_md = args.out_md
+        out_json = args.out_json or os.path.join(
+            tempfile.gettempdir(), f"memory_eval_baseline_{datetime.now().strftime('%Y%m%d%H%M')}.json")
+
     os.makedirs(os.path.dirname(os.path.abspath(out_md)), exist_ok=True)
     with open(out_md, "w", encoding="utf-8") as f:
         f.write(report + "\n")

@@ -30,6 +30,8 @@ python -m pytest tests/ -q     # 全量测试 —— **唯一入口**（2172 个
                                #    （旧文档让跑的那几个不存在，别找了）
 
 # 快速验证（开发时推荐）
+python -m pytest -m smoke -q                              # 核心冒烟：22 条，启动/渲染/发消息/流式/主题（约 10s）
+                               #   ↑ `-m smoke` 只收集带该标记的文件：全量收 155 个文件要 3.2s，会挤掉这份预算
 python -m pytest tests/test_chat_glass.py -q              # UI 契约层（约 10s）
 python -m pytest tests/test_reply_pipeline.py -q          # 回复管线（约 5s）
 python -m pytest tests/test_smoke_glass.py -q             # 冒烟测试（约 2s）
