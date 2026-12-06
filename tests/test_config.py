@@ -1,9 +1,12 @@
 import dataclasses
 import json
 
+import pytest
+
 from src.models.config import AppConfig, ConfigManager
 
 
+@pytest.mark.fast
 def test_config_roundtrip():
     c = AppConfig()
     c.default_provider = "deepseek"
@@ -47,6 +50,7 @@ def _probe(f):
     return "PROBE"
 
 
+@pytest.mark.fast
 def test_config_roundtrip_covers_every_field():
     """**类级**门禁: 每个 dataclass 字段都得活着走完 to_dict → from_dict
 
@@ -65,6 +69,7 @@ def test_config_roundtrip_covers_every_field():
     assert not lost, "这些字段没能活着走完往返, 去 to_dict/from_dict 里补登记: %s" % lost
 
 
+@pytest.mark.fast
 def test_pet_outfits_survives_an_unrelated_set(tmp_path):
     """换装偏好必须扛得住"改了别的设置"
 

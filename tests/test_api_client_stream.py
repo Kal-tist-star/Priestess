@@ -1,6 +1,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from src.core import api_client
 
 
@@ -24,6 +26,7 @@ class _FakeClient:
         self.chat = SimpleNamespace(completions=_FakeCompletions(chunks))
 
 
+@pytest.mark.fast
 def test_stream_openai_real_persona_and_chunks():
     chunks = [_FakeChunk("你好"), _FakeChunk("，"), _FakeChunk("世界")]
     client = _FakeClient(chunks)
@@ -48,6 +51,7 @@ def test_stream_openai_real_persona_and_chunks():
     assert client.chat.completions.create_kwargs["frequency_penalty"] == 0.3
 
 
+@pytest.mark.fast
 def test_stream_propagates_exception():
     class _Boom:
         def create(self, **kwargs):

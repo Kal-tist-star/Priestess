@@ -681,6 +681,7 @@ def test_toast_signals_when_a_line_cannot_be_broken(qapp):
 # ══════════════════════════════════════════════════════════
 #  ① 输入行 chibi
 # ══════════════════════════════════════════════════════════
+@pytest.mark.fast
 def test_chibi_persona_switch_swaps_the_image(qapp):
     """切角色后标签上那张图**必须属于当前角色** —— 旧图残留就是用户报的那条
 

@@ -312,16 +312,49 @@ def _qt_app_lives_for_the_whole_session():
 # ══════════════════════════════════════════════════════════
 # tests/test_pairwise_probe.py 的同进程渲染探针要真开窗抓帧(windows 平台),
 # 3 语境一轮 ≈ 十几秒 —— 平时全量不付这份时间: 默认 skip, 收口批次显式
-# `pytest --probe` 才跑。走 conftest 钩子而不是 pytest.ini 的 addopts:
-# 本仓没有 ini; skip 在摘要里可见("N skipped"), 不静默。
+# `pytest --probe` 才跑。走 conftest 钩子而不是 pytest.ini 的 addopts
+# (pytest.ini 只放 testpaths 与 markers 文档, 不放 addopts):
+# skip 在摘要里可见("N skipped"), 不静默。
+# marker 的注册/文档统一在 pytest.ini 的 [pytest] markers, 这里不再重复
+# addinivalue_line(重复注册会让 `pytest --markers` 同一个 marker 出现两次)。
 def pytest_addoption(parser):
     parser.addoption("--probe", action="store_true", default=False,
                      help="跑同进程配对探针(test_pairwise_probe.py, 默认 skip)")
 
 
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers", "probe: 同进程配对探针(渲染级, 需 --probe 显式开启)")
+# ══════════════════════════════════════════════════════════
+#  冒烟档的收集过滤(`pytest -m smoke`)
+# ══════════════════════════════════════════════════════════
+# `-m` 是**收集之后**才筛的(pytest 先收全量再挑)。本仓 155 个测试文件全收一遍
+# 实测 3.2s, 选中的那 22 条本身要 11s 上下 —— 相加贴着 15s 预算, 一次冷启动抖动
+# 就超(实测同一条命令: 首跑 14.3s / 挂钟 16.5s, 紧接着再跑 11.3s / 13.5s)。
+# 这里按"这个文件里有没有 smoke 标记"在收集期直接跳过: 3.2s → 1.7s, 整档稳定 ~10s。
+#
+# 口径: 只跳过**不含** `pytest.mark.smoke` 字面量的 `test_*.py` 文件; 目录与
+#   conftest 一律走默认逻辑 —— 跳过 `tests/conftest.py` 会连带丢掉那批 autouse
+#   fixture(日志落 tmp / QApplication 活满整个会话 / 主题归位)。
+# 作用域刻意收窄到 `-m` 表达式**恰好等于** smoke:
+#   `-m "not smoke"` / `-m "smoke or probe"` 这类组合走原样的全量收集 —— 子串判断
+#   会让 "not smoke" 也命中本过滤, 那等于把其余用例**静默藏起来**(隐藏失败用例是
+#   本仓明令禁止的), 宁可慢也不能错。
+_SMOKE_MARK = "pytest.mark.smoke"
+
+
+def pytest_ignore_collect(collection_path, config):
+    """只有 `-m smoke` 这一档按"文件里有没有 smoke 标记"预先跳过
+
+    返回 True = 不收集这个路径(None = 走 pytest 默认判定)。
+    """
+    if (config.getoption("-m", default="") or "").strip() != "smoke":
+        return None
+    name = Path(str(collection_path)).name
+    if not (name.startswith("test_") and name.endswith(".py")):
+        return None
+    try:
+        text = Path(str(collection_path)).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return _SMOKE_MARK not in text
 
 
 def pytest_collection_modifyitems(config, items):

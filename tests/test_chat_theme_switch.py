@@ -757,6 +757,7 @@ def test_persona_header_text_styles_come_from_one_source(main_window):
         styles.set_theme_mode("dark")
 
 
+@pytest.mark.fast
 def test_chat_area_follows_theme_switch(main_window):
     """切到浅色后, 各处必须跟着变且**变成该主题的令牌色** —— 否则就是半截皮
 
@@ -811,6 +812,7 @@ def test_chat_area_follows_theme_switch(main_window):
     _assert_surfaces_match_theme(main_window, "切浅色后")
 
 
+@pytest.mark.fast
 def test_theme_switch_round_trips(main_window):
     """浅 → 深必须完整回去 —— 修的是"切换时重发", 不是"单向写死"
 
@@ -1014,6 +1016,7 @@ def test_titlebar_button_hover_fill_follows_the_token_layer(main_window):
     assert not bad, "; ".join(bad)
 
 
+@pytest.mark.fast
 def test_input_row_follows_the_persona(main_window):
     """切角色后输入行必须跟着换色 —— 发送键是**角色色实心**(spec §4.1)
 
@@ -1063,6 +1066,7 @@ def test_input_row_follows_the_persona(main_window):
     assert_is_current_accent("切回银狼后")
 
 
+@pytest.mark.fast
 def test_startup_honors_saved_light_theme(light_config_window):
     """存过浅色的用户重启 App 后不能还是半截深色皮 —— 启动路径的刷新入口
 

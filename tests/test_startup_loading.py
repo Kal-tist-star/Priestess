@@ -60,6 +60,7 @@ def test_duplicate_launch_exits_before_gui_import(monkeypatch, tmp_path):
     assert events == ["lock"]
 
 
+@pytest.mark.smoke
 def test_window_is_shown_without_hardware_detection_or_local_load(monkeypatch, tmp_path):
     import PyQt6.QtWidgets as widgets
     events = []

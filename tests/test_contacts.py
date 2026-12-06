@@ -40,6 +40,7 @@ def registry(storage):
 #  G-1  contacts 幂等：ensure_owner 调 N 次 = 1 行
 #  变异方式：去掉 ON CONFLICT(id) DO NOTHING → 第二次抛主键冲突
 # ══════════════════════════════════════════════════════════
+@pytest.mark.fast
 def test_g1_ensure_owner_is_idempotent(registry, storage):
     a = registry.ensure_owner("银狼")
     b = registry.ensure_owner("银狼")
@@ -280,6 +281,7 @@ def test_g9b_atomic_write_overwrites(tmp_path):
 # ══════════════════════════════════════════════════════════
 #  关系模型基本行为（G-12 的前置：两级键能区分不同联系人）
 # ══════════════════════════════════════════════════════════
+@pytest.mark.fast
 def test_contacts_upsert_and_partial_update(registry):
     c = registry.upsert(
         qq_id("123456"),

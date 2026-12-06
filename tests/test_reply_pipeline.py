@@ -44,6 +44,7 @@ def manager(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("tools", [False, True])
 @pytest.mark.parametrize("game_mode", [False, True])
+@pytest.mark.smoke
 def test_plain_and_stream_share_context_tools_and_fanout(tmp_path, monkeypatch, tools, game_mode):
     results = []
     for streaming in (False, True):
@@ -91,6 +92,7 @@ def test_plain_and_stream_share_context_tools_and_fanout(tmp_path, monkeypatch, 
     assert results[0] == results[1]
 
 
+@pytest.mark.smoke
 def test_first_sentence_arrives_before_commit_and_early_close_cancels(tmp_path, monkeypatch):
     cm, _, _, _ = manager(tmp_path, monkeypatch)
     async def run():
@@ -123,6 +125,7 @@ def test_first_sentence_arrives_before_commit_and_early_close_cancels(tmp_path, 
     asyncio.run(run())
 
 
+@pytest.mark.smoke
 def test_gui_uses_final_processed_message_and_voice_failure_does_not_abort(tmp_path, monkeypatch):
     win = window(tmp_path, monkeypatch, stream=True)
     cm = win.chat_manager
@@ -149,6 +152,7 @@ def test_gui_uses_final_processed_message_and_voice_failure_does_not_abort(tmp_p
     cm._run_post_reply_fanout.assert_called_once()
 
 
+@pytest.mark.smoke
 def test_split_emotion_tag_is_not_spoken_or_stored(tmp_path, monkeypatch):
     cm, memory, _, _ = manager(tmp_path, monkeypatch)
     async def stream(**kwargs):
@@ -191,6 +195,7 @@ def test_silence_does_not_bypass_decision_when_speech_enabled(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.smoke
 def test_desktop_silent_turn_completes_without_a_bubble_or_voice(tmp_path, monkeypatch, streaming):
     win = window(tmp_path, monkeypatch, stream=streaming)
     cm = win.chat_manager
@@ -248,6 +253,7 @@ def test_explicit_turn_reaches_model_even_when_mood_prefers_silence(
     assert expected_hint in sent[-1]["content"]
 
 
+@pytest.mark.smoke
 def test_game_override_applies_to_entire_stream_request(tmp_path, monkeypatch):
     cm, _, _, _ = manager(tmp_path, monkeypatch)
     calls = []

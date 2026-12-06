@@ -341,6 +341,11 @@ KNOWN_SLOW = (
     # 主动投递(2026-11-26): 桌面/QQ 双通道、重试与重启、失败落库,
     # 全程假件不建窗口, 17 用例里本文件只占 0.3s —— 同样因 FAST 满额才放这。
     "test_proactive_delivery.py",
+    # 通知清理(2026-12-04): 纯 datetime 断言, 不建窗口 —— FAST 满额放慢档。
+    "test_notification_cleanup.py",
+    # 气泡吞字探针门禁(2026-12-05): offscreen 建 ChatView + grab 像素,
+    # 与 test_chat_glass 同形态(4 用例 / ~3s), FAST 满额放慢档。
+    "test_probe_bubble_clip.py",
 )
 
 # 快档的耗时上限(秒)。超了说明有人往快档塞了重活, hook 会把提交流程拖慢到
