@@ -4,7 +4,7 @@ import os
 import json
 from ..utils.logger import get_logger
 logger = get_logger(__name__)
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
@@ -251,8 +251,7 @@ class NotificationService(QObject):
         """清理旧通知"""
         cutoff_date = datetime.now().replace(
             hour=0, minute=0, second=0, microsecond=0
-        )
-        cutoff_date = cutoff_date.replace(day=cutoff_date.day - days)
+        ) - timedelta(days=days)
 
         original_count = len(self.notifications)
         self.notifications = [
