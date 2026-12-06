@@ -124,32 +124,8 @@ class GraphCabinMixin:
         self._place_empty_hint()
 
     def _place_empty_hint(self):
-        cabin = getattr(self, "_chat_cabin", None)
-        cv = getattr(self, "chat_view", None)
-        if cabin is None:
-            return
-        hint = getattr(self, "_empty_hint", None)
-        if hint is None:
-            hint = QLabel("……来了。\n\n说点什么吧，我在这儿。", cabin)
-            hint.setObjectName("EmptyHint")
-            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            apply_px_font(hint, 15, "sans")
-            self._empty_hint = hint
-        ic = getattr(cv, "input_container", None) if cv is not None else None
-        ic_h = ic.height() if ic is not None and ic.height() > 0 else 96
-        hint.setGeometry(0, 0, cabin.width(), max(cabin.height() - ic_h, 40))
-        hint.raise_()
-        hint.setVisible(self._messages_empty())
-        # 空态提示原先只在 3 秒一次的状态心跳里翻身 —— 第一条消息进来之后
-        # 它还要压在对话上最多 3 秒（v3 首张截图里那行"说点什么吧"就骑在
-        # 第三条消息上）。装一个 200ms 的只读自检，代价是一次 count()。
-        if not hasattr(self, "_empty_timer"):
-            from PyQt6.QtCore import QTimer
-            self._empty_timer = QTimer(self)
-            self._empty_timer.setInterval(200)
-            self._empty_timer.timeout.connect(self._sync_empty_hint)
-            self._empty_timer.start()
+        # 2026-12-04: 用户要求取消空态欢迎文字，直接返回不创建
+        return
 
     def _sync_empty_hint(self):
         hint = getattr(self, "_empty_hint", None)

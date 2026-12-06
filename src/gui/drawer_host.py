@@ -29,19 +29,20 @@ class DrawerHostMixin:
     # opener 是方法名, 混在一张表里两类信息会互相污染):
     #   _DRAWER_WIDTHS —— _hide_other_drawers / resizeEvent / _propagate_theme
     #   _DRAWER_OPENERS —— 切角色时重开还开着的那只
-    # 键集必须一致(加第五只抽屉时两张都要补一行), 由
+    # 键集必须一致(加第六只抽屉时两张都要补一行), 由
     # tests/test_smoke_glass.py::test_drawer_tables_are_keyed_alike 钉住 ——
     # 漏补 OPENERS 只会让"切角色跟随"静默失效, 没有任何断言会红。
     _DRAWER_WIDTHS = {"_persona_drawer": 330, "_data_drawer": 420,
                       "_history_drawer": 340, "_memory_drawer": 340,
-                      "_qq_drawer": 380}
+                      "_qq_drawer": 380, "_status_drawer": 400}
 
     # 抽屉属性名 → 打开它的方法。切角色后要重开还开着的那只(内容是按角色烘出来的)。
     _DRAWER_OPENERS = {"_persona_drawer": "_show_persona_panel",
                        "_data_drawer": "_show_data_panel",
                        "_history_drawer": "_show_history",
                        "_memory_drawer": "_show_memory_drawer",
-                       "_qq_drawer": "_show_qq_panel"}
+                       "_qq_drawer": "_show_qq_panel",
+                       "_status_drawer": "_show_status_panel"}
 
     def _drawer_width(self, attr: str) -> int:
         return self._DRAWER_WIDTHS[attr]

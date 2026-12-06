@@ -395,7 +395,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         return bar
 
     def _create_sidebar(self):
-        """图标栏（Rail）— 56px 通高。角色/星图/历史/记忆/QQ/设置 + ⋯"""
+        """图标栏（Rail）— 56px 通高。角色/历史/记忆/状态/QQ/设置 + ⋯"""
         from .chat_widgets import AvatarLabel
 
         sidebar = QWidget()
@@ -423,6 +423,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         # 一个铺主区，用户看到的是两个入口通向同一张图。合并成「记忆」一档：
         # 点开就是主区整页星图，抽屉退到 ⋯ 菜单里做快速查看。
         nav_items = [("history", "历史"), ("memory", "记忆 · 星图"),
+                     ("status", "她的状态"),
                      ("qq", "QQ 待审"), ("settings", "设置")]
 
         self._nav_buttons = {}
@@ -435,11 +436,15 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
             btn.setCheckable(True)
             btn.setObjectName("GlassRailItem")
             btn.setIconSize(QSize(RAIL_ICON_PX, RAIL_ICON_PX))
-            btn.setIcon(getattr(icons, key)(active=False))
+            # 「她的状态」复用 data 图标（IconProvider 没有独立 status 字形，
+            # data 又不在 Rail 上，不会撞图）
+            btn.setIcon(getattr(icons, "data" if key == "status" else key)(active=False))
             if key == "history":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_history(b))
             elif key == "memory":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_memory(b))
+            elif key == "status":
+                btn.clicked.connect(lambda checked, b=btn: self._on_nav_status(b))
             elif key == "qq":
                 btn.clicked.connect(lambda checked, b=btn: self._on_nav_qq(b))
             elif key == "settings":
@@ -747,10 +752,17 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         self._hide_other_drawers("_data_drawer")
         self._show_data_panel()
 
+    def _on_nav_status(self, btn):
+        """导航到「她的状态」—— 后端能力的只读观测抽屉"""
+        self._reset_nav_except("status")
+        self._hide_settings()
+        self._hide_other_drawers("_status_drawer")
+        self._show_status_panel()
+
     def _reset_nav_except(self, active_key):
         """重置除active_key外的所有导航按钮状态，并交换图标
 
-        除三个导航键外, 还要给"没有自己按钮"的两个入口激活态: 数据抽屉在 ⋯ 菜单里
+        除导航键外, 还要给"没有自己按钮"的两个入口激活态: 数据抽屉在 ⋯ 菜单里
         (勾 ⋯)、角色抽屉挂在头像位上(头像高亮)。active_key="chat" 时(回聊天)两者
         都不匹配, 于是全部取消 —— 正是"什么都没开"该有的样子。
         """
@@ -758,7 +770,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         for key, btn in self._nav_buttons.items():
             is_active = (key == active_key)
             btn.setChecked(is_active)
-            icon_method = getattr(icons, key, None)
+            icon_method = getattr(icons, "data" if key == "status" else key, None)
             if icon_method:
                 btn.setIcon(icon_method(active=is_active))
         self._rail_more.setChecked(active_key == "data")
@@ -1317,6 +1329,26 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
             return
         self._memory_view.refresh(self._current_persona_name())
 
+    # ── 「她的状态」面板 ────────────────────────────
+
+    def _show_status_panel(self):
+        d = self._rebuild_drawer_content(
+            "_status_drawer", self._build_status_into, self._refresh_status_panel_qss)
+        d.open()
+
+    def _build_status_into(self, content):
+        from .status_panel import build_status_panel
+
+        self._status_panel = build_status_panel(
+            content, self.chat_manager, self._current_persona_name())
+
+    def _refresh_status_panel_qss(self):
+        """重开/切角色/切主题都走这里 —— 死壳守卫与记忆/数据抽屉同口径。"""
+        from .glass_drawer import widget_alive
+        panel = getattr(self, "_status_panel", None)
+        if widget_alive(panel):
+            panel.refresh()
+
     # ── 数据仪表盘面板 ──────────────────────────────
 
     def _show_data_panel(self):
@@ -1749,7 +1781,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         icons = IconProvider.instance(RAIL_ICON_PX)
         icons._cache.clear()
         for key, btn in self._nav_buttons.items():
-            icon_method = getattr(icons, key, None)
+            icon_method = getattr(icons, "data" if key == "status" else key, None)
             if icon_method:
                 btn.setIcon(icon_method(active=btn.isChecked()))
         self._rail_avatar.update()

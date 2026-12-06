@@ -1221,6 +1221,7 @@ def test_card_is_distinguishable_from_container(panel, mode):
         f"{mode} 卡片与容器同色({card_px}) —— 卡片将只剩边框可辨"
 
 
+@pytest.mark.smoke
 def test_theme_switch_reaches_the_panel(panel):
     """Ctrl+T 走 set_theme() 时, 玻璃面板必须跟着换色(P2-3c 必修项)
 
@@ -1246,6 +1247,7 @@ def test_theme_switch_reaches_the_panel(panel):
         styles.set_theme("night")
 
 
+@pytest.mark.fast
 def test_persona_switch_reaches_the_panel(panel):
     """切角色时专属色必须进入面板样式(P2-3c 接线项)"""
     from src.gui import design_tokens as dt
@@ -1286,6 +1288,7 @@ def test_container_widgets_are_styled_background_aware(panel):
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
+@pytest.mark.smoke
 def test_header_is_themed(panel, mode):
     """抽屉标题条必须画出**自己的**底色, 且下缘留一条 1px 分隔线
 
@@ -1546,6 +1549,7 @@ def test_sandbox_patches_every_delayed_callback():
             f"漏 {sorted(real - patched)} / 多 {sorted(patched - real)}")
 
 
+@pytest.mark.smoke
 def test_rail_is_56px_and_claims_contract(main_window):
     """图标栏 = 56px + #GlassRail/#GlassRailItem 契约 + 头像位 + 五个导航键
 
@@ -1576,7 +1580,7 @@ def test_rail_is_56px_and_claims_contract(main_window):
 
     # v3: rail 上的「星图」键已并入「记忆」—— 两个入口通向同一张图（同一份
     # knowledge_graph、同一个 GraphCanvas），一个弹独立窗、一个铺主区。
-    assert set(main_window._nav_buttons) == {"history", "memory", "qq", "settings"}
+    assert set(main_window._nav_buttons) == {"history", "memory", "status", "qq", "settings"}
     for key, btn in main_window._nav_buttons.items():
         assert btn.objectName() == "GlassRailItem", key
         assert btn.width() == 36 and btn.height() == 36, key
@@ -1838,7 +1842,8 @@ _DRAWERS = (("_persona_drawer", "_on_nav_persona", 330),
             ("_data_drawer", "_on_nav_data", 420),
             ("_history_drawer", "_on_nav_history", 340),
             ("_memory_drawer", "_on_nav_memory", 340),
-            ("_qq_drawer", "_on_nav_qq", 380))
+            ("_qq_drawer", "_on_nav_qq", 380),
+            ("_status_drawer", "_on_nav_status", 400))
 
 
 def _pump(app, ms):
@@ -1969,7 +1974,7 @@ def test_drawer_widths_match_the_spec(main_window, qapp):
     """
     spec = {"_persona_drawer": 330, "_data_drawer": 420,
             "_history_drawer": 340, "_memory_drawer": 340,
-            "_qq_drawer": 380}
+            "_qq_drawer": 380, "_status_drawer": 400}
     for attr, opener, _w in _DRAWERS:
         getattr(main_window, opener)(None)
         _pump(qapp, 400)
@@ -2000,6 +2005,7 @@ def test_drawer_rebuild_disposes_the_old_one(main_window, qapp):
     assert len(backdrops) == 1, f"重建 4 次后残留 {len(backdrops)} 个遮罩(只该留当前这一个)"
 
 
+@pytest.mark.smoke
 def test_rail_is_glassy_at_startup(main_window):
     """启动后 Rail 必须已经有玻璃样式
 
@@ -2324,9 +2330,10 @@ def _geom_animation_sites():
                 fn = child.func
                 called = (getattr(fn, "id", None) or getattr(fn, "attr", None))
                 prop = child.args[1]
-                if called == "QPropertyAnimation" and isinstance(prop, _ast.Bytes) \
-                        and prop.s.decode() in _GEOM_ANIM_PROPS:
-                    found[(rel, name, prop.s.decode())] += 1
+                if called == "QPropertyAnimation" \
+                        and isinstance(prop, _ast.Constant) and isinstance(prop.value, bytes) \
+                        and prop.value.decode() in _GEOM_ANIM_PROPS:
+                    found[(rel, name, prop.value.decode())] += 1
             scan(child, name)
 
     for dirpath, _dirs, files in os.walk(os.path.join(root, "src")):
@@ -2478,7 +2485,7 @@ def _motion_duration_sites(root=None):
         if not (is_qpa(node) and len(node.args) >= 2):
             return None
         p = node.args[1]
-        return p.s.decode() if isinstance(p, _ast.Bytes) else None
+        return p.value.decode() if isinstance(p, _ast.Constant) and isinstance(p.value, bytes) else None
 
     def names_in(expr):
         """时长表达式里引用到的名字 —— 核级联基准段常量时要用(见门禁那段)"""
@@ -2931,8 +2938,9 @@ def _window_opacity_sites(root=None):
             if isinstance(child, _ast.Call):
                 called = getattr(child.func, "id", None) or getattr(child.func, "attr", None)
                 prop = child.args[1] if len(child.args) >= 2 else None
-                if called == "QPropertyAnimation" and isinstance(prop, _ast.Bytes) \
-                        and prop.s.decode() == "windowOpacity":
+                if called == "QPropertyAnimation" \
+                        and isinstance(prop, _ast.Constant) and isinstance(prop.value, bytes) \
+                        and prop.value.decode() == "windowOpacity":
                     bump(rel, cls2, fn)
                 elif called == "setWindowOpacity":
                     # 直调那条路(拿 QTimer 一拍拍地改不透明度): 载体一模一样, 只认
@@ -3539,7 +3547,8 @@ def test_drawer_refreshers_survive_a_disposed_drawer(main_window, qapp):
                   "_data_drawer": "_refresh_data_panel",
                   "_history_drawer": "_refresh_history_list",
                   "_memory_drawer": "_refresh_memory_view",
-                  "_qq_drawer": "_refresh_qq_panel"}
+                  "_qq_drawer": "_refresh_qq_panel",
+                  "_status_drawer": "_refresh_status_panel_qss"}
     for attr, opener, _w in _DRAWERS:
         getattr(main_window, opener)(None)
         assert getattr(main_window, attr, None) is not None, attr
@@ -4424,6 +4433,7 @@ def test_persona_info_has_no_color_key():
 
 
 @pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
+@pytest.mark.smoke
 def test_persona_header_badge_follows_the_token_accent(main_window, qapp, persona_name):
     """头部**风格标签**的色 = 令牌层该角色的主色(按模式折叠), 不是旧霓虹串
 
@@ -4464,6 +4474,7 @@ def test_persona_header_badge_follows_the_token_accent(main_window, qapp, person
         _restore_persona(main_window, qapp)
 
 
+@pytest.mark.smoke
 def test_persona_header_badge_ink_reaches_the_widget(main_window, qapp):
     """渲染门禁: 标签的色必须真的落进调色板(内联表的选择器得匹配到自己)
 
@@ -4881,6 +4892,7 @@ def test_titlebar_button_ink_meets_the_contrast_floor(main_window, qapp):
 
 
 @pytest.mark.parametrize("persona_name", ["银狼", "普瑞赛斯"])
+@pytest.mark.smoke
 def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name):
     """只切主题(**不**重调 _update_persona_ui)条上的角色色也要跟
 
@@ -4930,6 +4942,7 @@ def test_titlebar_accent_follows_a_theme_switch(main_window, qapp, persona_name)
         _restore_persona(main_window, qapp)
 
 
+@pytest.mark.smoke
 def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
     """切角色(不切主题)条上的角色色要跟着换 —— 它挂在 _update_persona_ui 唯一漏斗上
 
@@ -4973,3 +4986,47 @@ def test_titlebar_accent_follows_a_persona_switch(main_window, qapp):
             f"切角色后 v5 徽记仍是 {got_badge}, 应为 {want_other}"
     finally:
         _restore_persona(main_window, qapp)
+
+
+def test_status_drawer_exposes_every_backend_section(main_window, qapp):
+    """「她的状态」必须把六类后端状态真的摊开 —— 不是六张空卡
+
+    验收口径直接查值：18 个字段都有文案（`—` 也算"取数失败但可见"），
+    六张卡的标题全部认领 #GlassSectionTitle 契约。
+    """
+    from PyQt6.QtWidgets import QLabel
+
+    main_window._on_nav_status(None)
+    _pump(qapp, 400)
+    panel = main_window._status_panel
+
+    assert len(panel._values) == 18, sorted(panel._values)
+    empty = [k for k, lab in panel._values.items() if not lab.text()]
+    assert not empty, f"这些字段没有渲染出任何文案: {empty}"
+
+    titles = [lab.text() for lab in panel.findChildren(QLabel)
+              if lab.objectName() == "GlassSectionTitle"]
+    assert set(titles) == {"生活时钟", "心情", "主动性", "关系", "记忆", "屏幕监控"}, titles
+
+
+def test_status_panel_degrades_to_dash_instead_of_raising(qapp):
+    """后端全坏时观测窗只能显示 `—`，不得把主界面带崩"""
+    from PyQt6.QtWidgets import QWidget
+
+    from src.gui.status_panel import build_status_panel
+
+    class BrokenManager:
+        def __getattr__(self, name):
+            raise RuntimeError(f"service {name} is broken")
+
+    host = QWidget()
+    panel = build_status_panel(host, BrokenManager(), "银狼")
+    panel.refresh()
+    assert len(panel._values) == 18
+    # 走 mock 的字段必须兜成 `—`；_life_next 读的是静态日程表，本来就取得到值
+    for key in ("_life_now", "_mood_now", "_proactive_bias", "_relationship_stage",
+                "_memory_long_term", "_screen_state"):
+        assert panel._values[key].text() == "—", (key, panel._values[key].text())
+    assert all(lab.text() for lab in panel._values.values()), \
+        [(k, lab.text()) for k, lab in panel._values.items()]
+
