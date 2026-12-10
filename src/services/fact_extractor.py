@@ -13,6 +13,7 @@
 import json
 import re
 
+from .fact_key import derive_fact_key, normalize_key
 from .keyword_extractor import extract_keywords, determine_category
 
 FACT_AI_MSG = "（已记下）"
@@ -23,12 +24,19 @@ _STOP_CHARS_RE = re.compile(r"[，。！？、；：\"'（）\[\]{}…·—~\s]"
 def build_prompt(user_msg: str, ai_msg: str) -> str:
     return (
         "从下面的对话中提取值得长期记住的事实。只输出一个 JSON 数组，"
-        '每项形如 {"fact": "一句话事实", "significance": 0.0到1.0}，不要输出其他内容。\n'
+        '每项形如 {"fact": "一句话事实", "significance": 0.0到1.0, '
+        '"fact_key": "用户.某个方面 或 空字符串"}，不要输出其他内容。\n'
         "规则：\n"
         "- 只记可持续的事实：身份/偏好/人际关系/计划/健康/工作/重要经历/承诺\n"
         "- 不记：寒暄、当下情绪、一次性行为、你自己的回复内容、闲聊细节\n"
         "- 每条一句话、以「用户」为主语、具体明确\n"
-        "- 最多 3 条；没有值得记的就输出 []\n\n"
+        "- 最多 3 条；没有值得记的就输出 []\n"
+        "关于 fact_key（这条事实是「哪个方面的当前值」时才给）：\n"
+        "- 格式固定为「用户.方面」，方面只能从这几个里选：住址/生日/年龄/职业/"
+        "公司/学校/身高/体重/手机/作息/体检时间/约定时间\n"
+        "- 键里**不许写具体的值**：写「用户.住址」，不写「用户.城西」\n"
+        "- 多值的事（爱好、习惯、朋友、经历、口味）一律给空字符串\n"
+        "- 拿不准就给空字符串，留空完全没关系\n\n"
         f"用户: {user_msg[:300]}\n"
         f"你: {ai_msg[:300]}"
     )
@@ -67,7 +75,13 @@ def parse_facts(text: str) -> list:
             sig = float(item.get("significance", 0.6))
         except (TypeError, ValueError):
             sig = 0.6
-        out.append({"fact": fact, "significance": min(1.0, max(0.0, sig))})
+        out.append({"fact": fact,
+                    "significance": min(1.0, max(0.0, sig)),
+                    # 事实键：模型给了合格的就用它（它有上下文，比正则准），
+                    # 没给/给脏了就用规则兜底（S2）。两路都不确定就是 None ——
+                    # 留空只是"不参与取代"，给错键会顶掉一条真事实。
+                    "fact_key": (normalize_key(item.get("fact_key"))
+                                 or derive_fact_key(fact))})
     out.sort(key=lambda x: -x["significance"])
     return out[:_MAX_FACTS]
 
