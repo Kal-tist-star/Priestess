@@ -9,6 +9,7 @@
 """
 
 import math
+import os
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QStackedWidget, QFrame,
@@ -18,7 +19,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QPoint, QRect
 from PyQt6.QtGui import QColor, QPainter, QPen, QPainterPath
 
-from .styles import apply_px_font, resolved_tokens
+from .styles import px_family_font, resolved_tokens
 
 
 # ── 滑入/滑出时长 ──────────────────────────────────────────────
@@ -79,15 +80,13 @@ class SettingsPanel(QWidget):
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(14, 0, 8, 0)
         title = QLabel("◆ SETTINGS")
-        # bold 走 apply_px_font 的登记位, 不是拿到 QFont 自己 setBold ——
-        # 后者会在 refresh 重建字体时被静默抹掉(见 styles.apply_px_font)
-        apply_px_font(title, 12, "mono", bold=True)
+        title.setFont(px_family_font("mono"))
         title.setObjectName("GlassSectionTitle")
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(28, 28)
-        apply_px_font(close_btn, 12, "mono")
+        close_btn.setFont(px_family_font("mono"))
         # v3: 认领 ghost 键(#GlassIconBtn) —— 它零 padding。原先认领
         # #GlassSecondaryBtn(padding 7px 16px)，26px 宽的键减去 32px 内容区，
         # ✕ 被挤成一个空方块（截图里右上是块灰）。
@@ -398,7 +397,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("本地模型")
-        apply_px_font(t, 14, "mono")
+        t.setFont(px_family_font("mono"))
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -455,7 +454,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(10)
 
         t = QLabel("角色管理")
-        apply_px_font(t, 14, "mono")
+        t.setFont(px_family_font("mono"))
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -501,7 +500,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(12)
 
         t = QLabel("语音设置")
-        apply_px_font(t, 14, "mono")
+        t.setFont(px_family_font("mono"))
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -557,7 +556,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("外观设置")
-        apply_px_font(t, 14, "mono")
+        t.setFont(px_family_font("mono"))
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -589,12 +588,39 @@ class SettingsPanel(QWidget):
         self._pet_check.toggled.connect(
             lambda v: self._save_setting("ui.pet_enabled", bool(v)))
 
+        from ..services.core_supervisor import startup_status
+        from ..utils.path_utils import project_root
+
+        self._startup_check = QCheckBox("登录 Windows 后自动运行后台")
+        self._startup_check.setObjectName("GlassSwitch")
+        self._startup_check.setEnabled(os.name == "nt")
+        try:
+            self._startup_check.setChecked(startup_status(project_root()))
+        except OSError:
+            self._startup_check.setToolTip("无法读取系统启动项")
+        self._startup_check.toggled.connect(self._set_core_startup)
+        self._add_form_row(card_lay, "后台运行", self._startup_check,
+                           "启用后，登录 Windows 会启动 Core 和已启用、配有启动器的 QQ。")
+
         lay.addStretch(1)
         return page
 
     # ══════════════════════════════════════════════════════
     #  权限页（2026-10-27）
     # ══════════════════════════════════════════════════════
+    def _set_core_startup(self, enabled):
+        from PyQt6.QtCore import QSignalBlocker
+
+        from ..services.core_supervisor import set_startup
+        from ..utils.path_utils import project_root
+
+        try:
+            set_startup(project_root(), enabled)
+        except OSError as exc:
+            with QSignalBlocker(self._startup_check):
+                self._startup_check.setChecked(not enabled)
+            QMessageBox.warning(self, "后台启动设置失败", str(exc))
+
     def _make_permissions_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -602,7 +628,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("工具权限")
-        apply_px_font(t, 14, "mono")
+        t.setFont(px_family_font("mono"))
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)
@@ -634,7 +660,7 @@ class SettingsPanel(QWidget):
         lay.setSpacing(14)
 
         t = QLabel("云端 API")
-        apply_px_font(t, 14, "mono")
+        t.setFont(px_family_font("mono"))
         t.setObjectName("GlassSectionTitle")
         t.setWordWrap(True)
         lay.addWidget(t)

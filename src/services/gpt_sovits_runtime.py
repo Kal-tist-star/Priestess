@@ -129,6 +129,7 @@ class GptSovitsRuntime(QObject):
         env = QProcessEnvironment.systemEnvironment()
         for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
             env.insert(key, "1")
+        env.insert("PATH", str(python.parent) + os.pathsep + env.value("PATH"))
         proc.setProcessEnvironment(env)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         proc.setStandardOutputFile(str(directory / "managed.log"))

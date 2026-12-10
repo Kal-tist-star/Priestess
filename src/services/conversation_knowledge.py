@@ -18,6 +18,12 @@ def build_knowledge_context(persona_name, query, storage, group_id):
     if not query:
         return "", group_rows
 
+    if persona_name in ("大肥鱼", "银狼"):
+        if re.search(r"(?:只|光|就).{0,7}(?:标题|台词|一句话|这一句)|(?:视频|原帖).{0,5}(?:没点开|没看)", query):
+            sections.append("对方手上只有片段。先回答凭这段能确定什么；想象的接梗可以用“要是”开头。歌名、镜头、评论都需要额外证据。")
+        if re.search(r"(?:我们|咱们?|本群|室友).{0,12}(?:叫|管|起的词|自己说的)", query):
+            sections.append("这个说法来自对方的小圈子。给了释义就沿用，没给就等他说。不要替他编起源、门槛或游戏规则。")
+
     if storage and group_id:
         try:
             group_rows = [row for row in matching_group_slang(storage, persona_name, group_id, query)

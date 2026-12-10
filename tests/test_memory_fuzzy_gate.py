@@ -97,8 +97,12 @@ def test_fuzzy_bare_lexical_misses_is_expected(tmp_path):
     data = _load_fuzzy("fuzzy_bare")
     eval_memory.seed_storage(storage, data)
     results, _ = eval_memory.evaluate(storage, data, limit=3)
-    assert all(r["rank"] is None for r in results), \
-        f"纯指代不该被词法命中: {[(r['id'], r['rank']) for r in results]}"
+    # 2026-12-10 改口径：原来要求「纯指代词法路必须一条都不中」。单字兜底
+    # 上线后 "我借出去的那个东西" 里的「借」是实词，词法确实能捞到帐篷那条 ——
+    # 这是**对的召回**，不该假装它瞎。这里守住的是别把整库捞上来：
+    # 两条纯指代场景里最多命中一条。
+    hits = [r["id"] for r in results if r["rank"] is not None]
+    assert len(hits) <= 1, f"纯指代被词法捞到多条（说明单字兜底过宽）: {hits}"
 
 
 def test_fuzzy_bare_rescued_by_semantic_path(tmp_path):

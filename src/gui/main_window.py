@@ -14,7 +14,7 @@ from PyQt6.QtGui import (
 )
 
 from .styles import (
-    theme, apply_px_font, set_theme, get_menu_style,
+    theme, apply_px_font, px_family_font, set_theme, get_menu_style,
     get_titlebar_style, get_persona_header_style, get_persona_header_text_styles,
     color_alpha, set_persona_accent,
     resolved_tokens,
@@ -720,12 +720,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         """
         self._reset_nav_except("memory")
         self._hide_settings()
-        self._hide_other_drawers("_memory_drawer")
-        # 抽屉照旧打开（MemoryView 是这一页的数据源，抽屉契约也挂在它身上，
-        # ⋯ 菜单里的「记忆管理…」复用同一份），但**展示面**是整页星图：
-        # 星图画布是 WebEngine 原生窗口，会盖住抽屉，所以用户实际看到的是页面，
-        # 抽屉只在内存里活着（is_open=True）。
-        self._show_memory_drawer()
+        self._hide_other_drawers(None)
         self._show_memory_page()
 
     def _on_nav_qq(self, btn):
@@ -903,15 +898,19 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         header.setStyleSheet(f"#personaDrawerHeader {{ background: {t['bg_hover']}; }}")
         hlay = QHBoxLayout(header)
         hlay.setContentsMargins(16, 0, 10, 0)
+        from .persona_journal import open_persona_journal
+        journal = QPushButton("角色见闻")
+        journal.setObjectName("GlassSecondaryBtn")
+        journal.clicked.connect(lambda: open_persona_journal(self))
         title = QLabel("◆ 切换角色")
         title.setObjectName("GlassDrawerTitle")
-        # 字重走 bold= 进登记, 不写内联表 —— 契约件自带表会以更近的级联压过契约(P7-G1)
-        apply_px_font(title, 12, "sans", bold=True)
+        title.setFont(px_family_font("sans"))
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(32, 32)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        hlay.addWidget(journal)
         close_btn.setObjectName("personaDrawerClose")
         close_btn.setStyleSheet(f"#personaDrawerClose {{ color:{t['text_secondary']};background:transparent;border:none;border-radius:8px; }}")
         close_btn.clicked.connect(self._hide_persona_panel)
@@ -1285,6 +1284,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         elif key_path == "ui.font_size":
             from .styles import apply_font_size
             apply_font_size(int(value))
+            self.settings_panel.apply_theme()
             # 刷新聊天界面
             if hasattr(self, 'chat_view'):
                 # P3C-3c: 字号变了 → 契约里那份字号也得重出。clear/load 只重建
@@ -1385,8 +1385,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         hlay.setContentsMargins(16, 0, 10, 0)
         title = QLabel("◆ 数据仪表盘")
         title.setObjectName("GlassDrawerTitle")
-        # 字重走 bold= 进登记, 不写内联表 —— 契约件自带表会以更近的级联压过契约(P7-G1)
-        apply_px_font(title, 13, "sans", bold=True)
+        title.setFont(px_family_font("sans"))
         hlay.addWidget(title)
         hlay.addStretch()
         close_btn = QPushButton("✕")

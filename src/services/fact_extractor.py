@@ -88,7 +88,7 @@ def dedup_facts(facts, seen: set) -> tuple:
     return kept, new_fps
 
 
-def save_facts(storage, persona: str, facts, owner_id: str = None) -> list:
+def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id='', source_time='') -> list:
     """事实走生产写入路径(提取关键词→分类→save_memory): user_msg=事实, ai_msg=（已记下）
 
     owner_id: 这条事实归谁。不传则落 NULL，语义是"对所有对话可见"——
@@ -112,6 +112,7 @@ def save_facts(storage, persona: str, facts, owner_id: str = None) -> list:
             significance=f.get("significance", 0.6),
             entities=kw.get("entities", {}),
             owner_id=owner_id,
+            **({'session_id': session_id, 'source_time': source_time} if source_time else {}),
         )
         saved_fps.append(fingerprint(fact))
     return saved_fps
@@ -145,7 +146,7 @@ def read_recent_fingerprints(storage, persona: str, limit: int = 60,
 
 async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
                                  user_msg: str, ai_msg: str, storage,
-                                 seen: set = None, owner_id: str = None) -> list:
+                                 seen: set = None, owner_id: str = None, session_id='', source_time='') -> list:
     """后台抽取编排: LLM → 解析 → 去重 → 落库。任何失败静默返回 []。
 
     seen: 会话级已见指纹集合(调用方持有, 原地更新); None 则新建(仅本轮内去重)。
@@ -174,7 +175,8 @@ async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
         kept, new_fps = dedup_facts(facts, seen)
         if not kept:
             return []
-        saved_fps = save_facts(storage, persona_name, kept, owner_id=owner_id)
+        saved_fps = save_facts(storage, persona_name, kept, owner_id=owner_id,
+                               session_id=session_id, source_time=source_time)
         seen |= set(saved_fps)
         return saved_fps
     except Exception:

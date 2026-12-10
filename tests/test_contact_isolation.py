@@ -235,3 +235,58 @@ def test_learning_uses_recent_complete_pairs_of_one_contact(tmp_path):
     assert [(r["user"], r["ai"]) for r in pairs] == [("老问题", "老回复"), ("新问题", "新回复")]
     assert svc.get_all_messages_for_learning("P", limit=1) == pairs[-1:]
     assert svc.get_all_messages_for_learning("P", contact_id="qq:7")[0]["user"] == "外部私聊"
+def test_qq_owner_history_spans_split_sessions_without_showing_other_contacts(tmp_path):
+    from datetime import datetime
+
+    from src.models.chat_message import ChatMessage, ChatSession
+    from src.services.storage_service import StorageService
+
+    storage = StorageService(db_path=str(tmp_path / "owner-history.db"))
+    sessions = [("older", "大肥鱼", "owner:大肥鱼", 1, "早一点"),
+                ("latest", "大肥鱼", "owner:大肥鱼", 3, "后来"),
+                ("misrouted", "银狼", "owner:大肥鱼", 2, "被旧版本串线的消息"),
+                ("stranger", "大肥鱼", "qq:100001", 2, "别人的私聊"),
+                ("desktop", "大肥鱼", "", 2, "桌面窗口自己的记录"),
+                ("wolf", "银狼", "owner:银狼", 2, "另一角色")]
+    for sid, persona, contact, second, text in sessions:
+        session = ChatSession(sid, sid, persona, metadata={"contact_id": contact})
+        session.add_message(ChatMessage("assistant", text, datetime(2026, 12, 10, 1, 0, second)))
+        assert storage.save_session(session)
+
+    assert [m.content for m in storage.load_qq_owner_messages("大肥鱼")] == ["早一点", "后来"]
+    assert [m.content for m in storage.load_qq_owner_messages("大肥鱼", exclude_session_id="latest")] == ["早一点"]
+    assert [m.content for m in storage.load_qq_owner_messages("大肥鱼", include_misrouted=True)] == [
+        "早一点", "被旧版本串线的消息", "后来",
+    ]
+
+
+def test_desktop_qq_history_displays_owner_messages_read_only(monkeypatch):
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QDialog, QPlainTextEdit, QWidget
+    from src.gui.history_panel import HistoryPanelMixin
+    from src.models.chat_message import ChatMessage
+
+    class Host(HistoryPanelMixin, QWidget):
+        def _current_persona_name(self):
+            return "大肥鱼"
+
+    host = Host()
+    scopes = []
+
+    def load(persona, *, include_misrouted):
+        scopes.append((persona, include_misrouted))
+        return [ChatMessage("user", "我的 QQ 消息"), ChatMessage("assistant", "角色回复")]
+
+    host.chat_manager = SimpleNamespace(storage=SimpleNamespace(load_qq_owner_messages=load))
+
+    def inspect(dialog):
+        records = dialog.findChild(QPlainTextEdit)
+        assert records.isReadOnly()
+        text = records.toPlainText()
+        assert text.index("我的 QQ 消息") < text.index("角色回复")
+
+    monkeypatch.setattr(QDialog, "exec", inspect)
+    host._show_qq_owner_history()
+    assert scopes == [("大肥鱼", True)]
+    host.close()

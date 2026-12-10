@@ -357,13 +357,35 @@ def test_health_api_check_does_not_make_network_call(storage, box, monkeypatch):
     assert "sk-xxxx" not in item.detail, "健康页不该回显完整 key"
 
 
-def test_health_api_missing_key_is_bad(storage, box):
+def test_health_api_missing_key_is_bad(storage, box, monkeypatch):
     """没 key = 不能说活，最硬的一条。"""
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     service = HealthCheckService(storage=storage, outbox=box,
                                  settings={"api": {"provider": "deepseek"}})
     item = _item(_report_of(service), "api")
     assert item.status == BAD
     assert item.fix == "open_settings"
+
+
+def test_health_reports_db_and_active_provider_as_blocking(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    storage = SimpleNamespace(check_integrity=lambda: {"ok": False})
+    service = HealthCheckService(root=tmp_path, storage=storage, settings={
+        "api": {"default_provider": "openai", "deepseek_api_key": "other-provider"},
+    })
+    assert {"db", "api"} <= {item.key for item in service.run().blocking}
+
+
+def test_health_finds_the_model_at_the_runtime_path(tmp_path, monkeypatch):
+    model = tmp_path / "models" / "bge-m3"
+    model.mkdir(parents=True)
+    (model / "model.safetensors").touch()
+    monkeypatch.delenv("PURESIS_EMBED_MODEL", raising=False)
+    monkeypatch.setenv("PURESIS_SEMANTIC", "1")
+    service = HealthCheckService(root=tmp_path, settings={})
+    assert _item(service.run(), "model").status == OK
 
 
 def test_health_report_is_json_safe(storage, box, tmp_path):

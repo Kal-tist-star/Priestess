@@ -51,6 +51,8 @@ DIST = ROOT / "dist" / "Puresis"
 INTERNAL = DIST / "_internal"
 STAGING = ROOT / "build" / "_staging"
 BACKUPS = ROOT / "data" / "backups"
+_PUBLIC_ASSETS = ("fonts", "avatars/dafeiyu.png", "pet/dafeiyu", "qq")
+_PUBLIC_REFERENCES = ("voice.wav", "ref_2.wav", "ref_3.wav", "transcript.txt")
 
 # 会被打成 datas 的大件。只影响 --skip-models，不影响正确性。
 _MODEL_DIRS = (
@@ -237,6 +239,10 @@ def make_staging(roots: dict) -> dict:
     cfg_dst = STAGING / "settings.json"
     from src.models.config import AppConfig
     data = AppConfig().to_dict()
+    # 干净包首次启动由用户自行开启游戏模式与屏幕、音频监听。
+    data["chat"]["game_mode_enabled"] = False
+    data["chat"]["default_persona"] = "大肥鱼"
+    data["voice"]["gpt_sovits_enabled"] = True
     if cfg_src.exists():
         prefs = json.loads(cfg_src.read_text(encoding="utf-8")).get("ui", {})
         if prefs.get("theme") in ("light", "dark", "auto"):
@@ -258,6 +264,104 @@ def make_staging(roots: dict) -> dict:
     return {"db": empty_db, "settings": cfg_dst, "personas": personas}
 
 
+def stage_public_content():
+    """Construct the public catalog and assets from an explicit allowlist."""
+    from pprint import pformat
+    from PIL import Image
+    from config.default_personas import DEFAULT_PERSONAS, PERSONA_DETAILS
+    from config.persona_language_skills import PERSONA_LANGUAGE_SKILLS
+
+    public = STAGING / "public"
+    config = public / "config"
+    config.mkdir(parents=True, exist_ok=True)
+    catalog = [persona for persona in DEFAULT_PERSONAS if persona["name"] == "大肥鱼"]
+    (config / "default_personas.py").write_text(
+        f"DEFAULT_PERSONAS = {pformat(catalog)}\n"
+        f"PERSONA_DETAILS = {pformat({'dafeiyu': PERSONA_DETAILS['dafeiyu']})}\n", encoding="utf-8")
+    language = (ROOT / "config/persona_language_skills.py").read_text(encoding="utf-8")
+    functions = language[language.index("def get_language_skill("):]
+    functions = functions.replace("get(persona_name, SILVER_WOLF_LANG)", "get(persona_name, {})")
+    (config / "persona_language_skills.py").write_text(
+        f"PERSONA_LANGUAGE_SKILLS = {pformat({'大肥鱼': PERSONA_LANGUAGE_SKILLS['大肥鱼']})}\n\n"
+        + functions, encoding="utf-8")
+
+    for name in _PUBLIC_ASSETS:
+        source, target = ROOT / "assets" / name, public / "assets" / name
+        if source.is_dir():
+            shutil.copytree(source, target, dirs_exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    with Image.open(public / "assets/avatars/dafeiyu.png") as avatar:
+        avatar.save(public / "assets/icon.ico", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+    reference = public / "data/reference_audio/catbar"
+    reference.mkdir(parents=True, exist_ok=True)
+    for name in _PUBLIC_REFERENCES:
+        shutil.copy2(ROOT / "data/reference_audio/catbar" / name, reference / name)
+
+
+def copy_public_voice(install: Path):
+    """Copy the GPT-SoVITS runtime and the files used by the CatBar model."""
+    target = DIST / "voice/gpt-sovits"
+    required = (
+        "runtime", "api_v2.py", "config.py", "LICENSE", "GPT_SoVITS",
+        "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large",
+        "GPT_SoVITS/pretrained_models/chinese-hubert-base",
+        "GPT_SoVITS/pretrained_models/fast_langdetect",
+        "GPT_SoVITS/pretrained_models/sv", "tools/i18n", "tools/logger.py",
+        "tools/audio_sr.py", "tools/AP_BWE_main",
+        "GPT_weights_v2ProPlus/catbar_kid_v5-e12.ckpt",
+        "SoVITS_weights_v2ProPlus/catbar_kid_v5_e8_s272.pth",
+    )
+    missing = [name for name in required if not (install / name).exists()]
+    if missing or not (install / "runtime/python.exe").is_file():
+        raise FileNotFoundError(f"GPT-SoVITS 缺少语音运行文件：{', '.join(missing) or 'runtime/python.exe'}")
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "*.log")
+    for name in required:
+        source, destination = install / name, target / name
+        if source.is_dir():
+            if name == "GPT_SoVITS":
+                excluded = shutil.ignore_patterns("__pycache__", "*.pyc", "pretrained_models", "*.log")
+                shutil.copytree(source, destination, dirs_exist_ok=True, ignore=excluded)
+            else:
+                shutil.copytree(source, destination, dirs_exist_ok=True, ignore=ignore)
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+    configure_public_voice_cpu(target / "api_v2.py")
+
+
+def configure_public_voice_cpu(api_path: Path):
+    """Use serial decoding and retry premature stops in the bundled CPU worker."""
+    source = api_path.read_text(encoding="utf-8")
+    start = '    streaming_mode = req.get("streaming_mode", False)\n'
+    decode = "            sr, audio_data = next(tts_generator)\n"
+    if source.count(start) != 1 or source.count(decode) != 1:
+        raise ValueError("此 GPT-SoVITS 版本的语音请求入口与发布版不兼容")
+    cpu_mode = '    if str(tts_config.device) == "cpu":\n        req["parallel_infer"] = False\n'
+    retry = (
+        '            if str(tts_config.device) == "cpu" and req.get("seed", -1) == -1:\n'
+        '                text_length = sum(c.isalnum() for c in req["text"])\n'
+        '                minimum = min(1.8, text_length * 0.09) if text_length >= 7 else 0\n'
+        '                for _ in range(2):\n'
+        '                    if len(audio_data) >= sr * minimum:\n'
+        '                        break\n'
+        '                    tts_generator.close()\n'
+        '                    tts_generator = tts_pipeline.run(dict(req, seed=-1))\n'
+        '                    rate, sample = next(tts_generator)\n'
+        '                    if len(sample) / rate > len(audio_data) / sr:\n'
+        '                        sr, audio_data = rate, sample\n'
+    )
+    original = source
+    if cpu_mode not in source:
+        source = source.replace(start, cpu_mode + start, 1)
+    if retry not in source:
+        source = source.replace(decode, decode + retry, 1)
+    if source != original:
+        compile(source, str(api_path), "exec")
+        api_path.write_text(source, encoding="utf-8")
+
+
 # ─── 构建 ───────────────────────────────────────────────────────────────
 
 def _pyinstaller_cmd() -> list:
@@ -268,16 +372,21 @@ def _pyinstaller_cmd() -> list:
 
 def run_build(env: dict) -> int:
     cmd = _pyinstaller_cmd()
+    env = dict(env)
+    if not env.get("NUMBA_CACHE_DIR"):
+        cache = ROOT / "build" / "numba-cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        env["NUMBA_CACHE_DIR"] = str(cache)
     say("  " + " ".join(cmd))
-    t0 = time.time()
+    t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd=str(ROOT), env=env)
-    say(f"  PyInstaller 退出码 {proc.returncode} · {time.time() - t0:.1f}s")
+    say(f"  PyInstaller 退出码 {proc.returncode} · {time.monotonic() - t0:.1f}s")
     return proc.returncode
 
 
 # ─── 构建后处理与自检 ───────────────────────────────────────────────────
 
-def copy_runtime_extras(skip_models: bool):
+def copy_runtime_extras(skip_models: bool, *, public=False):
     """把 exe 旁需要的东西补上（PyInstaller 把它们放进了 _internal）。"""
     (DIST / "data").mkdir(parents=True, exist_ok=True)
     (DIST / "config").mkdir(parents=True, exist_ok=True)
@@ -288,6 +397,8 @@ def copy_runtime_extras(skip_models: bool):
         return
 
     for rel in _MODEL_DIRS:
+        if public and rel == "data/reference_audio":
+            continue
         src = ROOT / rel
         if not src.is_dir():
             say(f"  -- {rel} 不存在，跳过")
@@ -388,6 +499,31 @@ def verify(with_user_data: bool, dist: Path = None, scan_secrets: bool = True) -
     return problems
 
 
+def verify_public_content(dist: Path) -> list:
+    from runpy import run_path
+
+    root = dist / "_internal"
+    catalog = root / "config/default_personas.py"
+    if not catalog.is_file() or [item["name"] for item in run_path(str(catalog))["DEFAULT_PERSONAS"]] != ["大肥鱼"]:
+        return ["公开包的预置角色必须只有大肥鱼"]
+    expected = {
+        "assets/avatars": {"dafeiyu.png"},
+        "assets/pet": {"dafeiyu"},
+        "data/reference_audio": {"catbar"},
+        "data/reference_audio/catbar": set(_PUBLIC_REFERENCES),
+    }
+    problems = []
+    for name, entries in expected.items():
+        folder = root / name
+        if not folder.is_dir() or {item.name for item in folder.iterdir()} != entries:
+            problems.append(f"公开包资源与允许清单不一致：{name}")
+    if any((root / "assets" / name).exists() for name in ("fish_room", "chibi", "stickers", "ark_models")):
+        problems.append("公开包中仍有附加角色素材")
+    if not (dist / "voice/gpt-sovits/runtime/python.exe").is_file():
+        problems.append("公开包缺少大肥鱼语音运行时")
+    return problems
+
+
 def _rel(path: Path, root: Path) -> str:
     try:
         return path.relative_to(root).as_posix()
@@ -450,6 +586,8 @@ def main(argv=None) -> int:
     ap.add_argument("--with-user-data", action="store_true",
                     help="把你自己的 chats.db / settings.json / personas.json 打进包（自用）")
     ap.add_argument("--skip-models", action="store_true", help="不复制大模型资源")
+    ap.add_argument("--voice-runtime", type=Path,
+                    help="公开包使用的 GPT-SoVITS 目录，默认查找项目旁的 GPT-SoVITS-1007-cu124")
     ap.add_argument("--clean", action="store_true", help="构建前删掉 build/ 与 dist/")
     ap.add_argument("--dry-run", action="store_true", help="只打印计划")
     args = ap.parse_args(argv)
@@ -517,10 +655,16 @@ def main(argv=None) -> int:
 
     # ── 4. 构建 ──
     step(4, 6, "运行 PyInstaller")
+    voice_runtime = args.voice_runtime or ROOT.parent / "GPT-SoVITS-1007-cu124"
     if args.dry_run:
         say("  " + " ".join(_pyinstaller_cmd()))
         code = 0
     else:
+        if not args.with_user_data:
+            if not (voice_runtime / "runtime/python.exe").is_file():
+                say("  请用 --voice-runtime 指定包含 runtime/python.exe 的 GPT-SoVITS 目录")
+                return 1
+            stage_public_content()
         code = run_build(env)
     if code != 0:
         say(f"\n  !! 构建失败（退出码 {code}）")
@@ -530,13 +674,26 @@ def main(argv=None) -> int:
     step(5, 6, "补齐 exe 旁资源")
     if args.dry_run:
         say("  将复制模型资源与 scripts/（--skip-models 可跳过）")
+        if not args.with_user_data:
+            say("  将精选大肥鱼角色、桌宠和 CatBar 语音运行文件")
     else:
-        copy_runtime_extras(args.skip_models)
+        copy_runtime_extras(args.skip_models, public=not args.with_user_data)
+        if not args.with_user_data:
+            copy_public_voice(voice_runtime)
         ff = find_ffmpeg()
         if ff:
             INTERNAL.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ff, INTERNAL / "ffmpeg.exe")
             say(f"  ok ffmpeg ← {ff}")
+            probe = ff.with_name("ffprobe.exe")
+            if not probe.is_file():
+                installed_probe = shutil.which("ffprobe")
+                probe = Path(installed_probe) if installed_probe else probe
+            if probe.is_file():
+                shutil.copy2(probe, INTERNAL / "ffprobe.exe")
+                say(f"  ok ffprobe ← {probe}")
+            else:
+                say("  -- 没找到 ffprobe（QQ 和 B 站媒体读取需要此组件）")
         else:
             say("  -- 没找到 ffmpeg（语音播放/Voice 转换会降级）")
 
@@ -548,6 +705,8 @@ def main(argv=None) -> int:
         return 0
 
     problems = verify(args.with_user_data)
+    if not args.with_user_data:
+        problems.extend(verify_public_content(DIST))
     report_size()
     if problems:
         say("\n  ❌ 自检不通过:")

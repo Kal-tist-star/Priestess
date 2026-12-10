@@ -209,7 +209,7 @@ def register_into(reg) -> None:
     ))
     reg.register(ToolSpec(
         name="cancel_reminder",
-        description="撤掉一条还没响的提醒。给 id 或者事情的关键词。",
+        description="撤掉一条还没响的提醒。主人说「那个提醒别响了」「把提醒取消」时用；给 id 或者事情的关键词。",
         parameters={
             "type": "object",
             "properties": {

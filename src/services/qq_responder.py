@@ -45,8 +45,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Optional, Tuple
 
 from .gpt_sovits_service import is_available, synthesize_text
@@ -73,6 +74,10 @@ class QqResponder:
         # 每个群上一次开口的时刻（`group_min_interval_s` 用）。只在内存里，
         # 重启后归零 —— 重启本来就该让她"重新进群"一次。
         self._group_last: Dict[str, datetime] = {}
+        # 每个群最近三条是谁说的（按 sender_id）——判断「某人是不是在刷屏」。
+        self._group_tail: Dict[str, List[str]] = {}
+        # 每个群见过谁（按 sender_name）—— 「小明你说呢」得先知道小明是个人。
+        self._group_names: Dict[str, List[str]] = {}
         # 连发合并的缓冲与窗口。默认 3 秒（用户 2026-10-23 定）：
         # 人在 QQ 上连着打字，三句话是一条意思，逐条生成会得到三次各说各话。
         # 0 = 关掉合并（每条立即生成）；配错类型就退回默认，别让配置把服务带崩。
@@ -161,13 +166,58 @@ class QqResponder:
 
         1. `group_autonomy` 关着 → 一律不接（B2 的「群里只入库」）。
         2. **被 @ 了 → 接**，不看冷却。点名叫她还不吭声是坏了，不是有性格。
-        3. 否则看冷却：同一个群 `group_min_interval_s` 秒内只开口一次。
+        3. 他们在跟别人说话（@ 了某个具体的人）→ 不插嘴。
+        4. 同一个人连说三条还没停 → 等他说完。
+        5. 否则看冷却：同一个群 `group_min_interval_s` 秒内只开口一次。
            群比私聊吵一个数量级，没有这道闸，十条消息就是十次开口。
         """
+        # 记下说过话的人：语义点名要靠这份名单，没有名单就只能靠 @ 了。
+        name = str(payload.get("sender_name") or "").strip()
+        if name:
+            names = self._group_names.setdefault(contact_id, [])
+            if name not in names:
+                names.append(name)
+                del names[:-40]        # 只留最近 40 个，别无限长
+        # 先记发言者尾巴：不该回的消息也得记，否则「谁在刷屏」无从判断。
+        sid = str(payload.get("sender_id") or "")
+        if sid:
+            tail = self._group_tail.setdefault(contact_id, [])
+            tail.append(sid)
+            del tail[:-3]
         if not bool(getattr(self._settings, "group_autonomy", False)):
             return False
         if bool(payload.get("at_self")):
             return True
+        # 他们在跟别人说话 —— @ 了某个具体的人，不插嘴（2026-12-10）。
+        if bool(payload.get("at_others")):
+            return False
+        # 不带 @ 的点名（「小明你说呢」）也算在跟别人说话（2026-12-10）。
+        # 名字里出现她自己的名字时 addressed_to_others 会放行 —— 那是叫她。
+        from .qq_bridge import addressed_to_others
+        if addressed_to_others(payload.get("text") or "",
+                               self._group_names.get(contact_id) or [],
+                               [str(getattr(self._settings, "persona", "") or "")]):
+            return False
+        # 同一个人连说三条还没停 —— 等他说完（2026-12-10）。
+        tail = self._group_tail.get(contact_id) or []
+        if len(tail) >= 3 and len(set(tail)) == 1:
+            return False
+        # 没被叫到、也没在点别人：这句是冲所有人来的吗（2026-12-10）？
+        # 问句算；她刚接过话头也算（四十五秒内还在这个话里）；其余按概率搭话。
+        from .qq_bridge import group_topic_relevant
+        relevant = group_topic_relevant(payload.get("text") or "")
+        if not relevant:
+            spoke = self._group_last.get(contact_id)
+            if spoke is not None and (now or datetime.now()) - spoke <= timedelta(seconds=45):
+                relevant = True
+        if not relevant:
+            try:
+                rate = float(getattr(self._settings, "group_ambient_rate", 0.15))
+            except (TypeError, ValueError):
+                rate = 0.15          # 配错类型就按默认来，别让一个 null 把群聊带哑
+            rate = min(1.0, max(0.0, rate))
+            if rate <= 0 or random.random() >= rate:
+                return False
         gap = float(getattr(self._settings, "group_min_interval_s", 120) or 0)
         if gap <= 0:
             return True
@@ -285,6 +335,9 @@ class QqResponder:
             sink.request_voice(contact_id)
         async with self._ensure_lock():
             try:
+                if payload.get("media"):
+                    from .qq_media import annotate_media
+                    text += "\n" + await annotate_media(self._qq_bridge, payload["media"])
                 # 1) 切到"人设 × 这个人"的会话。这一步同时保证了
                 #    add_user_message 不会写进桌面端正在看的会话。
                 cm.switch_persona(persona, contact_id=contact_id)
@@ -353,7 +406,9 @@ class QqResponder:
                 voiced, owner_voice_target = content, f"qq:{uin}"
         if voiced and sink is not None:
             target = owner_voice_target or contact_id
-            path = await asyncio.to_thread(synthesize_text, voiced, persona)
+            gentle = bool((getattr(response, "metadata", None) or {}).get("gentle_reply"))
+            voice_options = {"gentle": True} if gentle else {}
+            path = await asyncio.to_thread(synthesize_text, voiced, persona, **voice_options)
             if path and sink.submit_voice(target, voiced, path):
                 self._voice_last[contact_id] = datetime.now()
                 self.stats["voice"] += 1
@@ -436,6 +491,7 @@ class QqResponder:
                 "payload": payload,
                 "at_self": False,
                 "images": [],
+                "media": [],
                 "timer": None,
             }
             self._pending[key] = buf
@@ -448,6 +504,7 @@ class QqResponder:
         buf["images"] = list(buf.get("images") or []) + list(
             payload.get("images") or []
         )
+        buf["media"] = (buf["media"] + list(payload.get("media") or []))[:3]
         if buf["timer"] is not None:
             buf["timer"].cancel()
         buf["timer"] = loop.call_later(
@@ -463,6 +520,7 @@ class QqResponder:
         payload["text"] = "\n".join(buf["texts"])
         payload["at_self"] = bool(buf["at_self"])
         payload["images"] = list(buf.get("images") or [])
+        payload["media"] = buf["media"]
         try:
             loop = asyncio.get_event_loop()
         except RuntimeError:

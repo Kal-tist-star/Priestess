@@ -233,6 +233,10 @@ async def learn_due(chat_manager, persona_name: str,
             touched = True
             continue
         fresh = session.messages[wm:]
+        rules = getattr(storage, "memory_rules", lambda *_: [])(persona_name, contact_id)
+        if rules:
+            from .memory_feedback import clean_history
+            fresh = clean_history(fresh, rules, None, session_id)
         texts = [str(m.content or "").strip() for m in fresh
                  if m.role == "user" and len(str(m.content or "").strip()) >= 2]
         if len(texts) < _MIN_NEW_MESSAGES:

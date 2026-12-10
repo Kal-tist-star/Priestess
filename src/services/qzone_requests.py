@@ -85,6 +85,13 @@ class QzoneRequests:
                  datetime.now().isoformat(timespec="seconds"), int(req_id)))
             conn.commit()
 
+    def recover_interrupted_sends(self) -> int:
+        with self._storage._get_connection() as conn, conn:
+            return conn.execute(
+                "UPDATE qzone_requests SET status='failed', error=?, processed_at=? WHERE status='sending'",
+                ("发布状态未知：Core 在发布时退出，请核对 QQ 空间",
+                 datetime.now().isoformat(timespec="seconds"))).rowcount
+
     def count_pending(self, persona: Optional[str] = None) -> int:
         where = "status IN ('pending','sending')"
         params: list = []

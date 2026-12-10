@@ -28,6 +28,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
@@ -91,6 +92,10 @@ class QqBridgeSettings:
     # 2026-10-23 用户定：默认关掉这道冷却 —— 群里十条消息她该有十次回应机会，
     # "你回复的好慢"那次实际就是被它吞掉的。真正防刷屏的换成下面的连发合并。
     group_min_interval_s: int = 0
+    # 没被叫到、也没人在问的时候，她插一句的概率（0~1，`group_autonomy` 打开时生效）。
+    # 2026-12-10：原来过了冷却就必接 —— 群里十条陈述句她接十条，比不回还假。
+    # 问句（「有人知道这个怎么弄吗」）不看这个概率，那是在等谁都能答。0 = 从不搭话。
+    group_ambient_rate: float = 0.15
     # 同一个人连发多条，窗口内合并成一次生成（秒）。0 = 不合并。
     # 键是"联系人|发送者"，所以群里 A、B 各说一句仍然各回一次；
     # 只有同一个人自己连说的几句才是"一句意思拆成几段"。
@@ -371,12 +376,16 @@ def _segments_text(message: Any, self_uin: str = "",
                 "sub_type": str(data.get("sub_type") or ""),
             })
         elif seg_type == "face":
-            parts.append("[表情]")
+            from .qq_faces import face_maps
+            name = face_maps()[1].get(str(data.get("id")))
+            parts.append(f"[{name}]" if name else "[表情]")
         elif seg_type in ("mface", "marketface"):
             parts.append("[表情包]")
             images.append({"file": str(data.get("file") or ""),
                            "url": str(data.get("url") or ""),
                            "sub_type": "sticker"})
+        elif seg_type == "video":
+            parts.append("[视频]")
         elif seg_type == "record":
             parts.append("[语音]")
         elif seg_type == "reply":
@@ -409,6 +418,90 @@ def at_self(message: Any, self_uin: str) -> bool:
             return True
     return False
 
+
+def at_others(message: Any, self_uin: str) -> bool:
+    """这条消息有没有 @ 某个**具体的人**（不是她、也不是 @全体）。
+
+    2026-12-10：群聊里最容易被漏掉的一层——两个人正在互相 @ 说话，
+    她插进去就是打断。`at_self` 只回答「叫的是不是我」，回答不了
+    「叫的是别人」，所以这里必须单独一个函数：两种情况都要能区分，
+    而"没有 at 段"既不是叫我也不是叫别人。
+    """
+    own = str(self_uin or "").strip()
+    if not isinstance(message, list):
+        return False
+    for seg in message:
+        if not isinstance(seg, dict) or seg.get("type") != "at":
+            continue
+        qq = str((seg.get("data") or {}).get("qq") or "")
+        if qq and qq != "all" and qq != own:
+            return True
+    return False
+
+#: 中点名句式里的"你"后面跟什么，才算在问别人。只认明确的征询，
+#: 不做泛泛的问号判断 —— "今天谁去吃饭？"不是在点某个人。
+_ASKING = re.compile(
+    r"(你觉得|你认为|你说呢|你说说|你怎么看|你咋看|你怎么想|你来说|你回答|"
+    r"你看呢|你什么意见|你觉得呢|你说句话)")
+
+#: 这些不是人名。昵称里出现它们时（"大家"、"各位"）不当成点名。
+_NOT_A_NAME = frozenset({
+    "大家", "各位", "你们", "我们", "他们", "她们", "有人", "谁", "别人",
+    "这里", "那边", "这个", "那个", "什么", "怎么", "为啥", "因为", "所以",
+})
+
+#: 名字后面多少个字以内出现征询词才算"点了这个人"。
+_ASK_WINDOW = 12
+
+
+#: 问句里"在发问"的硬信号。`呢` 不算 —— 陈述句尾部太常见（「我还没吃呢」）。
+_QUESTION_MARK = re.compile(r"[?？]")
+_ASK_WORD = re.compile(
+    r"(怎么|为什么|为啥|怎么办|谁|哪个|哪里|哪儿|多少|能不能|可不可以|"
+    r"有没有|是不是|要不要|会不会|行不行|有谁)")
+
+
+def group_topic_relevant(text: Any) -> bool:
+    """这句是不是在跟**群里所有人**说话（她可以接）。
+
+    2026-12-10：没被叫到、也没人在点别人时，"接不接"原先只能靠冷却兜底，
+    结果就是过了冷却的每条陈述句她都接。问句是这里唯一不用猜的信号 ——
+    有人问「谁知道」就是在等谁都能答。
+    """
+    t = str(text or "")
+    if not t:
+        return False
+    return bool(_QUESTION_MARK.search(t) or _ASK_WORD.search(t))
+
+def addressed_to_others(text: Any, known_names: Any, self_names: Any) -> bool:
+    """这句是在问**另一个人**吗（「小明你说呢」这种不带 @ 的点名）。
+
+    2026-12-10：中文群里点名很少带 @，只认 `at` 段会把最常见的场合漏掉。
+
+    三条保守规则，宁可漏判也不误伤：
+
+    - 句子里出现**她自己的名字** → 一律不算在问别人（那是叫她）；
+    - 名字至少两个字（单字昵称和普通词撞得太狠）；
+    - 名字后面 `_ASK_WINDOW` 字内要有明确征询词（见 `_ASKING`）。
+    """
+    t = str(text or "")
+    if not t:
+        return False
+    for own in (self_names or ()):
+        own = str(own or "").strip()
+        if own and own in t:
+            return False
+    for name in (known_names or ()):
+        name = str(name or "").strip()
+        if len(name) < 2 or name in _NOT_A_NAME:
+            continue
+        start = t.find(name)
+        while start >= 0:
+            window = t[start + len(name): start + len(name) + _ASK_WINDOW]
+            if _ASKING.search(window):
+                return True
+            start = t.find(name, start + 1)
+    return False
 
 def sender_display_name(raw: Dict[str, Any]) -> str:
     """从 OneBot 事件里取"这个人怎么称呼自己"。
@@ -456,12 +549,23 @@ def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, 
             self_uin=str(settings.self_uin or ""),
             quote_text=str(raw.get("_puresis_quote") or ""),
             forward_text=str(raw.get("_puresis_forward") or ""))
+        segments = raw.get("message")
+        media = []
+        if isinstance(segments, list):
+            for segment in segments:
+                if not isinstance(segment, dict) or segment.get("type") not in ("video", "record"):
+                    continue
+                data = segment.get("data") or {}
+                if isinstance(data, dict):
+                    media.append({"kind": segment["type"],
+                                  "id": str(data.get("file_id") or data.get("file") or "")[:2048]})
         is_owner = bool(owner) and user == owner
         tier = TIER_OWNER if is_owner else TIER_UNKNOWN
         base = {
             "persona_id": persona,
             "text": text,
             "images": images,
+            "media": media[:3],
             "sender_id": qq_id(user),
             # 建档用的称呼（B1 §2.1）。群名片优先于昵称，取不到就是空串。
             "sender_name": sender_display_name(raw),
@@ -479,13 +583,19 @@ def normalize_event(raw: Any, settings: QqBridgeSettings) -> Optional[Dict[str, 
             group = str(raw.get("group_id") or "")
             if not group:
                 return None
+            addressed = bool(persona and re.match(
+                rf"^{re.escape(persona)}(?:$|[\s，,！!？?。～~：:])", text))
             return dict(
                 base, kind=_GROUP_MSG,
                 contact_id=qq_id(f"group:{group}"),
                 is_group=True, group_id=group,
                 # 群聊自由发言（B3 前置）用它判断「她是被叫到的，还是自己凑上去」。
                 # 私聊分支不带这个键 —— 那个语境下「被 @"没有意义。
-                at_self=at_self(raw.get("message"), settings.self_uin),
+                at_self=(at_self(raw.get("message"), settings.self_uin)
+                         or bool(raw.get("_puresis_reply_self"))
+                         or addressed),
+                # 「他们在跟别人说话」——@ 了某个具体的人。群聊插话闸要用它。
+                at_others=at_others(raw.get("message"), settings.self_uin),
             )
         return dict(base, kind=_PRIVATE_MSG,
                     contact_id=owner_id(persona) if is_owner else qq_id(user),
@@ -723,6 +833,8 @@ class QqBridge:
                     self._cache_msg(f"q:{reply_id}", text)
             if text:
                 raw["_puresis_quote"] = text
+                raw["_puresis_reply_self"] = bool(self._settings.self_uin and
+                    self._msg_cache.get(f"author:{reply_id}") == str(self._settings.self_uin))
         if forward_id and "_puresis_forward" not in raw:
             text = self._msg_cache.get(f"f:{forward_id}", "")
             if not text:
@@ -750,6 +862,8 @@ class QqBridge:
         name = ""
         if isinstance(sender, dict):
             name = str(sender.get("card") or sender.get("nickname") or "")
+        if isinstance(sender, dict) and sender.get("user_id"):
+            self._cache_msg(f"author:{reply_id}", str(sender["user_id"]))
         quoted = data.get("raw_message") or ""
         if not quoted and isinstance(data.get("message"), list):
             quoted, _ = _segments_text(data.get("message"))
@@ -855,6 +969,7 @@ class QqBridge:
             "persona_id": event["persona_id"],
             "text": event["text"],
             "images": event["images"],
+            "media": event.get("media", []),
             "sender_id": event["sender_id"],
             # 建档时用的称呼。存进 inbox 而不是消费时再回头找原始事件：
             # inbox 可能跨重启被 drain，那时原始事件早没了。
@@ -974,6 +1089,21 @@ class QqBridge:
                 asyncio.create_task(self._refresh_friends())
             except RuntimeError:
                 pass
+        incoming = asyncio.Queue()
+
+        async def consume():
+            # get_msg needs the socket reader to dispatch its receipt.
+            while True:
+                event = await incoming.get()
+                try:
+                    await self._enrich_extras(event)
+                    self.handle_event(event)
+                except Exception:
+                    logger.exception("QQ 入站消息处理失败")
+                finally:
+                    incoming.task_done()
+
+        worker = asyncio.create_task(consume())
         try:
             async for message in connection:
                 try:
@@ -987,12 +1117,10 @@ class QqBridge:
                     continue
                 # 收包健康挂账（任何帧都算，心跳另记自评/间隔）
                 self._note_packet(raw)
-                # 引用/转发的入箱前解析（查不到原样进去，绝不拖消息入库）
-                try:
-                    await self._enrich_extras(raw)
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("引用/转发解析失败（不影响入库）: %s", exc)
-                self.handle_event(raw)
+                if incoming.qsize() >= 512:
+                    await connection.close(code=1013, reason="incoming backlog")
+                    break
+                incoming.put_nowait(raw)
         except Exception as exc:  # noqa: BLE001
             logger.warning("QQ 桥接连接异常: %s", exc)
         finally:
@@ -1000,6 +1128,9 @@ class QqBridge:
             if self._conn is connection:
                 self._conn = None
                 self._fail_pending_actions("连接断开")
+            await incoming.join()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
             self._save_state(force=True,
                              disconnected_at=datetime.now().isoformat(timespec="seconds"))
             logger.info("QQ 桥接断开，pending inbox: %d", self._gate.pending_count())
@@ -1199,8 +1330,9 @@ def _build_one_bridge(settings: QqBridgeSettings,
             return
         responder.submit(payload, contact_id)
 
-    gate = WriteGate(chat_manager.storage, on_incoming=_on_incoming)
+    gate = WriteGate(chat_manager.storage, on_incoming=_on_incoming, qq_persona=settings.persona)
     bridge = QqBridge(settings, gate, on_incoming=_on_incoming)
+    responder._qq_bridge = bridge
     bridge.responder = responder  # 供统计与测试取用
     return bridge
 

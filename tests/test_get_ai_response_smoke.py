@@ -18,7 +18,7 @@ import pytest
 from src.core.chat_manager import ChatManager
 from src.models.config import ConfigManager
 from src.models.persona import PersonaManager
-from src.models.chat_message import ChatMessage
+from src.models.chat_message import ChatMessage, ChatSession
 from src.services.storage_service import StorageService
 
 USER_MSG = ("银狼，今天 code review 学到一手很妙的重构技巧：把状态机的转移表"
@@ -48,6 +48,99 @@ def _make_chat_manager(tmp_path, monkeypatch):
         lambda: StorageService(db_path=str(tmp_path / "chats.db")),
     )
     return ChatManager(MockAPI(), PersonaManager(), ConfigManager())
+
+
+def test_fish_listens_without_offering_or_delivering_a_sticker(tmp_path, monkeypatch):
+    from src.core import tool_reply
+    from src.services import sticker_service
+    cm = _make_chat_manager(tmp_path, monkeypatch)
+    cm.switch_persona("大肥鱼")
+    cm.add_user_message("我跑到的时候舞台都拆了。你让我说完就好。")
+    monkeypatch.setattr(cm, "_spawn", lambda coro: coro.close())
+    monkeypatch.setattr(sticker_service, "offer_sticker_for_prompt",
+                        lambda **kw: {"offer": True, "tags": ["greet"]})
+
+    async def reply(manager, persona, messages, **kwargs):
+        assert "## 表情包使用指南" not in persona.system_prompt
+        return "舞台都拆了啊，你说。[sticker:greet]"
+
+    monkeypatch.setattr(tool_reply, "reply_with_tools", reply)
+    result = asyncio.run(cm.get_ai_response())
+    assert "舞台" in result.content and "[sticker:" not in result.content
+    assert cm.storage.load_session(cm.current_session.id).messages[-1].content == result.content
+
+
+def test_fish_qq_reply_sees_previous_owner_session(tmp_path, monkeypatch):
+    from src.core import tool_reply
+
+    cm = _make_chat_manager(tmp_path, monkeypatch)
+    current = cm.switch_persona("大肥鱼", contact_id="owner:大肥鱼")
+    for sid, contact, text in (("older", "owner:大肥鱼", "我想吃小鱼干。"),
+                               ("other", "qq:100001", "另一位联系人的消息")):
+        older = ChatSession(sid, sid, "大肥鱼", metadata={"contact_id": contact})
+        older.add_message(ChatMessage("assistant", text))
+        assert cm.storage.save_session(older)
+    cm.add_user_message("我也想吃。", contact_id="owner:大肥鱼")
+    monkeypatch.setattr(cm, "_spawn", lambda coro: coro.close())
+    captured = []
+
+    async def reply(manager, persona, messages, **kwargs):
+        captured.extend(messages)
+        return "给你留一半。"
+
+    monkeypatch.setattr(tool_reply, "reply_with_tools", reply)
+    result = asyncio.run(cm.get_ai_response())
+
+    assert result.content == "给你留一半。"
+    assert {"role": "assistant", "content": "我想吃小鱼干。"} in captured
+    assert all("另一位联系人的消息" not in message["content"] for message in captured)
+    assert all(m.content != "我想吃小鱼干。" for m in cm.storage.load_session(current.id).messages)
+
+
+def test_fish_adapts_casual_replies_to_the_contact_across_sessions(tmp_path, monkeypatch):
+    from src.core import tool_reply
+
+    cm = _make_chat_manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(cm, "_spawn", lambda coro: coro.close())
+    captured = []
+
+    async def reply(manager, persona, messages, **kwargs):
+        captured.append(messages[-1]["content"])
+        return "这我听见了。"
+
+    monkeypatch.setattr(tool_reply, "reply_with_tools", reply)
+    contact = "qq:100031"
+    historical = ChatSession("old-banter", "旧闲聊", "大肥鱼", metadata={"contact_id": contact})
+    for content in ("电梯提前关门，鉴定为赶着下班。", "好活，面包烤了一边。",
+                    "《雨伞》今日开播，出门就天晴。", "加购鸡蛋应该颁个奖。"):
+        historical.add_message(ChatMessage("user", content))
+        historical.add_message(ChatMessage("assistant", "说得也对。"))
+    assert cm.storage.save_session(historical)
+
+    async def fresh_reply(contact_id, text):
+        cm.current_session = cm._build_session("大肥鱼", contact_id=contact_id)
+        cm.add_user_message(text, contact_id=contact_id)
+        prior_calls = len(captured)
+        await cm.get_ai_response()
+        assert len(captured) == prior_calls + 1
+        return captured[-1]
+
+    neutral = "电梯停了一层，门开了却没有人进来。"
+    personalized = asyncio.run(fresh_reply(contact, neutral))
+    assert "你们平常会互相接梗" in personalized
+    assert "面包烤了一边" not in personalized
+    assert "[此刻" not in personalized
+    assert "你们平常会互相接梗" not in asyncio.run(fresh_reply("qq:100032", neutral))
+    assert "你们平常会互相接梗" not in asyncio.run(fresh_reply("owner:大肥鱼", neutral))
+    assert "你们平常会互相接梗" not in asyncio.run(fresh_reply(contact, "我很难过。你让我说完就好。"))
+    assert "你们平常会互相接梗" not in asyncio.run(fresh_reply(contact, "帮我算一下 3 加 7。"))
+    recall = "我平时吃甜点会配什么饮料？从你记得的内容回答。"
+    assert "你们平常会互相接梗" not in asyncio.run(fresh_reply(contact, recall))
+
+    assert "对方希望平时少接梗" in asyncio.run(fresh_reply(contact, "以后闲聊别接梗了。"))
+    assert "对方希望平时少接梗" in asyncio.run(fresh_reply(contact, neutral))
+    assert "你们平常会互相接梗" in asyncio.run(fresh_reply(contact, "以后闲聊就接梗吧。"))
+    assert "你们平常会互相接梗" in asyncio.run(fresh_reply(contact, neutral))
 
 
 def test_g1_full_pipeline_reaches_all_trigger_blocks(tmp_path, monkeypatch):

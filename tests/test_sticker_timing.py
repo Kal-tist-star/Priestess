@@ -21,6 +21,20 @@ if _ROOT not in sys.path:
 from src.services import sticker_service as svc  # noqa: E402
 
 
+def test_recommendations_only_show_offered_stickers(fake_stickers, monkeypatch):
+    monkeypatch.setattr(svc, "recommend_sticker", lambda **_: "happy")
+    text = svc.get_sticker_recommendation_text(persona="测试", tags=["sleep"])
+    assert "[sticker:sleep]" in text
+    assert "[sticker:happy]" not in text
+    assert not svc.get_sticker_recommendation_text(persona="测试", tags=["missing"])
+
+
+def test_companion_keeps_text_when_limiting_stickers():
+    text = "这句在前[表情包:meh]\n这句在后[sticker:greet]"
+    assert svc.limit_reply_stickers(text, True) == "这句在前[表情包:meh]\n这句在后"
+    assert svc.limit_reply_stickers(text, False) == "这句在前\n这句在后"
+
+
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
     """把落盘目录钉到 tmp，并清掉两级缓存（否则跨用例串味）"""

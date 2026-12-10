@@ -245,7 +245,9 @@ def test_enable_reuses_a_running_bridge(storage):
     stack = _stack([_FakeBridge("银狼", 6700), fish], chat)
     rt = _Runtime(stack)
     msg = asyncio.run(rt.enable_bridge("大肥鱼"))
-    assert "线上" in msg
+    assert "等待 NapCat 接入" in msg
+    fish.connections = 1
+    assert "QQ 已连接" in asyncio.run(rt.enable_bridge("大肥鱼"))
     assert fish.started == 0
 
 

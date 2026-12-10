@@ -146,7 +146,7 @@ def register_into(reg) -> None:
         entries=_ENTRIES, owner_only=True))
     reg.register(ToolSpec(
         name="skill_read",
-        description="读取技能目录下的参考文本（相对路径，只允许 md/txt/json/yaml/csv/toml）。",
+        description="读取技能目录下的参考文本（相对路径，只允许 md/txt/json/yaml/csv/toml）。要查某个技能里写的具体步骤或参考文件时用；只想知道有哪几个技能用 skill_list。。",
         parameters={"type": "object", "properties": {
             "name": {"type": "string", "description": "技能名"},
             "path": {"type": "string", "description": "技能目录内的相对路径"},
@@ -169,7 +169,7 @@ def register_into(reg) -> None:
     reg.register(ToolSpec(
         name="skill_update",
         description=(
-            "修改一个已有技能。必须先用 skill_load 拿到 sha256，作为 expected_sha256；"
+            "修改一个已有技能。主人说「把这个技能改一下」时用。必须先用 skill_load 拿到 sha256，作为 expected_sha256；"
             "旧版本会存进 .history。built-in 技能不能改。"
         ),
         parameters={"type": "object", "properties": {
@@ -182,7 +182,7 @@ def register_into(reg) -> None:
         entries=_ENTRIES, owner_only=True))
     reg.register(ToolSpec(
         name="skill_delete",
-        description="删除一个用户技能（移到 data/skills/.trash，不真删）。built-in 不能删。",
+        description="删除一个用户技能（移到 data/skills/.trash，不真删）。主人说「把那个技能删了」时用；built-in 不能删。",
         parameters={"type": "object", "properties": {
             "name": {"type": "string", "description": "技能名"},
         }, "required": ["name"]},

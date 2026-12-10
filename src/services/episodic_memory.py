@@ -21,6 +21,11 @@ from ..utils.contact_ids import persona_scoped_path
 from ..utils.state_lock import locked_state
 
 
+def decayed_significance(significance, days, used_count):
+    half_life = 30 + max(0, used_count) * 10
+    return significance * math.exp(-0.693 * max(0, days) / half_life)
+
+
 @dataclass
 class Episode:
     """一个情景记忆"""
@@ -42,6 +47,7 @@ class Episode:
     follow_up_revision: int = 0
     follow_up_update: str = ""
     follow_up_submission: str = ""
+    care_only: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -164,6 +170,8 @@ class EpisodicMemory:
         """
         self._refresh()
         significance = self._calculate_significance(user_msg, ai_msg, emotion)
+        if (context or {}).get("concern_matched"):
+            significance = min(1.0, significance + 0.12)
 
         submission = (context or {}).get("submission_id")
         if submission:
@@ -178,7 +186,10 @@ class EpisodicMemory:
                     self._save()
                     return ep
 
-        if significance < 0.3:  # 不够重要，不记
+        # 0.3 → 0.2（2026-12-10 压测：140 轮真实对话只留下 8 条 episode，
+        # 记忆段每轮只能看见其中 3 条；上限 _max_episodes=100 仍按显著性保留，
+        # 所以放宽录入线不会挤掉重要的那几条）
+        if significance < 0.2:  # 不够重要，不记
             return None
 
         tags = self._auto_tag(user_msg, emotion)
@@ -363,20 +374,24 @@ class EpisodicMemory:
                 ep.follow_up_resolved = True
             else:
                 ep.follow_up_due = due
+                ep.care_only = not bool(due)
                 ep.follow_up_asked = False
             ep.follow_up_revision += 1
             ep.follow_up_update = text[:200]
-        elif topic and due:
+        elif topic and (due or re.match(r"(?:我(?:很|有点|真的)?)?(?:担心|害怕|紧张|焦虑)", text)):
+            if submission_id and any(ep.follow_up_submission == submission_id for ep in self._episodes):
+                return
             if any(ep.follow_up_resolved and ep.follow_up_due == due and ep.follow_up_topic == topic
                    for ep in self._episodes):
                 return
             same = [ep for ep in self._episodes if ep.follow_up_topic == topic
                     and not ep.follow_up_resolved and (ep.follow_up_due == due or
-                    (ep.follow_up_revision and not ep.follow_up_due))]
+                    (not ep.follow_up_due and (ep.follow_up_revision or ep.care_only)))]
             if len(same) == 1:
                 ep = same[0]
                 if ep.follow_up_due != due:
                     ep.follow_up_due = due
+                    ep.care_only = not bool(due)
                     ep.follow_up_revision += 1
                     ep.follow_up_update = text[:200]
                     self._save()
@@ -385,18 +400,24 @@ class EpisodicMemory:
             self._episodes.append(Episode(timestamp=now.isoformat(), user_msg=text[:200],
                                           significance=0.6, tags=[topic],
                                           follow_up_topic=topic, follow_up_due=due,
-                                          follow_up_submission=submission_id))
+                                          follow_up_submission=submission_id,
+                                          care_only=not bool(due)))
             self._episodes = self._episodes[-self._max_episodes:]
         else:
             return
         self._save()
+
+    def open_concerns(self):
+        self._refresh()
+        return [ep for ep in reversed(self._episodes)
+                if ep.follow_up_topic and not ep.follow_up_resolved]
 
     def get_follow_ups(self, now=None) -> List[Episode]:
         self._refresh()
         now = now or datetime.now()
         due = []
         for ep in self._episodes:
-            if ep.follow_up_resolved or ep.follow_up_asked:
+            if ep.follow_up_resolved or ep.follow_up_asked or ep.care_only:
                 continue
             if not ep.follow_up_topic and not any(tag in ep.tags for tag in _FOLLOW_UP_TAGS):
                 continue
@@ -411,11 +432,12 @@ class EpisodicMemory:
                 continue
         return due
 
-    def follow_up_current(self, result, *, delivered=False):
+    def follow_up_current(self, result, *, delivered=False, allowed=None):
         self._refresh()
         return any(ep.timestamp == result["episode"] and not ep.follow_up_resolved
                    and (delivered or not ep.follow_up_asked)
-                   and ep.follow_up_revision == result["revision"] for ep in self._episodes)
+                   and ep.follow_up_revision == result["revision"]
+                   and (allowed is None or allowed(ep)) for ep in self._episodes)
 
     @locked_state
     def mark_asked(self, result):
@@ -446,9 +468,7 @@ class EpisodicMemory:
                 days = (now - ep_time).days
                 # 遗忘曲线：30天半衰期，**真用上过**的记忆衰减更慢
                 #（2026-10-27 回访闭环：信号从"被想起"换成"回复里用上"）
-                half_life = 30 + ep.used_count * 10
-                decay = math.exp(-0.693 * days / half_life)
-                return ep.significance * decay
+                return decayed_significance(ep.significance, days, ep.used_count)
             except Exception:
                 return ep.significance
 

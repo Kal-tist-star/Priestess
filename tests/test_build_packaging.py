@@ -126,6 +126,9 @@ def test_make_staging_builds_empty_db_and_scrubbed_settings(tmp_path, monkeypatc
     )
     # 偏好还在（新装用户不至于拿到白板）
     assert data.get("ui"), "settings 的 ui 段被清空了 —— 脱敏只该动凭证字段"
+    assert data["chat"]["game_mode_enabled"] is False
+    assert data["chat"]["default_persona"] == "大肥鱼"
+    assert data["voice"]["gpt_sovits_enabled"] is True
     assert out["personas"].read_text(encoding="utf-8").strip() == "{}"
 
 

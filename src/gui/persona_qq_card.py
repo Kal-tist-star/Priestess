@@ -19,14 +19,17 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QPushButton
 
 from ..services.bridge_control import ACTION_DISABLE, ACTION_ENABLE, BridgeControl
+from ..services.napcat_launcher import (
+    _SIDECAR_DIR, configure_local_onebot, is_napcat_directory, launch_qq,
+    napcat_account_row, resolve_napcat, scan_qq_process,
+)
+from ..services.qq_bridge import QqBridgeSettings
 from ..utils.path_utils import data_root
 
 logger = logging.getLogger(__name__)
@@ -40,9 +43,7 @@ _STATE_BUSY = "busy"
 # NapCat 侧车的默认入口。配置里 `launcher` / `launcher_task` 是可选字段，
 # 而整份配置会被 `save_config()` 重写 —— 界面上没露过面的键有丢的风险，
 # 丢了以后按钮就静默变成"点了没反应"。这里给本机那份侧车兜底：目录在就认。
-_SIDECAR_DIR = Path(r"D:\AI\napcat\shell-dafeiyu")
-_SIDECAR_TASK = "PuresisNapCatDafeiyu"
-_SIDECAR_BAT = "start-dafeiyu-qq.bat"
+
 
 
 class PersonaQqCardMixin:
@@ -73,48 +74,13 @@ class PersonaQqCardMixin:
             return _STATE_READY, f"上次失败：{why}"
         return _STATE_READY, "点一下接上 QQ"
 
-    def _qq_persona_row(self, persona: str) -> dict:
-        """这个角色在 `qq_bridges` 里那一条（没有就空 dict）。"""
-        cfg = getattr(self, "config_manager", None)
-        if cfg is None:
-            return {}
-        try:
-            rows = list(cfg.get("qq_bridges", []) or [])
-        except Exception:  # noqa: BLE001
-            rows = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            name = str(row.get("persona") or row.get("bridge_id") or "").strip()
-            if name == persona:
-                return row
-        return {}
-
     def _qq_persona_configured(self, persona: str) -> bool:
-        """这个角色**能不能真的连** —— 不只是"有条目"。
-
-        判据是「有这条 且 号与 token 都填了」。只写了 `{bridge_id: dafeiyu}`
-        这种空壳条目不算：按钮显示「连QQ」而点下去必然被 validate 打回，
-        比直接显示「＋QQ」让人去补更让人困惑。
-
-        不能用 `bridge_settings_list()`：它按 `enabled` 过滤，一个配好了但
-        暂时关着的号会被当成"没配"，用户会以为自己填的东西丢了。
-        """
-        row = self._qq_persona_row(persona)
-        if row:
-            uin = str(row.get("self_uin") or "").strip()
-            token = str(row.get("token") or "").strip()
-            return bool(uin and token)
-        cfg = getattr(self, "config_manager", None)
-        try:
-            main = (cfg.get("qq_bridge", {}) or {}) if cfg is not None else {}
-        except Exception:  # noqa: BLE001
-            main = {}
-        if str((main or {}).get("persona") or "").strip() != persona:
-            return False
-        # 主桥（`qq_bridge` 那块）只要 persona 对上就算配好 —— 它的 token
-        # 早就在，从来不用界面填。
-        return True
+        """连接需要已配置机器人 QQ 号、主人 QQ 号和 Token。"""
+        row = self._login_options(persona)
+        base = self.config_manager.get("qq_bridge", {}) or {}
+        return all(str(value or "").strip() for value in (
+            row.get("self_uin"), row.get("token"), row.get("owner_uin") or base.get("owner_uin"),
+        ))
 
     def _qq_bridge_listening(self, persona: str) -> bool:
         """core 的桥状态文件：**真的有人连上来**才算在线。
@@ -233,110 +199,90 @@ class PersonaQqCardMixin:
     def _on_qq_button_clicked(self, persona_name: str) -> None:
         state, _hint = self._qq_persona_state(persona_name)
         if state == _STATE_NONE:
-            if self._qq_setup_dialog(persona_name):
-                self._submit_qq_action(persona_name, ACTION_ENABLE)
-            return
+            if not self._qq_setup_dialog(persona_name):
+                return
         if state == _STATE_ONLINE:
             self._submit_qq_action(persona_name, ACTION_DISABLE)
             return
-        # 先把 QQ 那侧拉起来（配了启动脚本才做），再让 core 开监听
-        self._launch_qq_client(persona_name)
-        self._submit_qq_action(persona_name, ACTION_ENABLE)
+        dialogs = getattr(self, "_qq_login_dialogs", {})
+        if persona_name in dialogs:
+            dialogs[persona_name].raise_()
+            dialogs[persona_name].activateWindow()
+            return
+        if state != _STATE_BUSY:
+            self._connect_qq(persona_name)
+        self._show_qq_login(persona_name)
+
+    def _connect_qq(self, persona):
+        if not hasattr(self, "_qq_launch_errors"):
+            self._qq_launch_errors = {}
+        self._qq_launch_errors.pop(persona, None)
+        if self._launch_qq_client(persona) is not False:
+            self._submit_qq_action(persona, ACTION_ENABLE)
+
+    def _login_options(self, persona):
+        return napcat_account_row(self.config_manager, persona)
+
+    def _show_qq_login(self, persona):
+        from .qq_login import QqLoginDialog
+        row = self._login_options(persona)
+        folder, _ = resolve_napcat(row, persona, sidecar_dir=_SIDECAR_DIR)
+        cfg = self.config_manager
+
+        def save_folder(value):
+            instance = Path(value)
+            if not is_napcat_directory(instance):
+                raise ValueError("请选择包含 napcat.mjs 或 config/webui.json 的 NapCat 实例目录")
+            current = self._login_options(persona)
+            base = cfg.get("qq_bridge", {}) or {}
+            bridge = QqBridgeSettings.from_dict({**base, **current, "enabled": True})
+            bridge.validate()
+            configure_local_onebot(instance, persona, str(bridge.self_uin),
+                                   bridge.listen_port, bridge.token)
+            updated = dict(current, napcat_dir=str(instance))
+            selected, _ = resolve_napcat(updated, persona, sidecar_dir=_SIDECAR_DIR)
+            previous, _ = resolve_napcat(current, persona, sidecar_dir=_SIDECAR_DIR)
+            if previous is None or selected.resolve() != previous.resolve():
+                updated.pop("launcher", None)
+                updated.pop("launcher_task", None)
+            rows = list(cfg.get("qq_bridges", []) or [])
+            for i, item in enumerate(rows):
+                if isinstance(item, dict) and (item.get("persona") or item.get("bridge_id")) == persona:
+                    rows[i] = updated
+                    cfg.set("qq_bridges", rows)
+                    break
+            else:
+                cfg.set("qq_bridge", updated)
+            return selected
+
+        dialog = QqLoginDialog(self, persona, folder / "cache" / "qrcode.png" if folder else None,
+                               lambda: self._qq_bridge_listening(persona),
+                               lambda: self._qq_control_latest(persona), save_folder,
+                               reconnect=lambda: self._connect_qq(persona),
+                               launch_error=lambda: getattr(self, "_qq_launch_errors", {}).get(persona),
+                               process_scan=self._qq_process_scan,
+                               clear_launch_error=lambda: getattr(self, "_qq_launch_errors", {}).pop(persona, None))
+        if not hasattr(self, "_qq_login_dialogs"):
+            self._qq_login_dialogs = {}
+        self._qq_login_dialogs[persona] = dialog
+        dialog.finished.connect(lambda _: self._qq_login_dialogs.pop(persona, None))
+        dialog.show()
 
     def _qq_process_scan(self) -> str:
-        """看看 QQ 现在是个什么状态。
-
-        返回 `hooked`（NapCat 的 hook 已经注进去了）/ `bare`（QQ 开着但没带
-        NapCat —— 这种连不上，得先关掉重开）/ `none`（根本没开）。
-
-        只看进程名不够：用户随手双击 QQ 图标就有一个 `QQ.exe`，那种是不会连
-        OneBot 的。判据是进程里有没有加载 NapCat 的 hook 模块。
-        """
-        try:
-            import psutil
-        except Exception:  # noqa: BLE001 —— 没装 psutil 就退回只看进程名
-            try:
-                out = subprocess.run(
-                    ["tasklist", "/FI", "IMAGENAME eq QQ.exe", "/NH"],
-                    capture_output=True, text=True, timeout=3,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                return "bare" if "QQ.exe" in (out.stdout or "") else "none"
-            except Exception:  # noqa: BLE001
-                return "none"
-        found_bare = False
-        for proc in psutil.process_iter(["pid", "name"]):
-            if (proc.info.get("name") or "").lower() != "qq.exe":
-                continue
-            found_bare = True
-            try:
-                for mm in proc.memory_maps():
-                    if "napcat" in (mm.path or "").lower():
-                        return "hooked"
-            except (psutil.AccessDenied, psutil.NoSuchProcess):
-                continue
-        return "bare" if found_bare else "none"
+        return scan_qq_process()
 
     def _qq_client_running(self) -> bool:
         """NapCat 已经注进去了没 —— 注进去了就别再开第二个。"""
         return self._qq_process_scan() == "hooked"
 
-    def _launch_qq_client(self, persona_name: str) -> None:
-        """点「连QQ」时顺手把 QQ/NapCat 拉起来。
+    def _launch_qq_client(self, persona_name: str):
+        def report(text):
+            self._qq_launch_errors[persona_name] = text
+            logger.warning("角色 %s 的 NapCat 启动失败：%s", persona_name, text)
+            self._toast_qq(text)
 
-        只做一件事：把配置里写的启动脚本送出去 —— 脚本自己提权（弹一次 UAC），
-        这里不碰 UAC。没配脚本 / 脚本不存在 / 已经注好了，都静默跳过。
-        最麻烦的是「裸 QQ 开着」：那玩意儿不连 OneBot，还得先让用户关掉。
-        """
-        row = self._qq_persona_row(persona_name)
-        raw = str((row or {}).get("launcher") or "").strip()
-        task = str((row or {}).get("launcher_task") or "").strip()
-        if not raw and not task:
-            # 配置里没这两项时，本机那份 NapCat 侧车兜底（见模块顶部常量）。
-            sidecar = _SIDECAR_DIR / _SIDECAR_BAT
-            if sidecar.is_file():
-                raw, task = str(sidecar), _SIDECAR_TASK
-                logger.info("QQ 按钮：%s 配置里没写启动器，改用侧车兜底 %s", persona_name, task)
-        if not raw and not task:
-            return
-        script = Path(raw) if raw else None
-        if script is not None and not script.is_file():
-            logger.warning("QQ 按钮：启动脚本不存在：%s", raw)
-            script = None
-            if not task:
-                return
-        state = self._qq_process_scan()
-        if state == "hooked":
-            logger.info("QQ 按钮：%s 的 NapCat 已经在跑了，不重复启动", persona_name)
-            return
-        if state == "bare":
-            # 裸 QQ 占着单实例锁，这时候再点启动只会被它吃掉参数、hook 注不进去。
-            self._toast_qq("QQ 已经开着但没带 NapCat，先把它关掉再点")
-            logger.warning("QQ 按钮：%s 有一个裸 QQ 在跑（没注入 hook），跳过启动",
-                           persona_name)
-            return
-        if task:
-            # 计划任务是「最高权限 + 隐藏窗口」的入口：不弹 UAC、不留黑窗口。
-            try:
-                done = subprocess.run(
-                    ["schtasks", "/run", "/tn", task],
-                    capture_output=True, text=True, timeout=10,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                if done.returncode == 0:
-                    logger.info("QQ 按钮：%s 的计划任务 %s 已触发", persona_name, task)
-                    return
-                logger.warning("QQ 按钮：计划任务 %s 没跑起来：%s", task,
-                               ((done.stdout or "") + (done.stderr or "")).strip()[:200])
-            except Exception as exc:  # noqa: BLE001 —— 回退到直接开脚本
-                logger.warning("QQ 按钮：触发计划任务 %s 失败：%s", task, exc)
-        if script is None:
-            return
-        try:
-            os.startfile(str(script))  # noqa: S606 —— 用户自己填的本地脚本
-            logger.info("QQ 按钮：%s 的启动脚本已送出（%s）", persona_name, script)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("QQ 按钮：没能启动 QQ（%s）：%s", raw, exc)
+        return launch_qq(self._login_options(persona_name), persona_name,
+                         sidecar_dir=_SIDECAR_DIR, scan=self._qq_process_scan, status=report)
 
     def _submit_qq_action(self, persona_name: str, action: str) -> None:
         try:
@@ -369,18 +315,20 @@ class PersonaQqCardMixin:
         第二个号必须另开一个 NapCat 实例并把它反向 WS 指到这里的端口 ——
         一个 NapCat 只管一个号，这点在对话框里写清楚，不然会以为填错号了。
         """
-        from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout,
-                                     QLabel, QLineEdit, QVBoxLayout)
+        from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                                     QLabel, QLineEdit, QHBoxLayout, QVBoxLayout, QWidget)
+        from .glass_decor import apply_glass
 
         dlg = QDialog(self)
+        dlg.setObjectName("GlassSurface")
         dlg.setWindowTitle(f"给 {persona_name} 接 QQ")
         dlg.setMinimumWidth(380)
         outer = QVBoxLayout(dlg)
         outer.setContentsMargins(18, 16, 18, 14)
         outer.setSpacing(10)
 
-        tip = QLabel("填这个角色自己的号。一个 NapCat 只管一个号，"
-                     "所以要另开一个 NapCat 实例，把它连到下面的端口。")
+        tip = QLabel("给这个角色分配一个 QQ 号和一个 NapCat 实例。"
+                     "选择本机 NapCat 目录后，保存时会为它配置反向连接。")
         tip.setWordWrap(True)
         outer.addWidget(tip)
 
@@ -388,39 +336,80 @@ class PersonaQqCardMixin:
         form.setSpacing(8)
         uin = QLineEdit()
         uin.setPlaceholderText("例如 1234567890")
+        owner = QLineEdit()
+        owner.setPlaceholderText("你用来与角色聊天的 QQ 号")
         port = QLineEdit()
         port.setPlaceholderText("6701")
         token = QLineEdit()
+        token.setEchoMode(QLineEdit.EchoMode.Password)
         token.setPlaceholderText("和那个 NapCat 里填的一致")
         launcher = QLineEdit()
         launcher.setPlaceholderText("可留空。填了就能点「连QQ」自动开 QQ")
+        folder_input = QLineEdit()
+        folder_input.setPlaceholderText("已安装的 NapCat 实例目录")
+        browse = QPushButton("选择目录")
+        def choose_directory():
+            selected = QFileDialog.getExistingDirectory(dlg, "选择 NapCat 实例目录", folder_input.text())
+            if selected:
+                folder_input.setText(selected)
+        browse.clicked.connect(choose_directory)
+        folder_fields = QWidget()
+        folder_layout = QHBoxLayout(folder_fields)
+        folder_layout.setContentsMargins(0, 0, 0, 0)
+        folder_layout.addWidget(folder_input)
+        folder_layout.addWidget(browse)
         # 之前填过的带出来，免得每次从头输（缺的那项留空让人补）
-        row = self._qq_persona_row(persona_name)
+        row = self._login_options(persona_name)
+        base = self.config_manager.get("qq_bridge", {}) or {}
+        owner.setText(str(row.get("owner_uin") or base.get("owner_uin") or ""))
+        folder, _ = resolve_napcat(row, persona_name, sidecar_dir=_SIDECAR_DIR)
+        if folder:
+            folder_input.setText(str(folder))
         if row:
             uin.setText(str(row.get("self_uin") or ""))
             port.setText(str(row.get("listen_port") or ""))
             token.setText(str(row.get("token") or ""))
             launcher.setText(str(row.get("launcher") or ""))
         form.addRow("QQ 号", uin)
+        form.addRow("主人 QQ 号", owner)
         form.addRow("监听端口", port)
         form.addRow("Token", token)
+        form.addRow("NapCat 目录", folder_fields)
         form.addRow("启动脚本", launcher)
+        for field in (uin, owner, port, token, folder_input, launcher):
+            field.setObjectName("GlassInput")
+        browse.setObjectName("GlassSecondaryBtn")
+        tip.setObjectName("GlassSettingHint")
         outer.addLayout(form)
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                | QDialogButtonBox.StandardButton.Cancel)
         box.accepted.connect(dlg.accept)
         box.rejected.connect(dlg.reject)
+        box.button(QDialogButtonBox.StandardButton.Ok).setObjectName("GlassPrimaryBtn")
+        box.button(QDialogButtonBox.StandardButton.Cancel).setObjectName("GlassSecondaryBtn")
         outer.addWidget(box)
+        apply_glass(dlg)
 
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
 
         uin_text = uin.text().strip()
         port_text = port.text().strip() or "6701"
+        owner_text = owner.text().strip()
         token_text = token.text().strip()
-        if not uin_text or not token_text:
-            self._toast_qq("QQ 号和 Token 都得填")
+        if any(not value.isascii() or not value.isdecimal() for value in (uin_text, owner_text)):
+            self._toast_qq("请填写有效的机器人 QQ 号和主人 QQ 号")
+            return False
+        if uin_text == owner_text:
+            self._toast_qq("机器人 QQ 号和主人 QQ 号需要分开")
+            return False
+        folder_text = folder_input.text().strip()
+        if folder_text and not token_text:
+            from secrets import token_urlsafe
+            token_text = token_urlsafe(24)
+        if not token_text:
+            self._toast_qq("请填写与外部 NapCat 一致的 Token")
             return False
         try:
             port_num = int(port_text)
@@ -430,7 +419,8 @@ class PersonaQqCardMixin:
 
         try:
             self._qq_save_bridge_config(persona_name, uin_text, port_num,
-                                        token_text, launcher.text().strip())
+                                        token_text, launcher.text().strip(), owner=owner_text,
+                                        folder=folder_text)
         except Exception as exc:  # noqa: BLE001
             self._toast_qq(f"没存进去：{exc}")
             return False
@@ -438,22 +428,36 @@ class PersonaQqCardMixin:
 
     def _qq_save_bridge_config(self, persona_name: str, uin: str,
                                port: int, token: str,
-                               launcher: str = "") -> None:
+                               launcher: str = "", *, owner: str, folder: str = "") -> None:
         """把这条写进 `settings.json` 的 `qq_bridges`（存在就改，没有就加）。"""
         cfg = self.config_manager
         rows = list(cfg.get("qq_bridges", []) or [])
         base = cfg.get("qq_bridge", {}) or {}
+        if not 1 <= port <= 65535:
+            raise ValueError("监听端口必须在 1 到 65535 之间")
+        if not rows and base.get("enabled") and base.get("persona") and base.get("self_uin"):
+            rows.append(dict(base, bridge_id=base.get("bridge_id") or base["persona"]))
         entry = {
             "bridge_id": persona_name,
             "enabled": True,
             "persona": persona_name,
             "self_uin": uin,
+            "owner_uin": owner,
             "listen_port": port,
             "token": token,
             "mode": base.get("mode", "L2"),
         }
-        if launcher:
-            entry["launcher"] = launcher
+        entry["launcher"] = launcher
+        entry["napcat_dir"] = folder
+        for other in rows:
+            if not isinstance(other, dict) or persona_name == (other.get("persona") or other.get("bridge_id")):
+                continue
+            if str(other.get("self_uin") or "") == uin:
+                raise ValueError("这个 QQ 号已绑定其他角色")
+            if str(other.get("listen_port") or base.get("listen_port") or 6700) == str(port):
+                raise ValueError("这个监听端口已被其他角色使用")
+        if folder:
+            configure_local_onebot(Path(folder), persona_name, uin, port, token)
         hit = False
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
@@ -466,5 +470,4 @@ class PersonaQqCardMixin:
         if not hit:
             rows.append(entry)
         cfg.set("qq_bridges", rows)
-        cfg.save_config()
         logger.info("QQ 按钮：%s 的号已写进配置（端口 %s）", persona_name, port)

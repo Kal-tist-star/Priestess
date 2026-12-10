@@ -29,9 +29,9 @@ _EMBED_BATCH = 16
 _DIM = 1024
 
 
-def _model_dir():
+def _model_dir(root=None):
     return (os.environ.get(_ENV_MODEL)
-            or os.path.join(str(project_root()), "models", "bge-m3"))
+            or os.path.join(str(root or project_root()), "models", "bge-m3"))
 
 
 def _pick_device():

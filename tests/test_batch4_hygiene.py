@@ -19,8 +19,8 @@ def _item(key, status):
 
 
 def test_h1_blocking_keys_are_the_silent_killers():
-    assert BLOCKING_KEYS == frozenset({"database", "backup", "api_key"}), (
-        "阻断级清单变了——动它要有事故依据（库/备份/密钥是静默杀手的史册）"
+    assert BLOCKING_KEYS == frozenset({"db", "backup", "api"}), (
+        "数据库、备份和当前模型配置必须使用健康检查结果中的实际键"
     )
 
 

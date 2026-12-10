@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QScrollArea,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -144,11 +145,10 @@ class StatusPanel(QWidget):
         ))
         self._add_card(layout, "心情", (
             ("当前", self._mood_now),
-            ("影响", self._mood_modifiers),
-            ("回复档", self._mood_profile),
+
         ))
         self._add_card(layout, "主动性", (
-            ("倾向", self._proactive_bias),
+
             ("上次", self._proactive_last),
             ("下次最早", self._proactive_next),
         ))
@@ -167,6 +167,19 @@ class StatusPanel(QWidget):
             ("最近事件", self._screen_last_event),
             ("游戏", self._screen_game),
         ))
+        extra = QPushButton("技术详情")
+        extra.setCheckable(True)
+        extra.setObjectName("GlassSecondaryBtn")
+        layout.addWidget(extra)
+        technical = QWidget()
+        fields = QVBoxLayout(technical)
+        self._add_card(fields, "回复参数", (
+            ("影响", self._mood_modifiers), ("回复档", self._mood_profile),
+            ("主动倾向", self._proactive_bias),
+        ))
+        layout.addWidget(technical)
+        technical.hide()
+        extra.toggled.connect(technical.setVisible)
         layout.addStretch()
 
         scroll.setWidget(body)
@@ -282,10 +295,14 @@ class StatusPanel(QWidget):
 
     def _life_recent(self) -> str:
         life = self._cm._get_life_sim(self._persona)
-        events = life.recent_events(within_hours=24.0, limit=1) or []
+        events = life.recent_events(within_hours=24.0, limit=3) or []
         if not events:
             return "最近 24 小时没有事件"
-        event = events[-1]
+        return "\n".join(self._describe_event(event) for event in reversed(events))
+
+    @staticmethod
+    def _describe_event(event):
+
         # activity 是短标签（如「翻来覆去睡不着」）；text 是那句长描写，
         # 与「现在」重复度太高，抽屉里只留短标签 + 时间
         what = event.get("activity") or event.get("text") or "有事件"
@@ -334,7 +351,7 @@ class StatusPanel(QWidget):
         profile = self._cm._get_behavior_profile(self._persona)
         bias = float(profile.proactive_bias)
         gap = int(proactive_gap_seconds(bias)) // 60
-        return f"{bias:.2f}（约 {gap} 分钟一次）"
+        return f"{bias:.2f}（最短间隔约 {gap} 分钟）"
 
     def _proactive_last(self) -> str:
         last = self._cm._get_proactive(self._persona).last_proactive_at()

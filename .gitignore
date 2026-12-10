@@ -28,6 +28,8 @@ assets/*
 !assets/chibi/
 !assets/decoration/
 !assets/icon.ico
+!assets/qq/
+!assets/fish_room/
 
 # ---- 构建产物 ----
 dist/
@@ -58,5 +60,7 @@ venv/
 
 # 运行时角色锁（core 守护进程持有）
 instance-core.lock
+instance-core-supervisor.lock
+config/settings.json.lock
 *.bak*
 *_dsh_*

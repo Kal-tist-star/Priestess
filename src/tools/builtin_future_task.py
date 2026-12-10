@@ -163,7 +163,7 @@ def register_into(reg) -> None:
         entries=("chat", "qq"), owner_only=True))
     reg.register(ToolSpec(
         name="future_task_cancel",
-        description="撤掉一条还没执行的定时任务（给 id）。正在执行/已完成的不撤。",
+        description="撤掉一条还没执行的定时任务（给 id）。主人说「那个定时任务取消掉」时用；正在执行/已完成的不撤。",
         parameters={"type": "object", "properties": {
             "id": {"type": "string", "description": "任务 id（future_task_list 能看到）"},
         }, "required": ["id"]},

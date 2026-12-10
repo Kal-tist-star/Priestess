@@ -12,10 +12,6 @@
 
 ![主界面 · 深色 · 银狼](docs/screenshots/main-silverwolf-dark.png)
 
-桌面宠物（逐帧动画，抓帧 40 张中 31 张互异）：
-
-![桌宠 · 凯尔希帧动画](docs/screenshots/pet-kelsier-frames.png)
-
 > 演示图由 `python scripts/preview_readme.py` 在离线沙箱生成（不连网 / 不写真实数据），界面改版后可重跑覆盖。
 
 ## 功能特性
@@ -64,6 +60,20 @@
 - 启动健康自检；启动 Toast 摘要上次异常
 - 崩溃摘要：`crash.log` 自动轮转（只保留一份 `.1`）、按仓内帧聚合、每日简报「昨日异常」段
 - 依赖锁定 `requirements.lock`（2026-09-21 冻结，2026-10-19 随 SDK/Qt6 两批更新）可精确复现环境
+
+### QQ 扫码与角色见闻
+
+- 首次接入前准备 QQ 与 NapCat Shell。在角色卡点「＋QQ」，填写机器人 QQ 号和主人 QQ 号，选择包含 `napcat.mjs` 或 `config/webui.json` 的本机实例目录。选择本机目录时可留空 Token，程序会生成它，并在所选账号的 OneBot 配置中写入回环连接。
+- 保存后在程序内扫码。大肥鱼可探测程序旁的 `NapCat` 目录、当前用户的 `Programs/NapCat` 安装目录以及原有实例。其他角色从各自的登录窗选择实例。同一电脑上的外部托管实例也可填写现有端口和 Token。切换已运行的实例配置后，如桥未上线，重开对应 NapCat 后点「重试连接」。「获取新二维码」需要该实例的本机 WebUI 可用。
+- QQ 语音使用本机 Whisper。视频使用 FFmpeg、FFprobe 抽帧并分离音轨，图像描述沿用现有视觉模型。公开 B 站视频工具按分集读取可匿名访问的视频流。
+- 「角色见闻」可以在程序内阅读网页并保存正文摘录，也可以绑定 ADB 设备阅读 B 站和抖音前台文字。大肥鱼的小小房间展示当前心情、活动和作品。跨日笔记默认关闭，可在「跨日作品书架」开启。
+- 房间移植自 [大肥鱼 AstrBot](https://github.com/whyever77/dafeiyu-astrbot)，画面和交互已为桌面端调整。角色参考作者为 [YunYueSama](https://github.com/YunYueSama/codex-deepseek-pet)，随附原署名和许可文件。
+
+### 心境与后台常驻
+
+- 共情判断在本机使用当前一轮情绪、对话意图和未结牵挂。主人私聊的新忧虑可跨天保留，已预约的回访优先于后台写作，未约定时间的忧虑留在当前会话的表达判断中。相应记录在「小小房间」可见。
+- 「设置 → 外观设置 → 后台运行」可打开 Windows 登录后自启。Core 会从异常退出中恢复，并尝试启动配置为启用、具备启动器的 NapCat。QQ 登录凭据失效时，从角色卡重新扫码。
+- 重启后继续处理待送队列。若 Core 恰在外发时退出，已开始发送但未收到确认的 QQ 消息和空间说说会标为状态未知，核对渠道结果后可人工处理。
 
 ## 安装指南
 
@@ -213,13 +223,14 @@ ai_chat_companion/
    - 在主窗口中集成
 
 ### 打包发布
-```bash
-# 安装打包工具
-pip install pyinstaller
 
-# 打包为可执行文件 (spec 路径全部相对化, 换机器可直接构建)
-pyinstaller Puresis.spec          # 产物: dist/Puresis/Puresis.exe (onedir)
+公开包预置大肥鱼、她的头像和桌宠，以及 CatBar 语音运行时。QQ 和模型凭据由接收者自行配置。构建完成后分发整个 `dist/Puresis` 目录。
+
+```powershell
+python scripts/build.py --skip-models
 ```
+
+构建脚本默认读取项目旁的 `GPT-SoVITS-1007-cu124`。语音安装在别处时，用 `--voice-runtime` 指定其目录。
 
 ## 常见问题
 

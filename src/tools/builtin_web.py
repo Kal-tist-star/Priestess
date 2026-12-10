@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 # 真实内网设备会占的段（私有地址是 10/8、172.16/12、192.168/16），放行不放松
 # SSRF 主防线 —— 真正的内网段仍然全拒。
 _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_FAKE_IPV6_NET = ipaddress.ip_network("2001:2::/48")
 
 
 def _blocked_ip(ip) -> bool:
@@ -125,13 +126,19 @@ def _private_reason(host: str) -> str:
         infos = socket.getaddrinfo(host, None)
     except OSError:
         return ""
+    addresses = set()
     for info in infos:
         try:
-            ip = ipaddress.ip_address(info[4][0])
+            addresses.add(ipaddress.ip_address(info[4][0]))
         except ValueError:
             continue
-        if _blocked_ip(ip):
-            return f"不许访问内网地址（{host}）"
+    # 双栈代理会成对使用这两个基准测试网段。只有整组回答都来自映射池时，
+    # 才认可 IPv6 映射；单独的 IPv6 回答或混入真实内网地址仍按原规则拒绝。
+    if (any(ip in _FAKE_IP_NET for ip in addresses)
+            and all(ip in _FAKE_IP_NET or ip in _FAKE_IPV6_NET for ip in addresses)):
+        return ""
+    if any(_blocked_ip(ip) for ip in addresses):
+        return f"不许访问内网地址（{host}）"
     return ""
 
 
@@ -342,7 +349,32 @@ async def _open_url(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
 # ── 注册 ────────────────────────────────────────────────────
 
 
+async def _watch_public_video(args, ctx):
+    from ..services.bili_direct import watch_public_clip
+    try:
+        result = await asyncio.to_thread(watch_public_clip, str(args.get("url") or ""),
+                                         int(args.get("page") or 1))
+        return ToolResult.done(result, audit_text="已读取 B 站视频")
+    except Exception as exc:
+        return ToolResult.fail(f"视频读取失败：{exc}")
+
+
 def register_into(reg) -> None:
+    reg.register(ToolSpec(
+        name="watch_bili_video", description="查看公开 B 站视频前五分钟的抽帧和语音。主人发来 B 站链接并问「这视频讲什么」时用，有结果后再谈内容。",
+        parameters={"type": "object", "properties": {
+            "url": {"type": "string", "description": "含 BV 号的 B 站原链接"},
+            "page": {"type": "integer", "description": "分集序号，默认 1"}},
+            "required": ["url"]}, group=GROUP_WEB, handler=_watch_public_video,
+        danger=DANGER_SAFE, timeout=240,
+    ))
+    from ..services.phone_feed import phone_tool
+    from .spec import DANGER_CONFIRM
+    reg.register(ToolSpec(
+        name="read_phone_feed", description="读取已绑定模拟器中 B 站或抖音的前台文字，可上滑一页。主人问「我手机屏幕上是什么」「帮我看看那条动态」时用；只按实际读到的内容回答。",
+        parameters={"type": "object", "properties": {"next_item": {"type": "boolean", "description": "为真时先上滑一次，默认只读当前画面"}}},
+        handler=phone_tool, danger=DANGER_CONFIRM, group=GROUP_WEB, owner_only=True,
+    ))
     reg.register(ToolSpec(
         name="web_search",
         description=(

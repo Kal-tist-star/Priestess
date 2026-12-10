@@ -70,11 +70,7 @@ def test_gd1_persona_manager_loads_dafeiyu(tmp_path):
 # ══════════════════════════════════════════════════════════
 
 def test_gd2_system_prompt_carries_the_approved_traits():
-    """2026-10-25 用户三点定稿逐项钉死；丢任何一项她就不是定稿的那条鱼。
-
-    心声形态 2026-10-26 由用户改版：文字括号（……）→ 表情包标记
-    [表情包:bqb_xxx]——频率口径（三四条一次）不变。
-    """
+    """保留角色特质，让运行时的候选决定是否配图。"""
     sp = _sys_prompt()
     # ① 毒度：真毒舌 + 只毒主人 + 「哦。」常规武器 + 恼羞成怒
     assert "只毒主人" in sp
@@ -85,29 +81,22 @@ def test_gd2_system_prompt_carries_the_approved_traits():
     assert "0.3秒" in sp
     assert "本鱼" in sp
     assert "才不是大肥鱼" in sp
-    # ③ 思维链心声 = 表情包标记（bqb_toukan 是心声图代表）+ 三四条漏一次
-    assert "[表情包:bqb_" in sp
-    assert "bqb_toukan" in sp and "bqb_ganfan" in sp
-    assert "三四条" in sp
-    # 其余不变项：25 字短句 + 喂食梗
-    assert "25 字" in sp
+    assert "本轮给了可用贴纸" in sp
+    assert "[表情包:bqb_" not in sp
+    assert "三四条" not in sp
+    assert "认真说" in sp
     for food in ("小鱼干", "蛋糕", "团子", "钻石"):
         assert food in sp, f"喂食梗缺 {food}"
 
 
 def test_gd2b_constraints_echo_the_traits():
-    """PERSONA_DETAILS.constraints 是语音服务等模块的人设摘要——三点同样必须在。
-
-    「三四条里漏一次」钉频率下限、「条条都漏就不值钱了」钉上限——只钉前者，
-    把后半句删掉的变异测不出来（2026-10-25 变异 M7 实证）。
-    """
+    """人设摘要应与正式聊天使用相同的表情条件。"""
     c = "；".join(PERSONA_DETAILS["dafeiyu"]["constraints"])
     assert "只对主人" in c
     assert "叫名字" in c
-    assert "三四条里漏一次" in c
-    assert "条条都漏就不值钱了" in c
-    assert "[表情包:bqb_toukan]" in c, "constraints 的心声条目也要是表情包形态"
-    assert "25字" in c
+    assert "本轮提供了合适的贴纸" in c
+    assert "[表情包:" not in c
+    assert "认真说事" in c
 
 
 def test_dafeiyu_chat_examples_keep_the_joke_grounded():
@@ -119,6 +108,36 @@ def test_dafeiyu_chat_examples_keep_the_joke_grounded():
     assert "对方从吐槽转到办事，就按最后一句的要求来" in prompt
     assert "你：团建时间调整通知" in prompt
     assert "（其实在摸鱼）忙着训练 AGI" not in prompt
+
+
+def test_partial_media_and_group_coinage_receive_scoped_hints():
+    from src.services.conversation_knowledge import build_knowledge_context
+    for persona in ("大肥鱼", "银狼"):
+        source, _ = build_knowledge_context(persona, "视频没点开，只读了标题", None, None)
+        term, _ = build_knowledge_context(persona, "是我们寝室自己起的词", None, None)
+        plain, _ = build_knowledge_context(persona, "下楼喝杯茶", None, None)
+        assert "需要额外证据" in source and "小圈子" in term
+        assert not plain
+
+
+def test_listening_requests_from_pair_practice():
+    from src.services.intent_engine import detect_intent
+    for text in ("舞台都拆了，你让我说完就好", "我就想抱怨两句", "陪我难过会儿"):
+        assert detect_intent(text)["intent"] == "vent"
+    assert detect_intent("我让他说完就好")["intent"] != "vent"
+
+
+def test_fish_changes_tone_when_a_joke_turns_into_a_vent():
+    from config.persona_language_skills import build_language_prompt, build_turn_language_hint
+    from src.services.intent_engine import detect_intent
+    prompt = _sys_prompt() + build_language_prompt("大肥鱼")
+    assert "跟普通群友拿事情打趣" in prompt and "不是毒舌，是认命式自嘲" not in prompt
+    text = "电影散场我才赶到。你让我说完就好。"
+    intent = detect_intent(text)["intent"]
+    listen = build_turn_language_hint("大肥鱼", intent, text)
+    assert "把话留给他" in listen
+    assert listen not in build_turn_language_hint("大肥鱼", "chat", "那张空票归谁啊")
+    assert listen not in build_turn_language_hint("银狼", intent, text)
 
 
 # ══════════════════════════════════════════════════════════

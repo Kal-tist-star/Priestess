@@ -291,7 +291,7 @@ def test_group_message_answered_when_autonomy_on(storage):
     cm = _FakeChatManager(storage, reply="这句我接了")
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True,
+        group_autonomy=True, group_ambient_rate=1.0,
     ), chat_manager=cm)
     out = _run(resp.handle(_payload("群里说话", is_group=True), "qq:group:7"))
 
@@ -311,7 +311,7 @@ def test_group_cooldown_blocks_second_speak(storage):
     cm = _FakeChatManager(storage, reply="嗯")
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True, group_min_interval_s=600,
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=600,
     ), chat_manager=cm)
 
     first = _run(resp.handle(_payload("第一句", is_group=True), "qq:group:7"))
@@ -335,7 +335,7 @@ def test_group_at_self_ignores_cooldown(storage):
     cm = _FakeChatManager(storage, reply="在")
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True, group_min_interval_s=600,
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=600,
     ), chat_manager=cm)
 
     _run(resp.handle(_payload("闲聊", is_group=True), "qq:group:7"))
@@ -356,7 +356,7 @@ def test_group_autonomy_does_not_leak_into_private(storage):
     cm = _FakeChatManager(storage, reply="私聊回一句")
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True,
+        group_autonomy=True, group_ambient_rate=1.0,
     ), chat_manager=cm)
     _run(resp.handle(_payload("私聊"), "qq:20001"))
 
@@ -378,7 +378,7 @@ def test_group_zero_interval_speaks_back_to_back(storage):
     cm = _FakeChatManager(storage, reply="嗯")
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True,
+        group_autonomy=True, group_ambient_rate=1.0,
     ), chat_manager=cm)
 
     assert _run(resp.handle(_payload("第一句", is_group=True), "qq:group:7")) == "嗯"
@@ -418,7 +418,7 @@ def test_merge_keeps_different_senders_separate(storage):
     cm = _FakeChatManager(storage)
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True, merge_window_s=0.15,
+        group_autonomy=True, group_ambient_rate=1.0, merge_window_s=0.15,
     ), chat_manager=cm)
     a = _payload("A 说", is_group=True)
     b = _payload("B 说", is_group=True)
@@ -466,7 +466,7 @@ def test_merge_keeps_at_self_flag(storage):
     cm = _FakeChatManager(storage)
     resp = QqResponder(settings=QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True, merge_window_s=0.15,
+        group_autonomy=True, group_ambient_rate=1.0, merge_window_s=0.15,
     ), chat_manager=cm)
     seen = []
     orig = resp.handle
@@ -683,7 +683,7 @@ def test_group_sender_identity_reaches_message_metadata(storage):
     """
     settings = QqBridgeSettings(
         enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
-        group_autonomy=True, group_min_interval_s=0,
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
     )
     cm = _FakeChatManager(storage)
     resp = QqResponder(settings, cm)
@@ -702,3 +702,164 @@ def test_group_sender_identity_reaches_message_metadata(storage):
     assert meta["at_self"] is True
     assert cm.current_contact[0] == "qq:group:7"
     assert cm.current_contact[1]["sender_id"] == "qq:20001"
+
+# ── 群聊旁听（2026-12-10）：什么情况下**不该**开口 ──────────────────
+#
+# 上面三条测的是"该说的时候说了"。这一组测它的反面 —— 人在对话中插嘴
+# 比不说话更假，而缺的那两个闸正好是群聊里最常见的两种场合。
+
+
+def test_group_at_others_keeps_silent(storage):
+    """他们在跟别人说话（@ 了某个具体的人）→ 她不插嘴。
+
+    变异方式：删掉 `_group_allowed` 里的 `at_others` 那道判断 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="我也说两句")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
+    ), chat_manager=cm)
+
+    payload = _payload("你觉得呢", is_group=True)
+    payload["at_others"] = True
+    assert _run(resp.handle(payload, "qq:group:7")) is None
+    assert resp.stats["group_spoke"] == 0
+
+
+def test_group_three_in_a_row_keeps_silent(storage):
+    """同一个人连说三条还没停 —— 等他说完，别打断。
+
+    变异方式：删掉 `len(tail) >= 3 and len(set(tail)) == 1` 那段 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="嗯")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
+    ), chat_manager=cm)
+
+    outs = [_run(resp.handle(_payload(f"第{i}句", is_group=True), "qq:group:7"))
+            for i in (1, 2, 3)]
+    assert outs[0] == "嗯" and outs[1] == "嗯"
+    assert outs[2] is None, "第三条是同一人在刷屏，不该插嘴"
+
+
+def test_group_alternating_voices_still_can_speak(storage):
+    """A、B、A 交替不算刷屏 —— 别把正常群聊一起挡掉。
+
+    变异方式：把连发判定改成 `len(set(tail)) < len(tail)`（任何重复都挡）
+    ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="嗯")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
+    ), chat_manager=cm)
+
+    outs = []
+    for i, sid in enumerate(["qq:1", "qq:2", "qq:1"]):
+        payload = _payload(f"第{i}句", is_group=True)
+        payload["sender_id"] = sid
+        outs.append(_run(resp.handle(payload, "qq:group:7")))
+    assert all(o == "嗯" for o in outs), "两个人交替说话，轮得到她接"
+
+
+def test_group_at_self_beats_at_others(storage):
+    """同时 @ 了她和别人 → 仍然要应声。叫到我了，别人的事回头再说。
+
+    变异方式：把 `at_others` 判断挪到 `at_self` 之前 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="在")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
+    ), chat_manager=cm)
+
+    payload = _payload("来一下", is_group=True, at_self=True)
+    payload["at_others"] = True
+    assert _run(resp.handle(payload, "qq:group:7")) == "在"
+def test_group_named_asking_someone_else_keeps_silent(storage):
+    """不带 @ 的点名（「小明你说呢」）也算在跟别人说话 → 她不插嘴。
+
+    中文群里点名很少带 @，只认 `at` 段会把最常见的场合漏掉。
+    变异方式：删掉 `_group_allowed` 里 `addressed_to_others` 那道判断 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="嗯")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
+    ), chat_manager=cm)
+
+    first = _payload("今天吃啥", is_group=True)
+    first["sender_name"] = "小明"
+    assert _run(resp.handle(first, "qq:group:7")) == "嗯"      # 这句该接
+
+    second = _payload("小明你说呢", is_group=True)
+    second["sender_name"] = "小红"
+    assert _run(resp.handle(second, "qq:group:7")) is None
+    assert resp.stats["group_spoke"] == 1
+
+
+def test_group_named_asking_herself_still_answers(storage):
+    """句子里出现**她自己的名字**（「银狼你觉得呢」）→ 照常接。
+
+    这是语义点名的误伤面：她的名字也在群成员名单里时，不能被当成"在问别人"。
+    """
+    cm = _FakeChatManager(storage, reply="在")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_ambient_rate=1.0, group_min_interval_s=0,
+    ), chat_manager=cm)
+
+    payload = _payload("银狼你觉得呢？", is_group=True)
+    payload["sender_name"] = "小红"
+    assert _run(resp.handle(payload, "qq:group:7")) == "在"
+def test_group_statement_without_ambient_rate_keeps_silent(storage):
+    """没被叫到、也不是问句 → 不搭话（`group_ambient_rate=0`）。
+
+    2026-12-10 之前是「过了冷却就必接」—— 群里十条陈述句她接十条。
+    变异方式：删掉 `_group_allowed` 里 `group_topic_relevant` 那道判断 ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="嗯")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_min_interval_s=0, group_ambient_rate=0.0,
+    ), chat_manager=cm)
+
+    assert _run(resp.handle(_payload("今天吃啥", is_group=True), "qq:group:7")) is None
+    assert resp.stats["group_spoke"] == 0
+
+
+def test_group_question_answers_even_at_zero_ambient_rate(storage):
+    """问句是在冲所有人说话 → 照样接，不看概率。
+
+    变异方式：把 `group_topic_relevant` 改成恒 False ⇒ 本用例红。
+    """
+    cm = _FakeChatManager(storage, reply="在")
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_min_interval_s=0, group_ambient_rate=0.0,
+    ), chat_manager=cm)
+
+    out = _run(resp.handle(_payload("有人知道这个怎么弄吗？", is_group=True), "qq:group:7"))
+    assert out == "在"
+def test_group_ambient_rate_tolerates_bad_value(storage):
+    """rate 配成 null / 字符串时按默认走，不许把群聊带哑。
+
+    压测发现的：原写法 `float(getattr(...) or 0)` 遇到 None 会得到 0 ——
+    等于「从不搭话」，一个写错的配置能让群里彻底安静，而且没有任何提示。
+    变异方式：把 try/except 换回 `... or 0` ⇒ 本用例红（0 条接）。
+    """
+    from datetime import datetime, timedelta
+
+    resp = QqResponder(settings=QqBridgeSettings(
+        enabled=True, token="t", persona="银狼", self_uin="1", owner_uin="2",
+        group_autonomy=True, group_min_interval_s=0, group_ambient_rate=None,
+    ))
+    when = datetime(2026, 12, 10, 20, 0, 0)
+    hits = 0
+    for i in range(200):
+        p = _payload("今天天气不错", is_group=True)
+        p["sender_id"] = f"qq:{i % 5}"        # 轮换发帖人，别被连发闸挡
+        if resp._group_allowed(p, "qq:group:7", now=when + timedelta(seconds=i * 30)):
+            hits += 1
+    assert hits > 0, "rate 配成 None 后一条都不接 —— 配置写错被当成了 0"

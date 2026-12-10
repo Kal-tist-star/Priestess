@@ -609,3 +609,77 @@ def test_gc1l_peer_proactive_tick_respects_due():
     peer.due = lambda: True
     asyncio.run(rt.peer_proactive_tick())
     assert peer.fired == 1
+
+
+def test_supervisor_respawns_real_failed_worker(tmp_path, monkeypatch, caplog):
+    import logging
+    from src.services import core_supervisor
+
+    crash = tmp_path / "restart-count.txt"
+    worker = tmp_path / "fixture_worker.py"
+    worker.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "path = Path(sys.argv[1])\n"
+        "count = int(path.read_text()) if path.exists() else 0\n"
+        "path.write_text(str(count + 1))\n"
+        "os._exit(23 if count == 0 else 0)\n", encoding="utf-8")
+    monkeypatch.setattr(core_supervisor, "core_command",
+                        lambda *a, **k: [sys.executable, str(worker), str(crash)])
+    assert core_supervisor.supervise(tmp_path, logging.getLogger("restart-probe")) == 0
+    assert crash.read_text() == "2"
+    assert "异常退出（23）" in caplog.text
+    assert not is_role_running(tmp_path, role=core_supervisor.ROLE)
+
+
+def test_recover_pending_bridge_and_remember_completed_disconnect(tmp_path):
+    from src.services.bridge_control import BridgeControl
+    from src.services.storage_service import StorageService
+
+    db = tmp_path / "restart.db"
+    before = BridgeControl(StorageService(str(db)))
+    request_id = before.submit("大肥鱼", "disable")
+    assert before.claim_next()["id"] == request_id
+    after = BridgeControl(StorageService(str(db)))
+    assert after.recover_interrupted() == 1
+    assert after.claim_next()["id"] == request_id
+    after.mark_done(request_id)
+    assert after.disabled_personas() == {"大肥鱼"}
+    reenable = after.submit("大肥鱼", "enable")
+    after.mark_done(reenable)
+    assert not after.disabled_personas()
+
+
+def test_qq_outbox_loop_progresses_during_slow_life_catchup():
+    async def scenario():
+        runtime = CoreRuntime(CoreStack())
+        priming = asyncio.Event()
+        sent = asyncio.Event()
+        life_ticked = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_catchup():
+            priming.set()
+            await release.wait()
+
+        async def run_stub(method, interval):
+            if method == runtime.outbox_tick:
+                sent.set()
+            if method == runtime.life_tick:
+                life_ticked.set()
+            await asyncio.Future()
+
+        runtime.prime = slow_catchup
+        runtime._loop = run_stub
+        task = asyncio.create_task(runtime.run())
+        try:
+            await asyncio.wait_for(priming.wait(), 2)
+            await asyncio.wait_for(sent.wait(), 2)
+            assert not life_ticked.is_set()
+            release.set()
+            await asyncio.wait_for(life_ticked.wait(), 2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())

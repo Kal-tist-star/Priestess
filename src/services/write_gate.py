@@ -44,11 +44,20 @@ DEDUP_RATIO = 0.92          # 与最近 N 条相似度超过即视为重复
 DEDUP_WINDOW = 200          # 比对窗口（同 persona 最近 200 条）
 MIN_TEXT_LEN = 24           # user_msg + ai_msg 少于这个字数不入库（"你好""在吗"这类）
 
+_QQ_SCOPE = """
+    (:persona = '' OR kind <> 'incoming_msg' OR (
+        COALESCE(
+            CASE WHEN json_valid(payload) THEN NULLIF(json_extract(payload, '$.persona_id'), '') END,
+            CASE WHEN contact_id LIKE 'owner:%' THEN substr(contact_id, 7) END
+        ) = :persona
+    ))
+"""
+
 
 class WriteGate:
     """inbox 的唯一消费者。"""
 
-    def __init__(self, storage, interval_s: float = 2.0, on_incoming=None):
+    def __init__(self, storage, interval_s: float = 2.0, on_incoming=None, *, qq_persona: str = ""):
         self._storage = storage
         self._interval = interval_s
         self._lock = threading.Lock()
@@ -59,6 +68,7 @@ class WriteGate:
         # `(payload: dict, contact_id: str) -> None`。为 None 时保持 B1 行为
         # （消息由调用方自己落库），这样 B1 的既有用例一行都不用改。
         self._on_incoming = on_incoming
+        self._qq_persona = qq_persona
         # 每个 kind 一个 handler：handler(payload, contact_id, inbox_id) -> None
         self._handlers = {
             "memory_candidate": self._handle_memory_candidate,
@@ -81,6 +91,8 @@ class WriteGate:
         """
         if not contact_id:
             raise ValueError("submit 必须给 contact_id：无归属的写入会污染主人画像")
+        if self._qq_persona and kind == "incoming_msg":
+            payload = {**payload, "persona_id": self._qq_persona}
         with self._storage._get_connection() as conn:
             cursor = conn.cursor()
             try:
@@ -102,7 +114,8 @@ class WriteGate:
     def pending_count(self) -> int:
         with self._storage._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM inbox WHERE status = 'pending'")
+            cursor.execute(f"SELECT COUNT(*) FROM inbox WHERE status = 'pending' AND {_QQ_SCOPE}",
+                           {"persona": self._qq_persona})
             return int(cursor.fetchone()[0])
 
     # ── 消费者侧 ────────────────────────────────────────────────
@@ -148,8 +161,8 @@ class WriteGate:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT id, kind, contact_id, payload FROM inbox "
-                "WHERE status = 'pending' ORDER BY id LIMIT ?",
-                (max_items,),
+                f"WHERE status = 'pending' AND {_QQ_SCOPE} ORDER BY id LIMIT :limit",
+                {"persona": self._qq_persona, "limit": max_items},
             )
             rows = []
             for r in cursor.fetchall():

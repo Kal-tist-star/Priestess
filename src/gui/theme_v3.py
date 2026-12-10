@@ -273,6 +273,7 @@ QWidget#settingsPanel {{
     background: transparent;
     border: none;
     font-size: {sub_px}px;
+    font-weight: 700;
 }}
 #GlassStopBtn {{
     background: transparent;
@@ -281,6 +282,7 @@ QWidget#settingsPanel {{
     border-radius: {r['button']}px;
     padding: 5px 14px;
     font-size: {sub_px}px;
+    font-weight: 700;
 }}
 #GlassStopBtn:hover {{ background: {_rgba(t['error'], 0.10)}; }}
 #GlassStopBtn:pressed {{ background: {_rgba(t['error'], 0.18)}; }}

@@ -6,6 +6,70 @@ from pathlib import Path
 from datetime import datetime
 
 
+# 事实抽取用：具体陈述的模式（2026-12-10 压测）
+#
+# 改造前 fact_keywords 全是态度类（我喜欢/我觉得/我想…），140 轮真实对话
+# 只抽出 15 条，且全是"我觉得/我想"；而"早饭啃了半个面包""脚底磨了个
+# 泡""枕头太高"这类**具体事实**一条都没进去 —— 30 道记忆回归题错了 14 道。
+_FACT_PATTERNS = (
+    # 时间 + 事：我今天/昨天/刚才/昨晚/周末… + 内容
+    r"我(?:今天|昨天|刚才|昨晚|早上|中午|晚上|周末|最近|这几天|上周|前天)[^。！？\n]{2,40}",
+    # 身体 / 随身物 + 状态词：脚底磨了个泡 / 手机屏幕摔碎了 / 枕头太高
+    #
+    # 2026-12-10 补：原来要求句子里有"我"（"我的脚…"），但真实台词是
+    # 「脚底磨了个泡」「手机屏幕摔碎了」—— 主语被省略了，8 道离线召回题
+    # 里正好漏掉这 2 道。改成「部位 + 状态词」配对命中。
+    r"(?:我的?)?(?:脚|手|头|牙|胃|脖子|腰|腿|眼睛|嗓子|手机|电脑|键盘|枕头|床|空调|冰箱)"
+    r"(?:底|上|里|屏|面|边)?(?:磨|疼|痛|伤|肿|摔|碎|坏|黄|漏|卡|响|高|低|软|硬|脏)",
+    # 动作 + 结果：我给自己煮了碗面 / 我买的新枕头到了（"我"和动词之间允许垫字）
+    r"我[^。！？\n]{0,8}(?:摔|丢|忘|买|煮|做|吃|喝|看|听|学|养|爬|洗|修|换|搬|磨)[了过]?[^。！？\n]{2,40}",
+    # 身边人：我妈/同事/朋友/组长… + 内容
+    r"我(?:妈|爸|家里|同事|朋友|组长|老板|舍友|室友)[^。！？\n]{2,40}",
+)
+
+# 「我在问自己说过什么」这种句子不进事实库（2026-12-10）。
+# 真实数据里全是这种：「我说过我脚怎么了来着？」「我提过楼下修路几点开始？」——
+# 它们是**提问**，不是事实；存下来会抢检索位，还会被她当成"我记得的事"复述。
+# 只挡"问自己说过什么"这一种形态：正常的「我说过我不吃香菜」是陈述，照收。
+_META_QUESTION = re.compile(
+    # 负向断言：`我提过的那家店…` 里「提过的」是定语，后半句是真事实，别误伤。
+    r"(?:我|咱)(?:是不是)?(?:说过|提过|跟你(?:说|讲)过|和你(?:说|讲)过|讲过)(?!的)"
+    # {0,30} 必须非贪婪：贪婪会吃到句尾再找疑问词，而「多少个红绿灯」这种
+    # 疑问词在中间、句尾是「过」的句子就漏了（2026-12-10 实测漏判）。
+    r"[^。！？\n]{0,30}?(?:吗|呢|来着|几点|多久|什么时候|哪里|哪儿|哪个|什么|啥|多少|怎么)"
+    r"|你还记得我[^。！？\n]{0,20}(?:吗|么|什么|啥)"
+)
+
+# 纯问句：整句就是在问，没有一个字的陈述。
+# 2026-12-10 实测：`我手机呢？` / `我脚怎么了来着？` 这类也被 record_exchange
+# 存成了记忆，查「手机」时它排第一 —— 除了占位什么用都没有。
+# 只抓**短**问句（≤18 字）：长的往往带信息（「我说我煮了碗面，放了几个蛋？」）。
+_BARE_QUESTION = re.compile(
+    r"^(?:我|你|咱|他|她)?[^。！\n]{0,16}?(?:来着|吗|呢|什么|啥|几|多少|哪|怎么)[?？]?$"
+)
+
+
+def _is_meta_question(text: str) -> bool:
+    """这句话是不是「单纯在问」，而不是陈述。
+
+    两类：①问自己说过什么（`我说过我脚怎么了来着？`）；
+    ②整句就是个短问句（`我手机呢？`）。两类都该挡在事实库外。
+    """
+    s = (text or "").strip()
+    if not s:
+        return False
+    if _META_QUESTION.search(s):
+        return True
+    # `_BARE_QUESTION` 本身就以疑问词收尾，不必再要求问号 ——
+    # 2026-12-10 实测漏判「我平时喝什么」（压测时被存成 facts 的正是这种）。
+    return bool(_BARE_QUESTION.match(s))
+
+
+# 查询字里不算信息的字（RAG 相关性打分用）
+_QUERY_STOP = set("的了是在我你他她它们吗呢吧啊哦嗯呀嘛啦这那就都也很还"
+                  "一不没么什怎样些个和有要会能")
+
+
 def _memory_dir() -> Path:
     from ..utils.path_utils import data_root
     d = data_root() / "memories"
@@ -137,67 +201,74 @@ class MemoryService:
         data["last_daily_recap"] = datetime.now().strftime("%Y-%m-%d")
         self._save(persona, data)
 
-    def build_deep_context(self, persona: str, query: str = None) -> str:
+    def build_deep_context(self, persona: str, query: str = None,
+                           storage=None) -> str:
         """构建深度记忆上下文——结合结构化记忆和完整对话片段
 
         Args:
             persona: 人设名称
-            query: 当前用户消息（用于 RAG 关键词过滤，只返回相关记忆）
+            query: 当前用户消息（用于 RAG 排序，只挑相关的几段）
+            storage: StorageService 实例；None 时自建（兼容旧调用方）。
+                显式传入可避免「主链路写 A 库、这里读 B 库」的路径分裂
+                （2026-12-10 压测踩到：传了自定义 db_path 后这里读到空库，
+                整段深度回忆静默失效）。
 
-        这个方法会尝试从 SQLite 中读取完整的对话历史，让 AI 真正「回忆」
-        起和用户说过的话，而不仅仅是关键词提取的结果。
+        2026-12-10 三处改动：
+        · limit 100 → 400（覆盖更长的历史，原来只摸到最近 100 条）
+        · 相关性：原来「重叠≥2 就收」然后取**过滤后时间最晚的 3 条**（跟
+          相关度无关）；现在按「重叠数优先、同分取更近」取前 5 条
+        · 整段加 1200 字符硬上限，防记忆段随轮次无限膨胀
         """
-        parts = [self.build_context(persona)]
+        parts = [self.build_context(persona, query=query)]
         parts = [p for p in parts if p]  # 过滤空字符串
 
         # 尝试从存储服务获取完整对话历史
         try:
-            from ..services.storage_service import StorageService
-            storage = StorageService()
-            exchanges = storage.get_all_messages_for_learning(persona, limit=100)
+            if storage is None:
+                from ..services.storage_service import StorageService
+                storage = StorageService()
+            exchanges = storage.get_all_messages_for_learning(persona, limit=400)
             if exchanges and len(exchanges) > 5:
                 snippets = []
+                budget = 1200  # 记忆段字符硬上限：超了只裁不加
+
+                def _push(ex: dict) -> None:
+                    nonlocal budget
+                    block = (f"  他: {ex.get('user', '')[:80]}\n"
+                             f"  你: {ex.get('ai', '')[:80]}\n")
+                    if len(block) > budget:
+                        return
+                    budget -= len(block)
+                    snippets.append(block)
 
                 # RAG: 如果有 query，只保留与当前话题相关的对话
                 if query and len(query) > 2:
-                    # 提取查询关键词（去掉停用词）
-                    import re
-                    stop_words = set("的了是在我你他她它们吗呢吧啊哦嗯呀嘛啦这那就都也很还")
-                    query_chars = set(c for c in query if c not in stop_words and len(c.strip()) > 0)
-
-                    # 按相关性筛选
-                    relevant = []
-                    for ex in exchanges:
+                    query_chars = set(c for c in query
+                                      if c not in _QUERY_STOP and c.strip())
+                    scored = []
+                    for idx, ex in enumerate(exchanges):
                         user_text = ex.get("user", "")
                         overlap = sum(1 for c in query_chars if c in user_text)
                         if overlap >= 2 or len(query_chars) < 3:
-                            relevant.append(ex)
+                            scored.append((overlap, idx, ex))
 
-                    if relevant:
-                        # 最相关的 + 最近的
-                        recent = relevant[-3:]
+                    if scored:
+                        # 相关度优先；同分取更近的（idx 大）
+                        scored.sort(key=lambda t: (-t[0], -t[1]))
+                        picked = sorted(scored[:5], key=lambda t: t[1])
                         snippets.append("相关的记忆：")
-                        for ex in recent:
-                            snippets.append(f"  他: {ex['user'][:80]}")
-                            snippets.append(f"  你: {ex['ai'][:80]}")
-                            snippets.append("")
+                        for _ov, _idx, ex in picked:
+                            _push(ex)
                 else:
-                    # 无 query 时保持原有逻辑
-                    # 最初的3条
+                    # 无 query 时保持原有逻辑：最早 3 条 + 最近 5 条
                     snippets.append("较早的对话片段：")
                     for ex in exchanges[:3]:
-                        snippets.append(f"  他: {ex['user'][:80]}")
-                        snippets.append(f"  你: {ex['ai'][:80]}")
-                        snippets.append("")
-
-                    # 最近的5条
+                        _push(ex)
                     snippets.append("最近的对话：")
                     for ex in exchanges[-5:]:
-                        snippets.append(f"  他: {ex['user'][:80]}")
-                        snippets.append(f"  你: {ex['ai'][:80]}")
-                        snippets.append("")
+                        _push(ex)
 
-                if snippets:
+                if len(snippets) > 1:
                     parts.append("## 你们的完整回忆\n" + "\n".join(snippets))
 
         except Exception:
@@ -303,38 +374,52 @@ class MemoryService:
             data["mentions"] = dict(sorted_m[:20])
 
     def _extract_facts(self, text: str, data: dict):
-        """提取关于用户的事实，带计数去重"""
+        """提取关于用户的事实，带计数去重
+
+        2026-12-10：除态度类关键词外，也收具体陈述（见 _FACT_PATTERNS）。
+        上限 40 → 120 —— 存多不要紧，取的时候由 _rank_facts 按本轮相关性排。
+        """
         fact_keywords = [
             "我喜欢", "我讨厌", "我爱", "我恨",
             "我是", "我叫", "我的", "我住",
             "我觉得", "我认为", "我相信",
-            "想要", "想要",
-            "经常", "总是", "从不",
+            "想要", "经常", "总是", "从不",
             "在玩", "在学", "在做",
             "我习惯", "我梦想", "我害怕", "我擅长",
             "我想", "我计划", "我决定",
             "我不喜欢", "我不太", "我不会",
+            # 具体事件词（2026-12-10）：真实台词经常省略主语，靠事件词兜底 ——
+            # 「早上出门太急，早饭就啃了半个面包」「楼下便利店的关东煮涨价了」
+            "涨价", "降价", "忘带", "丢了", "煮", "吃了", "喝了",
+            "睡了", "醒了", "加班", "迟到", "磨了个",
+            "早饭", "午饭", "晚饭", "早餐", "午餐", "晚餐", "宵夜", "啃",
         ]
         # 分句
         sentences = re.split(r'[。！？\n;；]', text)
         for sent in sentences:
             sent = sent.strip()
-            for kw in fact_keywords:
-                if kw in sent and len(sent) > 3:
-                    # 去重计数
-                    existing = next((f for f in data["facts"] if f["text"] == sent), None)
-                    if existing:
-                        existing["count"] += 1
-                    else:
-                        data["facts"].append({
-                            "text": sent,
-                            "count": 1,
-                            "first_seen": datetime.now().isoformat(),
-                        })
-                        if len(data["facts"]) > 40:
-                            # 保留出现次数最多的40条
-                            data["facts"] = sorted(data["facts"], key=lambda x: -x["count"])[:40]
-                    break  # 一句只归入一个关键词
+            if len(sent) <= 3 or len(sent) > 60:
+                continue
+            if _is_meta_question(sent):
+                # 见 _META_QUESTION 的注释：问"我说过什么"不是事实。
+                continue
+            hit = any(kw in sent for kw in fact_keywords) or any(
+                re.search(pat, sent) for pat in _FACT_PATTERNS)
+            if not hit:
+                continue
+            # 去重计数
+            existing = next((f for f in data["facts"] if f["text"] == sent), None)
+            if existing:
+                existing["count"] += 1
+            else:
+                data["facts"].append({
+                    "text": sent,
+                    "count": 1,
+                    "first_seen": datetime.now().isoformat(),
+                })
+                if len(data["facts"]) > 120:
+                    data["facts"] = sorted(
+                        data["facts"], key=lambda x: -x["count"])[:120]
 
     def _extract_preferences(self, text: str, data: dict):
         """提取用户偏好"""
@@ -375,8 +460,38 @@ class MemoryService:
     # 上下文构建
     # ---------------------------------------------------------------
 
-    def build_context(self, persona: str) -> str:
-        """构建自然化的记忆上下文——这是角色对用户的了解，不是数据报告"""
+    @staticmethod
+    def _rank_facts(facts, query: str = None, limit: int = 10):
+        """按「本轮相关度, 出现次数」排序取前 limit 条。
+
+        改造前只按 count 排：count 全是 1 时 stable sort 保留**最早插入的
+        8 条**，140 轮之后新增的 100 多条永远进不了 prompt —— 这就是
+        "问她早饭吃了什么答不上来"的直接原因。
+        """
+        # 提问不该被当成「你知道的关于他的事」念出来（2026-12-10 实测：
+        # 压测那 4 条 facts 全是问句，直接注进了 prompt 的「你知道的事」段）。
+        # 这里再过滤一次 —— 写入侧已经拦了，历史脏数据由这里兜底。
+        clean = [f for f in facts
+                 if not _is_meta_question(
+                     f.get("text", "") if isinstance(f, dict) else str(f))]
+        qchars = {c for c in (query or "") if c not in _QUERY_STOP}
+
+        def key(f):
+            if isinstance(f, dict):
+                text, cnt = f.get("text", ""), f.get("count", 1)
+            else:
+                text, cnt = str(f), 1
+            hit = sum(1 for c in qchars if c in text) if qchars else 0
+            return (hit, cnt)
+
+        return sorted(clean, key=key, reverse=True)[:limit]
+
+    def build_context(self, persona: str, query: str = None) -> str:
+        """构建自然化的记忆上下文——这是角色对用户的了解，不是数据报告
+
+        Args:
+            query: 本轮用户消息。给了就按相关性挑 facts，不给按出现次数。
+        """
         data = self._load(persona)
         if data["total_exchanges"] == 0:
             return ""
@@ -400,11 +515,10 @@ class MemoryService:
 
         # 关于用户的已知信息 — 用"知道"的句式，而不是标签
         if data["facts"]:
-            top_facts = sorted(data["facts"], key=lambda x: -x["count"])[:8]
-            if isinstance(top_facts[0], dict):
-                fact_strs = [f["text"] for f in top_facts if f["count"] >= 1]
-            else:
-                fact_strs = [f for f in top_facts]
+            top_facts = self._rank_facts(data["facts"], query)
+            fact_strs = [(f["text"] if isinstance(f, dict) else str(f))
+                         for f in top_facts]
+            fact_strs = [f for f in fact_strs if f]
             if fact_strs:
                 parts.append("你知道的关于他的事：\n" + "\n".join(f"· {f}" for f in fact_strs))
 

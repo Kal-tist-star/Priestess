@@ -40,7 +40,8 @@ def current_dpr() -> float:
         return 1.0
 
 
-def scale_pixmap(pixmap: QPixmap, w: int, h: int, mode=None, dpr: float = None) -> QPixmap:
+def scale_pixmap(pixmap: QPixmap, w: int, h: int, mode=None, dpr: float = None, *,
+                 transformation=Qt.TransformationMode.SmoothTransformation) -> QPixmap:
     """按 dpr 把 pixmap 缩到逻辑 w×h（返回的新图已 `setDevicePixelRatio`）
 
     `mode` 缺省 `KeepAspectRatio`；要铺满裁切就传 `KeepAspectRatioByExpanding`。
@@ -54,7 +55,7 @@ def scale_pixmap(pixmap: QPixmap, w: int, h: int, mode=None, dpr: float = None) 
         mode = Qt.AspectRatioMode.KeepAspectRatio
     px_w = max(1, int(round(w * dpr)))
     px_h = max(1, int(round(h * dpr)))
-    out = pixmap.scaled(px_w, px_h, mode, Qt.TransformationMode.SmoothTransformation)
+    out = pixmap.scaled(px_w, px_h, mode, transformation)
     out.setDevicePixelRatio(dpr)
     return out
 

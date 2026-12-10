@@ -91,7 +91,7 @@ class _FakeEpisodic:
 
 
 class _FakeMem:
-    def build_deep_context(self, persona_name, query=None):
+    def build_deep_context(self, persona_name, query=None, storage=None):
         return "- 他喜欢火锅"
 
 

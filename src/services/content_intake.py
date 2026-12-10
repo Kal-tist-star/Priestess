@@ -70,17 +70,23 @@ def _append(persona: str, new_items: List[Dict[str, Any]],
     """追加并原子落盘（滚动裁剪）。返回实际入库条数。"""
     if not new_items:
         return 0
-    entries = load_items(persona)
-    entries.extend(new_items)
-    if len(entries) > _CAP:
-        entries = entries[-_CAP:]
+    from ..utils.state_lock import state_lock
     try:
-        _dir().mkdir(parents=True, exist_ok=True)
-        save_json_atomic(_path(persona), {"schema": 1, "items": entries})
+        with state_lock(_path(persona)):
+            entries = load_items(persona) + new_items
+            save_json_atomic(_path(persona), {"schema": 1, "items": entries[-_CAP:]})
     except Exception as exc:  # noqa: BLE001 —— 台账失败不许拖任何主链
         logger.warning("content_intake: 素材落盘失败（不影响聊天）: %s", exc)
         return 0
     return len(new_items)
+
+
+def save_reading(persona, url, title, text):
+    body = (text or "").strip()
+    if not body or not url.startswith(("https://", "http://")):
+        return 0
+    return _append(persona, [{"source": "网页正文摘录", "url": url, "title": title or url,
+                              "summary": body[:1000], "ts": datetime.now().isoformat(timespec="minutes")}])
 
 
 def _normalize(raw: Any) -> Optional[Dict[str, Any]]:

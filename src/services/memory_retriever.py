@@ -116,11 +116,9 @@ class HybridMemoryRetriever:
                                       top_k=limit * 3, owner_id=owner_id)
                 for rank, (row, _cos) in enumerate(sem):
                     rid = row.get("id")
-                    if rid in fused:
-                        fused[rid]["rrf"] += 1.0 / (RRF_K + rank + 1)
-                    else:
-                        fused[rid] = {"row": row,
-                                      "rrf": 1.0 / (RRF_K + rank + 1)}
+                    entry = fused.setdefault(rid, {"row": row, "rrf": 0.0})
+                    entry["rrf"] += 1.0 / (RRF_K + rank + 1)
+                    entry["sem"] = SEM_WEIGHT * max(0.0, _cos - SEM_FLOOR)
             except Exception:
                 pass  # 语义路永不弄坏检索
 
@@ -151,9 +149,17 @@ class HybridMemoryRetriever:
         now = datetime.now()
         scored = []
 
+        from .memory_feedback import matches
+        rules = getattr(storage, "memory_rules", lambda *_: [])(persona, owner_id)
         for item in fused.values():
             mem = item["row"]
-            # 1. 时间衰减
+            if any(mem["id"] in rule.get("memory_ids", ()) or
+                   matches(mem.get("user_msg"), rule) or matches(mem.get("ai_msg"), rule)
+                   for rule in rules):
+                continue
+            # 1. 时间衰减 —— 温和化（2026-12-10）。整乘 `exp(-λ·age)` 等于
+            # 把「老」判成「不该被想起」，而这个服务的用途恰恰是翻旧事。
+            # 现在 0.7 是底线，只有剩下 30% 随年龄衰减。
             ts_str = mem.get("timestamp", "")
             age_days = 0
             if ts_str:
@@ -162,13 +168,15 @@ class HybridMemoryRetriever:
                     age_days = (now - ts).total_seconds() / 86400.0
                 except (ValueError, TypeError):
                     pass
-            time_decay = math.exp(-TIME_DECAY_LAMBDA * age_days)
+            time_decay = 0.7 + 0.3 * math.exp(-TIME_DECAY_LAMBDA * age_days)
 
-            # 2. 重要性加权
+            # 2. 重要性加权 —— significance 同样只做温和倾斜。它是时间衰减
+            # 分，和「这条多相关」正交；整乘会让噪声条目压死真答案
+            # （实测同一查询：真答案 sig=0.03、噪声 sig=0.75，差 20 倍）。
             significance = mem.get("significance", 0.5) or 0.5
             used_count = mem.get("used_count", 0) or 0
             evidence_count = mem.get("evidence_count", 1) or 1
-            importance = significance * (
+            importance = (0.85 + 0.15 * significance) * (
                 1.0 + USED_BONUS_WEIGHT * min(used_count, 10)
             ) * (
                 1.0 + EVIDENCE_BONUS_WEIGHT * min(evidence_count, 10)
@@ -210,6 +218,8 @@ class HybridMemoryRetriever:
                            * time_decay
                            * importance * policy_factor * sensitivity_factor)
 
+            if policy_factor == 0 or sensitivity_factor == 0:
+                continue
             mem["_retrieval_score"] = final_score
             scored.append(mem)
 

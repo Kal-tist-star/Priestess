@@ -87,6 +87,21 @@ class BridgeControl:
 
     # ── core 侧 ───────────────────────────────────────────
 
+    def recover_interrupted(self) -> int:
+        """Only called by a new worker after acquiring the Core lock."""
+        with self._storage._get_connection() as conn, conn:
+            return conn.execute(
+                "UPDATE bridge_requests SET status='pending' WHERE status='sending'").rowcount
+
+    def disabled_personas(self) -> set[str]:
+        with self._storage._get_connection() as conn:
+            return {row[0] for row in conn.execute("""
+                SELECT request.persona FROM bridge_requests request
+                JOIN (SELECT MAX(id) AS id FROM bridge_requests
+                      WHERE status='done' GROUP BY persona) latest ON request.id=latest.id
+                WHERE request.action=?
+            """, (ACTION_DISABLE,))}
+
     def claim_next(self) -> Optional[Dict[str, Any]]:
         """抢一条 pending → sending。没有返回 None。"""
         with self._storage._get_connection() as conn:

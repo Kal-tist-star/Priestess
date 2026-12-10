@@ -228,7 +228,10 @@ async def _group_history(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
     if session is None or not getattr(session, "messages", None):
         return ToolResult.done("这个群里还没有聊天记录。",
                                audit_text="group_history=0")
-    msgs = session.messages[-count:]
+    from ..services.memory_feedback import clean_history
+    rules = getattr(storage, "memory_rules", lambda *_: [])(ctx.persona_name, contact_id)
+    history = clean_history(session.messages, rules, None, session.id) if rules else session.messages
+    msgs = history[-count:]
     lines = []
     for m in msgs:
         meta = m.metadata if isinstance(m.metadata, dict) else {}

@@ -199,6 +199,42 @@ def test_g23_throttle_blocks_after_limit(storage, box):
     assert box.count(STATUS_APPROVED) == 1
 
 
+def test_reconnect_expired_proactive_does_not_delay_a_qq_reply(storage, box):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    bridge = FakeBridge()
+    tracker = SimpleNamespace(can_deliver=lambda _: True)
+    sender = QqSender(bridge, box, FakeSettings(), proactive_for=lambda _: tracker)
+    previous = (datetime.now() - timedelta(hours=2)).isoformat(timespec="seconds")
+    old = box.submit("qq:123", KIND_TEXT, {"text": "旧主动消息", "_proactive": {"delivery_id": "old"}})
+    pending = box.submit("qq:123", KIND_TEXT, {"text": "旧待批消息", "_proactive": {"delivery_id": "old"}})
+    followup = box.submit("qq:123", KIND_TEXT, {"text": "已约定的跟进", "_proactive": {"episode": "planned"}})
+    with storage._get_connection() as conn:
+        conn.executemany("UPDATE outbox SET ts=? WHERE id=?", [(previous, i) for i in (old, pending, followup)])
+        conn.commit()
+    box.approve(old, "owner")
+    box.approve(followup, "owner")
+    reply = box.submit("qq:123", KIND_TEXT, {"text": "正在聊的问题的答案"})
+    box.approve(reply, "owner")
+
+    stats = _run(sender.send_approved(limit=1))
+
+    assert stats["expired"] == 2
+    assert box.get(old)["status"] == box.get(pending)["status"] == STATUS_STALE
+    assert box.get(reply)["status"] == STATUS_SENT
+    assert box.get(followup)["status"] == STATUS_APPROVED
+
+
+def test_live_reply_is_claimed_before_fresh_proactive(box):
+    old = box.submit("qq:123", KIND_TEXT, {"text": "主动闲聊", "_proactive": {"delivery_id": "fresh"}})
+    reply = box.submit("qq:123", KIND_TEXT, {"text": "答题"})
+    box.approve(old, "owner")
+    box.approve(reply, "owner")
+    assert box.claim_next(prioritize_replies=True)["id"] == reply
+    assert box.claim_next()["id"] == old
+
+
 def test_g23_send_failure_marks_failed_and_continues(storage, box):
     bridge = FakeBridge(fail_on={"send_private_msg"})
     sender = QqSender(bridge, box, FakeSettings())
@@ -355,3 +391,133 @@ def test_g28d_replay_pending_limit_scans_oldest_first(box, storage, friends_172)
     assert sink.replay_pending(limit=1) == 1
     assert box.get(older)["status"] == STATUS_APPROVED
     assert box.get(newer)["status"] == STATUS_PENDING
+
+
+def test_worker_restart_holds_uncertain_send_without_retry(box):
+    row = box.submit("qq:1234", KIND_TEXT, {"text": "孤立队列"})
+    assert box.approve(row, "owner")
+    assert box.claim_next()["id"] == row
+    assert box.recover_interrupted_sends() == 1
+    assert box.get(row)["status"] == STATUS_FAILED
+    assert "送达状态未知" in box.get(row)["error"]
+    assert box.claim_next() is None
+    assert box.recover_interrupted_sends() == 0
+
+
+def test_reopened_queue_delivers_after_onebot_reconnect(tmp_path, monkeypatch):
+    from websockets.asyncio.client import connect
+    from src.services import qq_sender
+    from src.services.qq_bridge import QqBridge, QqBridgeSettings
+    from src.services.write_gate import WriteGate
+
+    path = str(tmp_path / "recovery.db")
+    before = Outbox(StorageService(path))
+    interrupted = before.submit("qq:30303", KIND_TEXT, {"text": "unknown"})
+    before.approve(interrupted, "fixture")
+    assert before.claim_next()["id"] == interrupted
+    waiting = before.submit("qq:30303", KIND_TEXT, {"text": "queued"})
+    before.approve(waiting, "fixture")
+
+    storage = StorageService(path)
+    after = Outbox(storage)
+    assert after.recover_interrupted_sends() == 1
+    settings = QqBridgeSettings(enabled=True, persona="测试", listen_port=0, token="fixture")
+    bridge = QqBridge(settings, WriteGate(storage), state_path=str(tmp_path / "bridge.json"))
+    sender = QqSender(bridge, after, settings)
+    monkeypatch.setattr(qq_sender, "delay_for", lambda *_: 0)
+
+    async def scenario():
+        await bridge.start()
+        try:
+            async with connect(f"ws://127.0.0.1:{bridge.port()}",
+                               additional_headers={"Authorization": "Bearer fixture"}) as client:
+                async def reply():
+                    frame = json.loads(await client.recv())
+                    assert frame["action"] == "send_private_msg"
+                    assert frame["params"]["message"][0]["data"] == {"text": "queued"}
+                    await client.send(json.dumps({
+                        "status": "ok", "echo": frame["echo"], "data": {"message_id": 3}}))
+
+                stats, _ = await asyncio.wait_for(
+                    asyncio.gather(sender.send_approved(), reply()), 4)
+                assert stats["sent"] == 1
+                assert (await sender.send_approved())["sent"] == 0
+        finally:
+            await bridge.stop()
+
+    asyncio.run(scenario())
+    assert after.get(waiting)["status"] == STATUS_SENT
+    assert after.get(interrupted)["status"] == STATUS_FAILED
+
+
+def test_prune_deletes_only_old_terminal_rows(box):
+    """清理只删「早就落幕」的行：老的 sent/failed 走，未发的活行一条不动。
+
+    2026-12-10 实测 784 B/条 —— 一天 300 条就是 85 MB/年，这张表原本只增不减。
+    变异：把 `statuses` 白名单过滤去掉 ⇒ 老 pending 被一起删 ⇒ 本用例红。
+    """
+    from datetime import datetime, timedelta
+
+    old = (datetime.now() - timedelta(days=45)).isoformat(timespec="seconds")
+    fresh = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
+
+    def _seed(ts, status):
+        oid = box.submit("qq:1", "text", {"text": f"x-{ts}-{status}"})
+        with box._conn() as conn:
+            conn.execute("UPDATE outbox SET ts = ?, status = ? WHERE id = ?",
+                         (ts, status, oid))
+            conn.commit()
+        return oid
+
+    old_sent = _seed(old, STATUS_SENT)
+    old_pending = _seed(old, STATUS_PENDING)      # 老但没发：删了就是丢消息
+    fresh_sent = _seed(fresh, STATUS_SENT)
+    old_failed = _seed(old, STATUS_FAILED)
+
+    n = box.prune(keep_days=30)
+
+    assert n == 2, f"该删 2 条（老 sent + 老 failed），实际 {n}"
+    assert box.get(old_sent) is None
+    assert box.get(old_failed) is None
+    assert box.get(old_pending) is not None, "未发出的旧行被删了 —— 这是丢消息"
+    assert box.get(fresh_sent) is not None, "1 天前的 sent 不该被删"
+
+
+def test_prune_floor_and_illegal_status_are_harmless(box):
+    """keep_days<=0 不删；就算调用方点名要删 pending，白名单也得挡住。
+
+    变异：去掉 `if s in allowed` 那道过滤 ⇒ 这条 45 天前的 pending 会被删
+    ⇒ 本用例红（清理变成丢消息）。
+    """
+    from datetime import datetime, timedelta
+
+    old = (datetime.now() - timedelta(days=45)).isoformat(timespec="seconds")
+    oid = box.submit("qq:1", "text", {"text": "老的活行"})
+    with box._conn() as conn:
+        conn.execute("UPDATE outbox SET ts = ? WHERE id = ?", (old, oid))
+        conn.commit()
+
+    assert box.prune(keep_days=0) == 0
+    assert box.prune(keep_days=-5) == 0
+    assert box.prune(keep_days=30, statuses=("pending", "bogus")) == 0
+    assert box.get(oid) is not None, "pending 被清理删掉了 —— 这就是丢消息"
+
+
+def test_claim_next_logs_when_accept_has_wrong_signature(box, caplog):
+    """accept 签名写错必须留痕。
+
+    2026-12-10 压测踩到：传成单参 lambda，300 条全卡在 approved、claim_next
+    永远返回 None，日志里一个字都没有 —— 现场只能靠猜。
+    变异：把 warning 换成 pass/continue 静默 ⇒ 本用例红。
+    """
+    import logging
+
+    oid = box.submit("qq:1", "text", {"text": "hi"})
+    box.approve(oid, "owner")
+
+    with caplog.at_level(logging.WARNING):
+        got = box.claim_next(accept=lambda only_one_arg: True)
+
+    assert got is None, "签名错的 accept 不该误认领任何行"
+    assert any("accept" in r.getMessage() for r in caplog.records), \
+        "accept 抛异常时没有任何 WARNING —— 整队列卡死且静默"

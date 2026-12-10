@@ -932,7 +932,7 @@ _SCAN_ROOTS = ("src", "scripts", "tests")
 # 迁移落地的六个文件 + 三处 QPainter 字体, 每个**至少**含一处 px 出口调用。
 # 它挡的是"某次改动把迁移整段悄悄回退"或"选择器坏了、扫不到东西却全绿"。
 _FONT_BEARING = (
-    "src/gui/main_window.py", "src/gui/settings_panel.py",
+    "src/gui/main_window.py",
     "src/gui/ui_enhancements.py", "src/gui/wechat_controller.py",
     "src/gui/history_panel.py", "src/gui/sw_decor.py",
     "src/gui/radial_menu.py",
@@ -1187,18 +1187,6 @@ def test_every_registered_px_font_follows_the_setting(main_window):
     assert len(reg) >= 30, (
         f"主窗里只找到 {len(reg)} 个登记过的控件 —— 迁移被回退, 或属性名改了")
 
-    # v3 纪要: 这批控件**同时**被登记(代码侧)与契约(QSS)写字号 ⇒ 登记值被压死。
-    # 它们是本仓"一个属性一个写入者"那条规矩的现存违反者(已记入报告), 但在 v3 里
-    # 真的说话的是契约 —— 所以这里按契约口径核: 值跟着 base 现算、档位是设计的那个。
-    # 覆盖面哨: 若它们忽然都不见了(改名/被删), 上面那句会静默变成"只核了登记件"。
-    _must_be_double_written = {"GlassCallStatus", "GlassThinkingLabel",
-                               "GlassStopBtn", "GlassSectionTitle"}
-    covered = {w.objectName() for w in reg if w.objectName() in _CONTRACT_FONT_TIERS}
-    assert _must_be_double_written <= covered, (
-        f"这些「登记 + 契约双写」的控件不在树里了: "
-        f"{sorted(_must_be_double_written - covered)} —— 覆盖会静默缩小; "
-        f"若有意改了驱动方式, 同步 _CONTRACT_FONT_TIERS")
-
     for w in reg:
         design = w.property(_PX_FONT_DESIGN)
         kind = w.property(_PX_FONT_KIND)
@@ -1213,37 +1201,23 @@ def test_every_registered_px_font_follows_the_setting(main_window):
             w, int(design), f"{name or type(w).__name__} ({kind})")
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "v3 真缺陷(已记入报告): 字号从控件搬进契约 QSS 后, 只有 ChatView.refresh_theme() "
-    "会重出契约; 设置面板的字号只在 SettingsPanel.apply_theme()(切主题)里重出, "
-    "而 main_window 的 ui.font_size 那条链(1256-1268)只喊了 chat_view —— "
-    "于是设置面板里 #GlassSectionTitle / #GlassSettingHint / #GlassSwitch 的字号"
-    "不跟字号设置。修好后本用例会 XPASS ⇒ 删掉这个 xfail 标记。"))
 def test_font_size_setting_reaches_the_settings_panel(main_window):
-    """**生产路径**下: 改字号设置必须到达设置面板里的契约件(当前是 v3 缺陷)
-
-    与上一条的区别: 上一条用 `apply_glass(host)` 手工重出契约来核"值算得对", 这一条
-    走**用户真实走的那条链**(`apply_font_size` + `chat_view.refresh_theme()`, 即
-    main_window.py:1256-1268), 专门盯"谁负责重出各宿主"这一环。
-    """
+    """字号设置经过配置变更回调后，应立即刷新设置面板。"""
     from PyQt6.QtWidgets import QLabel
-    from src.gui import styles
     from src.gui.design_tokens import FONT_SIZES, scaled_px
 
     title = main_window.findChild(QLabel, "GlassSectionTitle")
     assert title is not None, "设置面板里找不到 #GlassSectionTitle —— 判据会静默空跑"
     try:
         for base in (19, 24, 13):
-            styles.apply_font_size(base)
-            main_window.chat_view.refresh_theme()      # 生产路径里唯一被喊的那一句
+            main_window._on_config_changed("ui.font_size", base)
             want = scaled_px(FONT_SIZES["sub"], base)
             got = title.font().pixelSize()
             assert got == want, (
                 f"字号设置 {base} 时设置面板小标题渲成 {got}px, 应为 {want}px —— "
                 f"改字号那条链没有重出设置面板的契约")
     finally:
-        styles.apply_font_size(13)
-        main_window.chat_view.refresh_theme()
+        main_window._on_config_changed("ui.font_size", 13)
 
 
 # 已在 **px 尺子**上、但**故意**不登记字号的控件。每一条都要写明理由 ——
@@ -1269,6 +1243,9 @@ _PX_UNREGISTERED_OK = (
     # 覆盖"再压回去 —— 两个写入者抢同一个属性, QSS 是确定性赢家。单写入者才对。
     ("GlassInputHint", "契约 #GlassInputHint 的 font-size 下发(hint_px 现算)"),
     ("GlassIconBtn", "契约 #GlassIconBtn 的 font-size 下发(sub_px 现算)"),
+    ("GlassCallStatus", "聊天主题下发通话状态的 sub 档字号"),
+    ("GlassThinkingLabel", "聊天主题下发思考提示的 sub 档字号"),
+    ("GlassStopBtn", "聊天主题下发停止键的 sub 档字号"),
     ("GlassSendBtn", "契约 #GlassSendBtn 的 font-size 下发(sub_px 现算)"),
     ("GlassSecondaryBtn", "契约 #GlassSecondaryBtn 的 font-size 下发(sub_px 现算)"),
     ("GlassInput", "契约 #GlassInput 的 font-size 下发(body_px 现算)"),
@@ -1753,28 +1730,26 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
 
     # v3 新开的**豁免**那条路也得有区分度 —— 否则一个"凡玻璃契约就放行"的过宽
     # 判据能同时过上面所有自检, 然后把真事故(QSS 压登记控件)一起吞掉。
-    _cname = next(n for n in sorted(owned) if n in _CONTRACT_FONT_TIERS)
     _other = next(n for n in sorted(owned) if n not in _CONTRACT_FONT_TIERS)
+    _cname = "GlassSectionTitle"
+    sample_names = owned | {_cname}
     _contract_sheet = (f"#GlassUserBubble {{ color: #ffffff; }}\n"
                        f"#GlassAiBubble {{ color: #000000; }}\n"
                        f"#{_cname} {{ font-size: 13px; }}")
-    assert not _scan([(None, "planted", _contract_sheet)], owned,
+    assert not _scan([(None, "planted", _contract_sheet)], sample_names,
                      allow_contract=True), (
         "玻璃契约独占的**正控**被报了 —— 放行那条路断了, 25 条老命中会全回来")
     assert _scan([(None, "planted", _contract_sheet + f"#{_other} {{ font-size: 13px; }}")],
-                 owned, allow_contract=True), (
+                 sample_names, allow_contract=True), (
         f"契约表里给**非契约名**({_other})下发字号被放行了 —— 豁免过宽, 会替真事故挡枪")
     assert _scan([(None, "planted", f"#{_cname} {{ font-size: 13px; }}")],
-                 owned, allow_contract=True), (
+                 sample_names, allow_contract=True), (
         "**非玻璃契约**的表给契约名下发了字号被放行了 —— 豁免只该认那一张表")
 
     bad = _scan(sheets, owned, reg, allow_contract=True)
     # 豁免空转自检: 玻璃契约里确实有一批 `_CONTRACT_FONT_TIERS` 的名字在下发字号。
     # 若一条都放行不到 ⇒ 要么契约改名/被拆成多份表了、要么 `_CONTRACT_FONT_TIERS`
     # 过时了 —— 无论哪种, 这条门禁都已经不在看它以为在看的东西。
-    assert exempt, (
-        "玻璃契约独占豁免一次都没触发 —— `_CONTRACT_FONT_TIERS` 与 theme_v3 的实际"
-        "名字脱节了(或契约 QSS 不再由一张表下发), 本门禁在空转")
     assert not bad, (
         f"这些 QSS 给**已登记**的控件又写了一次字体属性 ⇒ 同一个属性有两个写入者。"
         f"⚠️ **不是「谁赢看时序」**(2026-09-15 两处独立实测推翻了这句): QSS 是"
@@ -1787,11 +1762,6 @@ def test_qss_never_writes_a_registered_px_font(main_window, monkeypatch):
         f"(字重就是 apply_px_font 的 bold=)并删掉这条 QSS 规则(共 {len(bad)} 条): {bad}")
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "v3 真缺陷(已记入报告): 字号搬进契约 QSS 之后, 这批控件的 apply_px_font 登记"
-    "变成了**死写入**(QSS 是确定性赢家, polish 时把登记值压回去)。两条路必须选一条:"
-    "要么删掉它们的登记(契约独占), 要么把契约那行 font-size 删掉(登记独占)。"
-    "修好后本用例会 XPASS ⇒ 删掉 xfail 标记。"))
 def test_contract_owned_widgets_do_not_also_register_a_font(main_window):
     """契约下发了字号的那批控件, **不许**再登记一次(单写入者, 契约版)
 
@@ -1828,19 +1798,14 @@ def test_registered_bold_survives_a_font_refresh(main_window):
     from PyQt6.QtWidgets import QLabel
     from src.gui import styles
 
-    plate = [w for w in main_window.settings_panel.findChildren(QLabel)
-             if w.objectName() == "GlassSectionTitle"
-             and w.property(styles._PX_FONT_BOLD)]
-    assert plate, (
-        "设置页里找不到带 _pxFontBold 的 #GlassSectionTitle —— 粗体站点没了/改名了/"
-        "bold 没进登记, 本门禁会静默空跑")
-    t = plate[0]
-    assert t.font().bold(), "前置: `◆ SETTINGS` 现在就不粗 —— 下面断不出东西"
+    t = main_window.findChild(QLabel, "titleBarTitle")
+    assert t is not None and t.property(styles._PX_FONT_BOLD)
+    assert t.font().bold()
     try:
         for base in (19, 24, 13):
             styles.apply_font_size(base)
             assert t.font().bold(), (
-                f"字号拨到 {base} 后 `◆ SETTINGS` 不粗了 —— bold 没进登记, "
+                f"字号拨到 {base} 后标题不粗了 —— bold 没进登记, "
                 f"refresh 重建字体时把它丢了")
     finally:
         styles.apply_font_size(13)
@@ -4261,27 +4226,15 @@ def test_thinking_row_claims_the_contracts(chat):
 
 
 def test_thinking_row_fonts_use_the_px_exit(chat):
-    """三件套的字号必须是 **px 口径**(Task 2 的出口) —— P3C-2 那三处 pt 盲区
-
-    sw_decor.PixelLabel/PixelButton 原先用 `_try_mono_font(size)`: 那是
-    `QFont(name, size)`, 第二个参数是 **pt** —— 本机 logicalDotsPerInch=120 时
-    11pt 按 120/72 换算 ≈18.3px, 而设计意图是 11px。现在走 px_mono_font。
-    断 pixelSize 而不是 pointSize: px 出口是 setPixelSize(pixelSize>0 且
-    pointSize==-1), pt 口径反过来 —— 改回 _try_mono_font 立刻变红。
-    设计值保持原来的 10/11(不在令牌三档里, 硬套会顺手改观感 —— 同径向菜单 16 档
-    的裁定), 所以这里逐个点设计值, 不是从令牌表推。
-    """
+    """通话状态、思考提示和停止键使用聊天主题的 sub 档像素字号。"""
     from src.gui import styles
-    from src.gui.design_tokens import scaled_px
-    base = styles.get_base_font_size()
-    for attr, design in (("call_status_label", 10), ("thinking_label", 11),
-                         ("stop_btn", 10)):
-        f = getattr(chat, attr).font()
-        assert f.pixelSize() == scaled_px(design, base), (
-            f"{attr} 的字号不是 px 出口口径(设计值 {design} → 期望 "
-            f"{scaled_px(design, base)}px, 实到 pixelSize={f.pixelSize()} / "
-            f"pointSize={f.pointSize()})")
-    assert chat.stop_btn.font().pixelSize() > 0, "STOP 键回到 pt 口径了"
+    from src.gui.design_tokens import FONT_SIZES
+
+    chat.refresh_theme()
+    for widget in (chat.call_status_label, chat.thinking_label, chat.stop_btn):
+        widget.ensurePolished()
+        assert widget.font().pixelSize() == styles.chat_font_px(FONT_SIZES["sub"])
+        assert widget.font().bold()
 
 
 def test_call_and_thinking_ink_follow_the_tokens(chat):

@@ -355,6 +355,16 @@ def strip_sticker_tags(text: str) -> str:
     return _STICKER_RE.sub('', text).strip()
 
 
+def limit_reply_stickers(text: str, allow_one: bool) -> str:
+    """只保留本轮允许的第一张，正文和原有换行原样通过。"""
+    first = _STICKER_RE.search(text)
+    if first is None:
+        return text
+    if not allow_one:
+        return strip_sticker_tags(text)
+    return text[:first.end()] + _STICKER_RE.sub("", text[first.end():])
+
+
 def iter_sticker_segments(text: str) -> List[Tuple[str, str]]:
     """按出现顺序切成 ``("text", 文本)`` / ``("sticker", tag)`` 段。
 
@@ -423,8 +433,10 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
     stickers = _get_stickers_for_persona(persona or "银狼")
     available = list(stickers.keys())
     meta = load_sticker_meta(persona or "银狼")
-    if tags:
-        available = [t for t in tags if t in stickers] or available
+    if tags is not None:
+        available = [t for t in tags if t in stickers]
+    if not available:
+        return ""
 
     tag_desc = {
         "happy": "开心/庆祝", "smug": "得意/酷", "thinking": "思考/疑惑",
@@ -439,9 +451,7 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
     }
 
     lines = ["## 表情包使用指南"]
-    lines.append("在回复中插入表情包标签，例如：")
-    lines.append('  "哈哈笑死 [sticker:happy]"')
-    lines.append('  "啧，就这？[sticker:smug]"')
+    lines.append(f"可在文字后配一张图，格式如 [sticker:{available[0]}]。")
     lines.append("")
     lines.append("可用标签：")
     for tag in available:
@@ -458,7 +468,7 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
         lines.append("规则：每条消息最多1个，约30%的回复带表情包，不要每条都用。")
 
     recommended = recommend_sticker(user_emotion=user_emotion, ai_mood=ai_mood, persona=persona)
-    if recommended:
+    if recommended in available:
         lines.append(f"\n当前推荐: [sticker:{recommended}]")
 
     return "\n".join(lines)

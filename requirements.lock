@@ -467,3 +467,7 @@ xxhash==3.7.0
 yarl==1.23.0
 zipp==3.23.1
 zstandard==0.25.0
+
+PyQt6-WebEngine==6.11.0
+
+PyQt6-WebEngine-Qt6==6.11.2

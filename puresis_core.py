@@ -23,7 +23,7 @@ import signal
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = (Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__)).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -34,6 +34,11 @@ def main() -> int:
                         format="[%(asctime)s] %(name)s %(levelname)s: %(message)s",
                         stream=sys.stderr)
     log = logging.getLogger("puresis-core")
+
+    if "--core-worker" not in sys.argv:
+        from src.services.core_supervisor import supervise
+        from src.utils.logger import get_logger
+        return supervise(ROOT, get_logger("core-supervisor"), at_sign_in="--autostart" in sys.argv)
 
     from src.utils.single_instance import acquire_single_instance
     lock = acquire_single_instance(ROOT, role="core")
@@ -86,13 +91,23 @@ def main() -> int:
     # 自动降级 L0 的接线需要细读桥接层，下一窗口做（见 plan 批次 4）。
     try:
         from src.services.health_service import HealthCheckService
-        report = HealthCheckService(root=ROOT).run()
+        report = HealthCheckService(root=ROOT, storage=chat_manager.storage).run()
         for item in report.blocking:
             log.error("core: 阻断级健康问题 [%s] %s —— %s",
                       item.key, item.title, item.detail)
     except Exception as exc:  # noqa: BLE001 —— 体检坏了不许拦启动
         log.warning("core: 启动体检失败（不拦截）: %s", exc)
 
+    from src.services.bridge_control import BridgeControl
+    from src.services.outbox import Outbox
+    from src.services.qzone_requests import QzoneRequests
+    uncertain = Outbox(chat_manager.storage).recover_interrupted_sends()
+    qzone_uncertain = QzoneRequests(chat_manager.storage).recover_interrupted_sends()
+    if uncertain or qzone_uncertain:
+        log.warning("Core 恢复：QQ 消息待核对 %d 条，空间发布待核对 %d 条", uncertain, qzone_uncertain)
+    recovered = BridgeControl(chat_manager.storage).recover_interrupted()
+    if recovered:
+        log.info("core: 恢复 %d 条中断的桥接请求", recovered)
     from src.services.core_host import CoreRuntime, build_core_stack
     stack = build_core_stack(config_manager, chat_manager)
     if not stack.alive:
@@ -119,28 +134,29 @@ def main() -> int:
     async def _run():
         main_task = asyncio.ensure_future(runtime.run())
         stop_task = asyncio.ensure_future(stop.wait())
-        done, _ = await asyncio.wait({main_task, stop_task},
-                                     return_when=asyncio.FIRST_COMPLETED)
-        for t in (main_task, stop_task):
-            if not t.done():
-                t.cancel()
-        if not main_task.done():
-            try:
-                await main_task
-            except (asyncio.CancelledError, Exception):
-                pass
+        try:
+            done, _ = await asyncio.wait({main_task, stop_task},
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if main_task in done:
+                main_task.result()
+                raise RuntimeError("Core 主循环意外结束")
+        finally:
+            for task in (main_task, stop_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(main_task, stop_task, return_exceptions=True)
+            bridges = stack.bridges or ([stack.bridge] if stack.bridge else [])
+            await asyncio.gather(*(bridge.stop() for bridge in bridges), return_exceptions=True)
 
     try:
         loop.run_until_complete(_run())
     except KeyboardInterrupt:
         log.info("core: KeyboardInterrupt，退出")
+    except Exception:
+        log.exception("core: 主循环失败")
+        return 1
     finally:
-        try:
-            bridge = stack.bridge
-            if bridge is not None:
-                bridge.stop()
-        except Exception:
-            pass
+        loop.close()
         lock.release()
         log.info("core: 已退出，锁已释放")
     return 0

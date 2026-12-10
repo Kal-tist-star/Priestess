@@ -28,6 +28,55 @@ from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
+
+def watch_public_clip(url, page=1):
+    """Resolve one public Bilibili part and analyse the actual returned media."""
+    import re
+    import tempfile
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from .qq_media import describe_file
+    source = urlsplit(url)
+    match = re.fullmatch(r"/video/(BV[0-9A-Za-z]{10})/?", source.path)
+    if source.hostname not in ("bilibili.com", "www.bilibili.com") or not match:
+        raise ValueError("需要 B 站 BV 视频原链接")
+    bvid = match.group(1)
+    view = _get_json("https://api.bilibili.com/x/web-interface/view", {"bvid": bvid}) or {}
+    parts = (view.get("data") or {}).get("pages") or []
+    part = next((p for p in parts if p.get("page") == page), None)
+    if not part:
+        raise ValueError("无法读取该视频分集")
+    play = _get_json("https://api.bilibili.com/x/player/playurl",
+                     {"bvid": bvid, "cid": part["cid"], "qn": 16, "fnval": 1}) or {}
+    streams = (play.get("data") or {}).get("durl") or []
+    if not streams:
+        raise ValueError("该分集未提供可匿名读取的视频流")
+    stream = streams[0]
+    target = urlsplit(stream["url"])
+    if target.scheme != "https" or not (target.hostname or "").endswith((".bilivideo.com", ".bilivideo.cn")):
+        raise ValueError("未识别的视频来源")
+    limit = 128 * 1024 * 1024
+    if int(stream.get("size") or 0) > limit:
+        raise ValueError("视频文件超出 128 MB 上限")
+    with tempfile.TemporaryDirectory(prefix="puresis-bili-") as tmp:
+        path = Path(tmp) / "clip.mp4"
+        deadline = time.monotonic() + 85
+        with _session().get(target.geturl(), stream=True, timeout=(4, 12),
+                            allow_redirects=False) as response, path.open("wb") as dest:
+            if response.status_code != 200:
+                raise ValueError("视频服务器暂未提供内容")
+            for chunk in response.iter_content(131072):
+                if time.monotonic() > deadline:
+                    raise ValueError("视频源下载超时")
+                if dest.tell() + len(chunk) > limit:
+                    raise ValueError("视频文件过大")
+                dest.write(chunk)
+        summary = describe_file(path, "video")
+    if not summary:
+        raise ValueError("视频未取得可用的画面描述或听写")
+    coverage = "（仅提供首段流）" if len(streams) > 1 else ""
+    return f"{view['data']['title']} · P{page} {part.get('part', '')}{coverage}\n{summary}"
+
 _SESSION = None
 # key 轮换期：缓存 12 小时（nav 调用本身免登录但别每次都打）
 _KEY_TTL_SEC = 12 * 3600

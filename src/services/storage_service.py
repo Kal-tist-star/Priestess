@@ -48,6 +48,8 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             from ..utils.path_utils import data_root
             db_path = str(data_root() / "chats.db")
         self.db_path = Path(db_path)
+        from contextvars import ContextVar
+        self._injected_rows = ContextVar("injected_memory_rows", default=())
         self._local = threading.local()  # 线程级连接池
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with state_lock(str(self.db_path) + '.schema'):
@@ -65,6 +67,11 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA foreign_keys=ON")
+
+            from .memory_feedback import init_tables
+            init_tables(conn)
+            from . import life_projects
+            life_projects.init_tables(conn)
 
             # 创建会话表
             cursor.execute("""
@@ -811,6 +818,25 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             logger.error(f"按人设加载会话失败: {e}")
             return None
 
+    def load_qq_owner_messages(self, persona_id: str, limit: int = 120, *,
+                               exclude_session_id: str = "", not_after: str = "",
+                               include_misrouted: bool = False) -> List[ChatMessage]:
+        """按时间读取该角色与主人的私聊，包括旧版本写进不同会话的消息。"""
+        with self._get_connection() as conn:
+            rows = conn.execute("""
+                SELECT m.role, m.content, m.timestamp,
+                    CASE WHEN json_valid(m.metadata) THEN m.metadata ELSE '{}' END AS metadata
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE (s.persona_id = ? OR ? OR m.role = 'user') AND s.id <> ?
+                  AND m.role IN ('user', 'assistant')
+                  AND CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, '$.contact_id') END = ?
+                  AND (? = '' OR m.timestamp <= ?)
+                ORDER BY m.timestamp DESC, m.id DESC LIMIT ?
+            """, (persona_id, include_misrouted, exclude_session_id, f"owner:{persona_id}",
+                  not_after, not_after, limit)).fetchall()
+        return [ChatMessage.from_dict({**dict(row), "metadata": json.loads(row["metadata"] or "{}")})
+                for row in reversed(rows)]
+
     def delete_session(self, session_id: str) -> bool:
         """删除会话"""
         try:
@@ -1435,7 +1461,36 @@ body {{ font-family: 'Microsoft YaHei', sans-serif; max-width: 800px; margin: 0 
                 ORDER BY timestamp DESC, id DESC LIMIT :limit
             """, {"persona": persona_id, "owner": f"owner:{persona_id}", "contact": contact,
                   "limit": max(0, limit)})
-            return list(reversed([dict(row) for row in rows]))
+            from .memory_feedback import matches
+            rules = self.memory_rules(persona_id, contact)
+            return list(reversed([dict(row) for row in rows if not any(
+                row["time"] == rule["message_time"] or matches(row["user"], rule)
+                or matches(row["ai"], rule) for rule in rules)]))
+
+    def load_recent_private_inputs(self, persona_id: str, contact_id: str | None, *,
+                                   before: str, limit: int) -> list:
+        """返回同一角色和联系人的历史原话，最新的在前。旧桌面会话归主人。"""
+        owner = f"owner:{persona_id}"
+        contact = contact_id or owner
+        if contact.startswith("qq:group:"):
+            return []
+        with self._get_connection() as conn:
+            rows = conn.execute("""
+                SELECT s.id AS session_id, m.timestamp, m.content
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE m.role = 'user' AND m.timestamp < :before
+                  AND s.persona_id = :persona
+                  AND CASE WHEN json_valid(COALESCE(s.metadata, '{}')) THEN
+                        COALESCE(json_extract(s.metadata, '$.contact_id'), :owner) = :contact
+                      ELSE 0 END
+                  AND CASE WHEN json_valid(COALESCE(m.metadata, '{}')) THEN
+                        COALESCE(json_extract(m.metadata, '$.contact_id'), :contact) = :contact
+                        AND NOT COALESCE(json_extract(m.metadata, '$.is_group'), 0)
+                      ELSE 0 END
+                ORDER BY m.timestamp DESC, m.id DESC LIMIT :limit
+            """, {"persona": persona_id, "owner": owner, "contact": contact,
+                  "before": before, "limit": max(0, limit)})
+            return [dict(row) for row in rows]
 
     # ── 数据库健康维护 ──
 

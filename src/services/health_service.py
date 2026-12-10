@@ -87,7 +87,7 @@ class CheckItem:
 #: database 坏=聊天不可用；backup 停摆=最静默的史册事故（挂过五个月）；
 #: api_key 失效=生成全瘫。其余检查（模型/ffmpeg/qq/disk…）是 ADVISORY：
 #: 降级体验但不危险。
-BLOCKING_KEYS = frozenset({"database", "backup", "api_key"})
+BLOCKING_KEYS = frozenset({"db", "backup", "api"})
 
 
 @dataclass
@@ -310,15 +310,23 @@ class HealthCheckService:
 
     def _check_api_key(self, report: Report):
         """没有 key 就等于不能说话 —— 这是最硬的一条。"""
+        from ..models.config import _ENV_API_KEYS
+
         cfg = self._settings_body()
         api = (cfg.get("api") or {}) if isinstance(cfg, dict) else {}
-        provider = str(api.get("provider") or "").strip() or "(未设)"
-        key = ""
-        for name in (f"{provider}_api_key", "deepseek_api_key"):
-            value = api.get(name)
-            if isinstance(value, str) and value.strip():
-                key = value
-                break
+        provider = str(api.get("default_provider") or api.get("provider") or "claude").strip().lower()
+        if provider == "local":
+            model = (cfg.get("local") or {}).get("model_path")
+            ready = bool(model and Path(model).is_file())
+            self._add(report, "api", "大模型 API", OK if ready else BAD,
+                      "本地模型已配置" if ready else "本地聊天模型文件不可用",
+                      fix=None if ready else "open_settings")
+            return
+        key = next((value for name in _ENV_API_KEYS.get(provider, ())
+                    if (value := os.environ.get(name, "").strip())), "")
+        saved_key = api.get(f"{provider}_api_key")
+        if not key and isinstance(saved_key, str):
+            key = saved_key.strip()
         if not key:
             self._add(report, "api", "大模型 API", BAD,
                       f"provider={provider} 但没有可用的 API key", fix="open_settings")
@@ -344,16 +352,14 @@ class HealthCheckService:
 
     def _check_models(self, report: Report):
         """语义记忆模型：缺了就降级纯词法（能搜，但同义说法搜不到）。"""
-        root = self._resolve_root()
-        found = None
-        for rel in ("data/models/bge-m3", "data/models/BAAI/bge-m3",
-                    "data/bge-m3"):
-            candidate = root / rel
-            if candidate.is_dir() and any(candidate.glob("*.safetensors")):
-                found = candidate
-                break
-        if found:
-            self._add(report, "model", "语义模型", OK, str(found))
+        from .semantic_memory import _model_dir
+
+        if os.environ.get("PURESIS_SEMANTIC", "1") != "1":
+            self._add(report, "model", "语义模型", WARN, "语义检索已关闭，当前使用词法检索")
+            return
+        path = Path(_model_dir(self._resolve_root()))
+        if any(path.glob("*.safetensors")) or any(path.glob("pytorch_model*.bin")):
+            self._add(report, "model", "语义模型", OK, str(path))
         else:
             self._add(report, "model", "语义模型", WARN,
                       "未找到 BGE-M3 —— 语义检索降级纯词法")
@@ -473,8 +479,8 @@ class HealthCheckService:
             body = self._settings
         else:
             try:
-                from ..models.config import get_config
-                body = get_config()
+                from ..models.config import ConfigManager
+                body = load_json_or(ConfigManager._resolve_config_path(), {})
             except Exception:
                 return {}
         if isinstance(body, dict):

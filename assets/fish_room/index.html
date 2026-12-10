@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="room.css"><title>大肥鱼的小小房间</title><main><section class="room-scene" aria-label="大肥鱼的房间"><div class="scene-top"><span><i class="sun-dot"></i><time id="room-clock"></time><small id="room-daypart"></small></span><div class="affect-pill" id="room-affect-pill" title="此刻心境与挂念" aria-live="polite" hidden><span class="affect-dot" id="room-affect-dot"></span><span id="room-affect-tag">平常陪伴</span><span class="affect-care-badge" id="room-care-badge" aria-label="牵挂事项" hidden>💌</span></div><button id="room-motion" aria-pressed="false">暂停动画</button></div>
+<div class="room-viewport"><svg preserveAspectRatio="xMidYMid slice" id="room-art" viewBox="0 0 1200 760" role="img" aria-label="奶白与浅蓝的小房间，大肥鱼在书桌、书架、窗边和休息角之间活动。"></svg></div>
+<div class="zone-buttons" role="group" aria-label="看看房间的不同角落"><button data-zone="overview" aria-pressed="true"><span>⌂</span>总览<small>回到小天地</small></button><button data-zone="desk" aria-pressed="false"><span>✎</span>书桌<small>写一点安排</small></button><button data-zone="shelf" aria-pressed="false"><span>▤</span>书架<small>再读几页</small></button><button data-zone="window" aria-pressed="false"><span>☼</span>窗边<small>看看外面</small></button><button data-zone="rest" aria-pressed="false"><span>☾</span>休息角<small>小睡一会儿</small></button></div>
+<div class="scene-caption"><span id="character-action" aria-live="polite">大肥鱼在等你</span><small>角色活动为场景演出 · 近况以账本为准</small></div><p id="asset-notice" role="status" hidden>角色素材暂时未能加载，近况仍可查看。</p></section><div id="notes"></div></main><script src="scene.js"></script><script>
+const scene = new RoomScene();
+for (const button of document.querySelectorAll('[data-zone]')) {
+  button.onclick = () => {
+    scene.go(button.dataset.zone);
+    for (const b of document.querySelectorAll('button[data-zone]')) b.setAttribute('aria-pressed', b === button);
+  };
+}
+document.querySelector('#room-motion').onclick = e => {
+  scene.setPaused(!scene.off);
+  e.target.textContent = scene.off ? '恢复动画' : '暂停动画';
+};
+function showRecords(snapshot) {
+  scene.setAffect({valence:snapshot.valence, arousal:Math.abs(snapshot.valence)});
+  document.querySelector('#notes').textContent = snapshot.text;
+}
+</script><style>main{max-width:900px;margin:auto;padding:12px}#notes{white-space:pre-wrap;padding:16px}.room-viewport{height:54vh;aspect-ratio:auto;margin-top:0}.room-viewport svg{width:100%;height:100%;display:block}</style></html>

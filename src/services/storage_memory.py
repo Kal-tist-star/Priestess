@@ -22,6 +22,18 @@ from ..utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _source_weight(row: dict) -> float:
+    """摘要 vs 原文的排位权重。
+
+    `_extract_facts` 写进来的是第三人称概括（「用户的部署脚本…」），而真正
+    有用的答案往往是原始对话片段（「今天走得太多，脚底磨了个泡。」）。
+    实测（2026-12-10，284 条库）：查「脚」时摘要里的「部署脚本」稳稳压过
+    原文，她连问五道记忆题全答「没记到」。摘要在词频上天生更容易命中宽泛
+    查询，所以排序时给它打折，让原文优先浮上来。
+    """
+    return 0.6 if (row.get("user_msg") or "").lstrip().startswith("用户") else 1.0
+
+
 
 
 
@@ -56,7 +68,7 @@ class StorageMemoryMixin:
 
 
                     session_id: str = "", entities: dict = None,
-                    owner_id: str = None, visibility: str = "shared"):
+                    owner_id: str = None, visibility: str = "shared", source_time: str = ""):
 
 
         """保存一条对话记忆到 memories 表
@@ -202,6 +214,9 @@ class StorageMemoryMixin:
                 ))
 
 
+                if source_time:
+                    conn.execute("INSERT INTO memory_origins VALUES (?, ?)",
+                                 (cursor.lastrowid, source_time))
                 conn.commit()
 
 
@@ -365,7 +380,7 @@ class StorageMemoryMixin:
                 cursor = conn.cursor()
 
 
-                from .keyword_extractor import match_score
+                from .keyword_extractor import match_score, _SUBSTR_STOP
 
 
 
@@ -759,17 +774,52 @@ class StorageMemoryMixin:
                 # 恒丢）。关键词最多 15 个，OR 参数开销可忽略。
                 like_words = [w for w in query_keywords if w and w.strip()]
 
-                needs_like_fallback = bool(like_words) and (
-                    not scored or bool(short_terms)
-                )
+                # 2026-12-10：原来只在「FTS 全空」或「有短词」时才补 LIKE。
+                # 但 3 字查询词走 FTS 命中时，命中的可能是**提问本身**
+                # （库里有「我说过我脚怎么了来着？」这条记忆），答案那条
+                # （"脚底磨了个泡"）反而因为 scored 非空被判"不用兜底"，
+                # 于是永远捞不到 —— 8 道离线召回题里唯一剩下的 MISS。
+                # LIKE 很便宜（LIMIT 30），一律补。
+                needs_like_fallback = bool(like_words)
 
                 if needs_like_fallback:
 
 
-                    like_conditions = " OR ".join(["keywords LIKE ?"] * len(like_words))
-
-
-                    like_params = [f"%{kw}%" for kw in like_words]
+                    # 2026-12-10 修：原来只 `keywords LIKE ?` —— 而 keywords
+                    # 字段存的是 extract_keywords 的产出（"偏好,说话,累"这种），
+                    # **原话里的事实词根本不在里面**。实测：库里有 3 条
+                    # user_msg 含「面包」、FTS 因 trigram 3 字下限不收 2 字词，
+                    # LIKE 又只扫 keywords → 三路全空，返回 0 条。
+                    # 8 道离线召回题里「脚」「手机」就是这么漏的。
+                    # 现在 1~2 字的词额外扫 user_msg / ai_msg 原文。
+                    like_parts = []
+                    like_params = []
+                    for kw in like_words:
+                        like_parts.append("keywords LIKE ?")
+                        like_params.append(f"%{kw}%")
+                        if len(kw) < 3:
+                            like_parts.append("user_msg LIKE ?")
+                            like_params.append(f"%{kw}%")
+                            like_parts.append("ai_msg LIKE ?")
+                            like_params.append(f"%{kw}%")
+                    # 2026-12-10 再补一路：n-gram 抽取会把单字实词包进三字窗口
+                    # （"我说过我脚怎么了" → "我脚怎"），记忆侧存的却是另一组
+                    # 片段（"脚底磨"），两边永远碰不上 —— 8 道离线召回题里
+                    # 「脚」就是这么漏的（SQL 侧明明有 "脚底磨了个泡"）。
+                    # 补非停用单字的 LIKE，最多 8 个，避免占位符膨胀。
+                    _seen_ch = set()
+                    _single_chars = []
+                    for kw in like_words:
+                        for ch in kw:
+                            if ("\u4e00" <= ch <= "\u9fff"
+                                    and ch not in _SUBSTR_STOP
+                                    and ch not in _seen_ch):
+                                _seen_ch.add(ch)
+                                _single_chars.append(ch)
+                    for ch in _single_chars[:8]:
+                        like_parts.append("keywords LIKE ?")
+                        like_params.append(f"%{ch}%")
+                    like_conditions = " OR ".join(like_parts)
 
 
                     cursor.execute(f"""
@@ -831,6 +881,11 @@ class StorageMemoryMixin:
                         )
 
 
+                        # 2026-12-10：LIKE 兜底捞出来的行，SQL 已证明字面命中，
+                        # 不该再由 n-gram 关键词集合二次判死刑（"我脚怎" vs "脚底磨"
+                        # 永远对不上）。0.01 只做排序垫底，保证别被扔。
+                        if score <= 0:
+                            score = 0.01
                         if score > 0:
 
 
@@ -891,7 +946,17 @@ class StorageMemoryMixin:
                 # 按匹配度 × 重要性排序
 
 
-                scored.sort(key=lambda x: x["_score"] * x["significance"], reverse=True)
+                # 排序 = 语义匹配 × 原文优先 × 重要性「微调」。
+                #
+                # 2026-12-10 实测（284 条库）：原来的 `_score × significance`
+                # 里 significance 是**时间衰减**分数，量级能差 20 倍以上——
+                # 真答案「脚底磨了个泡」sig=0.032、干扰项「部署脚本」sig=0.75，
+                # 两边 _score 都是 1.0，于是老记忆无论多贴切都被压到看不见，
+                # 她连问五道记忆题全答「没记到」。检索要的是「说得对」，
+                # 不是「说得新」；所以把 significance 压成 0.7~1.0 的微调项，
+                # 只用来在同分时让重要的事往前站一点。
+                scored.sort(key=lambda x: x["_score"] * _source_weight(x)
+                            * (0.7 + 0.3 * x["significance"]), reverse=True)
 
 
                 result = scored[:limit]
@@ -981,13 +1046,17 @@ class StorageMemoryMixin:
     # 装配与回复是同一个调用栈），异常路径没对上账就自然过期，下次
     # 注入覆盖，绝不产生假 +1。
 
+    def memory_rules(self, persona, owner=None):
+        from .memory_feedback import rules_for
+        return rules_for(self, persona, owner)
+
     def note_injection(self, rows: list) -> None:
 
         """记录本轮注入给模型的记忆行（prompt 装配侧调用）。"""
 
         try:
 
-            self._last_injected = list(rows or [])
+            self._injected_rows.set(tuple(rows or ()))
 
         except Exception:
 
@@ -1004,9 +1073,8 @@ class StorageMemoryMixin:
 
         try:
 
-            rows = getattr(self, "_last_injected", None)
-
-            self._last_injected = None
+            rows = self._injected_rows.get()
+            self._injected_rows.set(())
 
             if not rows or not (reply_text or "").strip():
 
@@ -1503,6 +1571,40 @@ class StorageMemoryMixin:
             logger.warning(f"按 id 取记忆失败: {e}")
 
             return []
+
+    def purge_meta_questions(self, persona_id: str = None) -> int:
+        """删掉被误存成「事实」的提问行，返回删掉的条数。
+
+        2026-12-10：`_is_meta_question` 只拦**新写入**，历史库里那些
+        「我说过我脚怎么了来着？」「我手机呢？」仍在，而且因为关键词命中
+        在检索里排得很前（实测查「脚」前四条有两条是这种）。这里把历史
+        脏数据一次清干净。
+
+        只删 `user_msg` 命中的行；messages 表里的原始对话不动 —— 记忆索引
+        不该引用提问，但对话本身是历史。
+        """
+        from .memory_service import _is_meta_question
+        try:
+            with self._get_connection() as conn:
+                sql = "SELECT id, user_msg FROM memories"
+                params: list = []
+                if persona_id:
+                    sql += " WHERE persona_id = ?"
+                    params.append(persona_id)
+                rows = conn.execute(sql, params).fetchall()
+                doomed = [r[0] for r in rows if _is_meta_question(r[1] or "")]
+                if not doomed:
+                    return 0
+                marks = ",".join("?" * len(doomed))
+                conn.execute(f"DELETE FROM memories WHERE id IN ({marks})",
+                             doomed)
+                conn.commit()
+                logger.info("清理提问类记忆 %d 条（persona=%s）",
+                            len(doomed), persona_id or "全部")
+                return len(doomed)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("清理提问类记忆失败: %s", exc)
+            return 0
 
     def soft_retire_memories(self, persona_id: str, ids: list,
                              factor: float = 0.3) -> int:

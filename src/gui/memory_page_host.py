@@ -31,10 +31,16 @@ class MemoryPageHostMixin:
                    or (personas[0] if personas else "银狼"))
         page = MemoryWorkbench(db_path=self.chat_manager.storage.db_path, persona=persona,
                                all_personas=personas, parent=self._mw_content)
+        page.source_requested.connect(self._open_memory_source)
         page.manage_requested.connect(self._manage_from_memory_page)
         page.hide()
         self._memory_page = page
         return page
+
+    def _open_memory_source(self, mid):
+        from .reply_evidence import show_records
+        persona, owner = self._memory_page._scope
+        show_records(self._memory_page, self.chat_manager, persona, owner, [mid], from_map=True)
 
     def _manage_from_memory_page(self):
         from .memory_manager_dialog import MemoryManagerDialog

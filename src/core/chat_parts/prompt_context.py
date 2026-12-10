@@ -83,7 +83,8 @@ class PromptContextMixin:
 
                                    personality_core=None, drive_behavior: dict = None,
 
-                                   inner_thought: str = None, conversation_mode: str = None) -> str:
+                                   inner_thought: str = None, conversation_mode: str = None,
+                                   reply_evidence=None, memory_rules=(), allow_stickers=True) -> str:
 
         """委托给 PromptBuilder 构建系统提示"""
 
@@ -104,12 +105,32 @@ class PromptContextMixin:
 
         # 技能目录只给主人（桌面/主人私聊）；群和别人的私聊里技能不存在。
         skills_text = ""
+        schedule_text = ""
         if contact_ctx is None or (contact_ctx.is_owner and not contact_ctx.is_group):
             try:
                 from ...services import skills as _skills
                 skills_text = _skills.inventory_text()
             except Exception:  # noqa: BLE001 —— 技能目录坏了不拖聊天
                 skills_text = ""
+
+            try:
+                from ...services.future_tasks import FutureTasks
+                tasks = FutureTasks(self.storage).list_for(persona_name, limit=8)
+                if tasks:
+                    schedule_text = "当前已安排的任务（本地时间）\n" + "\n".join(
+                        f"{t['run_at']} · {t['title'][:80]}" for t in tasks)
+            except Exception:
+                logger.debug("当前日程读取失败", exc_info=True)
+
+            try:
+                from ...services.life_projects import notes
+                recent = notes(self.storage, persona_name, 1)
+                if recent:
+                    row = recent[0]
+                    skills_text += (f"\n你的阅读笔记（{row['written_at']}，来源 {row['url']}）："
+                                    f"{row['title']} · {row['body'][:300]}")
+            except Exception:
+                logger.debug("阅读笔记读取失败", exc_info=True)
 
         # 批次 0-1: 装配事实出参 —— INFO 摘要与 WARNING 由 builder 自己打,
         # 这里只负责把事实记进滚动台账（健康面板/事后排查读它）。
@@ -172,10 +193,12 @@ class PromptContextMixin:
             conversation_mode=conversation_mode,
 
             skills_inventory=skills_text,
+            future_task=schedule_text,
 
             contact_context=contact_ctx,
 
-            audit=audit,
+            audit=audit, reply_evidence=reply_evidence, memory_rules=memory_rules,
+            allow_stickers=allow_stickers,
 
         )
 
@@ -256,10 +279,11 @@ class PromptContextMixin:
             items = top_items(persona_name, limit=3)
             if not items:
                 return None
-            lines = [f"- [{i.get('source', 'bilibili')}] {i.get('title', '')}"
+            lines = [f"- [{i.get('source', 'bilibili')} {i.get('ts', '')}] {i.get('title', '')}"
                      + (f"：{i.get('summary', '')}" if i.get("summary") else "")
+                     + (f" 来源 {i['url']}" if i.get("url") else "")
                      for i in items]
-            return "## 你最近关注的内容\n（你今天刷到的，聊到了可以自然提起）\n" \
+            return "## 你最近关注的内容\n（按来源区分推荐简介与已保存的网页摘录。话题相关再提，按记录时间说，只引用这里有的信息。）\n" \
                 + "\n".join(lines)
         except Exception:
             return None
@@ -452,14 +476,22 @@ class PromptContextMixin:
 
         try:
 
-            await SummaryService.summarize(
+            rules = getattr(self.storage, "memory_rules", lambda *_: [])(
+                persona_name, self._current_contact_scope(persona_name))
+            from ...services.memory_feedback import summary_view
+            session = self.current_session
+            view = summary_view(session, rules)
+            updated = await SummaryService.summarize(
 
-                self.current_session, self.api_client,
+                view, self.api_client,
 
                 self.persona_manager, persona_name,
 
             )
 
+            if rules and updated:
+                for key in ("summary_text", "summary_offset", "summary_time", "feedback_version"):
+                    session.metadata[key] = view.metadata[key]
             # 摘要完成后保存 session（更新 metadata）
 
             if self.current_session:

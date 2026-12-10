@@ -173,7 +173,8 @@ class PromptBuilder:
               skills_inventory: str = None,
               future_task: str = None,
               future_task_history: str = None,
-              audit: Optional[dict] = None) -> str:
+              audit: Optional[dict] = None, reply_evidence=None, memory_rules=(),
+              allow_stickers: bool = True) -> str:
         """构建完整系统提示
 
         Args:
@@ -457,7 +458,9 @@ class PromptBuilder:
             sections.append(("p1", "insights", insights_text))
 
         if episodic:
-            ep_context = episodic.get_episodes_for_prompt(limit=3)
+            # limit 3 → 5（2026-12-10 压测：140 轮只留下 8 条 episode，取 3 条
+            # 等于每轮只看得到三条印象，早期细节全靠 luck）
+            ep_context = episodic.get_episodes_for_prompt(limit=5)
             if ep_context:
                 sections.append(("p1", "episodic", ep_context))
 
@@ -466,6 +469,19 @@ class PromptBuilder:
 
         group_id = contact_context.owner_id if group_view else None
         knowledge, group_terms = build_knowledge_context(persona_name, user_query, storage, group_id)
+        from ..services.memory_feedback import matches
+        if memory_rules and knowledge:
+            knowledge = "\n".join(line for line in knowledge.splitlines()
+                                  if not any(matches(line, r) for r in memory_rules))
+            group_terms = [row for row in group_terms
+                           if not any(matches(row["ai_msg"], r) for r in memory_rules)]
+        if reply_evidence is not None:
+            reply_evidence["memory_ids"] = [r["id"] for r in group_terms]
+            reply_evidence["excerpts"] = {str(r["id"]): r["ai_msg"] for r in group_terms}
+            source_lines = (knowledge + "\n" + (intake_text or "")).splitlines()
+            reply_evidence["public_sources"] = list(dict.fromkeys(
+                line.rsplit(" 来源 ", 1)[1] for line in source_lines
+                if " 来源 " in line and not any(matches(line, r) for r in memory_rules)))
         if knowledge:
             sections.append(("p1", "conversation_knowledge", knowledge))
 
@@ -486,13 +502,23 @@ class PromptBuilder:
                     current_emotion=current_emotion,
                     relationship_stage=relationship_stage,
                     topic_context=topic_text,
-                    limit=5,
+                    # limit 5 → 10（2026-12-10 压测：140 轮 274 条记忆，每轮
+                    # 只放出 5 条 → 30 道记忆回归题错 14 道）
+                    limit=10,
                     # 群里的发言者即使是主人，检索范围也仍是群。
                     owner_id=(contact_context.owner_id
                               if contact_context is not None
                               and (group_view or not contact_context.is_owner) else None),
                 )
                 related = [row for row in related if row.get("category") != SLANG_CATEGORY]
+                related = [row for row in related if not any(
+                    matches(row.get("user_msg"), r) or matches(row.get("ai_msg"), r)
+                    for r in memory_rules)]
+                if reply_evidence is not None:
+                    reply_evidence["memory_ids"].extend(r["id"] for r in related if "id" in r)
+                    reply_evidence["excerpts"].update({str(r["id"]):
+                        f"原话：{r['user_msg'][:60]}\n当时回复：{r['ai_msg'][:60]}"
+                        for r in related if "id" in r})
                 if related:
                     sections.append(("p1", "memory_retrieval",
                         format_related_memories(related)))
@@ -508,7 +534,11 @@ class PromptBuilder:
                 logger.debug("注入记账失败（不影响检索）: %s", exc)
 
         if mem:
-            ctx = mem.build_deep_context(persona_name, query=user_query)
+            # 传 storage —— 原来 build_deep_context 内部自建 StorageService()，
+            # 一旦主链路用了自定义 db_path（沙箱/压测/多库），这里会读到空库，
+            # 整段深度回忆静默失效（2026-12-10 压测踩到）。
+            ctx = mem.build_deep_context(persona_name, query=user_query,
+                                         storage=storage)
             if ctx:
                 sections.append(("p1", "long_term_memory",
                     f"以下是你通过长期相处，对你的聊天伙伴形成的**自然印象和记忆**。"
@@ -570,7 +600,7 @@ class PromptBuilder:
                              or getattr(contact_context, "owner_id", ""))
                             if contact_context is not None else None),
             )
-            if decision["offer"]:
+            if allow_stickers and decision["offer"]:
                 sticker_section = get_sticker_recommendation_text(
                     user_emotion=emotion_trend.current.discrete if emotion_trend else "",
                     ai_mood=mood_engine.mood if mood_engine else "",
@@ -582,6 +612,18 @@ class PromptBuilder:
             pass
 
         # ── 装配：P0/P1 无条件，P2 按有效预算逐段裁 ──
+        if memory_rules:
+            # 旧画像、情景摘要等没有消息级来源，无法可靠从转述中删除某一句。
+            untraceable = {"user_profile", "core_memory", "topic_chain", "recalled_memory",
+                           "insights", "episodic", "long_term_memory", "correction_lessons",
+                           "emotion_anchor", "inner_thought", "inner_monologue"}
+            sections = [(tier, name, text) for tier, name, text in sections if name not in untraceable]
+            sections = [(tier, name, "\n".join(line for line in text.splitlines()
+                         if not any(matches(line, r) for r in memory_rules)))
+                        for tier, name, text in sections]
+            corrections = [r["replacement"] for r in memory_rules if r["replacement"]]
+            if corrections:
+                sections.append(("p1", "corrections", "## 用户已纠正的记忆\n" + "\n".join(corrections)))
         prompt = ""
         p2_buffer = []
         for priority, name, text in sections:

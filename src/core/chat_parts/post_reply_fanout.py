@@ -21,7 +21,7 @@ class PostReplyFanoutMixin:
 
                                user_emotion, emotion_trend, mood_engine, relationship,
 
-                               episodic, mem, anchor_svc, _scope=None):
+                               episodic, mem, anchor_svc, _scope=None, concern_matched=False):
 
         """回复已入库后的一整串副作用：记忆、关系、里程碑、情绪、进化、总结。
 
@@ -50,7 +50,8 @@ class PostReplyFanoutMixin:
             episodic.try_encode(last_user_msg.content, clean_text, user_emotion,
 
                                 {"exchange_count": exchange_count,
-                                 "submission_id": (last_user_msg.metadata or {}).get("submission_id")})
+                                 "submission_id": (last_user_msg.metadata or {}).get("submission_id"),
+                                 "concern_matched": concern_matched})
 
         except Exception:
 
@@ -86,6 +87,9 @@ class PostReplyFanoutMixin:
 
             ) if episodic else 0.5
 
+            if concern_matched:
+                significance = min(1.0, significance + 0.12)
+
             category = determine_category(
 
                 kw_result.get("entities", {}),
@@ -113,6 +117,7 @@ class PostReplyFanoutMixin:
                 significance=significance,
 
                 session_id=self.current_session.id,
+                source_time=last_user_msg.timestamp.isoformat(),
 
                 entities=kw_result.get("entities", {}),
 
@@ -381,6 +386,7 @@ class PostReplyFanoutMixin:
                     last_user_msg.content, clean_text, self.storage,
 
                     seen=seen_fps,
+                    session_id=self.current_session.id, source_time=last_user_msg.timestamp.isoformat(),
 
                     owner_id=_scope or self._owner_contact_id(persona.name),
 

@@ -151,7 +151,7 @@ def _load_weights(weights, epoch):
     _active_weights = (epoch, weights)
 
 
-def _synthesize(text, persona, cfg, *, expected_epoch=None):
+def _synthesize(text, persona, cfg, *, expected_epoch=None, gentle=False):
     global _active_weights, _boot_checked
     weights = _weights_for(persona)
     if not weights:
@@ -161,6 +161,11 @@ def _synthesize(text, persona, cfg, *, expected_epoch=None):
     aux = [ref / name for name in cfg["aux"]]
     if not all(path.is_file() for path in [primary, *aux]):
         raise RuntimeError(f"{persona} 的 GPT-SoVITS 参考音频不完整")
+    from .mood_engine import MoodEngine
+    mood = MoodEngine(persona)
+    speed = round(1.0 + 0.12 * max(-1.0, min(1.0, mood.valence)), 2)
+    if gentle:
+        speed = min(speed, 0.92)
     payload = {
         "text": text, "text_lang": "zh", "ref_audio_path": str(primary),
         "aux_ref_audio_paths": [str(path) for path in aux],
@@ -168,7 +173,7 @@ def _synthesize(text, persona, cfg, *, expected_epoch=None):
         "prompt_lang": cfg.get("prompt_lang", "zh"),
         "text_split_method": cfg.get("split", "cut5"),
         "media_type": "wav", "parallel_infer": True, "batch_size": 1,
-        "speed_factor": 1.0, "seed": -1,
+        "speed_factor": speed, "seed": -1,
         "top_k": cfg.get("top_k", 5), "top_p": cfg.get("top_p", 1.0),
         "temperature": cfg.get("temperature", 1.0),
         "repetition_penalty": cfg.get("repetition_penalty", 1.35),
@@ -251,12 +256,12 @@ def warmup(persona, epoch):
         return None
 
 
-def synthesize_text(text: str, persona_name: str = None) -> Optional[str]:
+def synthesize_text(text: str, persona_name: str = None, *, gentle=False) -> Optional[str]:
     """QQ 桥入口；失败时保留文字回退。"""
     cfg = _PERSONA_REFS.get(persona_name)
     if cfg is not None:
         try:
-            return _synthesize(text, persona_name, cfg)
+            return _synthesize(text, persona_name, cfg, gentle=True) if gentle else _synthesize(text, persona_name, cfg)
         except Exception as exc:
             logger.warning("GPT-SoVITS 合成失败: %s", exc)
     return None

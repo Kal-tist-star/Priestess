@@ -138,7 +138,7 @@ def test_g5_all_long_keywords_do_not_trigger_like(storage, monkeypatch):
 
         def execute(self, sql, *a, **k):
             if "keywords LIKE" in sql:
-                like_sqls.append(sql.strip()[:40])
+                like_sqls.append(sql)
             return self._cur.execute(sql, *a, **k)
 
     class _ConnProxy:
@@ -164,4 +164,11 @@ def test_g5_all_long_keywords_do_not_trigger_like(storage, monkeypatch):
 
     rows = storage.search_memories("银狼", ["打游戏"], limit=10)
     assert rows, "3 字词本该命中的查询没结果"
-    assert like_sqls == [], f"纯长词查询白跑了 LIKE：{like_sqls}"
+    # 2026-12-10 改口径：原来要求「纯长词查询一趟 LIKE 都不许跑」，目的是省一趟
+    # 全表扫。但 FTS 命中的可能只是**提问本身**（库里存着「我说过我脚怎么了来着？」
+    # 这类用户原话），答案那条（"脚底磨了个泡"）反而因为 scored 非空被跳过 ——
+    # 8 道离线召回题里「脚」就是这么卡的。现在保召回，允许补一趟 LIKE；
+    # 这里守住的是「只补一趟、不重复」和「SQL 必须带 LIMIT」。
+    assert len(like_sqls) <= 1, f"LIKE 兜底重复跑了 {len(like_sqls)} 趟：{like_sqls}"
+    if like_sqls:
+        assert "LIMIT" in like_sqls[0].upper(), "LIKE 兜底缺 LIMIT，大库会全表拖死"

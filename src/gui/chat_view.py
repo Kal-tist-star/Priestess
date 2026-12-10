@@ -179,7 +179,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         # 值、10 在档外; 硬套档位会顺手改观感 —— 同径向菜单 16 档的裁定), 由控件的
         # apply_px_font(..., bold=) **登记**下发(P6 的 px 出口; 从前这里写的是
         # setFont(px_mono_font(...)), 那是烘焙式, 拨字号到不了它)。
-        self.call_status_label = PixelLabel("", size=10, bold=True)
+        self.call_status_label = PixelLabel()
         self.call_status_label.setObjectName("GlassCallStatus")
         self.call_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.call_status_label.hide()
@@ -204,12 +204,12 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         self._loading_ring = NeonRing(self, size=28)
         thinking_layout.addWidget(self._loading_ring)
 
-        self.thinking_label = PixelLabel("", size=11, bold=True)
+        self.thinking_label = PixelLabel()
         self.thinking_label.setObjectName("GlassThinkingLabel")
         thinking_layout.addWidget(self.thinking_label)
         thinking_layout.addStretch()
 
-        self.stop_btn = PixelButton("■ STOP", bold=True)
+        self.stop_btn = PixelButton("■ STOP")
         self.stop_btn.setObjectName("GlassStopBtn")
         self.stop_btn.clicked.connect(self._on_stop)
         self.stop_btn.hide()
@@ -1258,6 +1258,9 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
 
         # 右键菜单
         bubble.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        session = self.chat_manager.current_session
+        bubble._source_session = getattr(session, "id", None)
+        bubble._source_time = timestamp
         bubble._msg_role = role
         bubble._msg_content = content
         bubble._display_content = display_content
@@ -1352,6 +1355,12 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         """消息右键菜单"""
         menu = QMenu(self)
         menu.setStyleSheet(get_menu_style())
+
+        from .reply_evidence import bubble_action
+        if bubble._msg_role == "assistant":
+            menu.addAction("查看回复依据").triggered.connect(lambda: bubble_action(self, bubble))
+        elif bubble._msg_role == "user":
+            menu.addAction("以后别再用").triggered.connect(lambda: bubble_action(self, bubble, forget=True))
 
         copy_action = menu.addAction("📋 复制")
         copy_action.triggered.connect(lambda: QApplication.clipboard().setText(bubble._msg_content))
@@ -1581,7 +1590,10 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
     def display_ai_response(self, content):
         self._hide_thinking()
         persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
-        self._add_message("assistant", content, persona)
+        session = self.chat_manager.current_session
+        last = session.messages[-1] if session and session.messages else None
+        stamp = last.timestamp if last and last.role == "assistant" and last.content == content else None
+        self._add_message("assistant", content, persona, stamp)
 
     # 注: 朗读中止的那支 eventFilter 已并到本文件靠上的**唯一**那份 eventFilter
     # (原先这里还有一份同名定义, 把"回车发送"整段覆盖成了死代码)。

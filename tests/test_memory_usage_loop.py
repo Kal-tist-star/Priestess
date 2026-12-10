@@ -258,3 +258,32 @@ def test_wiring_reply_paths_confirm_via_shared_anchor():
     assert "_confirm_memory_usage" in _call_names(tree)
     mixin = (ROOT / "src/core/chat_parts/prompt_context.py").read_text(encoding="utf-8")
     assert "def _confirm_memory_usage" in mixin     # 方法本体存在
+
+# ── 写入口：元问题不进事实库（2026-12-10）─────────────────────────────
+# 真实压测库里存了大量「我说过我脚怎么了来着？」这种**提问本身**：
+# 它们抢检索位，还会被她当成"我记得的事"复述一遍。
+def test_meta_questions_are_not_stored_as_facts():
+    from src.services.memory_service import MemoryService
+
+    ms = MemoryService()
+    skipped = [
+        "我说过我脚怎么了来着？",
+        "我提过楼下修路几点开始？",
+        "我说过我有多少个红绿灯要过？",
+        "你还记得我说过什么吗？",
+    ]
+    for text in skipped:
+        data = {"facts": []}
+        ms._extract_facts(text, data)
+        assert data["facts"] == [], f"元问题被存成了事实: {text}"
+
+    kept = [
+        "我说过我不吃香菜。",
+        "我提过楼下修路是三点开始。",
+        "早上出门太急，早饭就啃了半个面包。",
+        "我跟你讲过我在学剪辑。",
+    ]
+    for text in kept:
+        data = {"facts": []}
+        ms._extract_facts(text, data)
+        assert data["facts"], f"正常陈述被误挡: {text}"

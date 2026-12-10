@@ -344,6 +344,12 @@ def keywords_to_string(keywords: List[str]) -> str:
     return ",".join(keywords)
 
 
+# 子串兜底时不许参与的单字：都是高频虚字/代词，放进来等于把整个库捞出来。
+_SUBSTR_STOP = frozenset(
+    "的了是在我你他她它们吗呢吧啊哦嗯呀嘛啦这那就都也很还不没么什怎样些个和有要会能"
+)
+
+
 def string_to_keywords(s: str) -> List[str]:
     """逗号分隔字符串转为关键词列表"""
     if not s:
@@ -376,7 +382,24 @@ def match_score(query_keywords: List[str], memory_keywords: str,
 
     # 关键词交集
     intersection = query_set & mem_set
+    # 2026-12-10 修：keywords 列存的是 n-gram 片段（"个面包"/"早上出"/"门太急"），
+    # 查询词常常只是其中一段（"面包"、"手机"）。纯集合交集要求两边**完全相等**，
+    # 于是 SQL 明明捞到了行，这里判 0 分把整行丢掉 —— 实测：库里
+    # `keywords like '%面包%'` 命中 11 行，`search_memories` 返回 0 条。
+    # 补一条子串通道；单字查询不参与（"的""了"会把整个库都捞进来）。
     if not intersection:
+        # 单字也收（"脚" ⊂ "脚底磨"），但虚字必须排除，否则一条 "的" 能把整个库捞进来。
+        # 反向也认（`m in q`）：记忆片段是 n-gram，查询词可能是它的超串。
+        intersection = {
+            q for q in query_set
+            if q and q not in _SUBSTR_STOP
+            and any(q in m or m in q for m in mem_set)
+        }
+    if not intersection:
+        # 单字共享不在这里兜：会给纯指代查询（"那个东西"）造出假命中，
+        # `test_fuzzy_bare_lexical_misses_is_expected` 守的就是这条。
+        # 真正的兜底放在 storage_memory 的 LIKE 路径（SQL 已证明字面命中，
+        # 才不丢行），打分保持严格。
         return 0.0
 
     # 基础分：匹配数 / 查询关键词数

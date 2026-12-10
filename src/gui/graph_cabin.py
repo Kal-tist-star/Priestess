@@ -157,11 +157,6 @@ class GraphCabinMixin:
                 background: {t['bg_start']};
                 border: none;
             }}
-            #EmptyHint {{
-                color: {t['text_hint']};
-                background: transparent;
-                border: none;
-            }}
         """)
         self._refresh_status_strip_qss()
         # 挂载不要等到 3s 心跳的第一次 tick —— 那样"打开就看不到状态"，

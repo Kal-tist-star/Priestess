@@ -204,7 +204,8 @@ class ServiceGettersMixin:
             self._proactive_systems[persona] = ProactiveSystem(
                 persona, mood, episodic,
                 screen_service=self.screen_service if self.init_screen_service() else None,
-                life_simulator=self._get_life_sim(persona))
+                life_simulator=self._get_life_sim(persona),
+                memory_rules=lambda: self.storage.memory_rules(persona, f"owner:{persona}"))
 
         return self._proactive_systems[persona]
 

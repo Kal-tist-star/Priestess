@@ -27,6 +27,11 @@ _join = lambda *p: os.path.join(ROOT, *p)
 #     只是首次启动没有历史记录 —— 这正是新装用户该有的样子。
 _WITH_USER_DATA = os.environ.get("PURESIS_USER_DATA") == "1"
 _STAGING = os.environ.get("PURESIS_STAGING") or ""
+_PUBLIC = os.path.join(_STAGING, "public") if _STAGING and not _WITH_USER_DATA else None
+if not _WITH_USER_DATA and (not _PUBLIC or not os.path.isdir(_PUBLIC)):
+    raise SystemExit("请用 python scripts/build.py 生成公开发布所需的精选资源")
+_CONTENT_ROOT = _PUBLIC or ROOT
+_PERSONA_MODULES = ['config.default_personas', 'config.persona_language_skills'] if _PUBLIC else []
 
 if _WITH_USER_DATA:
     _cfg_src = _join("config", "settings.json")
@@ -38,9 +43,7 @@ else:
     _cfg_src = None
     _db_src = None
 
-_personas_src = os.path.join(_STAGING, "personas.json") if _STAGING else _join("data", "personas.json")
-if _STAGING and not os.path.exists(_personas_src):
-    _personas_src = _join("data", "personas.json")
+_personas_src = _join("data", "personas.json") if _WITH_USER_DATA else os.path.join(_STAGING, "personas.json")
 
 
 def _user_data_datas():
@@ -77,13 +80,13 @@ a = Analysis(
     [_join('main.py')],
     pathex=[ROOT],
     binaries=_vosk_binaries(),
-    datas=[(_join('config', 'default_personas.py'), 'config'),
-           (_join('config', 'persona_language_skills.py'), 'config'),
-           (_join('assets'), 'assets'),
+    datas=[(os.path.join(_CONTENT_ROOT, 'config', 'default_personas.py'), 'config'),
+           (os.path.join(_CONTENT_ROOT, 'config', 'persona_language_skills.py'), 'config'),
+           (os.path.join(_CONTENT_ROOT, 'assets'), 'assets'),
            (_join('data', 'SenseVoiceSmall'), 'data/SenseVoiceSmall'),
            (_join('data', 'vosk-model-small-cn-0.22'), 'data/vosk-model-small-cn-0.22'),
            (_join('data', 'faster-whisper-small'), 'data/faster-whisper-small'),
-           (_join('data', 'reference_audio'), 'data/reference_audio'),
+           (os.path.join(_CONTENT_ROOT, 'data', 'reference_audio'), 'data/reference_audio'),
            (_join('tesseract'), 'tesseract')] + _user_data_datas(),
     hiddenimports=['anthropic', 'openai', 'qasync', 'vosk',
                    'sounddevice', 'soundfile', 'edge_tts',
@@ -131,6 +134,9 @@ a = Analysis(
               # site-packages 加进 sys.path），与 llama_cpp 的取舍一致。
               'pyarrow', 'pyarrow.config', 'pyarrow.parquet', 'pyarrow.dataset', 'pyarrow.compute',
               'polars', 'datasets',
+              # 可选的数据分析链。普瑞塞斯入口不使用这两个模块，
+              # Windows 依赖扫描实测停在 umap 导入触发的 Numba 编译。
+              'umap', 'pynndescent',
               # llama_cpp 必须排除, 否则打出来的包**启动即崩**（2026-10-20 实测）:
               # PyInstaller 会把 llama_cpp 的 .py 塞进 PYZ, 但没有任何 hook 去收集
               # llama_cpp/lib/*.dll（CUDA 轮子里是 ggml-base/ggml-cpu/ggml-cuda/
@@ -151,7 +157,7 @@ a = Analysis(
               'lightning', 'torch', 'torchaudio', 'torchvision', 'transformers',
               'tensorflow', 'keras', 'modelscope', 'matplotlib', 'pandas', 'scipy',
               'scikit-learn', 'jupyter', 'jedi', 'ipython', 'pip', 'nose', 'pytest',
-              'tkinter', 'tcl'],
+              'tkinter', 'tcl', *_PERSONA_MODULES],
     noarchive=False,
     optimize=0,
 )
@@ -179,6 +185,6 @@ pyz = PYZ(a.pure)
 
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Puresis',
           debug=False, strip=False, upx=True, console=False,
-          icon=[_join('assets', 'icon.ico')])
+          icon=[os.path.join(_CONTENT_ROOT, 'assets', 'icon.ico')])
 
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=True, name='Puresis')

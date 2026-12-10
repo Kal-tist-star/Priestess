@@ -240,3 +240,30 @@ def test_greeting_day_persisted_and_new_input_invalidates_draft(state):
     other = state()
     assert not other._period_available(ticket, now + timedelta(minutes=5))
     assert other._period_available(ticket, now + timedelta(days=1))
+
+
+def test_cross_day_concern_uses_owner_ledger_and_forget_rules(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from src.models.emotion_state import EmotionState
+    from src.services import episodic_memory
+    from src.services.affective import care_window, pending_concerns, reply_affect
+
+    monkeypatch.setattr(episodic_memory, "data_root", lambda: tmp_path)
+    start = datetime(2026, 12, 8, 11)
+    owner = episodic_memory.EpisodicMemory("大肥鱼")
+    owner.observe_follow_up("我有点担心面试", start, submission_id="a")
+    owner.observe_follow_up("我有点担心面试", start, submission_id="a")
+    restarted = episodic_memory.EpisodicMemory("大肥鱼")
+    tomorrow = start + timedelta(days=1)
+    pending = pending_concerns(restarted, now=tomorrow)
+    assert [ep.follow_up_topic for ep in pending] == ["面试"]
+    assert restarted.get_follow_ups(tomorrow) == []
+    assert pending_concerns(episodic_memory.EpisodicMemory("大肥鱼", "qq:23"), now=tomorrow) == []
+    assert reply_affect(EmotionState(valence=-0.2), "chat", "calm", pending).gentle
+    assert not reply_affect(EmotionState(valence=-0.2), "chat", "calm").gentle
+    forgotten = {"message_time": start.isoformat(), "user_text": "我有点担心面试", "reply_text": ""}
+    assert pending_concerns(restarted, [forgotten], tomorrow) == []
+    restarted.observe_follow_up("今天上午面试", tomorrow, submission_id="b")
+    assert care_window(restarted, now=tomorrow.replace(hour=12, minute=45))
+    restarted.observe_follow_up("面试通过了", tomorrow.replace(hour=13))
+    assert pending_concerns(restarted, now=tomorrow.replace(hour=13)) == []

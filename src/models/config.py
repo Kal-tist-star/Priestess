@@ -307,6 +307,7 @@ class AppConfig:
     # 技能包 / 定时任务（2026-10-27）。不登记的话 save_config() 会把它们抹掉。
     skills: Dict[str, Any] = field(default_factory=dict)
     future_tasks: Dict[str, Any] = field(default_factory=dict)
+    content_intake: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -377,7 +378,8 @@ class AppConfig:
             "tools": dict(self.tools),
             "proactive": dict(self.proactive),
             "skills": dict(self.skills),
-            "future_tasks": dict(self.future_tasks)
+            "future_tasks": dict(self.future_tasks),
+            "content_intake": dict(self.content_intake),
         }
 
     @classmethod
@@ -466,7 +468,9 @@ class AppConfig:
             tools=dict(data.get("tools") or {}),
             proactive=dict(data.get("proactive") or {}),
             skills=dict(data.get("skills") or {}),
-            future_tasks=dict(data.get("future_tasks") or {})
+            future_tasks=dict(data.get("future_tasks") or {}),
+            content_intake=(dict(data["content_intake"])
+                            if isinstance(data.get("content_intake"), dict) else {}),
         )
 
 

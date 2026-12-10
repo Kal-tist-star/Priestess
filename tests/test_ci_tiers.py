@@ -294,9 +294,16 @@ def test_fast_tier_stays_fast():
     —— 界面是另一个进程, 填的号只落在磁盘上, core 那份是启动时的快照; 不重读就
     拿旧 token 建桥(实测连报三次「qq_bridge.token 必填」, 端口一次没监听起来)。
     空拍不重读, 别为 5 秒一次的 tick 白读文件。
+
+    2026-12-10 调到 128: 按大肥鱼 QQ 生态复刻, 一口气加了三个纯离线工具文件
+    —— `test_tools_fun.py`(58 用例 / 1.6s, 算数/换算/运势/塔罗/冷笑话/古诗)、
+    `test_tools_games.py`(26 / 0.8s, 猜数字/炸弹/接龙/wordle/21 点, 状态全在内存)、
+    `test_tools_life.py`(25 / 0.7s, 引用/汇率/番茄钟/转盘)。三个都不联网、不碰
+    Qt、不起子进程, 单文件耗时都在 1s 上下, 按同一把尺子该收快档。快档累计仍在
+    45s 量级。
     """
-    assert len(ci.FAST) <= 125, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 125 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 130, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 130 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

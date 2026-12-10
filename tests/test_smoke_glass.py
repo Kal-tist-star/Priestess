@@ -408,12 +408,17 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 101  # 2026-11-02 v3「台面」: 103 → 100 —— 星图档位切换器
+_ANCHOR_INVENTORY_READING = 111  # 2026-12-10：新增面板 + QQ 登录三键（见上方留痕）
 # (#GraphModeBtn/#GraphModeSwitch) 随"三档高度动画"一起退场, 另有一处装饰锚随
 # NeonDivider/ParticleSystem 删除。**变少 = 命名面收口**, 不是丢了功能: v3 的聊天区
 # 不再有"档位"这个概念, 星图退成独立页。以后再减要说明是哪一件。
 # 100 → 101（同日）：`#systemNote` 系统回执 —— 她自动发到 QQ 的话要在消息流里
 # 留一行说明（用户报障"她要是 qq 发布了信息为什么不和我说"），锚名 +1。
+# 101 → 111（2026-12-10）：本轮新增面板与 QQ 接入窗的合法配对 —— 角色见闻
+# （`persona_journal.py`）、记忆工作台（`memory_workbench.py`）、回复证据
+# （`reply_evidence.py`）各自的 Surface/标题/列表/输入锚，加上 QQ 登录窗三键
+# `#qqChooseBtn` / `#qqRenewBtn` / `#qqRetryBtn`（内联表从裸 `QPushButton`
+# 收成锚点限定，见 `test_non_contract_inline_sheets_are_name_scoped`）。
 
 # ── 圆角站点登记(待裁决④ → 5B, 2026-09-21) ─────────────────────────────────
 # 分工: 标题栏三键由 test_titlebar_button_radius_comes_from_the_radius_catalog 守;
@@ -931,9 +936,6 @@ def test_settings_form_rows_are_not_cards(panel):
 _DEAD_SOURCE_FILES = ()   # ← P5-T2: 那两件文件已**删掉**, 那半条随之退场
 
 _UNPRODUCED_CONTRACTS = {
-    "GlassPrimaryBtn": "src/ 里零生产点(唯一的生产点在预览沙箱 scripts/preview_glass.py; "
-                       "已删的 settings_view.py 当年也只把它当**字符串**列在按钮表里, 不是 "
-                       "setObjectName) —— 主按钮真正落地时认领(P4)",
     "GlassTab": "唯一生产点原先在死文件 settings_view.py 的选项卡初始化里, **该文件 "
                 "P5-T2 已删** ⇒ src/ 整个零生产点; 现役三个面板都没有 QTabWidget(P4/P5)",
 }
@@ -942,7 +944,7 @@ _UNPRODUCED_CONTRACTS = {
 # 一起算是 17/29。数字变了先看方向 —— 变多=契约面变窄(有人删了消费者)**或新增契约自带
 # 唯一生产点**, 变少=变宽 —— 再更新这里与用例 docstring。(2026-09-12 首测 13/25;
 # 2026-09-17 #8 前半立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 两个数各 +1)
-_SINGLE_PRODUCER_READING = 11  # 2026-11-30: 某契约组件增加了第二个消费者
+_SINGLE_PRODUCER_READING = 11  # 角色见闻的试聊按钮(package persona_journal)成了 GlassPrimaryBtn 的第二个消费者
 
 
 def _app_source_files():
@@ -1015,11 +1017,10 @@ def test_every_contract_has_a_reachable_producer():
     "谁在吃这张表"变成数字:
 
       · **零活生产者 → 红**(除非在 _UNPRODUCED_CONTRACTS 里登记过 + 带理由)。
-        今天那两条: `GlassPrimaryBtn` / `GlassTab` —— 前者只被预览沙箱认领, 后者的
-        唯一生产点在零导入的死文件里。它们对后来者是**误导**(看着像有消费者),
+        当前只有 `GlassTab` 仍缺少生产点。
         所以必须逐条登记、计数钉住: 新增缺口会红, 缺口被填上(生产者加回来)也会红,
         逼着人来删登记(口径同 test_chat_glass 的 _PANEL_GHOSTS)。
-      · **单生产者 → 只报读数**: 12/26(见 _SINGLE_PRODUCER_READING)。它是 M1
+      · **单生产者 → 只报读数**: 11/26(见 _SINGLE_PRODUCER_READING)。它是 M1
         「`apply_glass(self)` 的 10KB 契约在当前这一支只有一条可达」的量化读数;
         数值变了要有人确认方向后更新, 但**不**把"有人加了消费者"判成红。
         (2026-09-17 #8 前半: 立 `GlassSettingHint` 为契约、它自带唯一生产点 ⇒ 13/25 → 14/26;
@@ -1027,6 +1028,8 @@ def test_every_contract_has_a_reachable_producer():
         (2026-10-27 权限页: `GlassInput` 多了一个 QCheckBox 消费者 ⇒ 14 → 13;
         方向同样是契约面变宽, 不是删消费者)
         (A2a 草稿重试: `GlassSecondaryBtn` 增加一个消费者 ⇒ 13 → 12)
+        (2026-12-10 角色见闻面板: `src/gui/persona_journal.py` 的试聊按钮成为
+        `GlassPrimaryBtn` 的第二个消费者 ⇒ 12 → 11; 方向=契约面变宽)
       · **死文件与预览沙箱不算生产者**, 且"死"由本用例自己核(见下) —— 登记表里
         写"零导入"却其实有人导入, 比不登记更糟。
     """
@@ -1841,7 +1844,6 @@ def test_icon_ink_comes_from_the_token_layer():
 _DRAWERS = (("_persona_drawer", "_on_nav_persona", 330),
             ("_data_drawer", "_on_nav_data", 420),
             ("_history_drawer", "_on_nav_history", 340),
-            ("_memory_drawer", "_on_nav_memory", 340),
             ("_qq_drawer", "_on_nav_qq", 380),
             ("_status_drawer", "_on_nav_status", 400))
 
@@ -3450,7 +3452,7 @@ def test_memory_view_builds_and_uses_tokens(qapp, tmp_path, monkeypatch):
     v.deleteLater()
 
 
-def test_memory_key_really_opens_the_memory_drawer(main_window, qapp):
+def test_memory_key_opens_the_workbench_without_a_covering_drawer(main_window, qapp):
     """记忆键必须真的开记忆抽屉, 且与历史/设置互斥
 
     P3A-4 质量审查实测: _on_nav_memory 当时是 pass —— 历史抽屉开着点"记忆",
@@ -3465,9 +3467,12 @@ def test_memory_key_really_opens_the_memory_drawer(main_window, qapp):
     main_window._on_nav_memory(None)
     _pump(qapp, 400)
     d = getattr(main_window, "_memory_drawer", None)
-    assert d is not None, "点了记忆键但抽屉没建出来"
-    assert d.is_open and d.content.isVisible()
-    assert d.content.objectName() == "GlassDrawerSurface"
+    assert d is None or not d.is_open
+    page = main_window._memory_page
+    page.focus_directory()
+    qapp.processEvents()
+    search = page._search
+    assert main_window.childAt(search.mapTo(main_window, search.rect().center())) is search
     assert not main_window._history_drawer.is_open, "开记忆时历史抽屉还开着"
     assert main_window._nav_buttons["memory"].isChecked()
     assert not main_window._nav_buttons["history"].isChecked(), \
@@ -3476,7 +3481,7 @@ def test_memory_key_really_opens_the_memory_drawer(main_window, qapp):
     # 反向: 开历史要把记忆收掉(两只是否互斥的另一半)
     main_window._on_nav_history(None)
     _pump(qapp, 400)
-    assert not d.is_open, "开历史时记忆抽屉还开着"
+    assert not page.isVisible()
 
     # 设置面板开着时点记忆 —— 设置也要收(否则两块浮层叠在一起)
     main_window._on_nav_settings(None)
@@ -3492,14 +3497,13 @@ def test_memory_drawer_follows_the_persona(main_window, qapp):
     from src.gui import styles
 
     _realize(main_window, qapp)
-    main_window._on_nav_memory(None)
+    main_window._show_memory_drawer()
     _pump(qapp, 400)
     cur = main_window.chat_view._current_persona
     assert main_window._memory_view.persona_name == cur
     try:
         main_window._update_persona_ui("流萤")
-        assert main_window._memory_view.persona_name == "流萤", \
-            "切角色后记忆抽屉还留着上一个角色的记忆"
+        assert main_window._memory_view.persona_name == "流萤"
     finally:
         styles.set_persona_accent("silver_wolf")
 
@@ -3665,7 +3669,7 @@ def test_memory_refresher_actually_rereads_the_persona(main_window, qapp, tmp_pa
     }, ensure_ascii=False), encoding="utf-8")
 
     _realize(main_window, qapp)
-    main_window._on_nav_memory(None)
+    main_window._show_memory_drawer()
     _pump(qapp, 400)
     view = main_window._memory_view
     assert not any(marker in lbl.text() for lbl in view.findChildren(QLabel)), \
@@ -4150,7 +4154,7 @@ def test_new_session_from_sidebar_resets_the_rail(main_window, qapp, monkeypatch
         _pump(qapp, 400)
         assert any(getattr(main_window, a).is_open for a, _o, _w in _DRAWERS
                    if getattr(main_window, a, None) is not None) or \
-            main_window.settings_panel.is_expanded, f"前置: {opener} 没打开任何东西"
+            main_window.settings_panel.is_expanded or getattr(main_window, "_memory_open", False), f"前置: {opener} 没打开任何东西"
 
         main_window._new_session_from_sidebar()
         qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -4178,7 +4182,7 @@ def test_drawer_tables_are_keyed_alike(main_window):
     openers = set(type(main_window)._DRAWER_OPENERS)
     assert widths == openers, \
         f"两张抽屉表键集不一致: 只在宽度表 {widths - openers}, 只在打开表 {openers - widths}"
-    assert {a for a, _o, _w in _DRAWERS} == widths, \
+    assert {a for a, _o, _w in _DRAWERS} == widths - {"_memory_drawer"}, \
         "测试里的 _DRAWERS 副本与生产表不同步(加抽屉时容易只改一处)"
     for attr, opener in type(main_window)._DRAWER_OPENERS.items():
         assert callable(getattr(main_window, opener, None)), \
@@ -5006,7 +5010,7 @@ def test_status_drawer_exposes_every_backend_section(main_window, qapp):
 
     titles = [lab.text() for lab in panel.findChildren(QLabel)
               if lab.objectName() == "GlassSectionTitle"]
-    assert set(titles) == {"生活时钟", "心情", "主动性", "关系", "记忆", "屏幕监控"}, titles
+    assert set(titles) == {"生活时钟", "心情", "主动性", "关系", "记忆", "屏幕监控", "回复参数"}, titles
 
 
 def test_status_panel_degrades_to_dash_instead_of_raising(qapp):

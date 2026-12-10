@@ -155,6 +155,28 @@ def test_build_bridges_returns_empty_when_all_off(chat):
     assert build_bridges(_cfg(qq_bridge={**BASE, "enabled": False}), chat) == []
 
 
+@pytest.mark.parametrize("message_type", ["private", "group"])
+def test_second_bridge_cannot_consume_the_first_bridges_message(chat, monkeypatch, message_type):
+    bridges = build_bridges(_cfg(qq_bridges=[
+        {"persona": "银狼", "listen_port": 6700},
+        {"persona": "大肥鱼", "listen_port": 6701, "self_uin": "100001", "token": "fish-token"},
+    ]), chat)
+    wolf, fish = bridges
+    received = []
+    for bridge in bridges:
+        monkeypatch.setattr(bridge, "_save_state", lambda: None)
+        monkeypatch.setattr(bridge.responder, "submit", lambda payload, contact, br=bridge:
+                            received.append((br.settings.persona, payload["persona_id"], contact)))
+    raw = {"post_type": "message", "message_type": message_type, "user_id": int(BASE["owner_uin"]),
+           "message_id": 7, "message": "给大肥鱼的消息", "group_id": 100000}
+    event = fish.handle_event(raw)
+    assert event["accepted"]
+
+    assert wolf.drain_once()["consumed"] == 0
+    assert fish.drain_once()["consumed"] == 1
+    assert received == [("大肥鱼", "大肥鱼", event["contact_id"])]
+
+
 def test_build_bridge_keeps_strict_single_semantics(chat):
     """单桥壳子**不宽容**：配错了就该起不来。
 

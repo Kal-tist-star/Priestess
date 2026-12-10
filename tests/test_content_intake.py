@@ -155,3 +155,46 @@ def test_i5_core_runtime_has_intake_loop():
     # provider 为 None 时零开销直接返回
     rt = ch.CoreRuntime(ch.CoreStack())
     asyncio.run(rt.intake_tick())  # 不许抛
+
+
+def test_configured_intake_runs_after_saving_and_reloading(tmp_path, store_dir, monkeypatch):
+    from types import SimpleNamespace
+    from src.models.config import ConfigManager
+    from src.services import core_host as ch
+    from src.services.bili_direct import BiliDirectProvider
+
+    path = tmp_path / "settings.json"
+    path.write_text('{"content_intake":{"enabled":true,"ps":2}}', encoding="utf-8")
+    cfg = ConfigManager(str(path))
+    cfg.set("ui.theme", "light")
+    cfg.reload()
+    assert cfg.get("content_intake") == {"enabled": True, "ps": 2}
+    monkeypatch.setattr(ch, "_all_persona_names", lambda _: ["银狼"])
+    monkeypatch.setattr(BiliDirectProvider, "fetch", lambda self, limit: [_item("后台摄入")])
+    runtime = ch.CoreRuntime(ch.build_core_stack(cfg, SimpleNamespace()))
+    asyncio.run(runtime.intake_tick())
+    assert ci.load_items("银狼")[0]["title"] == "后台摄入"
+
+
+def test_daily_project_resumes_with_original_source(tmp_path, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from src.services.storage_service import StorageService
+    from src.services.life_projects import advance, notes
+    from unittest.mock import AsyncMock
+    chat = AsyncMock(side_effect=["第一版笔记", "隔天的新问题"])
+    monkeypatch.setattr("src.services.wishlist.top_wish", lambda _: None)
+    manager = SimpleNamespace(storage=StorageService(tmp_path / "life.db"),
+                              persona_manager=SimpleNamespace(get_persona=lambda _: SimpleNamespace()),
+                              api_client=SimpleNamespace(chat=chat))
+    items = [dict(url="https://example.org/original", title="资料", summary="简介")]
+    start = datetime(2026, 1, 1, 10)
+    asyncio.run(advance(manager, "测试", items, now=start))
+    asyncio.run(advance(manager, "测试", items, now=start + timedelta(hours=23)))
+    manager.storage = StorageService(tmp_path / "life.db")
+    asyncio.run(advance(manager, "测试", [], now=start + timedelta(days=1)))
+    assert [n["stage"] for n in notes(manager.storage, "测试")] == [2, 1]
+    assert notes(manager.storage, "测试")[0]["url"] == items[0]["url"]
+    assert not notes(manager.storage, "其他人")
+    assert chat.await_count == 2

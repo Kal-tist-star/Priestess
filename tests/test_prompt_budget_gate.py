@@ -50,7 +50,9 @@ class _Episodic:
 
 
 class _Mem:
-    def build_deep_context(self, persona_name, query=None):
+    # storage=None：2026-12-10 起 build_deep_context 接受显式 storage
+    # （修"主链路写 A 库、深度回忆读 B 库"的路径分裂），替身跟上签名。
+    def build_deep_context(self, persona_name, query=None, storage=None):
         return "- 他喜欢深夜聊天，讨厌早起"
 
 

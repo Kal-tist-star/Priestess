@@ -58,10 +58,11 @@ class ProactiveSystem:
     """
 
     def __init__(self, persona: str, mood_engine=None, episodic_memory=None,
-                 screen_service=None, life_simulator=None):
+                 screen_service=None, life_simulator=None, memory_rules=None):
         self._persona = persona
         self._mood = mood_engine
         self._episodic = episodic_memory
+        self._memory_rules = memory_rules
         self._screen = screen_service   # 游戏事件源（批次 10「她在观战」, 可 None）
         self._life = life_simulator     # 她自己的生活（A 线 P3 分享源, 可 None）
         self._last_game_event: Optional[datetime] = None  # 事件触发独立冷却 60s
@@ -127,7 +128,7 @@ class ProactiveSystem:
         # 检查各触发条件（按优先级排序）
         if self._pending(now):
             return None
-        checks = [self._check_share, self._check_game_event, self._check_follow_up,
+        checks = [self._check_follow_up, self._check_share, self._check_game_event,
                   self._check_night_care, self._check_morning, self._check_mealtime]
         if streak < _STREAK_SUPPRESS_LONELY:
             checks.append(self._check_loneliness)
@@ -158,6 +159,14 @@ class ProactiveSystem:
             return False
         if not result.get("episode"):
             return True
+        if self._memory_rules and not delivered:
+            from .affective import concern_visible
+            try:
+                rules = self._memory_rules()
+            except Exception:
+                return False
+            return self._episodic.follow_up_current(
+                result, allowed=lambda episode: concern_visible(episode, rules))
         return self._episodic.follow_up_current(result, delivered=delivered)
 
     @locked_state
@@ -182,8 +191,9 @@ class ProactiveSystem:
         self._refresh()
         if not self.can_deliver(result):
             return False
-        from .outbox import STALE_HOURS
-        self._data["pending_until"] = (datetime.now() + timedelta(hours=STALE_HOURS)).isoformat()
+        from .outbox import PROACTIVE_CHAT_STALE_MINUTES, STALE_HOURS
+        window = timedelta(hours=STALE_HOURS) if result.get("episode") else timedelta(minutes=PROACTIVE_CHAT_STALE_MINUTES)
+        self._data["pending_until"] = (datetime.now() + window).isoformat()
         self._save()
         return True
 
@@ -322,6 +332,13 @@ class ProactiveSystem:
         Returns:
             True = 要回复, False = 不回复
         """
+        # 明确的请求优先于所有「已读不回」的理由（2026-12-10）。
+        # 旧逻辑里只有 len(message) > 10 才保底必回，于是
+        # 「帮我扔个骰子」（6 字）实测 15% 概率不回、「来，骂我」（4 字）10%。
+        # 真人失约和 AI 装死是两回事——他要骰子你就得扔，
+        # 表情包回错都比这强。
+        if self._is_explicit_request(message):
+            return True
         # 一定回复的场景
         if self._is_direct_question(message):
             return True
@@ -566,7 +583,14 @@ class ProactiveSystem:
     def _check_follow_up(self, now: datetime) -> Optional[dict]:
         if not self._episodic:
             return None
+        from .affective import concern_visible
         due = self._episodic.get_follow_ups(now)
+        if due and self._memory_rules:
+            try:
+                rules = self._memory_rules()
+                due = [episode for episode in due if concern_visible(episode, rules)]
+            except Exception:
+                return None
         if not due:
             return None
         episode = min(due, key=lambda e: e.timestamp)
@@ -668,6 +692,31 @@ class ProactiveSystem:
                          r'\U0001f900-\U0001f9ff\U0001fa00-\U0001fa6f'
                          r'\U0001fa70-\U0001faff\s]+', '', message)
         return len(cleaned.strip()) == 0
+
+    # 「在要一个动作」的信号词。做成类属性，门禁可以直接引用它，
+    # 不用在测试里另抄一份（抄一份就迟早和实现不一致）。
+    _REQUEST_MARKERS = (
+        "帮我", "帮忙", "给我", "替我", "你来", "来一个", "来个",
+        "扔个", "扔一下", "掷个", "掷一下", "查一下", "查查",
+        "算一下", "算算", "搜一下", "搜搜", "读一下", "翻译",
+        "写个", "生成", "打开", "关掉", "设个", "定个", "讲讲",
+        # 祈使句：骂我/夸我/抱抱 —— 都是「在要一个反应」，
+        # 跟「嗯」「哦」那种终结话题的词正好相反。
+        "骂我", "夸我", "夸夸", "抱抱", "说句",
+    )
+
+    def _is_explicit_request(self, message: str) -> bool:
+        """对方在明确要一个动作，不是在寒暄。
+
+        2026-12-10 加：`should_reply` 原有逻辑里只有 `len(message) > 10`
+        才保底必回，于是「帮我扔个骰子」（6 字）实测 15% 概率不回、
+        「来，骂我」（4 字）10%。真人失约和 AI 装死是两回事 ——
+        他要骰子你就得扔，回错了都比不回强。
+        """
+        text = (message or "").strip()
+        if not text:
+            return False
+        return any(marker in text for marker in self._REQUEST_MARKERS)
 
     # ── 持久化 ──
 

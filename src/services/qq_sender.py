@@ -183,6 +183,9 @@ class QqSender:
         self._bridge_id = str(
             getattr(settings, "persona", "")
             or getattr(settings, "bridge_id", "") or "").strip()
+        # outbox 只增不减（2026-12-10 实测 784 B/条，一天 300 条约 85 MB/年）。
+        # 清理一小时最多扫一次 —— send_approved 是高频 tick，每轮都 DELETE 没必要。
+        self._last_prune: Optional[datetime] = None
 
     def _accepts(self, contact_id: str, payload: Dict[str, Any]) -> bool:
         """这条行归不归我这个号发。
@@ -241,7 +244,8 @@ class QqSender:
         if kind == KIND_TEXT:
             if not text:
                 raise ValueError("空消息不发送")
-            params["message"] = [{"type": "text", "data": {"text": text}}]
+            from .qq_faces import face_segments
+            params["message"] = face_segments(text)
         elif kind in (KIND_STICKER, KIND_IMAGE):
             path = payload.get("path") or ""
             if not path:
@@ -284,8 +288,16 @@ class QqSender:
                 self._ack_receipt(row)
             self._recover_receipts = False
         stats["expired"] = self._outbox.expire_stale()
+        try:
+            now_p = datetime.now()
+            if (self._last_prune is None
+                    or (now_p - self._last_prune).total_seconds() >= 3600):
+                self._last_prune = now_p
+                self._outbox.prune()
+        except Exception as exc:  # noqa: BLE001 —— 清理失败不许拦住发消息
+            logger.warning("outbox 清理失败（不影响发送）: %s", exc)
         for _ in range(int(limit)):
-            item = self._outbox.claim_next(accept=self._accepts)
+            item = self._outbox.claim_next(accept=self._accepts, prioritize_replies=True)
             if item is None:
                 break
             contact_id = item["contact_id"]
@@ -542,7 +554,12 @@ class QqReplySink:
         for kind, content in segments:
             if kind == "text":
                 # 分条（2026-10-28）：她的换行/全角空格=一条气泡，超长兜底硬拆。
-                for bubble in split_bubbles(content):
+                bubbles = split_bubbles(content)
+                if len(bubbles) > 2:
+                    from .mood_engine import MoodEngine
+                    if MoodEngine(self._persona).valence < -0.5:
+                        bubbles = [bubbles[0], *_split_long_line(" ".join(bubbles[1:]))]
+                for bubble in bubbles:
                     out.append((KIND_TEXT, bubble))
                 continue
             try:
@@ -588,6 +605,7 @@ class QqReplySink:
         except Exception:  # noqa: BLE001 —— 算不出窗口就不做时间过滤
             cutoff = ""
         try:
+            self._outbox.expire_stale()
             rows = self._outbox.list(status="pending", limit=max(1, int(limit)))
         except Exception as exc:  # noqa: BLE001 —— 补偿逻辑不该拖垮主循环
             logger.warning("pending 重放：读取失败（%s）", exc)

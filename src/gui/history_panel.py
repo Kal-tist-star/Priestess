@@ -132,6 +132,11 @@ class HistoryPanelMixin:
         div.setStyleSheet(f"#histDivider {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p}, stop:1 transparent); border: none; }}")
         layout.addWidget(div)
 
+        qq_history = QPushButton("查看当前角色的 QQ 私聊")
+        qq_history.setObjectName("GlassSecondaryBtn")
+        qq_history.clicked.connect(self._show_qq_owner_history)
+        layout.addWidget(qq_history)
+
         # 会话列表
         session_list = QListWidget()
         session_list.setObjectName("historyList")
@@ -159,6 +164,41 @@ class HistoryPanelMixin:
         # 内容面的底/边框/圆角由 #GlassDrawerSurface 契约提供
         # (见 MainWindow._rebuild_drawer_content: 内联样式会整份盖掉契约)
         self._history_list = session_list
+
+    def _show_qq_owner_history(self):
+        from PyQt6.QtWidgets import QDialog, QPlainTextEdit
+        from ..models.chat_message import is_silent_reply
+        from .glass_decor import apply_glass
+
+        persona = self._current_persona_name()
+        dialog = QDialog(self)
+        dialog.setObjectName("GlassSurface")
+        dialog.setWindowTitle(f"{persona} · 我的 QQ 私聊")
+        dialog.resize(610, 460)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        records = QPlainTextEdit(dialog)
+        records.setObjectName("GlassInput")
+        records.setReadOnly(True)
+        records.setAccessibleName("我与当前角色的 QQ 私聊记录")
+        layout.addWidget(records)
+
+        def refresh():
+            messages = self.chat_manager.storage.load_qq_owner_messages(persona, include_misrouted=True)
+            transcript = "\n\n".join(
+                f"{msg.timestamp:%Y-%m-%d %H:%M:%S}  {'我' if msg.role == 'user' else persona}\n{msg.content}"
+                for msg in messages if not is_silent_reply(msg)
+            )
+            records.setPlainText(transcript or "本机还没有你和这个角色的 QQ 私聊记录。")
+            records.verticalScrollBar().setValue(records.verticalScrollBar().maximum())
+
+        refresh_button = QPushButton("刷新记录", dialog)
+        refresh_button.setObjectName("GlassSecondaryBtn")
+        refresh_button.clicked.connect(refresh)
+        layout.addWidget(refresh_button)
+        apply_glass(dialog)
+        refresh()
+        dialog.exec()
 
     def _refresh_history_list(self):
         """刷新会话列表"""

@@ -129,7 +129,13 @@ def test_goal_changes_example_for_the_same_persona(persona):
 @pytest.mark.parametrize("persona", list(PERSONA_LANGUAGE_SKILLS))
 @pytest.mark.parametrize("message", ["让我说两句", "方案又被退了。别给建议，我就想说两句。"])
 def test_vent_leaves_word_choice_to_the_current_conversation(persona, message):
-    assert build_turn_language_hint(persona, "vent", message) == ""
+    hint = build_turn_language_hint(persona, "vent", message)
+    if persona == "大肥鱼":
+        assert "把话留给他" in hint
+        assert "别复述或延续旧梗" in hint
+        assert "→" not in hint, "倾诉可以提示收梗和听完，但不能给固定台词"
+    else:
+        assert hint == ""
 
 
 @pytest.mark.parametrize("turn", ("accept", "answer", "reference"))

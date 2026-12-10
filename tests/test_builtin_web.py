@@ -70,6 +70,17 @@ def _fresh_session(monkeypatch):
     bw._SESSION = None
 
 
+@pytest.fixture(autouse=True)
+def _fixture_hostname(monkeypatch):
+    import socket
+
+    def resolve(host, port):
+        assert host == "example.com"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
 # ── G-W1 SSRF 闸 ────────────────────────────────────────────
 
 
@@ -130,6 +141,19 @@ def test_ssrf_dns_fake_ip_is_not_private(monkeypatch):
         lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
                              ("192.168.1.1", 0))])
     assert "内网" in bw.url_reject_reason("https://example.com/page")
+
+
+@pytest.mark.parametrize(("addresses", "allowed"), [
+    (["198.18.0.124", "2001:2::71"], True),
+    (["2001:2::71"], False),
+    (["198.18.0.124", "2001:2::71", "192.168.1.1"], False),
+])
+def test_dual_stack_proxy_dns(monkeypatch, addresses, allowed):
+    import socket
+
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda *_: [(None, None, None, "", (ip, 0)) for ip in addresses])
+    assert (bw.url_reject_reason("https://example.com/page") == "") == allowed
 
 
 # ── web_search ──────────────────────────────────────────────
@@ -254,3 +278,12 @@ def test_execute_through_registry(monkeypatch):
     res = _run(execute(spec, {"query": "测试"}, _CTX))
     assert isinstance(res, ToolResult)
     assert res.ok and "第一个结果" in res.text
+
+def test_phone_reader_keeps_only_bound_foreground_app(monkeypatch):
+    from src.services import phone_feed
+    replies = iter(["mCurrentFocus=Window{123 u0 tv.danmaku.bili/.Video}",
+                    '<hierarchy><node package="tv.danmaku.bili" text="视频标题"/>'
+                    '<node package="com.android.systemui" text="私密通知"/></hierarchy>'])
+    monkeypatch.setattr(phone_feed, "_adb", lambda binary, args: next(replies))
+    text = phone_feed.read_feed({"serial": "emulator-5554"})
+    assert "视频标题" in text and "私密通知" not in text

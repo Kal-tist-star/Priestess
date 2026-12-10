@@ -616,13 +616,27 @@ async def execute(spec: ToolSpec, args: Dict[str, Any],
 def build_registry() -> ToolRegistry:
     """装配全部内建工具。分组与入口在 spec 里写死，不在这里二次过滤。"""
     from . import (  # 延迟 import 防循环
-        builtin_future_task, builtin_memory, builtin_qq, builtin_qzone,
-        builtin_reminder, builtin_skills, builtin_web)
+        builtin_daily, builtin_fun, builtin_future_task, builtin_games,
+        builtin_group, builtin_life, builtin_memory, builtin_qq,
+        builtin_qzone, builtin_reminder, builtin_skills, builtin_web)
 
     reg = ToolRegistry()
-    modules = [builtin_qq, builtin_qzone, builtin_memory,
+    modules = [builtin_qq, builtin_group, builtin_qzone, builtin_memory,
                builtin_reminder, builtin_skills, builtin_future_task,
-               builtin_web]
+               builtin_web,
+               # 手里有活：算数/换算/运势/塔罗/冷笑话/古诗这一批纯本地小工具。
+               # 归 qq 组 —— 它们的全部价值都在群聊里现挂现用，私聊和
+               # 未来任务里出现只会白占工具表预算。
+               builtin_fun,
+               # 小游戏：带跨轮状态的（猜数字/炸弹/接龙/wordle/21点）。
+               # 状态按群隔离、30 分钟过期，进程重启即清空。
+               builtin_games,
+               # 生活琐事：引用/汇率/番茄钟/转盘。一次调用给一个确定结果，
+               # 不碰主人的隐私存储，所以不归 memory 组。
+               builtin_life,
+               # 过日子：备忘/账本/生日/签到。和上面那组的区别是这四个
+               # **要落盘、跨会话记着**；life 那四个是当场算完就完。
+               builtin_daily]
     groups = enabled_groups()
     if GROUP_COMPUTER in groups:
         from . import builtin_comfy, builtin_dsh, computer

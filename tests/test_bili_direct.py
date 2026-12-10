@@ -127,3 +127,30 @@ def test_gbd4b_chain_falls_through_on_dead_provider(monkeypatch):
     chain = ChainProvider([Dead(), Alive()])
     items = chain.fetch(3)
     assert items and items[0]["title"] == "排行榜单"
+
+
+def test_public_clip_passes_actual_download_to_media_pipeline(monkeypatch):
+    from src.services import bili_direct as bili, qq_media
+    responses = iter([
+        {"data": {"title": "测试视频", "pages": [{"cid": 89, "page": 2, "part": "二"}]}},
+        {"data": {"durl": [{"url": "https://sample.bilivideo.com/media", "size": 4}]}},
+    ])
+    monkeypatch.setattr(bili, "_get_json", lambda *_: next(responses))
+
+    class Response:
+        status_code = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def iter_content(self, _):
+            yield b"demo"
+
+    from types import SimpleNamespace
+    monkeypatch.setattr(bili, "_session", lambda: SimpleNamespace(get=lambda *_a, **_kw: Response()))
+    def verify(path, kind):
+        assert path.read_bytes() == b"demo" and kind == "video"
+        return "画面内容"
+    monkeypatch.setattr(qq_media, "describe_file", verify)
+    assert bili.watch_public_clip("https://www.bilibili.com/video/BV1234567890", 2) == (
+        "测试视频 · P2 二\n画面内容")

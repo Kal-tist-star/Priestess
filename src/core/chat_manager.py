@@ -485,29 +485,54 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
 
 
+        from ..services.memory_feedback import clean_history, forget_command, summary_view
+        owner = self._current_contact_scope(persona.name)
+        command = forget_command(self, last_user_msg, persona.name, owner)
+        if command is not None:
+            return command
+        rules = getattr(self.storage, "memory_rules", lambda *_: [])(persona.name, owner)
+        evidence = {}
         cfg = self._get_config()
+        base_pairs = min(cfg.config.max_history // 2, 100) or 10
+        # 闲聊轮工具被裁掉（省约 6800 token），把预算还给历史对话（2026-12-10）。
+        # 触发轮保持原值 —— 那一轮真要调工具，历史再长只会抢注意力。
+        from ..tools.intent import history_pairs, text_of
+        max_history = history_pairs(base_pairs, text_of(last_user_msg.content))
 
         # 优先使用摘要：如果已有摘要，只发摘要 + 最近消息；否则发最近 N 条
 
-        api_messages = SummaryService.build_messages_with_summary(self.current_session)
+        context_session = summary_view(self.current_session, rules, last_user_msg)
+        api_messages = SummaryService.build_messages_with_summary(context_session)
 
         if api_messages:
 
             # 有摘要时，recent 取对应的原始消息
 
-            summary_offset = self.current_session.metadata.get("summary_offset", 0) if self.current_session.metadata else 0
-
-            recent = self.current_session.messages[summary_offset:]
+            summary_offset = (context_session.metadata or {}).get("summary_offset", 0)
+            recent = context_session.messages[summary_offset:]
 
         else:
 
             # 降级：没有摘要时用旧逻辑
 
-            max_history = min(cfg.config.max_history // 2, 100) or 10
-
             recent = self.current_session.get_last_n_messages(max_history * 2)
 
+            if rules:
+                recent = clean_history(self.current_session.messages, rules, last_user_msg,
+                                       self.current_session.id)[-max_history * 2:]
             api_messages = [msg.to_api_format() for msg in recent if not is_silent_reply(msg)]
+
+        session = self.current_session
+        if (session.metadata or {}).get("contact_id") == f"owner:{persona.name}":
+            other = self.storage.load_qq_owner_messages(
+                persona.name, max_history * 2, exclude_session_id=session.id,
+                not_after=last_user_msg.timestamp.isoformat(),
+            )
+            if other:
+                merged = sorted([*other, *recent], key=lambda msg: msg.timestamp.isoformat())
+                recent = clean_history(merged, rules, last_user_msg)[-max_history * 2:]
+                summary = api_messages[:1] if (context_session.metadata or {}).get("summary_text") else []
+                api_messages = summary + [msg.to_api_format() for msg in recent if not is_silent_reply(msg)]
 
 
 
@@ -672,7 +697,26 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
         turn_history = [] if (last_user_msg.metadata or {}).get("is_group") else history_dicts
         intent_result = detect_intent(last_user_msg.content, turn_history)
+        from ..services.affective import pending_concerns, reply_affect
+        from ..utils.contact_ids import is_owner_contact
+
+        concerns = []
+        if (not (last_user_msg.metadata or {}).get("is_group")
+                and is_owner_contact(_scope, persona.name)):
+            concerns = [ep for ep in pending_concerns(episodic, rules)
+                        if ep.follow_up_topic in last_user_msg.content]
+        affect = reply_affect(user_emotion, intent_result["intent"], mood_engine.mood, concerns)
         reply = intent_result["reply"]
+        if reply is None and affect.gentle:
+            reply = True
+        if reply is None and persona.name == "大肥鱼":
+            # 偏好设定句必须接住（2026-12-10）：「以后闲聊别接梗了」只有 9 字，
+            # 落不到 should_reply 的 >10 字保底，撞上冷场判断就整轮沉默 ——
+            # 沉默等于没听见，她也就不会改口吻。
+            from ..services.chat_preferences import explicit_preference_hint
+
+            if explicit_preference_hint(last_user_msg.content):
+                reply = True
         if reply is None:
             reply = self._get_proactive(persona.name).should_reply(last_user_msg.content, mood_engine.mood)
         if not reply:
@@ -690,6 +734,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
         mem = self._get_memory()
 
+        allow_stickers = (not affect.gentle
+                          and getattr(user_emotion, "valence", 0) > -0.65)
         full_prompt = self._build_full_system_prompt(
 
             persona.get_system_prompt(is_local=self._is_local),
@@ -718,7 +764,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
             inner_thought=inner_thought.to_prompt_text() if inner_thought else None,
 
-            conversation_mode=mode_modifier,
+            conversation_mode=mode_modifier, reply_evidence=evidence, memory_rules=rules,
+            allow_stickers=allow_stickers,
 
         )
 
@@ -830,26 +877,31 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
         api_messages[-1] = dict(api_messages[-1])
 
-        # 倾诉时，钟点很容易被当成新的话题。用户自己提到的时间仍保留在正文。
-        turn_time = ""
-        if intent_result["intent"] != "vent":
-            turn_time = f"此刻{datetime.now().strftime('%Y年%m月%d日 %H:%M')}。"
-
-
-
         from config.persona_language_skills import build_turn_language_hint
         intent_hint = intent_to_prompt_hint(intent_result)
         language_hint = build_turn_language_hint(
             persona.name, intent_result["intent"], last_user_msg.content
         ) if intent_hint or intent_result["intent"] == "chat" else ""
+        preference_hint = ""
+        if persona.name == "大肥鱼":
+            from ..services.chat_preferences import casual_reply_hint
 
+            preference_hint = casual_reply_hint(
+                self.storage, persona.name, _scope, last_user_msg, intent_result["intent"],
+                gentle=affect.gentle, rules=rules,
+            )
+
+        # 倾诉或贴着对方细节接话时，别让系统钟点抢走话题。
+        turn_time = ""
+        if intent_result["intent"] != "vent" and not preference_hint:
+            turn_time = f"此刻{datetime.now().strftime('%Y年%m月%d日 %H:%M')}。"
 
 
         style_hint = (
 
             f"\n\n[{turn_time}你对面的情绪:{user_emotion.discrete}。你心情:{mood_engine.mood}]\n"
 
-            + "\n".join(hint for hint in (language_hint, intent_hint) if hint)
+            + "\n".join(hint for hint in (language_hint, preference_hint, intent_hint, affect.hint) if hint)
 
         )
 
@@ -880,6 +932,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
         persona_copy = copy.copy(persona)
 
         persona_copy.system_prompt = full_prompt
+        if self._is_local:
+            persona_copy.local_system_prompt = full_prompt
 
 
 
@@ -984,6 +1038,14 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
             # 全程干净, 情绪只活在 metadata 里, 微信一行都不用改。
 
+            if persona.name in ("大肥鱼", "银狼"):
+                from ..services.sticker_service import limit_reply_stickers
+                from ..utils.text_cleaner import extract_pet_emotion
+                limited = limit_reply_stickers(response_text, allow_stickers)
+                if limited != response_text and not extract_pet_emotion(limited)[0].strip():
+                    return self._commit_reply(ChatMessage("assistant", "", metadata={
+                        "persona": persona.name, "silence": True, "reply_evidence": evidence}))
+                response_text = limited
             clean_text, pet_emotion = clean_for_storage(response_text)
             check_reply_cancelled()
 
@@ -1012,6 +1074,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
                     # 不用区分"没有键"和"没有情绪")
 
                     "pet_emotion": pet_emotion,
+                    "gentle_reply": affect.gentle,
+                    "reply_evidence": evidence,
 
                 }
 
@@ -1068,6 +1132,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
                     anchor_svc=anchor_svc,
 
                     _scope=_scope,
+                    concern_matched=bool(concerns),
 
                 )
             except Exception:
@@ -1085,7 +1150,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
             clean_text, pet_emotion = clean_for_storage(body)
             partial = ChatMessage(role="assistant", content=clean_text, metadata={
                 "is_game_mode": self.is_game_mode, "persona": persona.name,
-                "reply_status": "partial", "pet_emotion": pet_emotion,
+                "reply_status": "partial", "pet_emotion": pet_emotion, "reply_evidence": evidence,
             })
             self._commit_reply(partial)
             error.message = partial

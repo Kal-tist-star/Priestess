@@ -153,6 +153,20 @@ def _unwire_bridge_at(stack, idx: int) -> None:
             lst.pop(idx)
 
 
+def _intake_provider(options):
+    if options.get("enabled") is not True:
+        return None
+    from .bili_direct import BiliDirectProvider
+    from .content_intake import ChainProvider, OpenBiliClawProvider
+
+    chain = [BiliDirectProvider(ps=options.get("ps", 12), pn=options.get("pn", 1))]
+    if options.get("openbiliclaw"):
+        chain.append(OpenBiliClawProvider(
+            api_base=options.get("api_base", "http://127.0.0.1:8420"),
+            bridge_cmd=options.get("bridge_cmd", "openclaw recommend --limit {n}")))
+    return ChainProvider(chain)
+
+
 def build_core_stack(config_manager, chat_manager) -> CoreStack:
     """装配 QQ 半边 + 生活时钟（批次 2b：生活也归 core，GUI 关掉不冻结）。"""
     stack = CoreStack()
@@ -169,28 +183,18 @@ def build_core_stack(config_manager, chat_manager) -> CoreStack:
         stack.life_clocks = []
         logger.warning("core: 生活时钟构建失败: %s", exc)
 
-    # 摄入（批次 6a）：默认关，settings 的 content_intake.enabled=true 开
-    # 2026-10-26 起主路是**内置直连**（B 站公开 API，OpenBiliClaw 功能内嵌，
-    # 用户拍板不装外部应用）；OpenBiliClawProvider 降为显式配置的后备。
     try:
-        cfg_intake = (config_manager.get("content_intake", {}) or {})
-        if cfg_intake.get("enabled"):
-            from .bili_direct import BiliDirectProvider
-            from .content_intake import ChainProvider, OpenBiliClawProvider
-            chain = [BiliDirectProvider(
-                ps=cfg_intake.get("ps", 12), pn=cfg_intake.get("pn", 1))]
-            if cfg_intake.get("openbiliclaw"):
-                chain.append(OpenBiliClawProvider(
-                    api_base=cfg_intake.get("api_base", "http://127.0.0.1:8420"),
-                    bridge_cmd=cfg_intake.get(
-                        "bridge_cmd", "openclaw recommend --limit {n}")))
-            stack.intake_provider = ChainProvider(chain)
-    except Exception as exc:  # noqa: BLE001
+        stack.intake_provider = _intake_provider(config_manager.get("content_intake", {}) or {})
+    except Exception as exc:
         logger.warning("core: 信息摄入装配失败: %s", exc)
 
     try:
         from .qq_bridge import build_bridges
         bridges = build_bridges(config_manager, chat_manager)
+        if bridges and callable(getattr(getattr(chat_manager, "storage", None), "_get_connection", None)):
+            from .bridge_control import BridgeControl
+            disabled = BridgeControl(chat_manager.storage).disabled_personas()
+            bridges = [bridge for bridge in bridges if _persona_of(bridge) not in disabled]
     except Exception as exc:  # noqa: BLE001 —— 接线失败不连坐
         logger.warning("core: QQ 桥构建失败: %s", exc)
         return stack
@@ -673,10 +677,12 @@ class CoreRuntime:
             if _persona_of(br) != persona:
                 continue
             if br.is_running:
-                return f"{persona} 本来就在线上"
+                if getattr(br, "connections", 0):
+                    return f"{persona} 的 QQ 已连接"
+                return f"{persona} 的端口正在监听，等待 NapCat 接入"
             await br.start()
             _rebuild_derived(stack)
-            return f"{persona} 已重新连上"
+            return f"{persona} 的端口已重新监听，等待 NapCat 接入"
 
         settings, why = strict_settings_for(stack.config_manager, persona)
         if settings is None:
@@ -700,7 +706,7 @@ class CoreRuntime:
             _unwire_bridge_at(stack, len(stack.bridges) - 1)
             raise
         _rebuild_derived(stack)
-        return f"{persona} 已接上（端口 {want_port}）"
+        return f"{persona} 的端口 {want_port} 已启动，等待 NapCat 接入"
 
     async def disable_bridge(self, persona: str) -> str:
         """断开某个角色的号。
@@ -922,13 +928,35 @@ class CoreRuntime:
         生成一次判断，看中的进愿望清单。判断失败吞掉——摄入已经落库了，
         不能因为"她今天没看上什么"就把素材回滚。
         """
+        cfg = getattr(self.stack, "config_manager", None)
+        options = (cfg.get("content_intake", {}) or {}) if cfg else {}
+        if callable(getattr(cfg, "reload", None)):
+            try:
+                cfg.reload()
+                options = cfg.get("content_intake", {}) or {}
+                self.stack.intake_provider = _intake_provider(options)
+            except Exception as exc:
+                logger.warning("core: 摄入配置重载失败，沿用当前配置: %s", exc)
         if self.stack.intake_provider is None:
             return
         from .content_intake import run_intake, top_items
-        names = self.stack.persona_names or \
-            [getattr(c, "persona", "银狼") for c in self.stack.life_clocks]
-        result = await asyncio.to_thread(
-            run_intake, names, self.stack.intake_provider)
+        names = self.stack.persona_names or [
+            getattr(c, "persona", "银狼") for c in self.stack.life_clocks]
+        result = await asyncio.to_thread(run_intake, names, self.stack.intake_provider)
+        project_personas = (options or {}).get("project_personas") or []
+        if project_personas and self.stack.chat_manager:
+            from .life_projects import advance
+            for name in names:
+                if name not in project_personas:
+                    continue
+                try:
+                    manager = self.stack.chat_manager
+                    from .affective import care_window
+                    rules = manager.storage.memory_rules(name, f"owner:{name}")
+                    if not care_window(manager._get_episodic(name), rules):
+                        await advance(manager, name, top_items(name, limit=15))
+                except Exception:
+                    logger.exception("跨日笔记生成失败：%s", name)
         if not result:
             return
         if os.environ.get("PURESIS_WISHLIST", "1") != "1":
@@ -951,7 +979,6 @@ class CoreRuntime:
 
     async def run(self) -> None:
         """主循环：桥 + 六拍钟。任何子任务死了整个 core 退出（由入口重启策略管）。"""
-        await self.prime()
         # 2026-11-03 多开：**每个桥都要 start**。只启主桥的话，副桥的
         # WebSocket 监听端口永远不打开，NapCat 那边表现为"连不上"，
         # 而日志里主桥一切正常 —— 最难查的一类故障。
@@ -961,6 +988,18 @@ class CoreRuntime:
                                               if self.stack.bridge else []))
             if br is not None
         ]
+        # Bind OneBot first so NapCat can reconnect while life catch-up waits on its model.
+        try:
+            await asyncio.gather(*bridge_tasks)
+        except BaseException:
+            for task in bridge_tasks:
+                task.cancel()
+            await asyncio.gather(*bridge_tasks, return_exceptions=True)
+            raise
+        async def run_life():
+            await self.prime()
+            await self._loop(self.life_tick, LIFE_TICK_SEC)
+
         tasks = [
             *bridge_tasks,
             asyncio.ensure_future(self._loop(self.tick, TICK_SEC)),
@@ -969,7 +1008,7 @@ class CoreRuntime:
             asyncio.ensure_future(self._loop(self.qzone_tick, QZONE_TICK_SEC)),
             asyncio.ensure_future(
                 self._loop(self.qzone_request_tick, QZONE_REQUEST_TICK_SEC)),
-            asyncio.ensure_future(self._loop(self.life_tick, LIFE_TICK_SEC)),
+            asyncio.ensure_future(run_life()),
             asyncio.ensure_future(self._loop(self.intake_tick, INTAKE_TICK_SEC)),
             asyncio.ensure_future(self._loop(
                 self.proactive_tick, PROACTIVE_TICK_SEC)),
@@ -991,6 +1030,7 @@ class CoreRuntime:
             for t in tasks:
                 if not t.done():
                     t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @staticmethod
     async def _loop(coro_fn, interval: float):
@@ -1009,7 +1049,9 @@ class CoreRuntime:
 def core_running(app_root: Path) -> bool:
     """core 角色现在有没有活着的持有者。"""
     from ..utils.single_instance import is_role_running
-    return is_role_running(Path(app_root), role="core")
+    from .core_supervisor import ROLE
+    return (is_role_running(Path(app_root), role=ROLE)
+            or is_role_running(Path(app_root), role="core"))
 
 
 def spawn_core(app_root: Path) -> Optional[Any]:
@@ -1034,9 +1076,10 @@ def spawn_core(app_root: Path) -> Optional[Any]:
             # 与进程组，GUI 关闭/崩溃不连坐；CREATE_NO_WINDOW 防止闪黑框。
             flags = 0x00000008 | 0x00000200 | 0x08000000
         import subprocess
-        proc = subprocess.Popen(cmd, cwd=str(root), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=err,
-                                creationflags=flags)
+        with err:
+            proc = subprocess.Popen(cmd, cwd=str(root), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=err,
+                                    creationflags=flags)
         logger.info("core: 已拉起无头宿主 pid=%s (%s)", proc.pid, cmd)
         return proc
     except Exception as exc:  # noqa: BLE001 —— 拉不起来时 GUI 继续用旧路径

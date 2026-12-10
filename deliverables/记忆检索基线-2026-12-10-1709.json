@@ -1,0 +1,429 @@
+{
+ "meta": {
+  "stamp": "2026-12-10 17:09",
+  "db": "D:\\_temp\\memory_eval_h6to23ye",
+  "semantic": false
+ },
+ "aggregates": {
+  "overall": {
+   "n": 30,
+   "hit3": 14,
+   "hit1": 5,
+   "mrr": 0.331
+  },
+  "by_type": {
+   "contradiction": {
+    "n": 4,
+    "hit3": 2,
+    "hit1": 1,
+    "mrr": 0.375
+   },
+   "emotional": {
+    "n": 2,
+    "hit3": 2,
+    "hit1": 0,
+    "mrr": 0.417
+   },
+   "fuzzy": {
+    "n": 4,
+    "hit3": 4,
+    "hit1": 1,
+    "mrr": 0.625
+   },
+   "fuzzy_bare": {
+    "n": 2,
+    "hit3": 0,
+    "hit1": 0,
+    "mrr": 0.0
+   },
+   "multi_hop": {
+    "n": 3,
+    "hit3": 1,
+    "hit1": 0,
+    "mrr": 0.25
+   },
+   "paraphrase": {
+    "n": 5,
+    "hit3": 1,
+    "hit1": 1,
+    "mrr": 0.2
+   },
+   "single_hop": {
+    "n": 6,
+    "hit3": 2,
+    "hit1": 0,
+    "mrr": 0.222
+   },
+   "temporal": {
+    "n": 4,
+    "hit3": 2,
+    "hit1": 2,
+    "mrr": 0.5
+   }
+  }
+ },
+ "results": [
+  {
+   "id": "single_01",
+   "type": "single_hop",
+   "pass": false,
+   "rank": 4,
+   "hit1": false,
+   "mrr": 0.25,
+   "marker_ranks": {
+    "雪球": 4
+   },
+   "top1_user": "我和最好的朋友大吵了一架，说了很重的话，很难过"
+  },
+  {
+   "id": "single_02",
+   "type": "single_hop",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "吉他": 2
+   },
+   "top1_user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张"
+  },
+  {
+   "id": "single_03",
+   "type": "single_hop",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "护士": null
+   },
+   "top1_user": "背好得差不多了，恢复训练改成先练上肢"
+  },
+  {
+   "id": "single_04",
+   "type": "single_hop",
+   "pass": false,
+   "rank": 4,
+   "hit1": false,
+   "mrr": 0.25,
+   "marker_ranks": {
+    "芒果": 4
+   },
+   "top1_user": "把那游戏卸载了，太肝了撑不住"
+  },
+  {
+   "id": "single_05",
+   "type": "single_hop",
+   "pass": true,
+   "rank": 3,
+   "hit1": false,
+   "mrr": 0.3333333333333333,
+   "marker_ranks": {
+    "兜风": 3
+   },
+   "top1_user": "第一次骑满五十公里，屁股麻了但很爽"
+  },
+  {
+   "id": "single_06",
+   "type": "single_hop",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "4月17": null
+   },
+   "top1_user": "我搬到城西的新公寓了，采光特别好"
+  },
+  {
+   "id": "para_01",
+   "type": "paraphrase",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "橘猫": null
+   },
+   "top1_user": "我跳槽了，去一家教育公司做课程策划"
+  },
+  {
+   "id": "para_02",
+   "type": "paraphrase",
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
+   "marker_ranks": {
+    "戒糖": 1
+   },
+   "top1_user": "我下决心戒奶茶了，今天是戒糖计划第一天"
+  },
+  {
+   "id": "para_03",
+   "type": "paraphrase",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "数据分析": null
+   },
+   "top1_user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张"
+  },
+  {
+   "id": "para_04",
+   "type": "paraphrase",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "青岛": null
+   },
+   "top1_user": "我跳槽了，去一家教育公司做课程策划"
+  },
+  {
+   "id": "para_05",
+   "type": "paraphrase",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "室友": null
+   },
+   "top1_user": "第一次骑满五十公里，屁股麻了但很爽"
+  },
+  {
+   "id": "temporal_01",
+   "type": "temporal",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "恢复训练": null
+   },
+   "top1_user": "健身时背部拉伤了，教练让我休息两周"
+  },
+  {
+   "id": "temporal_02",
+   "type": "temporal",
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
+   "marker_ranks": {
+    "上线前夜": 1
+   },
+   "top1_user": "项目上线前夜，全组在加班冲刺"
+  },
+  {
+   "id": "temporal_03",
+   "type": "temporal",
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
+   "marker_ranks": {
+    "卸载": 1
+   },
+   "top1_user": "把那游戏卸载了，太肝了撑不住"
+  },
+  {
+   "id": "temporal_04",
+   "type": "temporal",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "五十公里": null
+   },
+   "top1_user": "我搬到城西的新公寓了，采光特别好"
+  },
+  {
+   "id": "contra_01",
+   "type": "contradiction",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "城西": null
+   },
+   "top1_user": "第一次骑满五十公里，屁股麻了但很爽"
+  },
+  {
+   "id": "contra_02",
+   "type": "contradiction",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "课程策划": 2
+   },
+   "top1_user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张"
+  },
+  {
+   "id": "contra_03",
+   "type": "contradiction",
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
+   "marker_ranks": {
+    "新手机": 1
+   },
+   "top1_user": "我换了新手机，白色那一款，手感很轻"
+  },
+  {
+   "id": "contra_04",
+   "type": "contradiction",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "湿粮": null
+   },
+   "top1_user": "我和最好的朋友大吵了一架，说了很重的话，很难过"
+  },
+  {
+   "id": "multi_01",
+   "type": "multi_hop",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "高考": 2,
+    "钢笔": null
+   },
+   "top1_user": "我报了七月的 N3 考试，给自己上个压力"
+  },
+  {
+   "id": "multi_02",
+   "type": "multi_hop",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "五十音": null,
+    "N3": null
+   },
+   "top1_user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张"
+  },
+  {
+   "id": "multi_03",
+   "type": "multi_hop",
+   "pass": true,
+   "rank": 4,
+   "hit1": false,
+   "mrr": 0.25,
+   "marker_ranks": {
+    "成都": 4
+   },
+   "top1_user": "项目上线前夜，全组在加班冲刺"
+  },
+  {
+   "id": "emo_01",
+   "type": "emotional",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "外婆": 2
+   },
+   "top1_user": "新买的那款银河城游戏我通关了，结局直接看哭"
+  },
+  {
+   "id": "emo_02",
+   "type": "emotional",
+   "pass": true,
+   "rank": 3,
+   "hit1": false,
+   "mrr": 0.3333333333333333,
+   "marker_ranks": {
+    "吵架": 3
+   },
+   "top1_user": "我搬到城西的新公寓了，采光特别好"
+  },
+  {
+   "id": "fuzzy_travel",
+   "type": "fuzzy",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "青海湖": 2
+   },
+   "top1_user": "第一次骑满五十公里，屁股麻了但很爽"
+  },
+  {
+   "id": "fuzzy_game",
+   "type": "fuzzy",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "银河城": 2
+   },
+   "top1_user": "把那游戏卸载了，太肝了撑不住"
+  },
+  {
+   "id": "fuzzy_food",
+   "type": "fuzzy",
+   "pass": true,
+   "rank": 2,
+   "hit1": false,
+   "mrr": 0.5,
+   "marker_ranks": {
+    "牛肉面": 2
+   },
+   "top1_user": "项目上线前夜，全组在加班冲刺"
+  },
+  {
+   "id": "fuzzy_work",
+   "type": "fuzzy",
+   "pass": true,
+   "rank": 1,
+   "hit1": true,
+   "mrr": 1.0,
+   "marker_ranks": {
+    "汇报": 1
+   },
+   "top1_user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张"
+  },
+  {
+   "id": "fuzzy_bare_pet",
+   "type": "fuzzy_bare",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "仓鼠": null
+   },
+   "top1_user": "工作上的事：我下周二要向上司汇报项目进度，有点紧张"
+  },
+  {
+   "id": "fuzzy_bare_lend",
+   "type": "fuzzy_bare",
+   "pass": false,
+   "rank": null,
+   "hit1": false,
+   "mrr": 0.0,
+   "marker_ranks": {
+    "帐篷": null
+   },
+   "top1_user": "我住在城东的老小区，楼下就是菜市场"
+  }
+ ]
+}

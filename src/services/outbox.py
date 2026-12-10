@@ -41,6 +41,7 @@ KIND_VOICE = "voice"
 # 审核通过后多久还没发出去就算过期。**不自动重发**：半夜漏发的"晚安"
 # 早上补发没有意义，不如让主人自己决定。
 STALE_HOURS = 4
+PROACTIVE_CHAT_STALE_MINUTES = 15
 
 # 发送失败最多重试几次（不是审核重试）
 MAX_RETRY = 2
@@ -124,7 +125,7 @@ class Outbox:
             conn.commit()
             return cur.rowcount == 1
 
-    def claim_next(self, accept=None) -> Optional[Dict[str, Any]]:
+    def claim_next(self, accept=None, *, prioritize_replies=False) -> Optional[Dict[str, Any]]:
         """取一条可发送的消息并原子地标成 `sending`。
 
         `WHERE status='approved'` 是唯一入口条件 —— `pending` 的行在 SQL
@@ -138,10 +139,11 @@ class Outbox:
         """
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute(
-                "SELECT id, contact_id, payload FROM outbox "
-                "WHERE status = ? ORDER BY id",
-                (STATUS_APPROVED,))
+            cur.execute("""
+                SELECT id, contact_id, payload FROM outbox WHERE status = ?
+                ORDER BY CASE WHEN ? AND json_valid(payload)
+                              THEN json_type(payload, '$._proactive') IS NOT NULL ELSE 0 END, id
+            """, (STATUS_APPROVED, prioritize_replies))
             rows = cur.fetchall()
         for raw_id, raw_contact, raw_payload in rows:
             if accept is not None:
@@ -154,6 +156,11 @@ class Outbox:
                                   payload if isinstance(payload, dict) else {}):
                         continue
                 except Exception:  # noqa: BLE001
+                    # 回调签名写错会让**整队列**永远发不出去，而且一条日志都没有
+                    # —— 2026-12-10 压测踩到：accept 传成单参 lambda，300 条全卡在
+                    # approved、claim_next 永远返回 None。这里必须留痕，否则只能靠猜。
+                    logger.warning("outbox.claim_next: accept 回调抛异常，跳过行 %s",
+                                   raw_id, exc_info=True)
                     continue
             outbox_id = int(raw_id)
             with self._conn() as conn:
@@ -240,6 +247,14 @@ class Outbox:
             conn.commit()
             return True
 
+    def recover_interrupted_sends(self) -> int:
+        """A previous process may have sent the packet without persisting its receipt."""
+        with self._conn() as conn, conn:
+            return conn.execute(
+                "UPDATE outbox SET status=?, error=? WHERE status=?",
+                (STATUS_FAILED, "送达状态未知：Core 在发送时退出，请核对 QQ 后再重试",
+                 STATUS_SENDING)).rowcount
+
     def requeue(self, outbox_id: int, approved_by: str = "owner", *, bulk: bool = False) -> bool:
         """把 `failed` / `stale` 重新排进待发队列（人工重试）。
 
@@ -270,14 +285,53 @@ class Outbox:
         """把审核通过太久还没发出的标成 `stale`。**不重发**，等人看。"""
         now = now or datetime.now()
         cutoff = (now - timedelta(hours=STALE_HOURS)).isoformat(timespec="seconds")
+        chat_cutoff = (now - timedelta(minutes=PROACTIVE_CHAT_STALE_MINUTES)).isoformat(timespec="seconds")
         with self._conn() as conn:
+            expired_chat = conn.execute("""
+                UPDATE outbox SET status = ?, error = ?
+                WHERE status IN (?, ?) AND ts < ? AND CASE WHEN json_valid(payload) THEN
+                    json_type(payload, '$._proactive') = 'object'
+                    AND COALESCE(json_extract(payload, '$._proactive.episode'), '') = ''
+                    ELSE 0 END
+            """, (STATUS_STALE, "主动闲聊已过时", STATUS_PENDING, STATUS_APPROVED, chat_cutoff)).rowcount
             cur = conn.execute(
                 "UPDATE outbox SET status = ? WHERE status = ? "
                 "AND approved_at IS NOT NULL AND approved_at < ?",
                 (STATUS_STALE, STATUS_APPROVED, cutoff),
             )
             conn.commit()
-            return int(cur.rowcount or 0)
+            return expired_chat + int(cur.rowcount or 0)
+
+    def prune(self, *, keep_days: int = 30,
+              statuses: tuple = (STATUS_SENT, STATUS_FAILED,
+                                 STATUS_DROPPED, STATUS_STALE)) -> int:
+        """删掉早就落幕的出站记录，返回删除行数。
+
+        这张表**只增不减**：`expire_stale()` 只是把过期的 pending/approved 标成
+        `stale`，一行都不删。2026-12-10 实测 784 B/条 —— 一天 300 条就是 85 MB/年，
+        不会爆但也没有上限；SQLite 不 VACUUM 还不缩文件。
+
+        只删**终态**：pending / approved / sending 是还没发出去的，删了就是丢消息，
+        那叫数据丢失，不叫清理。非法状态名一律被过滤掉，调用方写成什么样都删不到活行。
+        """
+        if keep_days <= 0:
+            return 0
+        allowed = (STATUS_SENT, STATUS_FAILED, STATUS_DROPPED, STATUS_STALE)
+        wanted = tuple(s for s in statuses if s in allowed) or allowed
+        cutoff = (datetime.now() - timedelta(days=int(keep_days))
+                  ).isoformat(timespec="seconds")
+        marks = ",".join("?" for _ in wanted)
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"DELETE FROM outbox WHERE status IN ({marks}) AND ts < ?",
+                (*wanted, cutoff),
+            )
+            n = int(cur.rowcount or 0)
+            conn.commit()
+        if n:
+            logger.info("outbox 清理：删掉 %d 条 %d 天前的终态记录", n, keep_days)
+        return n
 
     # ── 读取 ────────────────────────────────────────────────────
 

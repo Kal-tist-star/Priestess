@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "source": "蓝色大肥鱼档案馆 · https://fisharchive.cc/gallery",
+  "usage_note": {
+    "name": "CC BY-NC-SA 4.0",
+    "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+    "note": "角色二次设计依 CC BY-NC-SA 4.0；单张作品的相关权利归各自创作者。"
+  },
+  "tags": {
+    "greet": {
+      "emotion": [
+        "greet",
+        "开心"
+      ],
+      "description": "蓝色大肥鱼举手笑着报到：这下谁还敢说我潜水",
+      "recommendation": "朋友进群、回家报到时举手招呼",
+      "credit": "蓝色大肥鱼档案馆 · https://fisharchive.cc/gallery",
+      "original": "https://fisharchive.cc/media/deepseek-jushou-dazhaohu.png",
+      "source_file": "https://fisharchive.cc/previews/deepseek-jushou-dazhaohu.webp",
+      "creator": "蓝色大肥鱼档案馆（清单标记 selfMade）"
+    },
+    "meh": {
+      "emotion": [
+        "meh",
+        "无语"
+      ],
+      "description": "蓝色大肥鱼歪着脑袋抿嘴盯人：这眼神，已读但不想回",
+      "recommendation": "朋友轻松拌嘴时歪头抿嘴，等对方再说一句",
+      "credit": "蓝色大肥鱼档案馆 · https://fisharchive.cc/gallery",
+      "original": "https://fisharchive.cc/media/deepseek-piezui.png",
+      "source_file": "https://fisharchive.cc/previews/deepseek-piezui.webp",
+      "creator": "蓝色大肥鱼档案馆（清单标记 selfMade）"
+    }
+  }
+}

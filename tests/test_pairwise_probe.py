@@ -28,7 +28,9 @@ from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton,
                              QWidget)
 
 from src.gui.design_tokens import FONT_SIZES
-from src.gui.styles import color_alpha, px_mono_font, resolved_tokens
+from src.gui.styles import (color_alpha, get_persona_accent, get_theme_mode,
+                            px_mono_font, resolved_tokens, set_persona_accent,
+                            set_theme_mode)
 
 pytestmark = pytest.mark.probe
 
@@ -187,11 +189,36 @@ def _build_sticker(sheets, named):
 CONTEXTS = [
     {"key": "loadmore", "rel": "src/gui/chat_view.py",
      "func": "_add_load_more_button", "n": 2,
-     "old": ['#loadMoreHost { background: transparent; }', '\n            QPushButton {\n                background: rgba(111,123,255,8);\n                color: #8b949e;\n                border: 1px solid rgba(255,255,255,0.12);\n                border-radius: 14px;\n                padding: 6px 20px;\n            }\n            QPushButton:hover {\n                color: #6f7bff;\n                border-color: rgba(111,123,255,30);\n                background: rgba(111,123,255,15);\n            }\n        '],
+     "shared_style": ("src/gui/chat_message_theme.py", "style_load_more_button"),
+     "old": ['#loadMoreHost { background: transparent; }', """
+        QPushButton {
+            background: rgba(180,155,255,8);
+            color: #7B8088;
+            border: 1px solid #2A2D33;
+            border-radius: 14px;
+            padding: 6px 20px;
+        }
+        QPushButton:hover {
+            color: #B49BFF;
+            border-color: rgba(180,155,255,30);
+            background: rgba(180,155,255,15);
+        }
+     """],
      "build": _build_loadmore, "min_ink": 200},
     {"key": "milestone", "rel": "src/gui/chat_view.py",
      "func": "_add_milestone_notification", "n": 4,
-     "old": ['#milestoneRow { background: transparent; }', '\n            #milestoneCard {\n                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,\n                    stop:0 rgba(111,123,255,15),\n                    stop:0.5 rgba(111,123,255,15),\n                    stop:1 rgba(111,123,255,15));\n                border: 1px solid rgba(111,123,255,30);\n                border-radius: 16px;\n                padding: 6px 16px;\n            }\n        ', 'background: transparent; border: none;', 'color: #6f7bff; background: transparent; border: none; font-weight: bold;'],
+     "old": ['#milestoneRow { background: transparent; }', """
+        #milestoneCard {
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 rgba(180,155,255,15),
+                stop:0.5 rgba(180,155,255,15),
+                stop:1 rgba(180,155,255,15));
+            border: 1px solid rgba(180,155,255,30);
+            border-radius: 16px;
+            padding: 6px 16px;
+        }
+     """, 'background: transparent; border: none;',
+         'color: #B49BFF; background: transparent; border: none; font-weight: bold;'],
      "build": _build_milestone, "min_ink": 200},
     {"key": "sticker", "rel": "src/gui/chat_view.py",
      "func": "_render_message", "pick": "chatStickerLabel",
@@ -208,8 +235,14 @@ def qapp():
 
 @pytest.fixture(scope="module")
 def probe_env():
-    tok = resolved_tokens()
-    return {"tok": tok, "color_alpha": color_alpha}
+    mode, persona = get_theme_mode(), get_persona_accent()
+    set_theme_mode("dark")
+    set_persona_accent("普瑞赛斯")
+    try:
+        yield {"tok": resolved_tokens(), "color_alpha": color_alpha}
+    finally:
+        set_theme_mode(mode)
+        set_persona_accent(persona)
 
 
 @pytest.mark.parametrize("ctx", CONTEXTS, ids=lambda c: c["key"])
@@ -219,6 +252,14 @@ def test_pairwise_render_regression(ctx, qapp, probe_env):
         pytest.skip("offscreen 零字体=假绿(F3): 探针只在 windows 平台跑")
     work = open(os.path.join(_ROOT, ctx["rel"]), encoding="utf-8").read()
     all_new = _expand_all(work, ctx["func"], probe_env)
+    if "shared_style" in ctx:
+        path, function = ctx["shared_style"]
+        section = next(node for node in ast.walk(ast.parse(work))
+                       if isinstance(node, ast.FunctionDef) and node.name == ctx["func"])
+        assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                   and node.func.id == function for node in ast.walk(section))
+        with open(os.path.join(_ROOT, path), encoding="utf-8") as shared:
+            all_new.extend(_expand_all(shared.read(), function, probe_env))
     if "pick" in ctx:
         new_sheets = [x for x in all_new if ctx["pick"] in x]
         assert len(new_sheets) == 1, (

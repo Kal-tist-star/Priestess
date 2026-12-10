@@ -38,6 +38,11 @@ from ..tools import spec as tools_spec
 
 logger = logging.getLogger(__name__)
 
+# 私聊（含桌面）里没有意义的群专属工具。留着不是"万一有用"：实测 2026-12-10
+# 私聊第一轮模型就去调 `read_group_history`，拿到 fail 再重新组织语言 ——
+# 白烧一轮上下文。工具自己的护栏仍然保留（群外被误调时照样 fail closed）。
+_PRIVATE_SESSION_EXCLUDES = frozenset({"read_group_history"})
+
 #: 一次对话最多几拍工具往返。4 拍够"看一眼 → 决定 → 做 → 汇报"，再多就是在绕。
 MAX_STEPS = 4
 
@@ -102,9 +107,21 @@ async def chat_with_tools(
             return await plain_fallback(context)
         return await api_client.chat(messages=context, persona=persona, scene=scene)
 
+    # 低频工具按这句话的意图裁剪（2026-12-10）：qq 组 43 件全量注入要
+    # 7445 token，其中 36 件只在主人明说时才该出现。没命中触发词就只给
+    # 高频那批，把省下的预算还给历史对话与记忆段。
+    #
+    # 私聊里再补一刀：群专属工具物理没有意义。`_group_history` 自己有
+    # 「不在群里」的护栏，但那要等模型调一次、吃一个 fail 才知道 ——
+    # 实测私聊第一轮就撞上 `read_group_history✗`，白烧一轮。
+    from ..tools.intent import last_user_text, low_freq_excludes
+    _exclude = set(low_freq_excludes(last_user_text(messages)))
+    if not ctx.is_group:
+        _exclude |= _PRIVATE_SESSION_EXCLUDES
     specs = registry.subset(groups=groups, entry=entry,
                             owner_only_ok=ctx.owner_ok(),
-                            allowed_dangers=allowed_dangers)
+                            allowed_dangers=allowed_dangers,
+                            exclude=_exclude)
     if not specs:
         text = await plain(messages)
         return text, trace

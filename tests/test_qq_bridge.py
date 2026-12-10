@@ -687,3 +687,48 @@ def test_image_only_message_reaches_responder(settings, storage, monkeypatch):
     b._gate.submit("incoming_msg", "owner:99999", {"text": ""}, dedup_key="qq:2")
     b.drain_once()
     assert len(submitted) == 1, "既没字也没图的事件不该惊动生成"
+
+
+def test_native_faces_and_media_reach_inbox(settings, storage, tmp_path):
+    from src.services.qq_faces import face_segments
+    received = []
+    gate = WriteGate(storage, on_incoming=lambda payload, contact: received.append(payload))
+    bridge = QqBridge(settings, gate, state_path=str(tmp_path / "bridge.json"))
+    message = _private("111", "", message_id=8744)
+    message["message"] = [
+        {"type": "face", "data": {"id": "277"}},
+        {"type": "record", "data": {"file": "record123"}},
+        {"type": "video", "data": {"file_id": "video123"}},
+    ]
+    bridge.handle_event(message)
+    bridge.drain_once()
+    assert received[0]["media"] == [{"kind": "record", "id": "record123"}, {"kind": "video", "id": "video123"}]
+    assert face_segments(received[0]["text"])[0] == {"type": "face", "data": {"id": "277"}}
+    assert face_segments("`[旺柴]`")[0]["type"] == "text"
+
+# ── at_others（2026-12-10）────────────────────────────────────────────
+
+
+def test_at_others_distinguishes_real_person_from_all_and_self():
+    """「叫的是别人」要和「@全体」「@我自己」「没 at」都分得开。
+
+    变异方式：把 `qq != own` 去掉（@ 她也算 @ 别人）⇒ 本用例红。
+    """
+    from src.services.qq_bridge import at_others
+
+    assert at_others([{"type": "at", "data": {"qq": "all"}}], "1") is False
+    assert at_others([{"type": "at", "data": {"qq": "1"}}], "1") is False
+    assert at_others([{"type": "at", "data": {"qq": "9"}}], "1") is True
+    assert at_others([{"type": "text", "data": {"text": "hi"}}], "1") is False
+    assert at_others(None, "1") is False
+def test_addressed_to_others_reads_a_name_without_an_at():
+    """语义点名：「小明你说呢」在问别人；「银狼你说呢」在问她。"""
+    from src.services.qq_bridge import addressed_to_others
+
+    assert addressed_to_others("小明你说呢", ["小明"], ["银狼"]) is True
+    assert addressed_to_others("银狼你觉得呢", ["银狼"], ["银狼"]) is False
+    # 名字后面没有征询词 —— 只是随口提到，不算点名
+    assert addressed_to_others("小明昨天请假了", ["小明"], ["银狼"]) is False
+    # 单字昵称与「大家」这类非人名不参与判定，宁可漏判也不误伤
+    assert addressed_to_others("大家你说呢", ["大家"], []) is False
+    assert addressed_to_others("明你说呢", ["明"], []) is False

@@ -1,10 +1,12 @@
 """记忆工作台。目录沿用 v3 台面的实色层次，深空画布保留星图的缩放和连线。"""
 
+from datetime import datetime
+
 from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QProgressBar,
+    QPushButton, QSlider, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..services import knowledge_graph as kg
@@ -15,6 +17,7 @@ from .styles import apply_px_font
 
 class MemoryWorkbench(QWidget):
     manage_requested = pyqtSignal()
+    source_requested = pyqtSignal(int)
     _NARROW_WIDTH = 740
 
     def __init__(self, *, db_path, persona, all_personas, parent=None, enable_view=None):
@@ -44,6 +47,16 @@ class MemoryWorkbench(QWidget):
         title_row.addWidget(self._title)
         title_row.addStretch()
         title_row.addWidget(self._directory_toggle)
+        self._source = QPushButton("来源与纠正")
+        self._source.setObjectName("GlassSecondaryBtn")
+        self._source.setEnabled(False)
+        self._source.clicked.connect(self._open_source)
+        title_row.addWidget(self._source)
+        self._forecast = QPushButton("遗忘预演")
+        self._forecast.setObjectName("GlassSecondaryBtn")
+        self._forecast.setEnabled(False)
+        self._forecast.clicked.connect(self._show_forecast)
+        title_row.addWidget(self._forecast)
         title_row.addWidget(self._manage)
         outer.addLayout(title_row)
 
@@ -115,6 +128,49 @@ class MemoryWorkbench(QWidget):
         else:
             self.canvas.refresh()
 
+    def _open_source(self):
+        if self._selected.startswith("mem:"):
+            self.source_requested.emit(int(self._selected[4:]))
+
+    def _show_forecast(self):
+        from ..services.episodic_memory import decayed_significance
+        node = self._data.node(self._selected)
+        if node is None or node.kind != kg.KIND_MEMORY:
+            return
+        try:
+            created = datetime.fromisoformat(node.created)
+            age = max(0, (datetime.now(created.tzinfo) - created).days)
+        except (ValueError, TypeError):
+            age = 0
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle("记忆遗忘预演")
+        dialog.setMinimumWidth(400)
+        layout = QVBoxLayout(dialog)
+        title = QLabel(node.label)
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(QLabel("按情景记忆的时间衰减公式预演，数据库保持原样。"))
+        day = QLabel()
+        layout.addWidget(day)
+        meter = QProgressBar()
+        meter.setAccessibleName("预估显著度")
+        layout.addWidget(meter)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setAccessibleName("向未来移动天数")
+        slider.setRange(0, 365)
+        layout.addWidget(slider)
+
+        def update(days):
+            score = decayed_significance(node.significance, age + days, node.used)
+            day.setText(f"未来 {days} 天 · 已在对话中使用 {node.used} 次")
+            meter.setValue(round(100 * score))
+
+        slider.valueChanged.connect(update)
+        update(0)
+        dialog.show()
+
     def focus_directory(self):
         self._directory_toggle.setChecked(True)
         self._search.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -148,6 +204,8 @@ class MemoryWorkbench(QWidget):
         if self._selected and data.node(self._selected) is None:
             self._selected = ""
             self._detail.clear()
+        self._source.setEnabled(self._selected.startswith('mem:'))
+        self._forecast.setEnabled(self._source.isEnabled())
         self._rebuild_directory()
         self._layout_content()
 
@@ -219,6 +277,8 @@ class MemoryWorkbench(QWidget):
     def _on_map_selection(self, key):
         if not key:
             self._selected = ""
+            self._source.setEnabled(False)
+            self._forecast.setEnabled(False)
             self._detail.clear()
             with QSignalBlocker(self._tree):
                 self._tree.setCurrentItem(None)
@@ -238,6 +298,8 @@ class MemoryWorkbench(QWidget):
             self._tree.clearSelection()
             return False
         self._selected = key
+        self._source.setEnabled(key.startswith('mem:'))
+        self._forecast.setEnabled(self._source.isEnabled())
         details = [node.detail or node.label, node.category, node.created[:16].replace("T", " ")]
         self._detail.setPlainText("\n".join(filter(None, details)))
         self._detail.setVisible(not self.canvas.has_view())

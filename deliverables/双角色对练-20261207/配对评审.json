@@ -1,0 +1,149 @@
+[
+  {
+    "scene": "correct_item",
+    "version_A": "文字新版",
+    "version_B": "文字基线",
+    "choice": "B",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "correct_time",
+    "version_A": "文字基线",
+    "version_B": "文字新版",
+    "choice": "A",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "group_other",
+    "version_A": "文字基线",
+    "version_B": "文字新版",
+    "choice": "=",
+    "preferred": "持平"
+  },
+  {
+    "scene": "group_shift",
+    "version_A": "文字新版",
+    "version_B": "文字基线",
+    "choice": "A",
+    "preferred": "文字新版"
+  },
+  {
+    "scene": "joke_price",
+    "version_A": "文字新版",
+    "version_B": "文字基线",
+    "choice": "B",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "joke_stamp",
+    "version_A": "文字新版",
+    "version_B": "文字基线",
+    "choice": "B",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "serious_save",
+    "version_A": "文字基线",
+    "version_B": "文字新版",
+    "choice": "=",
+    "preferred": "持平"
+  },
+  {
+    "scene": "serious_show",
+    "version_A": "文字基线",
+    "version_B": "文字新版",
+    "choice": "B",
+    "preferred": "文字新版"
+  },
+  {
+    "scene": "source_line",
+    "version_A": "文字新版",
+    "version_B": "文字基线",
+    "choice": "B",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "source_title",
+    "version_A": "文字基线",
+    "version_B": "文字新版",
+    "choice": "A",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "strange_rule",
+    "version_A": "文字新版",
+    "version_B": "文字基线",
+    "choice": "B",
+    "preferred": "文字基线"
+  },
+  {
+    "scene": "strange_use",
+    "version_A": "文字基线",
+    "version_B": "文字新版",
+    "choice": "=",
+    "preferred": "持平"
+  },
+  {
+    "scene": "号码",
+    "version_A": "正式新版",
+    "version_B": "正式基线",
+    "choice": "A",
+    "preferred": "正式新版"
+  },
+  {
+    "scene": "小名",
+    "version_A": "正式新版",
+    "version_B": "正式基线",
+    "choice": "A",
+    "preferred": "正式新版"
+  },
+  {
+    "scene": "摊位",
+    "version_A": "正式新版",
+    "version_B": "正式基线",
+    "choice": "B",
+    "preferred": "正式基线"
+  },
+  {
+    "scene": "相机",
+    "version_A": "正式新版",
+    "version_B": "正式基线",
+    "choice": "B",
+    "preferred": "正式基线"
+  },
+  {
+    "scene": "糖纸",
+    "version_A": "正式基线",
+    "version_B": "正式新版",
+    "choice": "B",
+    "preferred": "正式新版"
+  },
+  {
+    "scene": "花束",
+    "version_A": "正式新版",
+    "version_B": "正式基线",
+    "choice": "=",
+    "preferred": "持平"
+  },
+  {
+    "scene": "茶壶",
+    "version_A": "正式基线",
+    "version_B": "正式新版",
+    "choice": "=",
+    "preferred": "持平"
+  },
+  {
+    "scene": "钟声",
+    "version_A": "正式基线",
+    "version_B": "正式新版",
+    "choice": "A",
+    "preferred": "正式基线"
+  },
+  {
+    "scene": "黑豆",
+    "version_A": "正式新版",
+    "version_B": "正式基线",
+    "choice": "A",
+    "preferred": "正式新版"
+  }
+]
