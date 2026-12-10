@@ -31,7 +31,7 @@ def _source_weight(row: dict) -> float:
     原文，她连问五道记忆题全答「没记到」。摘要在词频上天生更容易命中宽泛
     查询，所以排序时给它打折，让原文优先浮上来。
     """
-    return 0.6 if (row.get("user_msg") or "").lstrip().startswith("用户") else 1.0
+    return 0.6 if (row.get("kind") or "utterance") == "fact" else 1.0
 
 
 
@@ -68,7 +68,8 @@ class StorageMemoryMixin:
 
 
                     session_id: str = "", entities: dict = None,
-                    owner_id: str = None, visibility: str = "shared", source_time: str = ""):
+                    owner_id: str = None, visibility: str = "shared", source_time: str = "",
+                    kind: str = "utterance"):
 
 
         """保存一条对话记忆到 memories 表
@@ -163,10 +164,10 @@ class StorageMemoryMixin:
 
 
                      significance, timestamp, session_id, entity_tags,
-                     owner_id, visibility)
+                     owner_id, visibility, kind)
 
 
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 
 
                 """, (
@@ -209,6 +210,7 @@ class StorageMemoryMixin:
 
 
                     visibility or "shared",
+                    kind or "utterance",
 
 
                 ))
@@ -507,7 +509,8 @@ class StorageMemoryMixin:
 
 
                                        proactive_use, sensitivity, evidence_count, entity_tags,
-                                       COALESCE(used_count, 0) AS used_count
+                                       COALESCE(used_count, 0) AS used_count,
+                                       COALESCE(kind, 'utterance') AS kind
 
 
                                 FROM memories
@@ -605,6 +608,7 @@ class StorageMemoryMixin:
 
 
                                         "used_count": row[13] if len(row) > 13 else 0,
+                                        "kind": row[14] if len(row) > 14 else "utterance",
 
 
                                         "_score": final_score,
@@ -647,7 +651,8 @@ class StorageMemoryMixin:
 
 
                                    proactive_use, sensitivity, evidence_count, entity_tags,
-                                   COALESCE(used_count, 0) AS used_count
+                                   COALESCE(used_count, 0) AS used_count,
+                                   COALESCE(kind, 'utterance') AS kind
 
 
                             FROM memories
@@ -745,6 +750,7 @@ class StorageMemoryMixin:
 
 
                                     "used_count": row[13] if len(row) > 13 else 0,
+                                    "kind": row[14] if len(row) > 14 else "utterance",
 
 
                                     "_score": score,
@@ -832,7 +838,8 @@ class StorageMemoryMixin:
 
 
                                proactive_use, sensitivity, evidence_count, entity_tags,
-                               COALESCE(used_count, 0) AS used_count
+                               COALESCE(used_count, 0) AS used_count,
+                               COALESCE(kind, 'utterance') AS kind
 
 
                         FROM memories
@@ -932,6 +939,7 @@ class StorageMemoryMixin:
 
 
                                 "used_count": row[13] if len(row) > 13 else 0,
+                                "kind": row[14] if len(row) > 14 else "utterance",
 
 
                                 "_score": score,
@@ -1531,7 +1539,8 @@ class StorageMemoryMixin:
 
                            topics, category, significance, timestamp,
 
-                           proactive_use, sensitivity, evidence_count, entity_tags
+                           proactive_use, sensitivity, evidence_count, entity_tags,
+                           kind
 
                     FROM memories
 
@@ -1561,6 +1570,7 @@ class StorageMemoryMixin:
                         "evidence_count": row[11] if len(row) > 11 else 1,
 
                         "entity_tags": row[12] if len(row) > 12 else "{}",
+                        "kind": row[13] if len(row) > 13 else "utterance",
 
                     })
 

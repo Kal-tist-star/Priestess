@@ -28,7 +28,8 @@ logger = get_logger(__name__)
 #   6 = 2026-10-27：future_tasks / future_task_runs（定时任务）
 #   7 = 2026-11-03：bridge_requests（角色卡上点「接上 QQ」→ core 的交接）
 #   8 = 2026-11-12：desktop_drafts / input_submissions（草稿与输入提交）
-SCHEMA_VERSION = 8
+#   9 = 2026-12-10：memories.kind（'fact' / 'utterance'）+ 存量按「用户」前缀回填
+SCHEMA_VERSION = 9
 
 # 每一步迁移自己的目标版本号。**不能都写 SCHEMA_VERSION**：老库（version=0）
 # 跑完 P0 会把版本直接顶到最新，后面的步骤就永远进不去了。
@@ -38,6 +39,12 @@ _B2_VERSION = 4
 _B5_VERSION = 5
 _B6_VERSION = 6
 _B7_VERSION = 7
+_M1_KIND_VERSION = 9
+
+# `fact_extractor.FACT_AI_MSG` 的镜像（存储层是底层，不能反过来 import 它 ——
+# 会形成循环）。两处必须一致，`test_memory_kind_column` 有一条断言钉着；
+# 想改标记得两边一起改，改漏了会红。
+FACT_AI_MSG_MARK = "（已记下）"
 
 
 class StorageService(StorageInputMixin, StorageMemoryMixin):
@@ -171,6 +178,13 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                 cursor.execute("ALTER TABLE memories ADD COLUMN entity_tags TEXT DEFAULT '{}'")
             except sqlite3.OperationalError:
                 pass
+            # S1（2026-12-10）：这条记忆是「事实摘要」还是「对话原话」。
+            # 原来靠 `user_msg.startswith("用户")` 猜，改一句 prompt 就静默失效。
+            # 存量回填在 _migrate_m1_kind_backfill（user_version 9，只跑一次）。
+            try:
+                cursor.execute("ALTER TABLE memories ADD COLUMN kind TEXT DEFAULT 'utterance'")
+            except sqlite3.OperationalError:
+                pass
             cursor.execute("""
                 CREATE INDEX IF NOT EXISTS idx_memories_persona
                 ON memories (persona_id)
@@ -233,6 +247,8 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             self._migrate_b6_future_tasks(conn, cursor)
             # ── 2026-11-03：bridge_requests（角色卡"接上 QQ"→ core 执行）──
             self._migrate_b7_bridge_control(conn, cursor)
+            # ── S1：memories.kind 存量回填（user_version 9，只跑一次）──────
+            self._migrate_m1_kind_backfill(conn, cursor)
             self._migrate_input_state(conn)
 
     def _repair_fts_if_needed(self):
@@ -681,6 +697,48 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             except Exception:
                 pass
             logger.error(f"B7 迁移失败，已回滚: {e}")
+            raise
+
+    def _migrate_m1_kind_backfill(self, conn, cursor):
+        """memories.kind 存量回填（S1，2026-12-10）。
+
+        为什么必须回填：`_source_weight` 从"看文本前缀"改成"读 kind 列"之后，
+        老库里那些以「用户」开头的摘要行 kind 还是默认的 ``utterance`` ——
+        不打折了，等于**升级后排序反而倒退**。所以按旧判据把历史行认回来。
+
+        判据取并集，两个都收：
+          · ``ai_msg = '（已记下）'`` —— fact_extractor 的独有标记，最准
+          · ``ltrim(user_msg) LIKE '用户%'`` —— 旧打折规则覆盖的历史行，
+            收它是为了"升级前后排序一致"。单用这条会误伤真说了「用户协议
+            好烦」之类的行，所以它只在这一步、只跑一次。
+
+        ``kind IS NULL`` 的（建列前写入的老行）一并覆盖。
+        """
+        try:
+            cursor.execute("PRAGMA user_version")
+            current = int(cursor.fetchone()[0])
+        except Exception:
+            current = 0
+        if current >= _M1_KIND_VERSION:
+            return
+        logger.info(f"数据库迁移: user_version {current} → {_M1_KIND_VERSION}")
+        try:
+            cursor.execute("""
+                UPDATE memories
+                   SET kind = 'fact'
+                 WHERE COALESCE(kind, 'utterance') = 'utterance'
+                   AND (ai_msg = ? OR ltrim(user_msg) LIKE '用户%')
+            """, (FACT_AI_MSG_MARK,))
+            marked = cursor.rowcount
+            cursor.execute(f"PRAGMA user_version = {_M1_KIND_VERSION}")
+            conn.commit()
+            logger.info(f"M1 迁移完成: kind 列回填 {marked} 行")
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"M1 迁移失败，已回滚: {e}")
             raise
 
     @contextmanager

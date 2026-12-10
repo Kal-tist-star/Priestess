@@ -112,6 +112,9 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
             significance=f.get("significance", 0.6),
             entities=kw.get("entities", {}),
             owner_id=owner_id,
+            # S1（2026-12-10）：这里显式声明"我写的是事实"，不再靠
+            # user_msg 以「用户」开头这个隐式契约（见 storage_memory._source_weight）。
+            kind="fact",
             **({'session_id': session_id, 'source_time': source_time} if source_time else {}),
         )
         saved_fps.append(fingerprint(fact))
