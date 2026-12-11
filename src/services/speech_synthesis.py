@@ -7,11 +7,6 @@ import queue
 import threading
 import uuid as _uuid
 
-try:
-    import edge_tts
-except ImportError:
-    edge_tts = None
-
 from ..utils.logger import get_logger
 from ..utils.path_utils import cache_root
 
@@ -243,6 +238,10 @@ class SpeechSynthesisMixin:
     def _speak_edge(self, text: str, persona_name: str = None) -> bool:
         """edge-tts 回退: 并行生成所有句子的 MP3 → 顺序播放"""
         from concurrent.futures import ThreadPoolExecutor, as_completed
+        try:
+            import edge_tts
+        except ImportError:
+            edge_tts = None
 
         tmp_files = {}  # index → path
         played = False

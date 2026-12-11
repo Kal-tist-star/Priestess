@@ -56,6 +56,157 @@ def _app_root():
     return Path(__file__).resolve().parent
 
 
+# ── 启动 / 内存 / 冻结埋点（第 1A 批）────────────────────────────────
+# 默认关闭：只有 PURESIS_PERF=1 时才记录；关闭时零额外 I/O、零行为变化。
+_PERF_ENABLED = _os_env.environ.get("PURESIS_PERF") == "1"
+_T0 = None
+_PERF_MARKS = {}
+_heartbeat = 0
+_HB_TIMER = None
+
+
+def _perf_mark(name):
+    """记一个相对 main() 第一行的时间点（秒）。"""
+    if not _PERF_ENABLED:
+        return
+    base = _T0 if _T0 is not None else time.perf_counter()
+    _PERF_MARKS[name] = round(time.perf_counter() - base, 4)
+
+
+def _perf_write_startup():
+    """首帧回调：补 t_first_frame，把本次启动耗时追加进 logs/startup.jsonl。"""
+    if not _PERF_ENABLED:
+        return
+    _perf_mark("t_first_frame")
+    try:
+        import json
+        import subprocess
+        from datetime import datetime
+
+        rss_mb = -1
+        try:
+            import psutil
+            rss_mb = psutil.Process().memory_info().rss // 1024 // 1024
+        except Exception:
+            rss_mb = -1
+
+        try:
+            sha = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True, text=True, timeout=2,
+            ).stdout.strip()
+        except Exception:
+            sha = ""
+
+        rec = {
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "git_sha": sha,
+            "t_setup": _PERF_MARKS.get("t_setup", 0.0),
+            "t_import_window": _PERF_MARKS.get("t_import_window", 0.0),
+            "t_construct": _PERF_MARKS.get("t_construct", 0.0),
+            "t_show": _PERF_MARKS.get("t_show", 0.0),
+            "t_first_frame": _PERF_MARKS.get("t_first_frame", 0.0),
+            "rss_mb": rss_mb,
+        }
+        logs_dir = _app_root() / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        with open(logs_dir / "startup.jsonl", "a", encoding="utf-8") as fp:
+            fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _perf_sample(window):
+    """常驻采样：RSS / 当前人设 / 会话数 → logs/perf.jsonl（第 1A 批）。
+
+    PURESIS_PERF=1 时由挂在 MainWindow 上的 QTimer 每分钟调一次。
+    实现留在 main.py 而不是 MainWindow：main_window.py 有 LOC 棘轮（只许降）。
+    """
+    if not _PERF_ENABLED:
+        return
+    try:
+        import json
+        from datetime import datetime
+
+        rss_mb = -1
+        try:
+            import psutil
+            rss_mb = psutil.Process().memory_info().rss // 1024 // 1024
+        except Exception:
+            rss_mb = -1
+
+        try:
+            persona = window._current_persona_name() or ""
+        except Exception:
+            persona = ""
+
+        session_count = -1
+        try:
+            # _get_connection 是 @contextmanager，必须 with 进入才拿到连接
+            with window.chat_manager.storage._get_connection() as conn:
+                session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        except Exception:
+            session_count = -1
+
+        rec = {
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "rss_mb": rss_mb,
+            "persona": persona,
+            "session_count": session_count,
+        }
+        logs_dir = _app_root() / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        with open(logs_dir / "perf.jsonl", "a", encoding="utf-8") as fp:
+            fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _start_freeze_watchdog():
+    """界面冻结心跳：主线程 1s +1，daemon 线程 2s 无变化就 dump 全线程栈。"""
+    global _HB_TIMER
+    if not _PERF_ENABLED or _HB_TIMER is not None:
+        return
+    import faulthandler
+    from PyQt6.QtCore import QTimer
+
+    def _bump():
+        global _heartbeat
+        _heartbeat += 1
+
+    _HB_TIMER = QTimer()
+    _HB_TIMER.setInterval(1000)
+    _HB_TIMER.timeout.connect(_bump)
+    _HB_TIMER.start()
+
+    def _watch():
+        last = -1
+        last_change = time.monotonic()
+        while True:
+            time.sleep(0.5)
+            beat = _heartbeat
+            now = time.monotonic()
+            if beat != last:
+                last = beat
+                last_change = now
+            elif now - last_change >= 2.0:
+                try:
+                    logs_dir = _app_root() / "logs"
+                    logs_dir.mkdir(parents=True, exist_ok=True)
+                    path = logs_dir / ("freeze-%s.log" % time.strftime("%Y%m%d-%H%M%S"))
+                    with open(path, "w", encoding="utf-8") as fp:
+                        fp.write(
+                            "=== UI freeze detected at %s (heartbeat stuck >=2s) ===\n"
+                            % time.strftime("%Y-%m-%d %H:%M:%S")
+                        )
+                        faulthandler.dump_traceback(fp, all_threads=True)
+                except Exception:
+                    pass
+                last_change = now
+
+    threading.Thread(target=_watch, daemon=True, name="perf-freeze-watchdog").start()
+
+
 def setup_environment():
     """设置环境"""
     _app_dir = str(_app_root())
@@ -231,9 +382,11 @@ async def main_async(dlog=None):
     # 获得单实例资格后才导入 Qt、界面与可选能力。
     import qasync
     from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import QTimer
     if dlog:
         dlog("main_async: importing MainWindow...")
     from src.gui.main_window import MainWindow
+    _perf_mark("t_import_window")
     if dlog:
         dlog("main_async: MainWindow imported OK")
 
@@ -255,12 +408,21 @@ async def main_async(dlog=None):
     if dlog:
         dlog("main_async: creating MainWindow instance...")
     window = MainWindow()
+    _perf_mark("t_construct")
     if dlog:
         dlog("main_async: MainWindow created OK")
 
     if dlog:
         dlog("main_async: calling window.show()...")
     window.show()
+    _perf_mark("t_show")
+    if _PERF_ENABLED:
+        QTimer.singleShot(0, _perf_write_startup)
+        _start_freeze_watchdog()
+        # 常驻采样挂 window（parent=window 保证 timer 不被回收）
+        window._perf_timer_1a = QTimer(window)
+        window._perf_timer_1a.timeout.connect(lambda: _perf_sample(window))
+        window._perf_timer_1a.start(60000)
 
     # 语义记忆(批次 2): 模型缺失时自动回落纯词法
     os.environ.setdefault("PURESIS_SEMANTIC", "1")
@@ -304,6 +466,9 @@ async def main_async(dlog=None):
 
 def main():
     """主函数"""
+    global _T0
+    _T0 = time.perf_counter()
+    _perf_mark("t_setup")
     # 批次 2a：打包态的 core 宿主从同一 exe 进来（`Puresis.exe --core`）。
     # 必须在 Qt/窗口初始化之前分流 —— core 是无头的，不该为它拉起 GUI 栈。
     if "--core" in sys.argv:

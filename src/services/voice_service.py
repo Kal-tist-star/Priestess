@@ -10,12 +10,6 @@ import json
 import threading
 from pathlib import Path
 
-# 预导入 edge_tts，避免首次 TTS 请求时 import 卡顿
-try:
-    import edge_tts
-except ImportError:
-    edge_tts = None
-
 # 共享 VOSK 模型缓存（避免 VoiceService 内部重复加载）
 _shared_vosk_model = None
 _shared_vosk_lock = threading.Lock()

@@ -5,8 +5,6 @@ import random
 import time
 from typing import List
 from enum import Enum
-import anthropic
-import openai
 from ..models.config import THINKING_POLICY, THINKING_EFFORT_BY_SCENE
 from ..models.persona import Persona
 from ..services.behavior_profile import profile_for
@@ -49,10 +47,12 @@ def _is_async_openai(client) -> bool:
     也可能拿到同步 `OpenAI` 或测试替身（SimpleNamespace）。前者直接 `async for`，
     后者没有原生的异步迭代，只能走线程桥兜底。
     """
+    import openai
     return isinstance(client, openai.AsyncOpenAI)
 
 
 def _is_async_anthropic(client) -> bool:
+    import anthropic
     return isinstance(client, anthropic.AsyncAnthropic)
 
 
@@ -144,6 +144,7 @@ class APIClient:
         claude_key = self.config_manager.get_api_key("claude")
         if claude_key:
             try:
+                import anthropic
                 kw = {"api_key": claude_key}
                 if cfg.claude_base_url:
                     kw["base_url"] = cfg.claude_base_url
@@ -154,6 +155,7 @@ class APIClient:
         openai_key = self.config_manager.get_api_key("openai")
         if openai_key:
             try:
+                import openai
                 kw = {
                     "api_key": openai_key,
                     "timeout": cfg.request_timeout,
@@ -185,6 +187,7 @@ class APIClient:
             "max_retries": cfg.max_retries,
         }
         try:
+            import openai
             self.deepseek_client = openai.AsyncOpenAI(**kw)
             logger.info("使用OpenAI兼容方式连接DeepSeek")
         except Exception as e:
@@ -916,6 +919,7 @@ class APIClient:
         if claude_key is not None:
             self.config_manager.set_api_key("claude", claude_key)
             if claude_key:
+                import anthropic
                 kw = {"api_key": claude_key}
                 if self.config_manager.config.claude_base_url:
                     kw["base_url"] = self.config_manager.config.claude_base_url
@@ -926,6 +930,7 @@ class APIClient:
         if openai_key is not None:
             self.config_manager.set_api_key("openai", openai_key)
             if openai_key:
+                import openai
                 kw = {"api_key": openai_key}
                 if self.config_manager.config.openai_base_url:
                     kw["base_url"] = self.config_manager.config.openai_base_url

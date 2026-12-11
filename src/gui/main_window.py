@@ -194,6 +194,9 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         # 知道完全没关系，但启动卡住一秒都看得见。
         QTimer.singleShot(5000, self._start_life_clock)
 
+        # 常驻内存采样（第 1A 批埋点）由 main.py 在 show() 后挂到 window 上：
+        # 实现放那边是为了守住本文件的 LOC 棘轮（只许降），采样是启动侧职责。
+
     def init_ui(self):
         self.setWindowTitle("PURESIS")
         self.setGeometry(80, 80, 1200, 750)
