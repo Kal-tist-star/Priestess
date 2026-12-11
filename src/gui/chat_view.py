@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QScrollArea, QFrame,
     QLabel, QSizePolicy, QGraphicsDropShadowEffect, QMenu, QApplication,
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent, QSize
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent, QSize, QObject
 from PyQt6.QtGui import QColor, QPixmap
 
 from .styles import (
@@ -38,6 +38,53 @@ class CallState(Enum):
     LISTENING = "listening"
     PROCESSING = "processing"
     SPEAKING = "speaking"
+
+
+class _PaintCounter(QObject):
+    """视口 Paint 计数 → 一次滚动手势一行（300ms 无新帧即结算）。"""
+    def __init__(self, viewport, persona_getter):
+        super().__init__(viewport)
+        self._vp = viewport
+        self._persona = persona_getter
+        self._last = 0.0
+        self._first = 0.0
+        self._gaps = []
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(300)
+        self._timer.timeout.connect(self._flush)
+
+    def eventFilter(self, obj, event):
+        if obj is self._vp and event.type() == QEvent.Type.Paint:
+            from time import perf_counter
+            now = perf_counter()
+            if self._last:
+                self._gaps.append((now - self._last) * 1000.0)
+            else:
+                self._first = now
+            self._last = now
+            if now - self._first >= 2.0:
+                # 界面持续重绘时永远等不到 300ms 空闲，到 2s 先结算一次
+                self._flush()
+            else:
+                self._timer.start()
+        return False
+
+    def _flush(self):
+        if not self._gaps:
+            self._last = 0.0
+            return
+        from ..utils import perf_log
+        gaps = sorted(self._gaps)
+        n = len(gaps)
+        p95 = gaps[min(n - 1, int(n * 0.95))]
+        perf_log.write_row("perf_gui.jsonl", {
+            "kind": "scroll", "persona": self._persona(), "paints": n + 1,
+            "avg_interval_ms": round(sum(gaps) / n, 2),
+            "p95_interval_ms": round(p95, 2),
+            "fps": round(1000.0 / (sum(gaps) / n), 1) if sum(gaps) else 0.0,
+        })
+        self._gaps, self._last = [], 0.0
 
 
 class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
@@ -87,6 +134,11 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         self.scroll.setObjectName("GlassScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._paint_counter = _PaintCounter(
+            self.scroll.viewport(),
+            lambda: (self.chat_manager.current_session.persona_id
+                     if self.chat_manager.current_session else ""))
+        self.scroll.viewport().installEventFilter(self._paint_counter)
 
         self.msg_container = QWidget()
         # 不给消息容器写内联样式表(P3B-4): 它自己声明的属性(如 background)会压过
@@ -1523,6 +1575,19 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
 
     # ── 公开方法 ──────────────────────────────────────
 
+    def mark_switch_start(self, kind="persona"):
+        from time import perf_counter
+        session = self.chat_manager.current_session
+        self._switch_t = {"kind": "switch", "how": kind, "t_click": perf_counter(),
+                          "persona": getattr(session, "persona_id", "") or "",
+                          "session_id": getattr(session, "id", "") or ""}
+
+    def _finish_switch(self, rec):
+        from time import perf_counter
+        from ..utils import perf_log
+        rec["t_first_paint"] = perf_counter()
+        perf_log.write_row("turn.jsonl", rec)
+
     def load_messages(self):
         self.sync_draft_session()
         if self._messages_loaded:
@@ -1562,6 +1627,12 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         _QTimer.singleShot(0, self._reflow_bubbles)
         _QTimer.singleShot(600, self._reflow_bubbles)
         self._schedule_scroll_to_bottom()
+        rec = getattr(self, "_switch_t", None)
+        if rec:
+            self._switch_t = None
+            from time import perf_counter as _pc
+            rec["t_loaded"] = _pc()
+            QTimer.singleShot(0, lambda r=rec: self._finish_switch(r))
 
     def _add_load_more_button(self, remaining: int):
         """在消息列表顶部添加「加载更多历史」按钮"""

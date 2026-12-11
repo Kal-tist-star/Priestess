@@ -236,6 +236,7 @@ class HistoryPanelMixin:
                 return
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
+            self.chat_view.mark_switch_start("history")
             self.chat_view.load_messages()
             self._update_persona_ui(session.persona_id)
             self._hide_history()

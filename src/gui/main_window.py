@@ -1177,6 +1177,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
                 return
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
+            self.chat_view.mark_switch_start("persona")
             self.chat_view.load_messages()
             self._update_persona_ui(persona_name)
             fade_in.start()

@@ -33,11 +33,17 @@ class MessageFlowMixin(InputSubmissionMixin):
 
 
     def _handle_user_message(self, text):
+        from time import perf_counter
+        from uuid import uuid4
+        self._turn_t = {"turn_id": uuid4().hex[:12], "t_submit": perf_counter()}
         submission = self._composer_submission()
         self._start_reply(lambda scope: self._async_handle_message(text, scope, submission), submission)
 
     def _handle_image_message(self, text: str, image_base64: str):
         """处理带图片的消息"""
+        from time import perf_counter
+        from uuid import uuid4
+        self._turn_t = {"turn_id": uuid4().hex[:12], "t_submit": perf_counter()}
         submission = self._composer_submission()
         self._start_reply(lambda scope: self._async_handle_image_message(text, image_base64, scope, submission), submission)
 
@@ -103,6 +109,9 @@ class MessageFlowMixin(InputSubmissionMixin):
     def _display_reply(self, response, session, *, speak=True):
         """所有输出入口展示同一正式消息与里程碑。"""
         if is_silent_reply(response):
+            if getattr(self, "_turn_t", None):
+                self._turn_t["silence"] = True
+            self._write_turn_row(response)
             return
         if not response or not response.content:
             self._set_reply_outcome("failed")
@@ -112,6 +121,7 @@ class MessageFlowMixin(InputSubmissionMixin):
             return
         if response and response.content:
             self.chat_view.display_ai_response(response.content)
+            self._write_turn_row(response)
             if (response.metadata or {}).get("session_save_failed"):
                 Toast.warning(self, "回复已保存，但会话信息保存失败")
             if (response.metadata or {}).get("outbound_failed"):
@@ -123,11 +133,37 @@ class MessageFlowMixin(InputSubmissionMixin):
             self._update_pet_emotion(response.metadata)
         else:
             self.chat_view.display_ai_response("[无回复 — 请检查API配置]")
+            self._write_turn_row(response)
         try:
             for milestone in self.chat_manager.pop_pending_milestones():
                 self.chat_view._add_milestone_notification(milestone)
         except Exception:
             pass
+
+    def _write_turn_row(self, response):
+        t = getattr(self, "_turn_t", None)
+        if not t:
+            return
+        self._turn_t = None
+        from time import perf_counter
+        from ..utils import perf_log
+        now = perf_counter()
+        meta = (response.metadata or {}) if response is not None else {}
+        session = self.chat_manager.current_session
+        t.setdefault("t_first_bubble", now)
+        t.setdefault("t_first_token", t["t_first_bubble"])
+        t.update({
+            "kind": "turn",
+            "persona": getattr(session, "persona_id", "") or "",
+            "session_id": getattr(session, "id", "") or "",
+            "t_first_bubble": t["t_first_bubble"],
+            "t_done": now,
+            "length": len(response.content or "") if response is not None else 0,
+            "silence": bool(meta.get("silence")) or bool(t.get("silence")),
+            "error": bool(meta.get("is_error")),
+            "retry_count": 0,
+        })
+        perf_log.write_row("turn.jsonl", t)
 
     def _check_proactive(self):
         """定时检查是否需要主动发消息"""
@@ -440,6 +476,9 @@ class MessageFlowMixin(InputSubmissionMixin):
                     **({"_reply_scope": reply_scope} if reply_scope else {}))) as events:
                 async for event in events:
                     if event.kind == "sentence":
+                        if getattr(self, "_turn_t", None) and "t_first_token" not in self._turn_t:
+                            from time import perf_counter as _pc
+                            self._turn_t["t_first_token"] = _pc()
                         clean = event.text.strip()
                         if (voice_available and _is_current_reply(self.chat_manager, session)
                                 and clean and not clean.startswith('[')):

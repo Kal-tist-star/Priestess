@@ -313,9 +313,12 @@ def test_fast_tier_stays_fast():
     2026-12-11 调到 137: 第 1B 批新增 `test_memory_write_dedupe.py`(3 用例 /
     1.3s, tmp_path 造库 + 纯 difflib)。fast 档实测 1751 用例 42.7s，离 90s
     预算还远，加一个文件不改变"提交前门禁够快"的结论。
+
+    2026-12-11 调到 138: 第 1C 批新增 `test_perf_turn_log.py`(3 用例,
+    tmp_path 落 jsonl，不建窗口)。
     """
-    assert len(ci.FAST) <= 137, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 137 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 138, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 138 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (
