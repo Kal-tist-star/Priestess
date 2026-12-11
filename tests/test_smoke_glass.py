@@ -3342,7 +3342,7 @@ def test_resize_drives_the_tool_breakpoints_and_the_pet_key(main_window, qapp):
 
     窄档这里要先把下界清掉: init_ui 的 setMinimumSize(900, 600) 让真实窗口**拖不到
     800 以下**, 800 断点在交付形态下不可达(已登记 —— 要么降下界要么把断点抬到
-    900, 属 spec 口径变更, 本轮不动) —— 靠 setMinimumSize(0, 0) 才造得出。
+    900, 属 spec 口径变更, 本轮不动) —— 靠 setFixedWidth(700) 才造得出。
     """
     from src.gui import layout_breakpoints as lb
 
@@ -3371,7 +3371,12 @@ def test_resize_drives_the_tool_breakpoints_and_the_pet_key(main_window, qapp):
         assert main_window._layout_mode == mode, f"{width}px 的档位算错了"
         assert shown() == set(lb.visible_input_tools(mode)), \
             f"{width}px: 窗口缩放没转达到工具组({sorted(shown())})"
-    main_window.setMinimumSize(0, 0)            # 见 docstring
+    # 用 setFixedWidth 而不是 setMinimumSize(0,0): 显式下界为 0 时, Qt 仍会
+    # 取布局的最小尺寸(qSmartMinSize 回落 minimumSizeHint)。页眉「现在」那格
+    # 是 life_simulator 随机挑的生活状态, 文字一长(实测 27 字)就把布局最小宽
+    # 顶到 806, 把 700 夹回去、档位停在 mid —— 那是随机内容带来的假红。
+    # 定宽只影响本用例, 不改产品的最小窗宽(交付形态仍是 900, 窄档不可达)。
+    main_window.setFixedWidth(700)
     main_window.resize(700, 600)
     _pump(qapp, 100)
     assert main_window._layout_mode == lb.MODE_NARROW
