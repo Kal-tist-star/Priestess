@@ -153,9 +153,14 @@ def render_report(results, aggregates, meta) -> str:
         mark = "✅" if r["pass"] else "❌"
         rank = r["rank"] if r["rank"] else "-"
         lines.append(f"| {r['id']} | {r['type']} | {mark} | {rank} | {r['top1_user']} |")
-    lines += ["", "> 基线语义: 本报告是 **BGE-M3 混合检索合入前** 的现状读数。",
-              "> 批次 2 合入后同口径重跑, 两份报告的差值 = 改造的量化证据。",
-              "> ❌ 集中的类型(预期: 换说法)就是当前词法检索的边界, 不是 bug。"]
+    if meta.get("semantic"):
+        lines += ["", "> 口径: **语义路已开**(BGE-M3 三路混合)。与词法档同题同种子,",
+                  "> 两档差值 = 语义路的增益, 不是两份不同场景集。",
+                  "> 语义档下 ❌ 仍集中的类型(如 temporal 的排序), 是排序问题而非召回问题。"]
+    else:
+        lines += ["", "> 口径: **词法档(语义关)**。生产默认开语义路(`main.py` 里 `setdefault`),",
+                  "> 本档只是对照下限; 改造结论以 `--semantic` 报告为准。",
+                  "> ❌ 集中的类型(预期: 换说法)就是词法检索的边界, 不是 bug。"]
     return "\n".join(lines)
 
 

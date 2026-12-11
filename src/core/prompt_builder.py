@@ -497,7 +497,7 @@ class PromptBuilder:
                 import os
                 retriever = HybridMemoryRetriever(
                     use_semantic=os.environ.get("PURESIS_SEMANTIC", "0") == "1")
-                related = retriever.retrieve(
+                res = retriever.retrieve_with_trace(
                     user_query, persona_name, storage,
                     current_emotion=current_emotion,
                     relationship_stage=relationship_stage,
@@ -510,15 +510,35 @@ class PromptBuilder:
                               if contact_context is not None
                               and (group_view or not contact_context.is_owner) else None),
                 )
-                related = [row for row in related if row.get("category") != SLANG_CATEGORY]
-                related = [row for row in related if not any(
-                    matches(row.get("user_msg"), r) or matches(row.get("ai_msg"), r)
-                    for r in memory_rules)]
+                trace = res["trace"]
+                # 注入前最后两道闸（俚语分类 / memory_rules）也要留痕：
+                # 它们挡掉的条目在 retriever 里已经被判"可注入"，用户问
+                # "为什么她没提这件事"时，答案往往就在这两个 reason 里。
+                kept = []
+                for row in res["rows"]:
+                    if row.get("category") == SLANG_CATEGORY:
+                        trace["blocked"].append(
+                            {"id": row.get("id"), "reason": "slang"})
+                    elif any(matches(row.get("user_msg"), r)
+                             or matches(row.get("ai_msg"), r)
+                             for r in memory_rules):
+                        trace["blocked"].append(
+                            {"id": row.get("id"), "reason": "rule"})
+                    else:
+                        kept.append(row)
+                related = kept
+                trace["selected"] = [r.get("id") for r in related]
                 if reply_evidence is not None:
+                    reply_evidence["memory_trace"] = trace
                     reply_evidence["memory_ids"].extend(r["id"] for r in related if "id" in r)
                     reply_evidence["excerpts"].update({str(r["id"]):
                         f"原话：{r['user_msg'][:60]}\n当时回复：{r['ai_msg'][:60]}"
                         for r in related if "id" in r})
+                try:
+                    from ..services.memory_recall_log import log_recall
+                    log_recall(persona_name, trace)
+                except Exception:
+                    pass
                 if related:
                     sections.append(("p1", "memory_retrieval",
                         format_related_memories(related)))
@@ -696,6 +716,21 @@ class PromptBuilder:
         return prompt
 
 
+def _memory_age_days(ts: str, now: datetime) -> float:
+    """时间戳 → 距今天数；解析失败/缺失按"很旧"算（S8 不确定档用）。
+
+    无时间戳的旧记忆恰恰是最不该被当成现状的一类，按 999 天处理 ——
+    它们会进 uncertain 档，只带不确定感进 prompt，而不是被当成事实复述。
+    """
+    try:
+        t = datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return 999.0
+    if t.tzinfo is not None:
+        now = now.astimezone(t.tzinfo)
+    return max(0.0, (now - t).total_seconds() / 86400)
+
+
 def format_related_memories(related: list, now: datetime = None) -> str:
     """检索结果 → 注入段文本（批次 7: 每条加相对时间标注）。
 
@@ -703,16 +738,34 @@ def format_related_memories(related: list, now: datetime = None) -> str:
     （旧记忆降权），按时间重排会把低相关新记忆顶到前面破坏 RRF 语义；
     时间标注已足够让模型自辨新旧。时间描述走全仓唯一尺 relative_time_cn
     （与 episodic 通道同一把尺，输出逐字一致）。now 仅供测试注入。
+
+    S8（2026-12-10）：段首挂注入契约；每条按信号分三档 ——
+    可复述 / tone（只影响语气）/ uncertain（旧且低重要度，只能带不确定感）。
+    tone 与 uncertain 不做物理分组：物理重排会破坏上面的"不重排"原则，
+    行尾提示足以让模型改变用法。
     """
     from ..utils.relative_time import relative_time_cn
+    from ..services.memory_service import MEMORY_CONTRACT
     now = now or datetime.now()
     lines = []
     for r in related:
         emo = f"（{r['emotion']}）" if r.get("emotion") and r["emotion"] != "中性" else ""
         cat = f"[{r['category']}]" if r.get("category") and r["category"] != "日常" else ""
-        pu = r.get("proactive_use", "yes")
-        pu_hint = "" if pu == "yes" else " (仅在相关时提及)"
+        hints = []
+        if r.get("proactive_use", "yes") != "yes":
+            hints.append("仅在相关时提及；只影响语气，别复述这句")
+        # uncertain 档：旧（>30 天）且低重要度（<0.6）→ 不当成现状。
+        # 阈值先取 30 天（方案 §9 遗留项：三档里 tone 的阈值，不是这条）。
+        age = _memory_age_days(r.get("timestamp", ""), now)
+        try:
+            sig = float(r.get("significance") or 0.0)
+        except (TypeError, ValueError):
+            sig = 0.0
+        if age > 30 and sig < 0.6:
+            hints.append("这条没把握，别当成现在的事实")
+        pu_hint = (" (" + "；".join(hints) + ")") if hints else ""
         when = relative_time_cn(r.get("timestamp", ""), now=now)
         lines.append(f"- {cat}（{when}）他曾经说：「{r['user_msg'][:60]}」{emo}，你回：「{r['ai_msg'][:60]}」{pu_hint}")
     return ("## 相关的过往记忆（当话题相关时自然提及，不相关时忽略）\n"
+            + MEMORY_CONTRACT + "\n"
             + "\n".join(lines))

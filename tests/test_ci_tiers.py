@@ -301,9 +301,17 @@ def test_fast_tier_stays_fast():
     `test_tools_life.py`(25 / 0.7s, 引用/汇率/番茄钟/转盘)。三个都不联网、不碰
     Qt、不起子进程, 单文件耗时都在 1s 上下, 按同一把尺子该收快档。快档累计仍在
     45s 量级。
+
+    2026-12-11 调到 136: 记忆改造六批新门禁 —— `test_fact_key.py`(单值槽位推导)、
+    `test_memory_kind_column.py`(S1 摘要/原话读 kind 列)、
+    `test_memory_rule_path_off.py`(S5′ 规则路径关闭 + 每日 8 条配额)、
+    `test_memory_contract.py`(S8 注入契约)、`test_memory_trace.py`(S9 召回轨迹)、
+    `test_memory_s3_grouping.py`(S3 同键旧值降权)。实测 6 文件 46 用例合计 1.61s
+    (--durations 实测, 最慢 setup 1.15s 是 fact_key 的 import 链), 全是纯逻辑 +
+    tmp_path, 不碰 Qt 不联网; 按"先看耗时"的规矩该收快档。快档累计仍在 45s 量级。
     """
-    assert len(ci.FAST) <= 130, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 130 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 136, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 136 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

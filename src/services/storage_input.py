@@ -38,10 +38,12 @@ class StorageInputMixin:
         source = sqlite3.connect(str(self.db_path))
         temporary = None
         try:
-            version = source.execute('PRAGMA user_version').fetchone()[0]
+            has_input_tables = source.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_submissions'"
+            ).fetchone()
             has_sessions = source.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone()
-            if version >= INPUT_SCHEMA_VERSION or not has_sessions:
+            if has_input_tables or not has_sessions:
                 return
             backup = self.db_path.with_name(self.db_path.name + '.pre-a2a-v8.bak')
             if backup.exists():
@@ -64,7 +66,13 @@ class StorageInputMixin:
                 Path(temporary).unlink(missing_ok=True)
 
     def _migrate_input_state(self, conn):
-        if conn.execute('PRAGMA user_version').fetchone()[0] >= INPUT_SCHEMA_VERSION:
+        # 守卫不看 user_version：M1(kind) 回填把版本推到 9，而本迁移编号是 8，
+        # 旧的 `>= INPUT_SCHEMA_VERSION` 会让**已升到 9 的库永久跳过建表**
+        # （2026-12-11 实测：OperationalError: no such table: input_submissions，
+        #  test_input_persistence 20 failed）。按表是否存在判断。
+        if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_submissions'"
+        ).fetchone():
             return
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -83,7 +91,8 @@ class StorageInputMixin:
                     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE
                 )
             """)
-            conn.execute(f'PRAGMA user_version = {INPUT_SCHEMA_VERSION}')
+            current = conn.execute('PRAGMA user_version').fetchone()[0]
+            conn.execute(f'PRAGMA user_version = {max(int(current), INPUT_SCHEMA_VERSION)}')
             conn.commit()
         except Exception:
             conn.rollback()

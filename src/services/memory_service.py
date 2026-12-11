@@ -6,38 +6,48 @@ from pathlib import Path
 from datetime import datetime
 
 
-# 事实抽取用：具体陈述的模式（2026-12-10 压测）
-#
-# 改造前 fact_keywords 全是态度类（我喜欢/我觉得/我想…），140 轮真实对话
-# 只抽出 15 条，且全是"我觉得/我想"；而"早饭啃了半个面包""脚底磨了个
-# 泡""枕头太高"这类**具体事实**一条都没进去 —— 30 道记忆回归题错了 14 道。
-_FACT_PATTERNS = (
-    # 时间 + 事：我今天/昨天/刚才/昨晚/周末… + 内容
-    r"我(?:今天|昨天|刚才|昨晚|早上|中午|晚上|周末|最近|这几天|上周|前天)[^。！？\n]{2,40}",
-    # 身体 / 随身物 + 状态词：脚底磨了个泡 / 手机屏幕摔碎了 / 枕头太高
-    #
-    # 2026-12-10 补：原来要求句子里有"我"（"我的脚…"），但真实台词是
-    # 「脚底磨了个泡」「手机屏幕摔碎了」—— 主语被省略了，8 道离线召回题
-    # 里正好漏掉这 2 道。改成「部位 + 状态词」配对命中。
-    r"(?:我的?)?(?:脚|手|头|牙|胃|脖子|腰|腿|眼睛|嗓子|手机|电脑|键盘|枕头|床|空调|冰箱)"
-    r"(?:底|上|里|屏|面|边)?(?:磨|疼|痛|伤|肿|摔|碎|坏|黄|漏|卡|响|高|低|软|硬|脏)",
-    # 动作 + 结果：我给自己煮了碗面 / 我买的新枕头到了（"我"和动词之间允许垫字）
-    r"我[^。！？\n]{0,8}(?:摔|丢|忘|买|煮|做|吃|喝|看|听|学|养|爬|洗|修|换|搬|磨)[了过]?[^。！？\n]{2,40}",
-    # 身边人：我妈/同事/朋友/组长… + 内容
-    r"我(?:妈|爸|家里|同事|朋友|组长|老板|舍友|室友)[^。！？\n]{2,40}",
-)
-
 # 「我在问自己说过什么」这种句子不进事实库（2026-12-10）。
 # 真实数据里全是这种：「我说过我脚怎么了来着？」「我提过楼下修路几点开始？」——
 # 它们是**提问**，不是事实；存下来会抢检索位，还会被她当成"我记得的事"复述。
 # 只挡"问自己说过什么"这一种形态：正常的「我说过我不吃香菜」是陈述，照收。
 _META_QUESTION = re.compile(
     # 负向断言：`我提过的那家店…` 里「提过的」是定语，后半句是真事实，别误伤。
-    r"(?:我|咱)(?:是不是)?(?:说过|提过|跟你(?:说|讲)过|和你(?:说|讲)过|讲过)(?!的)"
+    # 时间副词允许插在主语与动词之间（2026-12-11 实测漏判：
+    # `我今天说过一个关于猫的场景，是在哪儿` 因为中间多了「今天」整条漏掉）。
+    r"(?:我|咱)(?:今天|昨天|前天|刚才|刚刚|之前|上次|那天|这两天)?(?:是不是)?"
+    r"(?:说过|提过|提到过|跟你(?:说|讲)过|和你(?:说|讲)过|讲过)(?!的)"
     # {0,30} 必须非贪婪：贪婪会吃到句尾再找疑问词，而「多少个红绿灯」这种
     # 疑问词在中间、句尾是「过」的句子就漏了（2026-12-10 实测漏判）。
     r"[^。！？\n]{0,30}?(?:吗|呢|来着|几点|多久|什么时候|哪里|哪儿|哪个|什么|啥|多少|怎么)"
     r"|你还记得我[^。！？\n]{0,20}(?:吗|么|什么|啥)"
+)
+
+# 请求/提问句：整句是在向对方要东西、要判断，不是陈述自己的事
+# （2026-12-11 实测漏判：「帮我看看我的星座今天运势」被当事实念出来）。
+_REQUEST_QUESTION = re.compile(
+    r"^(?:帮我|给我|替我看|你(?:说|觉得|猜|看|想)|能不能|可不可以|要不要|该不该|是不是该)"
+    r"|(?:你觉得|你猜|你说|你帮我)[^。！？\n]{0,20}?(?:吗|呢|什么|啥|怎么|哪|多少)"
+)
+
+# 疑问词夹在短语中间的提问：`我平时吃甜点会配什么饮料`。
+# 只认「情态词 + 动作 + 疑问词」，避免误伤「我会做饭」「我想去看海」这类陈述
+# （2026-12-11 实测：这条被当事实注入了）。
+_MID_QUESTION = re.compile(
+    r"(?:会|能|要|该|应该|想|打算)(?:配|搭|选|买|吃|喝|做|用|去|穿|看)"
+    r"[^。！？\n]{0,10}?(?:什么|哪个|哪|多少|怎么)"
+)
+
+# 记忆注入契约（S8，2026-12-10）。
+#
+# 三条来源：大肥鱼 memory_companion 的注入包（"聊天历史是临时资料，可能过时，
+# 与当前话题冲突时以当前话题为准；不确定的内容保持不确定"）、Open-LLM-VTuber
+# 的 uncertain 标签、Persona 的"时间明确优于模糊"（方案 §1/§5 S8）。
+# 为什么必须写进 prompt：模型默认会把"记忆"当确定事实复述，而我们的事实池
+# 里本来就有旧状态（"在玩 X"）和琐事（"袜子洗丢了"）—— 不声明边界，
+# 她们就会把旧事当现状讲出来。
+MEMORY_CONTRACT = (
+    "（以下只是你记得的往事，不是这轮刚确认的情况：可能记岔、也可能已经变了。"
+    "和他刚说的对不上时，以他刚说的为准；没把握的就别说得像事实。）"
 )
 
 # 纯问句：整句就是在问，没有一个字的陈述。
@@ -58,7 +68,7 @@ def _is_meta_question(text: str) -> bool:
     s = (text or "").strip()
     if not s:
         return False
-    if _META_QUESTION.search(s):
+    if _META_QUESTION.search(s) or _REQUEST_QUESTION.search(s) or _MID_QUESTION.search(s):
         return True
     # `_BARE_QUESTION` 本身就以疑问词收尾，不必再要求问号 ——
     # 2026-12-10 实测漏判「我平时喝什么」（压测时被存成 facts 的正是这种）。
@@ -231,13 +241,18 @@ class MemoryService:
             if exchanges and len(exchanges) > 5:
                 snippets = []
                 budget = 1200  # 记忆段字符硬上限：超了只裁不加
+                pushed: set = set()  # 同一句只推一次，别让复读吃掉预算
 
                 def _push(ex: dict) -> None:
                     nonlocal budget
+                    key = (ex.get("user", ""), ex.get("ai", ""))
+                    if key in pushed:
+                        return
                     block = (f"  他: {ex.get('user', '')[:80]}\n"
                              f"  你: {ex.get('ai', '')[:80]}\n")
                     if len(block) > budget:
                         return
+                    pushed.add(key)
                     budget -= len(block)
                     snippets.append(block)
 
@@ -269,7 +284,10 @@ class MemoryService:
                         _push(ex)
 
                 if len(snippets) > 1:
-                    parts.append("## 你们的完整回忆\n" + "\n".join(snippets))
+                    parts.append(
+                        "## 你们的完整回忆\n"
+                        "（以下是过去的对话片段，只当背景；别把它们当成他现在的状态。）\n"
+                        + "\n".join(snippets))
 
         except Exception:
             pass  # 存储服务不可用时不影响基本功能
@@ -323,8 +341,11 @@ class MemoryService:
         for e, v in emotions.items():
             data["emotions"][e] = data["emotions"].get(e, 0) + v
 
-        # 事实提取（扩展关键词，含计数去重）
-        self._extract_facts(user_msg, data)
+        # 事实提取：2026-12-10 起规则路关闭（S5′）。
+        # `_extract_facts` 曾把「涨价了」「袜子洗丢了」这类琐事逐句写进
+        # json facts，注入时原句照念 —— 半年后才端出那碗"她记得的早饭面"。
+        # 现在事实唯一来源是 LLM 抽取（fact_extractor，带 8 条/天配额）；
+        # json facts 冻结为存量：清洗后只留真事实，tone_only 的仅影响口吻。
 
         # 偏好学习
         self._extract_preferences(user_msg, data)
@@ -372,54 +393,6 @@ class MemoryService:
         if len(data.get("mentions", {})) > 20:
             sorted_m = sorted(data["mentions"].items(), key=lambda x: -x[1])
             data["mentions"] = dict(sorted_m[:20])
-
-    def _extract_facts(self, text: str, data: dict):
-        """提取关于用户的事实，带计数去重
-
-        2026-12-10：除态度类关键词外，也收具体陈述（见 _FACT_PATTERNS）。
-        上限 40 → 120 —— 存多不要紧，取的时候由 _rank_facts 按本轮相关性排。
-        """
-        fact_keywords = [
-            "我喜欢", "我讨厌", "我爱", "我恨",
-            "我是", "我叫", "我的", "我住",
-            "我觉得", "我认为", "我相信",
-            "想要", "经常", "总是", "从不",
-            "在玩", "在学", "在做",
-            "我习惯", "我梦想", "我害怕", "我擅长",
-            "我想", "我计划", "我决定",
-            "我不喜欢", "我不太", "我不会",
-            # 具体事件词（2026-12-10）：真实台词经常省略主语，靠事件词兜底 ——
-            # 「早上出门太急，早饭就啃了半个面包」「楼下便利店的关东煮涨价了」
-            "涨价", "降价", "忘带", "丢了", "煮", "吃了", "喝了",
-            "睡了", "醒了", "加班", "迟到", "磨了个",
-            "早饭", "午饭", "晚饭", "早餐", "午餐", "晚餐", "宵夜", "啃",
-        ]
-        # 分句
-        sentences = re.split(r'[。！？\n;；]', text)
-        for sent in sentences:
-            sent = sent.strip()
-            if len(sent) <= 3 or len(sent) > 60:
-                continue
-            if _is_meta_question(sent):
-                # 见 _META_QUESTION 的注释：问"我说过什么"不是事实。
-                continue
-            hit = any(kw in sent for kw in fact_keywords) or any(
-                re.search(pat, sent) for pat in _FACT_PATTERNS)
-            if not hit:
-                continue
-            # 去重计数
-            existing = next((f for f in data["facts"] if f["text"] == sent), None)
-            if existing:
-                existing["count"] += 1
-            else:
-                data["facts"].append({
-                    "text": sent,
-                    "count": 1,
-                    "first_seen": datetime.now().isoformat(),
-                })
-                if len(data["facts"]) > 120:
-                    data["facts"] = sorted(
-                        data["facts"], key=lambda x: -x["count"])[:120]
 
     def _extract_preferences(self, text: str, data: dict):
         """提取用户偏好"""
@@ -486,6 +459,26 @@ class MemoryService:
 
         return sorted(clean, key=key, reverse=True)[:limit]
 
+    @staticmethod
+    def _split_fact_tiers(facts):
+        """把 facts 分成『可复述』与『只影响口吻』两档（S8，2026-12-10）。
+
+        `tone_only` 是存量清洗脚本（Q8）打的标记：没有 fact_key、只出现过
+        一次的琐事句。它们留着是为了让口吻像个记性好的老熟人，但**复述
+        出来就是编造**（半年后才端上那碗「她记得的早饭面」）—— 所以 tone
+        档只给"有 N 条印象"这个事实，不列原句。
+        """
+        mention, tone = [], []
+        for f in facts:
+            text = f.get("text", "") if isinstance(f, dict) else str(f)
+            if not text:
+                continue
+            if isinstance(f, dict) and f.get("tone_only"):
+                tone.append(text)
+            else:
+                mention.append(text)
+        return mention, tone
+
     def build_context(self, persona: str, query: str = None) -> str:
         """构建自然化的记忆上下文——这是角色对用户的了解，不是数据报告
 
@@ -516,11 +509,17 @@ class MemoryService:
         # 关于用户的已知信息 — 用"知道"的句式，而不是标签
         if data["facts"]:
             top_facts = self._rank_facts(data["facts"], query)
-            fact_strs = [(f["text"] if isinstance(f, dict) else str(f))
-                         for f in top_facts]
-            fact_strs = [f for f in fact_strs if f]
-            if fact_strs:
-                parts.append("你知道的关于他的事：\n" + "\n".join(f"· {f}" for f in fact_strs))
+            mention, tone = self._split_fact_tiers(top_facts)
+            if mention:
+                parts.append(
+                    "你知道的关于他的事" + MEMORY_CONTRACT + "：\n"
+                    + "\n".join(f"· {f}" for f in mention))
+            if tone:
+                # tone 档不列原句：一句「袜子洗丢了」被当现状复述，比忘了更糟。
+                # 条数足够让口吻有"这人在我印象里还是有细节的"的底，又不会编造。
+                parts.append(
+                    f"你还有一些关于他近日琐事的旧印象（{len(tone)} 条），"
+                    "只影响你说话的自然度，不要复述具体内容。")
 
         # 用户偏好 — 自然描述
         if data["preferences"]:
@@ -555,7 +554,24 @@ class MemoryService:
 
         # 最近交流 — 让角色有"记忆"
         if data["history"]:
-            recent = data["history"][-3:]
+            # 同一轮被记了两次（重试/双写）时，注入段会出现两行一模一样的
+            # 「他: …」，白占预算还像复读（2026-12-11 实测大肥鱼 history 里
+            # 「电梯停了一层」出现两次）。这里按 (user, ai) 去重后再取最近 3 条。
+            seen, recent_rev = set(), []
+            for h in reversed(data["history"]):
+                if isinstance(h, dict):
+                    key = (h.get("user", ""), h.get("ai", ""))
+                elif isinstance(h, (tuple, list)) and len(h) >= 4:
+                    key = (h[2], h[3])
+                else:
+                    key = (str(h),)
+                if key in seen:
+                    continue
+                seen.add(key)
+                recent_rev.append(h)
+                if len(recent_rev) >= 3:
+                    break
+            recent = list(reversed(recent_rev))
             memories = []
             for h in recent:
                 u = h['user'][:80] if isinstance(h, dict) else h[2][:80]

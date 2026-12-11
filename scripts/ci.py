@@ -293,6 +293,20 @@ FAST = (
     # 守的是"上次那个也要想得起来"——桥词模糊题词法棘轮(hit3 全中+MRR≥0.6)/
     # 纯指代词法理应落空(反证)/语义路补位捞到第 1 位(同义词组假编码器)。
     "test_memory_fuzzy_gate.py",
+    # 记忆改造 2026-12-10 六批新门禁: 全部纯逻辑 / tmp_path 造库 / 假编码器，
+    # 不建窗口不联网，合计 ~2s 一批。
+    #   test_fact_key      —— 单值槽位推导(白名单只有 12 项；推不出返回 None)
+    #   test_memory_kind_column —— S1 摘要/原话读 kind 列，不再靠「用户」前缀
+    #   test_memory_rule_path_off —— S5′ 规则抽取整段关闭 + 每日 8 条配额落点
+    #   test_memory_contract —— S8 注入契约(有内容才注入 / 段内顺序 / 每段只念一条)
+    #   test_memory_trace  —— S9 retrieve_with_trace 的 suppressed/injected/reasons
+    #   test_memory_s3_grouping —— S3 同键旧值降权(×0.6)不删、不同键不互顶
+    "test_fact_key.py",
+    "test_memory_kind_column.py",
+    "test_memory_rule_path_off.py",
+    "test_memory_contract.py",
+    "test_memory_trace.py",
+    "test_memory_s3_grouping.py",
     # 知识图谱数据层(2026-10-29): 24 用例 / 1.3s，纯逻辑 + tmp_path 造库，不建窗口。
     # 守的是"图说的和库说的一致"——节点/边数与库内记忆对齐、used_count 只在真用上
     # 时点亮、实体两两共现去重、跨人设边(撞名)单独标 kind、布局确定性与边界钳制、

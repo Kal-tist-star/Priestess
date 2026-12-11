@@ -11,6 +11,11 @@
 · 语义路只影响「候选池构成」与「rrf 加权」, 因子管线一字未动;
 · 语义开关: HybridMemoryRetriever(use_semantic=True) 或注入 embedder;
   生产由 main.py 设 PURESIS_SEMANTIC=1(模型缺失自动回落), 测试默认关(确定性)。
+
+S9(2026-12-10): 新增 `retrieve_with_trace()` —— 同一次检索附带**决策轨迹**
+(candidates / 三路贡献数 / 每条被挡下的原因 / 最终选中)。这不是第二套检索:
+`retrieve()` 与 `retrieve_with_trace()` 走同一个 `_retrieve_core`, 所以两者
+结果逐字一致, 只是后者把 filter 处 `continue` 的原因记了下来。
 """
 
 import math
@@ -26,6 +31,7 @@ USED_BONUS_WEIGHT = 0.1  # 每次真用上(回复里用了) +10%重要性 ——
 EVIDENCE_BONUS_WEIGHT = 0.05  # 每个证据+5%重要性
 RRF_K = 60  # Vespa/Elastic 推荐值
 SEM_WEIGHT = 4.0  # 语义余弦权重
+SUPERSEDED_FACTOR = 0.6  # S3：同一 fact_key 组里旧值的降权系数（不删，只靠后）
 SEM_FLOOR = 0.42  # 噪声地板: 无关中文句对余弦 0.42~0.55(实测), 减去后再加权
 ENT_WEIGHT = 1.0  # 实体链接: 共享实体数/3(封顶 1.0)
 
@@ -75,12 +81,59 @@ class HybridMemoryRetriever:
         Returns:
             记忆条目列表 [{id, user_msg, ai_msg, emotion, keywords, ...}]
         """
+        rows, _trace = self._retrieve_core(
+            query, persona, storage,
+            current_emotion=current_emotion,
+            relationship_stage=relationship_stage,
+            topic_context=topic_context, limit=limit, owner_id=owner_id)
+        return rows
+
+    def retrieve_with_trace(self, query: str, persona: str, storage,
+                            current_emotion: str = None,
+                            relationship_stage: str = "stranger",
+                            topic_context: str = None,
+                            limit: int = 5,
+                            owner_id: str = None) -> dict:
+        """S9：同一次检索，附带决策轨迹。
+
+        Returns:
+            {"rows": [...], "trace": {...}}
+            trace = {query, kw, semantic, paths{lexical,semantic,entity},
+                     candidates, selected[], blocked[{id, reason}]}
+            blocked.reason ∈ rule / policy / sensitivity / cut
+        """
+        rows, trace = self._retrieve_core(
+            query, persona, storage,
+            current_emotion=current_emotion,
+            relationship_stage=relationship_stage,
+            topic_context=topic_context, limit=limit, owner_id=owner_id)
+        return {"rows": rows, "trace": trace}
+
+    def _retrieve_core(self, query: str, persona: str, storage,
+                       current_emotion: str = None,
+                       relationship_stage: str = "stranger",
+                       topic_context: str = None,
+                       limit: int = 5,
+                       owner_id: str = None):
+        """retrieve / retrieve_with_trace 的唯一实现 → (rows, trace)。"""
         from .keyword_extractor import extract_keywords
 
+        trace = {
+            "query": (query or "")[:80],
+            "kw": [],
+            "semantic": False,
+            "paths": {"lexical": 0, "semantic": 0, "entity": 0},
+            "candidates": 0,
+            "selected": [],
+            "blocked": [],
+            "owner_id": owner_id,
+        }
+
         if not query or not query.strip():
-            return []
+            return [], trace
 
         kw = extract_keywords(query)
+        trace["kw"] = list(kw.get("keywords") or [])[:8]
 
         # ── 候选融合池: rrf 值越大越靠前 ──
         fused = {}
@@ -92,6 +145,7 @@ class HybridMemoryRetriever:
                 query_entities=kw.get("entities"),
                 owner_id=owner_id,
             )
+            trace["paths"]["lexical"] = len(raw_results)
             for rank, row in enumerate(raw_results):
                 rid = row.get("id")
                 if rid is None:
@@ -114,6 +168,8 @@ class HybridMemoryRetriever:
                 qvec = embedder.encode([query])[0]
                 sem = semantic_search(storage, persona, index, qvec,
                                       top_k=limit * 3, owner_id=owner_id)
+                trace["paths"]["semantic"] = len(sem)
+                trace["semantic"] = True
                 for rank, (row, _cos) in enumerate(sem):
                     rid = row.get("id")
                     entry = fused.setdefault(rid, {"row": row, "rrf": 0.0})
@@ -126,11 +182,12 @@ class HybridMemoryRetriever:
         if kw.get("entities"):
             try:
                 from .semantic_memory import entity_boost_candidates
-                for rank, (row, overlap_n) in enumerate(
-                        entity_boost_candidates(storage, persona,
-                                                kw["entities"],
-                                                top_k=limit * 3,
-                                                owner_id=owner_id)):
+                ent_rows = entity_boost_candidates(storage, persona,
+                                                   kw["entities"],
+                                                   top_k=limit * 3,
+                                                   owner_id=owner_id)
+                trace["paths"]["entity"] = len(ent_rows)
+                for rank, (row, overlap_n) in enumerate(ent_rows):
                     rid = row.get("id")
                     ent_term = ENT_WEIGHT * min(overlap_n, 3) / 3.0
                     if rid in fused:
@@ -144,7 +201,7 @@ class HybridMemoryRetriever:
                 pass  # 实体路永不弄坏检索
 
         if not fused:
-            return []
+            return [], trace
 
         now = datetime.now()
         scored = []
@@ -156,6 +213,7 @@ class HybridMemoryRetriever:
             if any(mem["id"] in rule.get("memory_ids", ()) or
                    matches(mem.get("user_msg"), rule) or matches(mem.get("ai_msg"), rule)
                    for rule in rules):
+                trace["blocked"].append({"id": mem.get("id"), "reason": "rule"})
                 continue
             # 1. 时间衰减 —— 温和化（2026-12-10）。整乘 `exp(-λ·age)` 等于
             # 把「老」判成「不该被想起」，而这个服务的用途恰恰是翻旧事。
@@ -219,18 +277,58 @@ class HybridMemoryRetriever:
                            * importance * policy_factor * sensitivity_factor)
 
             if policy_factor == 0 or sensitivity_factor == 0:
+                # 记录**为什么**被挡下 —— 这正是"她为什么没想起这件事"
+                # 唯一能诊断的地方（S9）。
+                reason = "policy" if policy_factor == 0 else "sensitivity"
+                trace["blocked"].append({"id": mem.get("id"), "reason": reason})
                 continue
             mem["_retrieval_score"] = final_score
             scored.append(mem)
 
+        trace["candidates"] = len(fused)
         scored.sort(key=lambda x: x["_retrieval_score"], reverse=True)
+
+        # S3 · 读取侧取代（2026-12-10，Q1 拍板）：同一 `fact_key` 组里只让
+        # 最新的一条按原分参与排序，更早的旧值**降权但不剔除**。
+        # 不加列、不改写入路径 —— 键不落库，检索时由 `derive_fact_key(user_msg)`
+        # 现算（S2 的白名单只覆盖 12 个单值方面，推不出来的就不分组）。
+        # 已知粗粒度：`用户.年龄` 与 `用户.生日` 是不同键，不互顶；但同键的两条
+        # （比如「三十岁」和「三十一岁」）会被降权，两次都还在池里。
+        from .fact_key import derive_fact_key
+
+        def _key_of(mem):
+            return ((mem.get("fact_key") or "").strip()
+                    or (derive_fact_key(mem.get("user_msg") or "") or ""))
+
+        latest_by_key = {}
+        for m in scored:
+            key = _key_of(m)
+            if not key:
+                continue
+            cur = latest_by_key.get(key)
+            if cur is None or (m.get("timestamp") or "") > (cur.get("timestamp") or ""):
+                latest_by_key[key] = m
+        superseded = []
+        for m in scored:
+            key = _key_of(m)
+            if key and latest_by_key.get(key) is not m:
+                m["_retrieval_score"] *= SUPERSEDED_FACTOR
+                m["_superseded"] = True
+                superseded.append(m.get("id"))
+        if superseded:
+            trace["superseded"] = superseded
+            scored.sort(key=lambda x: x["_retrieval_score"], reverse=True)
+
         result = scored[:limit]
+        for item in scored[limit:]:
+            trace["blocked"].append({"id": item.get("id"), "reason": "cut"})
 
         for item in result:
-            if "_retrieval_score" in item:
-                del item["_retrieval_score"]
+            item.pop("_retrieval_score", None)
+            item.pop("_superseded", None)
 
-        return result
+        trace["selected"] = [m.get("id") for m in result]
+        return result, trace
 
     def set_policy(self, memory_id: int, proactive_use: str, sensitivity: int,
                    storage):

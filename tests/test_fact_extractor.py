@@ -35,9 +35,16 @@ class FakePM:
 
 def test_g1_parse_robust():
     fenced = '```json\n[{"fact": "用户对芒果过敏", "significance": 0.9}]\n```'
-    assert parse_facts(fenced) == [{"fact": "用户对芒果过敏", "significance": 0.9}]
-    assert parse_facts('前言 [{"fact": "用户在学吉他", "significance": 0.6}] 后语') == [
-        {"fact": "用户在学吉他", "significance": 0.6}]
+    # S2 起 parse_facts 会给每条补 fact_key（模型没给就派生；派生不出来是 None），
+    # 所以这里只断"原文与权重没被改动"，不对整条 dict 做全等。
+    got = parse_facts(fenced)
+    assert len(got) == 1
+    assert got[0]["fact"] == "用户对芒果过敏"
+    assert got[0]["significance"] == 0.9
+    assert got[0].get("fact_key") is None
+    second = parse_facts('前言 [{"fact": "用户在学吉他", "significance": 0.6}] 后语')
+    assert [(g["fact"], g["significance"]) for g in second] == [
+        ("用户在学吉他", 0.6)]
     assert parse_facts("[]") == []
     assert parse_facts("模型胡言乱语，没有数组") == []
     assert parse_facts("") == []

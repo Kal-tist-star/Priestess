@@ -18,6 +18,10 @@ from .keyword_extractor import extract_keywords, determine_category
 
 FACT_AI_MSG = "（已记下）"
 _MAX_FACTS = 3
+# 每天自动抽取最多落库 8 条（S5′，2026-12-10）：对齐大肥鱼默认的 8 条/天。
+# 配额只数 kind='fact'（自动抽出的事实），不数普通对话记忆 —— 后者是
+# 检索的原始素材，卡它等于卡住"她还记得聊过什么"。
+DAILY_FACT_QUOTA = 8
 _STOP_CHARS_RE = re.compile(r"[，。！？、；：\"'（）\[\]{}…·—~\s]")
 
 
@@ -110,7 +114,20 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
     返回实际保存的指纹列表(供调用方并入已见集合)。
     """
     saved_fps = []
+    # S5′（2026-12-10）日配额：原来没有上限 —— 一轮最多 3 条，一天 300 轮
+    # 就是 900 条，每条都参与检索、都在争 prompt 里的位置。取大鱼默认的
+    # 8 条/天：少而精，宁可她今天只多记得 8 件事，也好过池子被淹没。
+    from datetime import datetime as _dt
+    day_start = _dt.now().replace(hour=0, minute=0, second=0,
+                                  microsecond=0).isoformat()
+    try:
+        left = max(0, DAILY_FACT_QUOTA - storage.count_memories_since(
+            persona, day_start, kind="fact"))
+    except Exception:
+        left = DAILY_FACT_QUOTA
     for f in facts:
+        if left <= 0:
+            break
         fact = f["fact"]
         kw = extract_keywords(fact)
         category = determine_category(kw.get("entities", {}),
@@ -132,6 +149,7 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
             **({'session_id': session_id, 'source_time': source_time} if source_time else {}),
         )
         saved_fps.append(fingerprint(fact))
+        left -= 1
     return saved_fps
 
 

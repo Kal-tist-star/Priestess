@@ -58,6 +58,28 @@ class StorageMemoryMixin:
 
 
 
+    def count_memories_since(self, persona_id: str, since_iso: str,
+                             kind: str = None) -> int:
+        """S5′ 日配额：自 since_iso 起写入的条数（timestamp 列，ISO 前缀可比较）。
+
+        kind 给了就只数该类（配额只约束自动抽取的 fact，不数普通对话记忆）。
+        任何异常返回 0 —— 配额是"防一天灌爆"，不该因为读不到计数而丢记忆。
+        """
+        try:
+            with self._get_connection() as conn:
+                cur = conn.cursor()
+                sql = ("SELECT COUNT(*) FROM memories "
+                       "WHERE persona_id = ? AND timestamp >= ?")
+                params = [persona_id, since_iso]
+                if kind:
+                    sql += " AND kind = ?"
+                    params.append(kind)
+                cur.execute(sql, tuple(params))
+                row = cur.fetchone()
+                return int(row[0]) if row else 0
+        except Exception:
+            return 0
+
     def save_memory(self, persona_id: str, user_msg: str, ai_msg: str,
 
 
