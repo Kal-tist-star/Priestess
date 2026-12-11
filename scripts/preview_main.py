@@ -88,7 +88,7 @@ P3A-6 收口轮修掉, 其余属 P4/P3B, 本脚本不改生产代码):
 `design_tokens.contrast_ratio` 算 WCAG 比值(阈值 3.0, 与 P2 的浅色门禁同口径)。
 
 沙箱(必须): `MainWindow.__init__` 排了 _check_api_health(2s) /
-_auto_start_wechat(3s) / _db_health_check(3s) / _update_realtime_info(5s) 与常驻
+_db_health_check(3s) / _update_realtime_info(5s) 与常驻
 _realtime_timer; 真实 config 的 game_mode_enabled 默认 True 会起 ScreenService
 对**真实桌面**截图 + OCR, 并写真实的 data/chats.db 与 data/memories。下面
 _sandbox() 的口径与 `tests/test_smoke_glass.py` 的 main_window fixture 一致。

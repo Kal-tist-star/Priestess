@@ -99,7 +99,7 @@ def run_mode(app, persona_key, mode, tmp):
     strip = QPixmap(win.width() + PAD, CROP_H * len(shots))
     p = QPainter(strip)
     p.fillRect(strip.rect(), QColor(tok["bg_start"]))
-    p.setFont(styles.px_mono_font(9))   # px 口径(P6 收口; 理由同 probe_wechat_states)
+    p.setFont(styles.px_mono_font(9))   # px 口径(P6 收口)
     p.setPen(QColor("#e6edf3") if mode == "dark" else QColor("#23272f"))
     for i, (label, pane, bk, hk) in enumerate(shots):
         p.drawImage(PAD, i * CROP_H, pane)

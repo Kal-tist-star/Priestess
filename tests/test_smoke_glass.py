@@ -408,7 +408,7 @@ _INDIRECT_INLINE_SHEETS = {
 # 读数钉: 锚名去重总数变化 ⇒ 红(逼人过目命名面变动, 同 _SINGLE_PRODUCER_READING 口径;
 # 基线 75 = 2026-09-21 勘察读数, 与收官笔之后的 114 名/75 锚/0 悬空现状对账)。
 _ANCHOR_EXCEPTIONS = {}   # {悬空锚名: "为什么暂时悬空"}
-_ANCHOR_INVENTORY_READING = 111  # 2026-12-10：新增面板 + QQ 登录三键（见上方留痕）
+_ANCHOR_INVENTORY_READING = 105  # 2026-12-11：wechat_controller.py 下线（第 0 批清场），6 个锚随文件删除
 # (#GraphModeBtn/#GraphModeSwitch) 随"三档高度动画"一起退场, 另有一处装饰锚随
 # NeonDivider/ParticleSystem 删除。**变少 = 命名面收口**, 不是丢了功能: v3 的聊天区
 # 不再有"档位"这个概念, 星图退成独立页。以后再减要说明是哪一件。
@@ -1110,9 +1110,8 @@ _ENTRY_MODULES = {
     # (`_auto_start_wechat` 那处单拍也一并没了), 于是文件零导入。桥接本体
     # (`wechat_bot.py`) 已下线, 但这一半还牵着 8 条主题门禁与标题栏状态灯的
     # 像素基线 —— 整文件删除要连门禁与基线一起动, 留给专批; 本批只登记欠账。
-    "src/gui/wechat_controller.py": "微信 GUI 半边已摘除但文件未删(牵 8 条主题门禁); 待专批下线",
 }
-_ENTRY_MODULE_COUNT = 4
+_ENTRY_MODULE_COUNT = 3  # 2026-12-11：wechat_controller.py 下线（第 0 批清场），登记表 4→3
 
 
 def _script_source_files():

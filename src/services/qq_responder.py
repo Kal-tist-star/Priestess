@@ -13,7 +13,7 @@ B2.0 的 `_on_incoming` 只做了一件事：`chat_manager.add_user_message(text
 
 ## 做法：QQ 侧一个独立的 ChatManager 视图
 
-`WechatBot` 早在 2026-05 就是这么干的（`wechat_bot.py:89` 自己 new 了一个
+旧桥接早在 2026-05 就是这么干的（自己 new 了一个
 `ChatManager`），本模块沿用同一套已验证的形态，理由有两条：
 
 1. **current_session 不能被借来借去**。桌面端的一次生成是 `await` 的，

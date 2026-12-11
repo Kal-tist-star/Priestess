@@ -11,7 +11,7 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     os.chdir(root)
     # 入口件：puresis_core.py 是无头核心宿主（批次 2a），2026-10-25 替换
-    # 掉已删除的 run_wechat_bot.py（批次 2d 微信线下线）。入口件不计孤儿。
+    # 掉已删除的旧桥接入口（批次 2d 下线）。入口件不计孤儿。
     entries = ['main.py', 'puresis_core.py']
     files = [p.replace('\\', '/') for p in
              glob.glob('src/**/*.py', recursive=True) + entries]

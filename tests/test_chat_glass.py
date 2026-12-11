@@ -933,7 +933,7 @@ _SCAN_ROOTS = ("src", "scripts", "tests")
 # 它挡的是"某次改动把迁移整段悄悄回退"或"选择器坏了、扫不到东西却全绿"。
 _FONT_BEARING = (
     "src/gui/main_window.py",
-    "src/gui/ui_enhancements.py", "src/gui/wechat_controller.py",
+    "src/gui/ui_enhancements.py",
     "src/gui/history_panel.py", "src/gui/sw_decor.py",
     "src/gui/radial_menu.py",
     "scripts/preview_chat.py", "scripts/probe_bar_surface.py",

@@ -1150,47 +1150,6 @@ def _py_code_only(src):
 
 
 
-def test_wechat_status_table_covers_every_status_the_bot_emits():
-    """控制器的状态表必须**穷尽** bot 真正会发的那几个 status —— 结构化枚举
-
-    为什么单独来一条: P4-3 我在"唯一出口/都迁移了"这类断言上栽过两次, 两次都是
-    **范围没枚举全**。所以这里不写"我认为 status 有几个", 而是去 wechat_bot.py 的
-    源码里把 `_notify("xxx"` 全抓出来, 与控制器那张表求集合相等 —— 以后 bot 加了
-    新状态而控制器没跟上, 这条先红, 而不是等用户看见一个没上色的标签。
-    """
-    import re
-    from pathlib import Path
-    from src.gui.wechat_controller import WeChatController
-
-    bot_src = (Path(__file__).resolve().parents[1]
-               / "src" / "services" / "wechat_bot.py").read_text(encoding="utf-8")
-    emitted = set(re.findall(r'_notify\(\s*"([a-z_]+)"', bot_src))
-    assert emitted, "没从 wechat_bot.py 抓到任何 _notify 状态 —— 正则失效了, 别当绿"
-    handled = set(WeChatController._STATUS)
-    assert emitted == handled, (
-        f"bot 发的状态与控制器处理的对不上:\n"
-        f"  bot 发了但控制器没处理: {sorted(emitted - handled)}\n"
-        f"  控制器处理了但 bot 不发: {sorted(handled - emitted)}")
-
-
-def test_wechat_controller_writes_no_color_literals():
-    """wechat_controller.py 里**一个颜色字面量都不许有** —— 源码级不变量
-
-    模块 docstring 就是这么承诺的("一个颜色字面量都不写")。这条与像素门禁互补:
-    像素断"这次渲染对不对", 这条断"以后没人偷偷塞回去"。注释里提到色号也算 ——
-    那正是上一版 9 处硬编码的藏身处。
-    """
-    import re
-    from pathlib import Path
-
-    src = (Path(__file__).resolve().parents[1]
-           / "src" / "gui" / "wechat_controller.py").read_text(encoding="utf-8")
-    hits = [(i, ln.strip()) for i, ln in enumerate(src.splitlines(), 1)
-            if re.search(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b", ln)]
-    assert not hits, "wechat_controller.py 里出现颜色字面量了:\n  " + "\n  ".join(
-        f"{i}: {ln}" for i, ln in hits)
-
-
 def test_settings_panel_writes_no_color_literals():
     """设置页(试点页)**自己不下发任何颜色字面量** —— 色一律走令牌层
 

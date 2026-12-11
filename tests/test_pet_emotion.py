@@ -12,9 +12,9 @@
 ② 不复用 `[sticker:xxx]`: 它排在 p2 段的**最后**, 而超预算裁剪是 `break`
    ⇒ 长对话里第一个被裁, 情绪会静默消失。
 
-③ 在**写入前**剥离, 而不是像 sticker 那样在显示时剥离: `data/chats.db` 被微信端
-   读, 而用户明令不许碰 `wechat_bot.py`。剥离在 `get_ai_response` 那侧 ⇒ DB/历史/
-   导出/记忆**全程干净**, 微信一行都不用改。
+③ 在**写入前**剥离, 而不是像 sticker 那样在显示时剥离: `data/chats.db` 会被其他
+   实例读。剥离在 `get_ai_response` 那侧 ⇒ DB/历史/
+   导出/记忆**全程干净**。
 
 ④ 形态选 `[情绪:x]` 而不是沿用 `(x)`: `strip_actions` 的括号正则会把
    `(思考)`/`(爱)`/`(喜欢)` **整段吃掉**(16 键 × 2 种括号实测 6 组消失) ——
@@ -272,8 +272,7 @@ def test_write_path_strips_before_storage_and_keeps_the_emotion():
 
     assert "clean_for_storage" in called, (
         "get_ai_response 里没有调 clean_for_storage —— 那是**入库正文的唯一出口**, "
-        "绕过它意味着情绪标记会**原样进 DB**(理由见本文件头 ③: DB 被微信端读, "
-        "而 wechat_bot 不许碰)")
+        "绕过它意味着情绪标记会**原样进 DB**(理由见本文件头 ③: DB 会被其他实例读)")
     assert "pet_emotion" in meta_keys, (
         f"助手消息的 metadata 里没有 pet_emotion 键(现有键: {sorted(meta_keys)}) —— "
         f"抽出来的情绪没有落点, 桌宠拿不到")
@@ -333,7 +332,7 @@ def test_the_empty_reply_fallback_still_strips_the_marker():
     **未清洗的原文**。于是"整条回复只剩动作描写 + 一个情绪标记"这种输入会让
     `[情绪:开心]` 直接落进 `messages.content`, 而 `metadata["pet_emotion"]` 同一
     时刻已经是 `happy` ⇒ 元数据说对了、正文里却躺着一条机器指令 —— 它会出现在
-    气泡、**微信同步**、导出里(而微信那边不许改)。
+    气泡、**其他实例同步**、导出里。
 
     这条是**行为级**的(直接喂真函数), 不是源码扫描 —— D1 那个洞正是"扫描看得见
     调用、看不见兜底分支写回了什么"。

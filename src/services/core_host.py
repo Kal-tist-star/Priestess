@@ -904,7 +904,7 @@ class CoreRuntime:
             logger.warning("core: 黑话拍钟失败: %s", exc)
 
     async def prime(self) -> None:
-        """启动即补算离线空白（GUI/_run_wechat_bot 旧路径的同款第一步）。
+        """启动即补算离线空白（GUI 旧桥接路径的同款第一步）。
 
         catch_up 内部已限 LLM 次数（≤1 次/人设，life_clock G-2 钉着），
         这里只兜"炸了不许拖主循环"。
