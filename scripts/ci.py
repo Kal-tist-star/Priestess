@@ -307,6 +307,9 @@ FAST = (
     "test_memory_contract.py",
     "test_memory_trace.py",
     "test_memory_s3_grouping.py",
+    # 第 1B 批（2026-12-11）：写入近似去重门禁，tmp_path 造库 + 纯 difflib，
+    # 3 用例 / 1.3s，不碰 Qt 不联网。
+    "test_memory_write_dedupe.py",
     # 知识图谱数据层(2026-10-29): 24 用例 / 1.3s，纯逻辑 + tmp_path 造库，不建窗口。
     # 守的是"图说的和库说的一致"——节点/边数与库内记忆对齐、used_count 只在真用上
     # 时点亮、实体两两共现去重、跨人设边(撞名)单独标 kind、布局确定性与边界钳制、

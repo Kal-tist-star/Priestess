@@ -4,6 +4,7 @@
 
 
 
+import difflib
 import json
 
 
@@ -20,6 +21,11 @@ from ..utils.logger import get_logger
 
 
 logger = get_logger(__name__)
+
+# 写入近似去重（第 1B 批第一刀）：同一段对话重复写入只保留 1 行，
+# evidence_count 累加。阈值与窗口由 write_gate 复用，别在两处各写一份。
+WRITE_DEDUP_RATIO = 0.92
+WRITE_DEDUP_WINDOW = 200
 
 
 def _source_weight(row: dict) -> float:
@@ -143,6 +149,7 @@ class StorageMemoryMixin:
         """
 
 
+        memory_id = None
         try:
 
 
@@ -174,6 +181,26 @@ class StorageMemoryMixin:
 
 
                 cursor = conn.cursor()
+
+
+                # 写入近似去重：同 persona / 同归属 / 同 kind 的最近 N 条里，
+                # 有内容相似度超过阈值的就只累加 evidence_count，不新增行。
+                # `owner_id IS ?` 连 NULL 一起比（SQLite 的 IS 对 NULL 安全）。
+                probe = f"{user_msg}\n{ai_msg}"
+                cursor.execute(
+                    "SELECT id, user_msg, ai_msg, evidence_count, significance FROM memories "
+                    "WHERE persona_id = ? AND (owner_id IS ?) AND COALESCE(kind,'utterance') = ? "
+                    "ORDER BY id DESC LIMIT ?",
+                    (persona_id, owner_id, kind or "utterance", WRITE_DEDUP_WINDOW))
+                for _row in cursor.fetchall():
+                    _existing = f"{_row[1] or ''}\n{_row[2] or ''}"
+                    if difflib.SequenceMatcher(None, probe, _existing).ratio() > WRITE_DEDUP_RATIO:
+                        cursor.execute(
+                            "UPDATE memories SET evidence_count = COALESCE(evidence_count,0)+1, "
+                            "significance = MAX(COALESCE(significance,0), ?) WHERE id = ?",
+                            (significance, _row[0]))
+                        conn.commit()
+                        return (_row[0], False)
 
 
                 cursor.execute("""
@@ -238,6 +265,7 @@ class StorageMemoryMixin:
                 ))
 
 
+                memory_id = cursor.lastrowid
                 if source_time:
                     conn.execute("INSERT INTO memory_origins VALUES (?, ?)",
                                  (cursor.lastrowid, source_time))
@@ -302,10 +330,13 @@ class StorageMemoryMixin:
 
 
             logger.warning(f"保存记忆失败: {e}")
+            return (None, False)
 
 
 
 
+
+        return (memory_id, True)
 
     def _owner_filter_sql(self, persona_id: str, owner_id: str):
         """记忆归属的 SQL 片段 → (子句, 参数)

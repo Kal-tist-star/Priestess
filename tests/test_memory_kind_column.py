@@ -86,8 +86,10 @@ def test_save_memory_defaults_to_utterance(tmp_path):
     with svc._get_connection() as conn:
         conn.execute("UPDATE memories SET kind='utterance' WHERE id=?", (mid,))
         conn.commit()
-    svc.save_memory(persona_id=PERSONA, user_msg="今天脚底磨了个泡",
-                    ai_msg="疼不疼", keywords=["脚"], topics=[],
+    # 第 1B 批起 save_memory 自带近似去重：这里换一段不同的话，让本条
+    # 只验「kind 默认 utterance」，不和上面那条原始 INSERT 撞成一行。
+    svc.save_memory(persona_id=PERSONA, user_msg="周末去爬了趟山",
+                    ai_msg="腿酸不酸", keywords=["爬山"], topics=[],
                     category="日常", significance=0.6, entities={})
     kinds = list(_kinds(svc).values())
     assert kinds.count("utterance") == 2

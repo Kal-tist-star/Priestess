@@ -309,9 +309,13 @@ def test_fast_tier_stays_fast():
     `test_memory_s3_grouping.py`(S3 同键旧值降权)。实测 6 文件 46 用例合计 1.61s
     (--durations 实测, 最慢 setup 1.15s 是 fact_key 的 import 链), 全是纯逻辑 +
     tmp_path, 不碰 Qt 不联网; 按"先看耗时"的规矩该收快档。快档累计仍在 45s 量级。
+
+    2026-12-11 调到 137: 第 1B 批新增 `test_memory_write_dedupe.py`(3 用例 /
+    1.3s, tmp_path 造库 + 纯 difflib)。fast 档实测 1751 用例 42.7s，离 90s
+    预算还远，加一个文件不改变"提交前门禁够快"的结论。
     """
-    assert len(ci.FAST) <= 136, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 136 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 137, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 137 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

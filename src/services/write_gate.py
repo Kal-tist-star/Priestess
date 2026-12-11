@@ -25,6 +25,11 @@ import threading
 from datetime import datetime
 from typing import Any, Dict, List
 
+from .storage_memory import (
+    WRITE_DEDUP_RATIO as DEDUP_RATIO,
+    WRITE_DEDUP_WINDOW as DEDUP_WINDOW,
+)
+
 
 def _now_local() -> str:
     """本地时间 `YYYY-MM-DD HH:MM:SS`。
@@ -39,9 +44,7 @@ def _now_local() -> str:
 
 logger = logging.getLogger(__name__)
 
-# 记忆准入阈值
-DEDUP_RATIO = 0.92          # 与最近 N 条相似度超过即视为重复
-DEDUP_WINDOW = 200          # 比对窗口（同 persona 最近 200 条）
+# 记忆准入阈值（去重阈值/窗口与 storage 的写入侧共用，唯一真源在 storage_memory）
 MIN_TEXT_LEN = 24           # user_msg + ai_msg 少于这个字数不入库（"你好""在吗"这类）
 
 _QQ_SCOPE = """
