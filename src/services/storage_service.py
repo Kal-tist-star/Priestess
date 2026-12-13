@@ -141,6 +141,10 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                     session_id TEXT
                 )
             """)
+            # 与 memory_origins 一样只附着于记忆行，旧数据不推测全文指纹。
+            cursor.execute("""CREATE TABLE IF NOT EXISTS memory_long_fingerprints (
+                memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                digest BLOB NOT NULL)""")
             # 兼容旧表：添加 category 列（如果不存在）
             try:
                 cursor.execute("ALTER TABLE memories ADD COLUMN category TEXT DEFAULT '日常'")

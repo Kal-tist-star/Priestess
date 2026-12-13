@@ -68,27 +68,23 @@ async def _remember(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
             logger.debug("分类推断失败，落到 日常", exc_info=True)
 
     # 归属：这条"关于谁"由入口决定，不由内容推断 —— 与 inbox.contact_id 同源。
-    owner_id = None
-    if ctx.contact_id:
-        owner_id = ctx.contact_id
+    from ..services.write_gate import WriteGate
+    session_meta = getattr(ctx.session, "metadata", None) or {}
+    owner_id = ctx.contact_id or session_meta.get("contact_id")
+    if not owner_id:
+        if ctx.is_group or ctx.is_owner is False:
+            return ToolResult.fail("没有明确的联系人，这次没有写入记忆。")
+        owner_id = f"owner:{ctx.persona_name}"
+    inserted, reason, rid = WriteGate(storage).admit_memory(dict(
+        persona_id=ctx.persona_name, user_msg=fact, ai_msg="",
+        keywords=keywords, topics=topics, category=category or "日常",
+        entities=entities or None,
+    ), owner_id, source="remember")
+    if not inserted and not (rid is not None and reason in ("duplicate", "merged")):
+        if reason in ("daily_cap", "monthly_cap"):
+            return ToolResult.fail("记忆配额已满，这次没能记下。")
+        return ToolResult.fail("这次没有写入记忆，请稍后再试。")
 
-    try:
-        storage.save_memory(
-            persona_id=ctx.persona_name,
-            user_msg=fact,
-            ai_msg="",
-            keywords=keywords,
-            topics=topics,
-            category=category or "日常",
-            significance=0.8,      # 当面说的「你记住」，比事后抽取的猜想要重
-            entities=entities or None,
-            owner_id=owner_id,
-        )
-    except Exception as exc:
-        logger.warning("写记忆失败: %s", exc)
-        return ToolResult.fail(f"没记上：{exc}")
-
-    logger.info("工具写记忆: [%s] %s", ctx.persona_name, fact[:40])
     return ToolResult.done(f"记住了：{fact}")
 
 

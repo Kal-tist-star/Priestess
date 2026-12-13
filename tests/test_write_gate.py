@@ -150,7 +150,7 @@ def test_g3b_unfiltered_call_is_unchanged(storage, gate):
 # ══════════════════════════════════════════════════════════
 #  准入三道：长度 / 重复 / 归属
 #  变异方式：把 MIN_TEXT_LEN 判断删掉 → short 用例变红；
-#           把 _is_duplicate 改成 return False → dup 用例变红
+#           让存储层跳过查重 → dup 用例变红
 # ══════════════════════════════════════════════════════════
 def test_admission_drops_too_short(gate, storage):
     gate.submit("memory_candidate", qq_id(5001),
@@ -252,3 +252,187 @@ def test_inbox_ts_is_not_utc(storage, gate):
         assert abs((stamped - utc_now).total_seconds()) > 60, (
             f"inbox.ts={ts} 等于 UTC 当前时间，说明用了 datetime('now')"
         )
+
+
+def test_gate_partition_and_changed_values(gate, storage):
+    """撤掉归属过滤、变化值保护或证据合并任一项即红。"""
+    for who, loc in [('qq:A', '东'), ('qq:B', '东'), ('qq:A', '西'), ('qq:A', '东')]:
+        gate.submit('memory_candidate', who, _memory_payload(
+            user_msg=f'我最近搬家了，以后长期住在城{loc}的锦绣花园小区。'))
+    assert gate.drain() == {'consumed': 3, 'dropped': 1, 'errors': []}
+    with storage._get_connection() as conn:
+        rows = conn.execute('SELECT owner_id,evidence_count FROM memories ORDER BY id')
+        assert list(map(tuple, rows)) == [('qq:A', 2), ('qq:B', 1), ('qq:A', 1)]
+        assert conn.execute("SELECT count(*) FROM inbox WHERE status='dropped'").fetchone()[0] == 1
+
+
+def test_failed_write_stays_pending(gate, storage):
+    """错误吞成 consumed 会丢失消息，重试不应重复加证据。"""
+    gate.submit('memory_candidate', 'qq:A', _memory_payload())
+    with storage._get_connection() as conn:
+        conn.execute("CREATE TRIGGER fail BEFORE INSERT ON memories BEGIN SELECT RAISE(ABORT,'test'); END")
+        result = gate.drain()
+        assert result['errors'] and result['consumed'] == 0
+        assert len(result['errors']) == 1 and gate.pending_count() == 1
+        assert not conn.in_transaction
+        conn.execute('DROP TRIGGER fail')
+        assert gate.drain()['consumed'] == 1
+        assert conn.execute('SELECT evidence_count FROM memories').fetchone()[0] == 1
+
+
+def test_inbox_ack_and_memory_commit_together(gate, storage):
+    """使回执失败，若先提交记忆再标记回执就会重复计数。"""
+    gate.submit('memory_candidate', 'qq:A', _memory_payload())
+    with storage._get_connection() as conn:
+        conn.execute("""CREATE TRIGGER fail BEFORE UPDATE OF status ON inbox
+                        BEGIN SELECT RAISE(ABORT,'test'); END""")
+        assert gate.drain(max_items=1)['errors']
+        assert conn.execute('SELECT count(*) FROM memories').fetchone()[0] == 0
+        conn.execute('DROP TRIGGER fail')
+        assert gate.drain()['consumed'] == 1
+
+
+def test_tool_and_fact_failure_are_not_success(storage, monkeypatch):
+    """模拟 storage 返回失败。忽略返回值将让工具虚报成功、抽取器误记指纹。"""
+    import asyncio
+    from src.tools.builtin_memory import _remember
+    from src.tools.spec import ToolContext
+    from src.services.fact_extractor import save_facts
+    ctx = ToolContext(persona_name='银狼', contact_id='owner:银狼', extras={'storage': storage})
+    monkeypatch.setattr(storage, 'save_memory', lambda **kw: (None, False))
+    assert not asyncio.run(_remember({'fact': '我喜欢抹茶'}, ctx)).ok
+    assert not save_facts(storage, '银狼', [{'fact': '用户喜欢抹茶'}], owner_id='qq:A')
+
+def test_concurrent_admission_and_evidence(gate, storage):
+    """去掉 BEGIN IMMEDIATE，读后写并发时可能多行或计数丢失。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: gate.admit_memory(_memory_payload(), 'qq:A'), range(20)))
+    assert sum(r[0] for r in results) == 1
+    assert {r[1] for r in results} == {'accepted', 'duplicate'}
+    assert len({r[2] for r in results}) == 1
+    with storage._get_connection() as conn:
+        assert conn.execute('SELECT evidence_count FROM memories').fetchone()[0] == 20
+
+
+def test_concurrent_quota_is_per_persona(gate, storage, monkeypatch):
+    """仅在拿锁前检查配额会超写。重复记录仍可更新证据。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from src.services import write_gate
+
+    monkeypatch.setattr(write_gate, 'DAILY_UTTERANCES', 2)
+    monkeypatch.setattr(write_gate, 'MONTHLY_MEMORIES', 3)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda i: gate.admit_memory(_memory_payload(), f'qq:{i}'), range(6)))
+    assert sorted(r[1] for r in results) == ['accepted'] * 2 + ['daily_cap'] * 4
+    assert gate.admit_memory(_memory_payload(persona='大肥鱼'), 'qq:more')[0]
+    monkeypatch.setattr(write_gate, 'DAILY_UTTERANCES', 20)
+    assert gate.admit_memory(_memory_payload(), 'qq:next')[0]
+    assert gate.admit_memory(_memory_payload(), 'qq:next')[1] == 'duplicate'
+    assert gate.admit_memory(_memory_payload(), 'qq:more')[1] == 'monthly_cap'
+    fact = dict(persona_id='银狼', user_msg='用户明天要搬家')
+    assert gate.admit_memory(fact, 'qq:more', source='extract')[0]
+
+
+def test_question_silence_ownership_and_audit(gate, tmp_path, monkeypatch):
+    """短句、静默、纯问题和缺失联系人均不写，审计不能带聊天内容。"""
+    import json
+    monkeypatch.setenv('PURESIS_LOG_DIR', str(tmp_path))
+    for updates, reason in [
+        ({'user_msg': '在吗', 'ai_msg': '嗯'}, 'short'),
+        ({'ai_msg': '[已读不回]'}, 'silent'),
+        ({'user_msg': '我说过我家的猫叫什么名字来着？'}, 'question'),
+        ({'user_msg': '请介绍一下地球的卫星有哪些？'}, 'question'),
+    ]:
+        assert gate.admit_memory({**_memory_payload(), **updates}, 'qq:A') == (False, reason, None)
+    assert gate.admit_memory(_memory_payload(), '')[1] == 'no_owner'
+    body = (tmp_path / 'memory_admission.jsonl').read_text(encoding='utf8')
+    assert '加了一个写入闸门' not in body and '我家的猫' not in body
+    assert [json.loads(line)['reason'] for line in body.splitlines()] == [
+        'short', 'silent', 'question', 'question', 'no_owner']
+
+
+def test_short_remember_is_owned_fact_and_repeat_is_safe(storage):
+    """显式记忆不受原话最低长度或空回复限制，重复也要返回真实状态。"""
+    import asyncio
+    from src.tools.builtin_memory import _remember
+    from src.tools.spec import ToolContext
+
+    ctx = ToolContext(persona_name='银狼', is_owner=True, extras={'storage': storage})
+    for _ in range(2):
+        assert asyncio.run(_remember({'fact': '不吃辣'}, ctx)).ok
+    ctx.is_owner = False
+    assert not asyncio.run(_remember({'fact': '不吃葱'}, ctx)).ok
+    with storage._get_connection() as conn:
+        rows = conn.execute('SELECT owner_id, kind, significance, evidence_count FROM memories')
+        assert list(map(tuple, rows)) == [('owner:银狼', 'fact', 0.8, 2)]
+
+
+def test_merge_combines_tags_without_overwriting_changed_values(gate, storage):
+    """取消保守的文字核对会吞掉否定、数字和变更后的姓名。"""
+    first = _memory_payload(user_msg='我喜欢吃甜味的苹果，特别是学校门口小店卖的那种。')
+    first.update(keywords=['苹果'], topics=['水果'])
+    rid = gate.admit_memory(first, 'qq:A')[2]
+    other = dict(first, user_msg='嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯，' + first['user_msg'],
+                 topics=['喜好'], keywords=['甜味'], significance=0.9)
+    assert gate.admit_memory(other, 'qq:A') == (False, 'merged', rid)
+    for change in ('我不喜欢', '我喜欢3个', '我喜欢4个', '小张喜欢', '小李喜欢'):
+        assert gate.admit_memory(dict(first, user_msg=first['user_msg'].replace('我喜欢', change)), 'qq:A')[0]
+    with storage._get_connection() as conn:
+        row = conn.execute('SELECT keywords,topics,significance,evidence_count FROM memories WHERE id=?',
+                           (rid,)).fetchone()
+        assert tuple(row) == ('苹果,甜味', '水果,喜好', 0.9, 2)
+
+
+def test_entity_update_requires_the_original_owner_and_kind(gate, storage):
+    """拿掉任一归属条件或原话种类检查，错误的记忆也会被回填。"""
+    import json
+    rid = gate.admit_memory(_memory_payload(), 'qq:A')[2]
+    fact = gate.admit_memory(_memory_payload(), 'qq:A', source='extract')[2]
+    setter = storage.set_memory_entities
+    entities = {'事物': ['北极星望远镜']}
+    assert not setter(rid, entities, persona_id='银狼', owner_id='qq:B')
+    assert not setter(rid, entities, persona_id='大肥鱼', owner_id='qq:A')
+    assert not setter(fact, entities, persona_id='银狼', owner_id='qq:A')
+    assert setter(rid, entities, persona_id='银狼', owner_id='qq:A')
+    with storage._get_connection() as conn:
+        row = conn.execute('SELECT entity_tags,keywords FROM memories WHERE id=?', (rid,)).fetchone()
+        assert json.loads(row[0]) == entities and '北极星望远镜' in row[1]
+
+
+def test_stale_inbox_consumer_cannot_double_count(gate, storage):
+    '''两个消费者预取同一任务，过期确认不得多加证据或污染成功回执。'''
+    gate.submit('memory_candidate', 'qq:A', _memory_payload())
+    iid, _, cid, payload = gate._fetch_pending(1)[0]
+    assert gate.drain()['consumed'] == 1
+    other = WriteGate(storage)
+    with pytest.raises(RuntimeError):
+        other._handle_memory_candidate(payload, cid, iid)
+    other._mark_error(iid, 'stale')
+    with storage._get_connection() as conn:
+        assert conn.execute('SELECT evidence_count FROM memories').fetchone()[0] == 1
+        assert tuple(conn.execute('SELECT status,error FROM inbox').fetchone()) == ('consumed', None)
+
+
+@pytest.mark.parametrize('field', ['user_msg', 'ai_msg'])
+def test_long_memory_checks_full_content_before_dedup(gate, storage, field):
+    """恢复先截取 200 字再查重，会吞掉结尾或中间的更正。"""
+    def write(text):
+        return gate.admit_memory(_memory_payload(**{field: text}), 'qq:A')
+
+    first = '甲' * 120 + '周三' + '乙' * 120 + '城东'
+    ok, _, rid = write(first)
+    assert ok
+    assert write(first.replace('城东', '城西'))[0]
+    assert write(first.replace('周三', '周四'))[0]
+    assert write(first) == (False, 'duplicate', rid)
+    with storage._get_connection() as conn:
+        rows = conn.execute(f'SELECT {field},evidence_count FROM memories ORDER BY id').fetchall()
+        assert [r[1] for r in rows] == [2, 1, 1]
+        assert rows[1][0].endswith('城西') and all(len(r[0]) <= 200 for r in rows)
+    # 一条短消息恰好等于长文的显示片段，也不能当成长文的第二份证据。
+    assert write(rows[0][0])[0]
+    with storage._get_connection() as conn, conn:
+        conn.execute('DELETE FROM memories WHERE id=?', (rid,))
+        assert conn.execute('SELECT COUNT(*) FROM memory_long_fingerprints').fetchone()[0] == 2

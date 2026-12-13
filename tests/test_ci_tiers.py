@@ -316,9 +316,12 @@ def test_fast_tier_stays_fast():
 
     2026-12-11 调到 138: 第 1C 批新增 `test_perf_turn_log.py`(3 用例,
     tmp_path 落 jsonl，不建窗口)。
+
+    2026-12-13 调到 139: 第 2A 批增加 test_memory_write_single_owner.py，
+    6 个用例，AST 扫描约 0.6 秒，不导入业务模块。
     """
-    assert len(ci.FAST) <= 138, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 138 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 139, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 139 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

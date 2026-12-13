@@ -24,6 +24,7 @@ class FakeStorage:
 
     def save_memory(self, **kw):
         self.saved.append(kw)
+        return len(self.saved), True  # 与 1B 的 (memory_id, inserted) 契约一致
 
 
 def _facts(n):

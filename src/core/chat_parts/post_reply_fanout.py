@@ -98,36 +98,16 @@ class PostReplyFanoutMixin:
 
             )
 
-            self.storage.save_memory(
-
-                persona_id=persona.name,
-
-                user_msg=last_user_msg.content,
-
-                ai_msg=clean_text,
-
-                keywords=kw_result["keywords"],
-
-                topics=kw_result.get("topics", []),
-
-                category=category,
-
-                emotion=user_emotion.discrete,
-
-                significance=significance,
-
-                session_id=self.current_session.id,
-                source_time=last_user_msg.timestamp.isoformat(),
-
+            from ...services.write_gate import WriteGate
+            WriteGate(self.storage).admit_memory(dict(
+                persona_id=persona.name, user_msg=last_user_msg.content, ai_msg=clean_text,
+                keywords=kw_result["keywords"], topics=kw_result.get("topics", []),
+                category=category, emotion=user_emotion.discrete, significance=significance,
+                session_id=self.current_session.id, source_time=last_user_msg.timestamp.isoformat(),
                 entities=kw_result.get("entities", {}),
-
-                owner_id=_scope or self._owner_contact_id(persona.name),
-
-            )
-
+            ), _scope or self._owner_contact_id(persona.name))
         except Exception:
-
-            pass
+            logger.debug("原话记忆写入失败", exc_info=True)
 
         # 关系成长
 
@@ -369,13 +349,11 @@ class PostReplyFanoutMixin:
 
             from ...services import fact_extractor
 
-            seen_fps = getattr(self, "_fact_fingerprints", None)
-
-            if seen_fps is None:
-
-                seen_fps = set()
-
-                self._fact_fingerprints = seen_fps
+            # 事实指纹也按联系人隔离，不能因 A 已经记过而跳过 B 的同一句话。
+            owner = _scope or self._owner_contact_id(persona.name)
+            if not hasattr(self, "_fact_fingerprints"):
+                self._fact_fingerprints = {}
+            seen_fps = self._fact_fingerprints.setdefault((persona.name, owner), set())
 
             self._spawn(
 
@@ -388,7 +366,7 @@ class PostReplyFanoutMixin:
                     seen=seen_fps,
                     session_id=self.current_session.id, source_time=last_user_msg.timestamp.isoformat(),
 
-                    owner_id=_scope or self._owner_contact_id(persona.name),
+                    owner_id=owner,
 
                 ))
 

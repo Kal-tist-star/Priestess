@@ -396,13 +396,21 @@ def test_memory_writes_get_the_cleaned_text_too():
                and n.name == "_run_post_reply_fanout"]
     assert len(fan_fns) == 1, f"_run_post_reply_fanout 找到 {len(fan_fns)} 个(期望 1)"
 
-    targets = {"save_memory", "try_encode", "record_exchange", "_calculate_significance"}
+    # 2A：生产写入已集中到 WriteGate，继续检查四条路径，兼查实际传入的字段。
+    targets = {"admit_memory", "try_encode", "record_exchange", "_calculate_significance"}
     seen, bad = set(), []
     for fn_node in [fns[0], fan_fns[0]]:
         for node in ast.walk(fn_node):
             if not isinstance(node, ast.Call):
                 continue
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            assert name != "save_memory", "禁止从回复后处理绕过统一记忆入口"
+            if name == "admit_memory":
+                payload = node.args[0]
+                assert isinstance(payload, ast.Call)
+                assert any(kw.arg == "ai_msg" and isinstance(kw.value, ast.Name)
+                           and kw.value.id == "clean_text" for kw in payload.keywords), (
+                    "准入时 ai_msg 必须显式使用已清洗的 clean_text")
             if name not in targets:
                 continue
             seen.add(name)

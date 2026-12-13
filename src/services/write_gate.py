@@ -1,4 +1,4 @@
-"""写入闸门 —— 所有跨来源的写入先落 `inbox`，再由唯一写者消费。
+"""写入闸门 —— 应用内记忆同步准入，跨来源事件先落 `inbox`，再由唯一写者消费。
 
 为什么要有这一层（B1 P2 的核心）：
 
@@ -17,18 +17,35 @@
 
 from __future__ import annotations
 
-import difflib
 import json
 import logging
+import os
+import re
 import sqlite3
 import threading
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List
 
-from .storage_memory import (
-    WRITE_DEDUP_RATIO as DEDUP_RATIO,
-    WRITE_DEDUP_WINDOW as DEDUP_WINDOW,
-)
+from .fact_extractor import DAILY_FACT_QUOTA
+from .fact_key import derive_fact_key
+from .memory_service import _is_meta_question
+
+DAILY_UTTERANCES = 200
+MONTHLY_MEMORIES = 5000
+
+
+def _audit(persona, owner, reason):
+    """仅写准入结果，不记录聊天正文。审计失败不改变写入状态。"""
+    try:
+        from ..utils.path_utils import log_dir
+        directory = Path(os.environ.get("PURESIS_LOG_DIR") or log_dir())
+        directory.mkdir(parents=True, exist_ok=True)
+        record = dict(ts=_now_local(), persona=persona, owner_id=owner, reason=reason)
+        with (directory / "memory_admission.jsonl").open("a", encoding="utf8") as fp:
+            fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        logger.debug("写记忆准入审计失败", exc_info=True)
 
 
 def _now_local() -> str:
@@ -133,11 +150,13 @@ class WriteGate:
         with self._lock:
             # 逐条取、逐条消费：一批里如果同时有多条相似记忆，先前的写入必须
             # 已经落库，去重才看得见它。整批预取会让同批重复内容全部漏过。
+            last_id = 0
             for _ in range(max_items):
-                rows = self._fetch_pending(1)
+                rows = self._fetch_pending(1, last_id)
                 if not rows:
                     break
                 inbox_id, kind, contact_id, payload = rows[0]
+                last_id = inbox_id  # 失败项留到下一轮，避免一次 drain 重试 50 次
                 handler = self._handlers.get(kind)
                 if handler is None:
                     stats["errors"].append(f"unknown kind: {kind}")
@@ -154,18 +173,19 @@ class WriteGate:
                     stats["dropped"] += 1
                 else:
                     stats["consumed"] += 1
-                self._mark_consumed(inbox_id)
+                if kind != "memory_candidate":
+                    self._mark_consumed(inbox_id)
         return stats
 
     # ── inbox 读写 ─────────────────────────────────────────────
 
-    def _fetch_pending(self, max_items: int) -> List[tuple]:
+    def _fetch_pending(self, max_items: int, after: int = 0) -> List[tuple]:
         with self._storage._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT id, kind, contact_id, payload FROM inbox "
-                f"WHERE status = 'pending' AND {_QQ_SCOPE} ORDER BY id LIMIT :limit",
-                {"persona": self._qq_persona, "limit": max_items},
+                f"WHERE status = 'pending' AND id > :after AND {_QQ_SCOPE} ORDER BY id LIMIT :limit",
+                {"persona": self._qq_persona, "limit": max_items, "after": after},
             )
             rows = []
             for r in cursor.fetchall():
@@ -188,21 +208,19 @@ class WriteGate:
             conn.commit()
 
     def _mark_error(self, inbox_id: int, error: str) -> None:
-        with self._storage._get_connection() as conn:
+        with self._storage._get_connection() as conn, conn:
             conn.execute(
-                "UPDATE inbox SET error = ? WHERE id = ?",
+                "UPDATE inbox SET error = ? WHERE id = ? AND status = 'pending'",
                 (error[:500], inbox_id),
             )
-            conn.commit()
 
     def _mark_dropped(self, inbox_id: int, reason: str) -> None:
-        with self._storage._get_connection() as conn:
+        with self._storage._get_connection() as conn, conn:
             conn.execute(
                 "UPDATE inbox SET status = 'dropped', consumed_at = ?, "
-                "error = ? WHERE id = ?",
+                "error = ? WHERE id = ? AND status = 'pending'",
                 (_now_local(), f"dropped:{reason}"[:500], inbox_id),
             )
-            conn.commit()
 
     # ── handlers ───────────────────────────────────────────────
 
@@ -223,61 +241,89 @@ class WriteGate:
 
     def _handle_memory_candidate(self, payload: dict, contact_id: str,
                                  inbox_id: int) -> str:
-        """记忆候选：过三道准入（去重 / 长度 / 归属）后写库。"""
-        user_msg = (payload.get("user_msg") or "").strip()
-        ai_msg = (payload.get("ai_msg") or "").strip()
-        persona = payload.get("persona_id") or ""
-        if not persona:
-            self._mark_dropped(inbox_id, "no_persona")
+        accepted, reason, _ = self.admit_memory(payload, contact_id, inbox_id=inbox_id)
+        if reason == "error":
+            raise RuntimeError("memory write failed")
+        if not accepted:
+            # 数据库作出的判定已经与证据更新一起提交。纯文本规则在事务外判定。
+            if reason not in ("duplicate", "merged", "daily_cap", "monthly_cap"):
+                self._mark_dropped(inbox_id, reason)
             return "dropped"
-
-        # ② 长度下限
-        if len(user_msg) + len(ai_msg) < MIN_TEXT_LEN:
-            logger.debug("记忆准入: 太短丢弃 (%d 字)", len(user_msg) + len(ai_msg))
-            self._mark_dropped(inbox_id, "short")
-            return "dropped"
-
-        # ① 去重：与同 persona 最近 N 条比相似度
-        if self._is_duplicate(persona, user_msg, ai_msg):
-            logger.debug("记忆准入: 重复丢弃")
-            self._mark_dropped(inbox_id, "dup")
-            return "dropped"
-
-        # ③ 归属：由 inbox.contact_id 决定，不由内容推断
-        self._storage.save_memory(
-            persona_id=persona,
-            user_msg=user_msg,
-            ai_msg=ai_msg,
-            keywords=payload.get("keywords") or [],
-            topics=payload.get("topics"),
-            category=payload.get("category", "日常"),
-            emotion=payload.get("emotion", ""),
-            significance=float(payload.get("significance", 0.5) or 0.5),
-            session_id=payload.get("session_id", ""),
-            entities=payload.get("entities"),
-            owner_id=contact_id,
-        )
         return "consumed"
 
-    # ── 准入辅助 ───────────────────────────────────────────────
+    def admit_memory(self, payload: dict, contact_id: str, *, source="chat", inbox_id=None):
+        """同步准入，返回 (是否新增, 原因, 新行或合并目标的 id)。
 
-    def _is_duplicate(self, persona: str, user_msg: str, ai_msg: str) -> bool:
+        source 由调用点指定，不能由 inbox 的 payload 自报来源以绕过限制。
+        """
+        persona = (payload.get("persona_id") or "").strip()
+        user = (payload.get("user_msg") or "").strip()
+        ai = (payload.get("ai_msg") or "").strip()
+        kind = "fact" if source in ("extract", "remember") else "utterance"
+
+        def result(reason, rid=None):
+            _audit(persona, contact_id, reason)
+            return reason == "accepted", reason, rid
+
+        if not persona:
+            return result("no_persona")
+        # 只有历史 save_facts(..., owner_id=None) 兼容未归属调用。
+        if not (contact_id or "").strip() and not (source == "extract" and contact_id is None):
+            return result("no_owner")
+        if source == "chat":
+            if (not ai or ai == "[已读不回]" or payload.get("silence")
+                    or (payload.get("metadata") or {}).get("silence")):
+                return result("silent")
+            if not user or len("".join((user + ai).split())) < MIN_TEXT_LEN:
+                return result("short")
+            if _is_meta_question(user) or (
+                    user.endswith(("？", "?")) and not any((payload.get("entities") or {}).values())
+                    and not derive_fact_key(user)
+                    and not re.search(r"我(?:喜欢|讨厌|有|要|计划|打算|养|叫|是|在)", user)):
+                return result("question")
+        elif source == "extract":
+            if not 5 <= len(user) <= 120:
+                return result("invalid_fact")
+        elif source == "remember":
+            if not user or len(user) > 120:
+                return result("invalid_fact")
+        elif source == "slang":
+            if not contact_id.startswith("qq:group:") or not user or not ai:
+                return result("invalid_group")
+        else:
+            return result("invalid_source")
+
+        decision = None
+
+        def record_decision(conn, reason):
+            nonlocal decision
+            decision = reason
+            if inbox_id is None:
+                return
+            success = reason == "accepted"
+            cur = conn.execute(
+                "UPDATE inbox SET status=?, consumed_at=?, error=? "
+                "WHERE id=? AND status='pending' AND kind='memory_candidate' AND contact_id=?",
+                ("consumed" if success else "dropped", _now_local(),
+                 None if success else "dropped:" + reason, inbox_id, contact_id))
+            if cur.rowcount != 1:
+                raise RuntimeError("inbox already handled")
+
         try:
-            ids = self._storage.fetch_memory_ids(persona)
-            if not ids:
-                return False
-            rows = self._storage.fetch_memory_rows(
-                persona, ids[-DEDUP_WINDOW:])
-        except Exception as exc:  # noqa: BLE001 —— 闸门自身故障不应阻断写入
-            logger.warning("记忆去重查询失败，跳过去重: %s", exc)
-            return False
-
-        probe = f"{user_msg}\n{ai_msg}"
-        for row in rows:
-            existing = f"{row.get('user_msg', '')}\n{row.get('ai_msg', '')}"
-            if not existing.strip():
-                continue
-            ratio = difflib.SequenceMatcher(None, probe, existing).ratio()
-            if ratio > DEDUP_RATIO:
-                return True
-        return False
+            rid, inserted = self._storage.save_memory(
+                persona_id=persona, user_msg=user, ai_msg=ai, kind=kind,
+                keywords=payload.get("keywords") or [], topics=payload.get("topics"),
+                category=payload.get("category", "日常"), emotion=payload.get("emotion", ""),
+                significance=0.8 if source == "remember" else float(payload.get("significance", 0.5)),
+                session_id=payload.get("session_id", ""), source_time=payload.get("source_time", ""),
+                entities=payload.get("entities"), owner_id=contact_id,
+                visibility="private" if source == "slang" else payload.get("visibility", "shared"),
+                daily_limit=DAILY_FACT_QUOTA if kind == "fact" else DAILY_UTTERANCES,
+                monthly_limit=None if kind == "fact" else MONTHLY_MEMORIES,
+                on_decision=record_decision,
+            )
+        except Exception:
+            return result("error")
+        if rid is None:
+            return result(decision if decision in ("daily_cap", "monthly_cap") else "error")
+        return result("accepted" if inserted else (decision or "duplicate"), rid)

@@ -305,7 +305,8 @@ async def learn_due(chat_manager, persona_name: str,
             meaning = " ".join(meaning.split())
             sample = " ".join(sample.split())[:30]
             try:
-                storage.save_memory(
+                from .write_gate import WriteGate
+                inserted, _, _ = WriteGate(storage).admit_memory(dict(
                     persona_id=persona_name,
                     user_msg=f"本群用语「{term}」",
                     ai_msg=(f"（这里的「{term}」是网络用语，意思是：{meaning}）"
@@ -317,10 +318,8 @@ async def learn_due(chat_manager, persona_name: str,
                     category=SLANG_CATEGORY,
                     significance=0.6,
                     session_id=session_id,
-                    owner_id=contact_id,
-                    visibility="private",
-                )
-                if any(row["keywords"].casefold() == term.casefold() for row in
+                ), contact_id, source="slang")
+                if inserted and any(row["keywords"].casefold() == term.casefold() for row in
                        matching_group_slang(storage, persona_name, contact_id, term)):
                     learned.append(term)
             except Exception as exc:  # noqa: BLE001

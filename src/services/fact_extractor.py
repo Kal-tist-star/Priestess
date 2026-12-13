@@ -113,6 +113,8 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
     主人从 QQ 说话时就查不到桌面端刚写的事实。调用方必须给值。
     返回实际保存的指纹列表(供调用方并入已见集合)。
     """
+    from .write_gate import WriteGate
+    gate = WriteGate(storage)
     saved_fps = []
     # S5′（2026-12-10）日配额：原来没有上限 —— 一轮最多 3 条，一天 300 轮
     # 就是 900 条，每条都参与检索、都在争 prompt 里的位置。取大鱼默认的
@@ -132,7 +134,7 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
         kw = extract_keywords(fact)
         category = determine_category(kw.get("entities", {}),
                                       set(kw.get("topics", [])))
-        storage.save_memory(
+        inserted, reason, _ = gate.admit_memory(dict(
             persona_id=persona,
             user_msg=fact,
             ai_msg=FACT_AI_MSG,
@@ -142,14 +144,13 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
             emotion="",
             significance=f.get("significance", 0.6),
             entities=kw.get("entities", {}),
-            owner_id=owner_id,
-            # S1（2026-12-10）：这里显式声明"我写的是事实"，不再靠
-            # user_msg 以「用户」开头这个隐式契约（见 storage_memory._source_weight）。
-            kind="fact",
-            **({'session_id': session_id, 'source_time': source_time} if source_time else {}),
-        )
-        saved_fps.append(fingerprint(fact))
-        left -= 1
+            session_id=session_id, source_time=source_time,
+        ), owner_id, source="extract")
+        if inserted:
+            saved_fps.append(fingerprint(fact))
+            left -= 1
+        elif reason == "daily_cap":
+            break
     return saved_fps
 
 

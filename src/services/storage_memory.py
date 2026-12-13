@@ -5,7 +5,10 @@
 
 
 import difflib
+import hashlib
 import json
+import re
+from contextlib import contextmanager
 
 
 from datetime import datetime
@@ -26,6 +29,41 @@ logger = get_logger(__name__)
 # evidence_count 累加。阈值与窗口由 write_gate 复用，别在两处各写一份。
 WRITE_DEDUP_RATIO = 0.92
 WRITE_DEDUP_WINDOW = 200
+
+
+# 相似度本身无法分辨“周三/周四”“爱吃/不爱吃”。只把空白、
+# 语气标点和独立语气词当作可忽略差异。保留数字符号、否定和具体值。
+_PAUSE = re.compile(r"[\s，。！？、；：…~!?]+")
+_FILLER = re.compile(r"^(?:嗯+|呃+|唔+)[，、。！\s]+|[，、。！\s]+(?:嗯+|呃+|唔+)$")
+
+
+def _memory_excerpt(text):
+    """保留两端供召回，省略号占一个字符。查重使用截取前的全文。"""
+    return text if len(text) <= 200 else text[:99] + "…" + text[-100:]
+
+
+def _same_wording(text):
+    return _PAUSE.sub("", _FILLER.sub("", text.strip()))
+
+
+def _duplicate_reason(old_user, old_ai, user, ai):
+    if old_user == user and old_ai == ai:
+        return "duplicate"
+    if (_same_wording(old_user) != _same_wording(user)
+            or _same_wording(old_ai) != _same_wording(ai)):
+        return None
+    if _PAUSE.sub("", old_user) == _PAUSE.sub("", user) and _PAUSE.sub("", old_ai) == _PAUSE.sub("", ai):
+        return "duplicate"
+    ratio = difflib.SequenceMatcher(None, old_user + "\n" + old_ai,
+                                    user + "\n" + ai, autojunk=False).ratio()
+    if ratio > WRITE_DEDUP_RATIO:
+        return "duplicate"
+    return "merged" if ratio >= 0.80 else None
+
+
+def _merge_tags(old, new, limit):
+    values = [v for v in (old or "").split(",") if v]
+    return ",".join(list(dict.fromkeys(values + list(new or ())))[:limit])
 
 
 def _source_weight(row: dict) -> float:
@@ -86,257 +124,134 @@ class StorageMemoryMixin:
         except Exception:
             return 0
 
+    @contextmanager
+    def _memory_transaction(self):
+        """写之前锁定候选与配额，异常回滚。禁止意外提交调用者的事务。"""
+        with self._get_connection() as conn:
+            if conn.in_transaction:
+                raise RuntimeError("memory write requires an independent transaction")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+
     def save_memory(self, persona_id: str, user_msg: str, ai_msg: str,
-
-
                     keywords: list, topics: list = None, category: str = "日常",
-
-
                     emotion: str = "", significance: float = 0.5,
-
-
                     session_id: str = "", entities: dict = None,
                     owner_id: str = None, visibility: str = "shared", source_time: str = "",
-                    kind: str = "utterance"):
+                    kind: str = "utterance", *, daily_limit=None, monthly_limit=None,
+                    on_decision=None):
+        """原子查重、检查配额并写入。返回 (id, inserted)，失败为 (None, False)。
 
-
-        """保存一条对话记忆到 memories 表
-
-
-
-
-
-        Args:
-
-
-            persona_id: 人设名称
-
-
-            user_msg: 用户消息（截取200字）
-
-
-            ai_msg: AI回复（截取200字）
-
-
-            keywords: 关键词列表
-
-
-            topics: 话题标签列表
-
-
-            category: 主分类（人名/地名/爱好/偏好/事件/习惯/食物/娱乐/健康/学习/工作/感情/科技/日常）
-
-
-            emotion: 情感标签
-
-
-            significance: 重要性 0.0~1.0
-
-
-            session_id: 会话ID
-
-
-            entities: 实体分类字典 {"人名": [...], "地名": [...], ...}
-
-            owner_id: 这条记忆"关于谁" —— 'owner:<persona>' / 'qq:<uin>' /
-                'world:<persona>'。None 表示未归属（按迁移前行为，对所有
-                对话可见）。**归属由调用方（inbox.contact_id）决定，不由内容推断**。
-
-            visibility: 'shared' 任何对话可引用 / 'private' 只在与 owner_id
-                本人对话时可见。
-
-
+        on_decision 在同一事务内确认收件箱。外层 _get_connection 只复用连接，
+        内层 sqlite 上下文负责提交与异常回滚，不能在写入回执前提前 commit。
         """
-
-
-        memory_id = None
         try:
-
-
-            # 将实体也合并到关键词中，提升检索命中率
-
-
             all_keywords = list(keywords)
-
-
-            if entities:
-
-
-                for entity_list in entities.values():
-
-
-                    all_keywords.extend(entity_list)
-
-
-            # 去重
-
-
+            for values in (entities or {}).values():
+                all_keywords.extend(values)
             all_keywords = list(dict.fromkeys(all_keywords))[:15]
+            kind = kind or "utterance"
+            visibility = visibility or "shared"
+            digest = None
+            if max(len(user_msg), len(ai_msg)) > 200:
+                # 用 JSON 分隔双方原文，避免同一串文字分属不同说话人时碰撞。
+                raw = json.dumps([user_msg, ai_msg], ensure_ascii=False, separators=(",", ":"))
+                digest = hashlib.sha256(raw.encode("utf-8")).digest()
+                user_msg, ai_msg = _memory_excerpt(user_msg), _memory_excerpt(ai_msg)
+            with self._memory_transaction() as conn:
+                rows = conn.execute(
+                    "SELECT id,user_msg,ai_msg,keywords,topics,f.digest FROM memories "
+                    "LEFT JOIN memory_long_fingerprints f ON f.memory_id=memories.id "
+                    "WHERE persona_id=? AND owner_id IS ? AND COALESCE(kind,'utterance')=? "
+                    "AND COALESCE(visibility,'shared')=? ORDER BY id DESC LIMIT ?",
+                    (persona_id, owner_id, kind, visibility, WRITE_DEDUP_WINDOW))
+                for rid, old_user, old_ai, old_keys, old_topics, old_digest in rows:
+                    if digest is not None or old_digest is not None:
+                        # 展示片段相同并不能证明全文相同。无指纹的旧行不与长文合并。
+                        reason = "duplicate" if digest == old_digest else None
+                    else:
+                        reason = _duplicate_reason(old_user, old_ai, user_msg, ai_msg)
+                    if reason:
+                        conn.execute(
+                            "UPDATE memories SET evidence_count=COALESCE(evidence_count,0)+1, "
+                            "significance=MAX(COALESCE(significance,0),?), keywords=?, topics=? WHERE id=?",
+                            (significance, _merge_tags(old_keys, all_keywords, 15),
+                             _merge_tags(old_topics, topics, 5), rid))
+                        if on_decision:
+                            on_decision(conn, reason)
+                        return rid, False
 
+                now = datetime.now()
+                # 同一事务内复核；计数查询失败时回滚，不按零条继续写入。
+                if daily_limit is not None and conn.execute(
+                        "SELECT COUNT(*) FROM memories WHERE persona_id=? AND timestamp>=? AND kind=?",
+                        (persona_id, now.date().isoformat(), kind)).fetchone()[0] >= daily_limit:
+                    if on_decision:
+                        on_decision(conn, "daily_cap")
+                    return None, False
+                if monthly_limit is not None and conn.execute(
+                        "SELECT COUNT(*) FROM memories WHERE persona_id=? AND timestamp>=?",
+                        (persona_id, now.date().replace(day=1).isoformat())).fetchone()[0] >= monthly_limit:
+                    if on_decision:
+                        on_decision(conn, "monthly_cap")
+                    return None, False
 
-
-
-
-            with self._get_connection() as conn:
-
-
-                cursor = conn.cursor()
-
-
-                # 写入近似去重：同 persona / 同归属 / 同 kind 的最近 N 条里，
-                # 有内容相似度超过阈值的就只累加 evidence_count，不新增行。
-                # `owner_id IS ?` 连 NULL 一起比（SQLite 的 IS 对 NULL 安全）。
-                probe = f"{user_msg}\n{ai_msg}"
-                cursor.execute(
-                    "SELECT id, user_msg, ai_msg, evidence_count, significance FROM memories "
-                    "WHERE persona_id = ? AND (owner_id IS ?) AND COALESCE(kind,'utterance') = ? "
-                    "ORDER BY id DESC LIMIT ?",
-                    (persona_id, owner_id, kind or "utterance", WRITE_DEDUP_WINDOW))
-                for _row in cursor.fetchall():
-                    _existing = f"{_row[1] or ''}\n{_row[2] or ''}"
-                    if difflib.SequenceMatcher(None, probe, _existing).ratio() > WRITE_DEDUP_RATIO:
-                        cursor.execute(
-                            "UPDATE memories SET evidence_count = COALESCE(evidence_count,0)+1, "
-                            "significance = MAX(COALESCE(significance,0), ?) WHERE id = ?",
-                            (significance, _row[0]))
-                        conn.commit()
-                        return (_row[0], False)
-
-
-                cursor.execute("""
-
-
+                cur = conn.execute("""
                     INSERT INTO memories
-
-
                     (persona_id, user_msg, ai_msg, keywords, topics, category, emotion,
-
-
-                     significance, timestamp, session_id, entity_tags,
-                     owner_id, visibility, kind)
-
-
+                     significance, timestamp, session_id, entity_tags, owner_id, visibility, kind)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-
-
-                """, (
-
-
-                    persona_id,
-
-
-                    user_msg[:200],
-
-
-                    ai_msg[:200],
-
-
-                    ",".join(all_keywords),
-
-
-                    ",".join(topics[:5]) if topics else "",
-
-
-                    category,
-
-
-                    emotion,
-
-
-                    significance,
-
-
-                    datetime.now().isoformat(),
-
-
-                    session_id,
-
-
-                    json.dumps(entities, ensure_ascii=False) if entities else "{}",
-
-
-                    owner_id,
-
-
-                    visibility or "shared",
-                    kind or "utterance",
-
-
-                ))
-
-
-                memory_id = cursor.lastrowid
+                """, (persona_id, user_msg, ai_msg, ",".join(all_keywords),
+                      ",".join(topics[:5]) if topics else "", category, emotion, significance,
+                      now.isoformat(), session_id, json.dumps(entities or {}, ensure_ascii=False),
+                      owner_id, visibility, kind))
+                memory_id = cur.lastrowid
+                if digest is not None:
+                    conn.execute("INSERT INTO memory_long_fingerprints(memory_id,digest) VALUES (?,?)",
+                                 (memory_id, digest))
                 if source_time:
-                    conn.execute("INSERT INTO memory_origins VALUES (?, ?)",
-                                 (cursor.lastrowid, source_time))
-                conn.commit()
+                    conn.execute("INSERT INTO memory_origins VALUES (?, ?)", (memory_id, source_time))
 
-
-
-
-
-                # 容量管理：每人设最多保留 50000 条记忆
-
-
-                # FTS5 倒排索引下，50K 条查询仍 <1ms
-
-
-                cursor.execute("""
-
-
-                    SELECT COUNT(*) FROM memories WHERE persona_id = ?
-
-
-                """, (persona_id,))
-
-
-                count = cursor.fetchone()[0]
-
-
-                if count > 50000:
-
-
-                    # 删除重要性最低的旧记忆，保留 40000 条
-
-
-                    cursor.execute("""
-
-
-                        DELETE FROM memories WHERE persona_id = ?
-
-
-                        AND id NOT IN (
-
-
+                # 延续既有容量管理：超过 5 万条时保留重要性最高的 4 万条。
+                if conn.execute("SELECT COUNT(*) FROM memories WHERE persona_id=?",
+                                (persona_id,)).fetchone()[0] > 50000:
+                    conn.execute("""
+                        DELETE FROM memories WHERE persona_id = ? AND id NOT IN (
                             SELECT id FROM memories WHERE persona_id = ?
-
-
-                            ORDER BY significance DESC, timestamp DESC
-
-
-                            LIMIT 40000
-
-
-                        )
-
-
+                            ORDER BY significance DESC, timestamp DESC LIMIT 40000)
                     """, (persona_id, persona_id))
+                if on_decision:
+                    on_decision(conn, "accepted")
+            return memory_id, True
+        except Exception as exc:
+            logger.warning("保存记忆失败: %s", type(exc).__name__)
+            return None, False
 
-
-                    conn.commit()
-
-
-        except Exception as e:
-
-
-            logger.warning(f"保存记忆失败: {e}")
-            return (None, False)
-
-
-
-
-
-        return (memory_id, True)
+    def set_memory_entities(self, memory_id, entities, *, persona_id, owner_id):
+        """只向同人设、同归属的原话回填非空实体，保留已有值。"""
+        if not memory_id or not entities or not owner_id:
+            return False
+        with self._memory_transaction() as conn:
+            row = conn.execute(
+                "SELECT entity_tags,keywords FROM memories WHERE id=? AND persona_id=? "
+                "AND owner_id=? AND kind='utterance'", (memory_id, persona_id, owner_id)).fetchone()
+            if not row:
+                return False
+            tags = json.loads(row[0] or "{}")
+            added = []
+            for key, group in entities.items():
+                if not isinstance(group, list):
+                    continue
+                values = [v.strip() for v in group if isinstance(v, str) and v.strip()]
+                if values:
+                    tags[key] = list(dict.fromkeys(tags.get(key, []) + values))[:5]
+                    added.extend(values)
+            if not added:
+                return False
+            conn.execute("UPDATE memories SET entity_tags=?,keywords=? WHERE id=?",
+                         (json.dumps(tags, ensure_ascii=False), _merge_tags(row[1], added, 15), memory_id))
+            return True
 
     def _owner_filter_sql(self, persona_id: str, owner_id: str):
         """记忆归属的 SQL 片段 → (子句, 参数)

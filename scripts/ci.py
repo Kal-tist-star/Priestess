@@ -310,6 +310,8 @@ FAST = (
     # 第 1B 批（2026-12-11）：写入近似去重门禁，tmp_path 造库 + 纯 difflib，
     # 3 用例 / 1.3s，不碰 Qt 不联网。
     "test_memory_write_dedupe.py",
+    # 第 2A 批：AST 扫描 src，防止绕过 WriteGate 直接写入记忆。
+    "test_memory_write_single_owner.py",
     # 第 1C 批（2026-12-11）：三条埋点门禁，纯逻辑 / tmp_path，不建窗口。
     "test_perf_turn_log.py",
     # 知识图谱数据层(2026-10-29): 24 用例 / 1.3s，纯逻辑 + tmp_path 造库，不建窗口。
