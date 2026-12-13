@@ -12,6 +12,7 @@ NameError，**正常回复被 except 吞掉换成错误消息**。当时 470 测
 """
 import asyncio
 import types
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -111,10 +112,13 @@ def test_fish_adapts_casual_replies_to_the_contact_across_sessions(tmp_path, mon
     monkeypatch.setattr(tool_reply, "reply_with_tools", reply)
     contact = "qq:100031"
     historical = ChatSession("old-banter", "旧闲聊", "大肥鱼", metadata={"contact_id": contact})
+    # 查询只取时间严格早于本轮的消息。批量造数据时，系统时钟可能还没跳到下一刻。
+    sent_at = datetime.now() - timedelta(minutes=10)
     for content in ("电梯提前关门，鉴定为赶着下班。", "好活，面包烤了一边。",
                     "《雨伞》今日开播，出门就天晴。", "加购鸡蛋应该颁个奖。"):
-        historical.add_message(ChatMessage("user", content))
-        historical.add_message(ChatMessage("assistant", "说得也对。"))
+        historical.add_message(ChatMessage("user", content, timestamp=sent_at))
+        historical.add_message(ChatMessage("assistant", "说得也对。", timestamp=sent_at + timedelta(seconds=1)))
+        sent_at += timedelta(minutes=1)
     assert cm.storage.save_session(historical)
 
     async def fresh_reply(contact_id, text):
