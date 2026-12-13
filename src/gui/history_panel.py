@@ -16,6 +16,7 @@ from .icons import IconProvider
 from .toast import Toast
 from .desktop_session_ui import prepare_navigation, create_session, allow_history_mutation
 from ..utils.logger import get_logger
+from ..utils import perf_log
 
 logger = get_logger(__name__)
 
@@ -222,6 +223,7 @@ class HistoryPanelMixin:
 
     def _on_history_item_clicked(self, item):
         """双击切换到选中的会话"""
+        timing = perf_log.begin_switch("history")
         session_id = item.data(Qt.ItemDataRole.UserRole)
         if not session_id:
             return
@@ -236,8 +238,7 @@ class HistoryPanelMixin:
                 return
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
-            self.chat_view.mark_switch_start("history")
-            self.chat_view.load_messages()
+            self.chat_view.load_messages(switch=timing)
             self._update_persona_ui(session.persona_id)
             self._hide_history()
 

@@ -31,6 +31,11 @@ _SRC = os.path.join(_ROOT, "src")
 #   还原 —— 真实 project_root 还得给 assets/ 那些用。
 _TEST_LOG_DIR = Path(tempfile.mkdtemp(prefix="puresis_test_logs_"))
 
+# 仅替换 ChatManager 的 SQLite 路径仍会把角色 JSON、审计和自动备份
+# 写回应用目录。必须早于第一次导入 src，连同模块级缓存一起隔离。
+os.environ["PURESIS_DATA_ROOT"] = str(_TEST_LOG_DIR)
+os.environ["PURESIS_LOG_DIR"] = str(_TEST_LOG_DIR / "logs")
+
 
 def _pin_log_dir_to_tmp(log_dir: Path) -> None:
     """把 app 日志文件 handler 的落点钉到 log_dir(只换目录, 不复制原函数的形状)"""
@@ -87,6 +92,9 @@ def _puresis_logs_land_in_tmp():
     1 在 CI 上等价于红灯, 但看得见。
     """
     from src.utils.logger import get_logger
+    from src.utils.path_utils import data_root
+    if data_root().resolve() != (_TEST_LOG_DIR / "data").resolve():
+        pytest.exit("测试数据目录未隔离，停止以保护聊天、记忆与备份", returncode=1)
     get_logger(__name__)
     stale = [p for p in _app_log_files() if _TEST_LOG_DIR not in p.parents]
     if not _app_log_files() or stale:

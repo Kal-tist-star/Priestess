@@ -36,6 +36,7 @@ from ..core.api_client import APIClient
 from ..core.chat_manager import ChatManager
 from ..services.notification_service import NotificationService
 from ..utils.path_utils import project_root
+from ..utils import perf_log
 from .history_panel import HistoryPanelMixin
 from .background_wiring import BackgroundWiringMixin
 from .persona_qq_card import PersonaQqCardMixin
@@ -1099,6 +1100,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
 
     def _on_persona_card_clicked(self, persona_name: str):
         """点击角色卡片——切换人设（带动画过渡）"""
+        timing = perf_log.begin_switch("persona")
         if self.chat_manager.current_session and self.chat_manager.current_session.persona_id == persona_name:
             return
 
@@ -1106,7 +1108,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
             return
 
         # 淡出动画 → 切换 → 淡入动画
-        self._animate_persona_transition(persona_name)
+        self._animate_persona_transition(persona_name, timing)
 
         # 切换表情包
         try:
@@ -1141,7 +1143,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
             return
         self._on_persona_card_clicked(personas[index].name)
 
-    def _animate_persona_transition(self, persona_name: str):
+    def _animate_persona_transition(self, persona_name: str, timing=None):
         """角色切换过渡动画：头部淡出 → 切换数据 → 头部淡入
 
         两段时长见 `PERSONA_FADE_OUT_MS` / `PERSONA_FADE_IN_MS`(合计即
@@ -1177,8 +1179,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
                 return
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
-            self.chat_view.mark_switch_start("persona")
-            self.chat_view.load_messages()
+            self.chat_view.load_messages(switch=timing)
             self._update_persona_ui(persona_name)
             fade_in.start()
 

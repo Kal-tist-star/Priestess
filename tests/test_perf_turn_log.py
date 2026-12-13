@@ -88,7 +88,7 @@ def test_paint_counter_flushes_on_idle_and_after_cap(tmp_path, monkeypatch):
     """滚动计数：空闲一结算，持续重绘最多 2s 也必须落盘（否则热 UI 下永不写）。"""
     import time as _t
 
-    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtCore import QEvent, QObject, pyqtSignal
 
     from src.gui.chat_view import _PaintCounter
 
@@ -98,8 +98,25 @@ def test_paint_counter_flushes_on_idle_and_after_cap(tmp_path, monkeypatch):
     pc = _PaintCounter(vp, lambda: "大肥鱼")
     paint = QEvent(QEvent.Type.Paint)
 
-    for _ in range(3):
+    class Bar(QObject):
+        actionTriggered = pyqtSignal(int)
+
+        def value(self):
+            return 0
+
+        def sliderPosition(self):
+            return 1
+
+    bar = Bar()
+    bar.actionTriggered.connect(pc.scroll_action)
+
+    def scroll_frame():
+        bar.actionTriggered.emit(1)
         pc.eventFilter(vp, paint)
+
+    for _ in range(3):
+        scroll_frame()
+        pc.eventFilter(vp, paint)  # 同一动作之后的装饰重绘不能多算
     pc._flush()  # 计时器到点的替身（不真等 300ms）
     rows = _rows(tmp_path / "perf_gui.jsonl")
     assert len(rows) == 1
@@ -107,8 +124,8 @@ def test_paint_counter_flushes_on_idle_and_after_cap(tmp_path, monkeypatch):
     assert rows[0]["paints"] == 3
 
     for _ in range(2):
-        pc.eventFilter(vp, paint)
+        scroll_frame()
     pc._first = _t.perf_counter() - 3.0
-    pc.eventFilter(vp, paint)
+    scroll_frame()
     rows = _rows(tmp_path / "perf_gui.jsonl")
     assert len(rows) == 2 and rows[1]["paints"] == 3

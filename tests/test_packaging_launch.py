@@ -121,6 +121,9 @@ def test_logger_falls_back_to_temp_dir(tmp_path):
     body = textwrap.dedent(
         f'''
         import os, sys, pathlib, tempfile
+        # 本探针自建临时应用根、用户目录和回落路径。继承 pytest 的数据根
+        # 会直接绕过下方故意设置的不可写 logs 文件。
+        os.environ.pop("PURESIS_DATA_ROOT", None)
         # 把用户目录也钉进 tmp，避免这条测试真的往 %LOCALAPPDATA% 里写日志
         os.environ["LOCALAPPDATA"] = {str(fake_local)!r}
         os.environ["APPDATA"] = {str(fake_local / "roaming")!r}

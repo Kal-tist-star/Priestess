@@ -4,8 +4,16 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
+from time import perf_counter
 
 ENABLED = os.environ.get("PURESIS_PERF") == "1"
+
+
+def begin_switch(how: str) -> dict | None:
+    """每次点击独立计时。取消或失败时随调用栈丢弃，成功后再填目标会话。"""
+    if ENABLED:
+        return {"kind": "switch", "how": how, "t_click": perf_counter()}
+    return None
 
 
 def log_dir() -> Path:

@@ -2,6 +2,8 @@
 
 只构造真实 ChatView；复用离线 fixture，不启动 MainWindow 后台服务。
 """
+import json
+from time import perf_counter
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -17,6 +19,85 @@ from src.models.chat_message import ChatMessage, ChatSession
 
 chat = rendering_tests.chat
 qapp = rendering_tests.qapp
+main_window = rendering_tests.main_window
+
+
+@pytest.fixture
+def perf_dir(tmp_path, monkeypatch):
+    from src.utils import perf_log
+    monkeypatch.setattr(perf_log, "ENABLED", True)
+    monkeypatch.setenv("PURESIS_LOG_DIR", str(tmp_path))
+    return tmp_path
+
+
+def test_perf_scroll_requires_scrolling(perf_dir, chat):
+    """只重绘或程序定位不计滚动。删掉输入判定就会在第一次断言失败。"""
+    from PyQt6.QtWidgets import QAbstractSlider
+
+    _seed(chat, 20, settle=650)
+    bar = chat.scroll.verticalScrollBar()
+    assert bar.maximum() > 100
+    log = perf_dir / 'perf_gui.jsonl'
+    chat._set_scroll_value(0)
+    for _ in range(6):
+        chat.scroll.viewport().update()
+        QTest.qWait(60)
+    chat._paint_counter._flush()  # 空闲界面仍可能重绘，强制结算这段样本
+    assert not log.exists()
+    for _ in range(4):
+        bar.triggerAction(QAbstractSlider.SliderAction.SliderSingleStepAdd)
+        QTest.qWait(40)
+    assert bar.value() > 0
+    QTest.qWait(400)
+    row, = map(json.loads, log.read_text(encoding='utf-8').splitlines())
+    assert row['kind'] == 'scroll' and row['paints'] >= 2 and row['fps'] > 0
+
+
+def test_perf_history_waits_for_paint(perf_dir, chat, monkeypatch):
+    """把计时起点挪到查库后，或使用零延时回调冒充首帧，都会失败。"""
+    from src.gui.history_panel import HistoryPanelMixin
+
+    _seed(chat, 2)
+    target = ChatSession('target', '目标会话', '银狼')
+    manager = chat.chat_manager
+    assert manager.storage.save_session(target)
+    manager.persona_manager = SimpleNamespace(get_persona_names=lambda: ['银狼'])
+    manager._cfg = chat.config_manager
+    reads = []
+
+    def load(_):
+        reads.append(perf_counter())
+        return target
+
+    monkeypatch.setattr(manager.storage, 'load_session', load)
+    host = SimpleNamespace(chat_manager=manager, chat_view=chat,
+                           _update_persona_ui=lambda _: None, _hide_history=lambda: None)
+    vp = chat.scroll.viewport()
+    vp.setUpdatesEnabled(False)
+    HistoryPanelMixin._on_history_item_clicked(host, SimpleNamespace(data=lambda _: 'target'))
+    QTest.qWait(50)
+    log = perf_dir / 'turn.jsonl'
+    assert not log.exists()
+    resume = perf_counter()
+    vp.setUpdatesEnabled(True)
+    QTest.qWait(100)
+    row = json.loads(log.read_text(encoding='utf-8'))
+    assert row['session_id'] == 'target' and row['how'] == 'history'
+    assert row['t_click'] <= reads[0] <= row['t_loaded'] <= resume <= row['t_first_paint']
+
+
+def test_perf_persona_includes_fade_out(perf_dir, main_window):
+    """若在淡出后才取 t_click，起点就会晚于点击处理函数返回。"""
+    win = main_window
+    target = next(p.name for p in win.persona_manager.get_all_personas()
+                  if p.name != win.chat_manager.current_session.persona_id)
+    before = perf_counter()
+    win._on_persona_card_clicked(target)
+    returned = perf_counter()
+    QTest.qWait(650)
+    row = json.loads((perf_dir / 'turn.jsonl').read_text(encoding='utf-8'))
+    assert row['persona'] == target and row['how'] == 'persona'
+    assert before <= row['t_click'] <= returned <= row['t_loaded'] <= row['t_first_paint']
 
 
 def _rows(view):
