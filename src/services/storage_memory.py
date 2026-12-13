@@ -238,19 +238,34 @@ class StorageMemoryMixin:
                 "AND owner_id=? AND kind='utterance'", (memory_id, persona_id, owner_id)).fetchone()
             if not row:
                 return False
-            tags = json.loads(row[0] or "{}")
-            added = []
+            try:
+                tags = json.loads(row[0] or "{}")
+            except (ValueError, RecursionError):
+                return False
+            if not isinstance(tags, dict):
+                return False
+            changed = False
             for key, group in entities.items():
                 if not isinstance(group, list):
                     continue
                 values = [v.strip() for v in group if isinstance(v, str) and v.strip()]
                 if values:
-                    tags[key] = list(dict.fromkeys(tags.get(key, []) + values))[:5]
-                    added.extend(values)
-            if not added:
+                    existing = tags.get(key, [])
+                    if not isinstance(existing, list):
+                        existing = []
+                    old = [v for v in existing if isinstance(v, str)]
+                    limit = 8 if key == "关键词" else 5
+                    tags[key] = list(dict.fromkeys(values + old))[:limit]
+                    changed = True
+            if not changed:
                 return False
+            # 两个后台任务顺序不定。实体始终优先于分词，避免已有 15 个关键词时回填失效。
+            from .keyword_extractor import ENTITY_TYPES
+            priority = [v for key in (*ENTITY_TYPES, "关键词") if isinstance(tags.get(key), list)
+                        for v in tags[key] if isinstance(v, str)]
+            keywords = _merge_tags(",".join(priority), (row[1] or "").split(","), 15).rstrip(",")
             conn.execute("UPDATE memories SET entity_tags=?,keywords=? WHERE id=?",
-                         (json.dumps(tags, ensure_ascii=False), _merge_tags(row[1], added, 15), memory_id))
+                         (json.dumps(tags, ensure_ascii=False), keywords, memory_id))
             return True
 
     def _owner_filter_sql(self, persona_id: str, owner_id: str):

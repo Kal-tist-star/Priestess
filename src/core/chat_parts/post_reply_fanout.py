@@ -74,6 +74,8 @@ class PostReplyFanoutMixin:
 
 
         # 保存到记忆数据库（关键词 + 分类索引）
+        memory_id = None
+        owner = _scope or self._owner_contact_id(persona.name)
 
         try:
 
@@ -99,13 +101,17 @@ class PostReplyFanoutMixin:
             )
 
             from ...services.write_gate import WriteGate
-            WriteGate(self.storage).admit_memory(dict(
+            _, _, memory_id = WriteGate(self.storage).admit_memory(dict(
                 persona_id=persona.name, user_msg=last_user_msg.content, ai_msg=clean_text,
                 keywords=kw_result["keywords"], topics=kw_result.get("topics", []),
                 category=category, emotion=user_emotion.discrete, significance=significance,
                 session_id=self.current_session.id, source_time=last_user_msg.timestamp.isoformat(),
                 entities=kw_result.get("entities", {}),
-            ), _scope or self._owner_contact_id(persona.name))
+            ), owner)
+            if memory_id is not None:
+                from ...services.fact_extractor import index_dialogue
+                self._spawn(index_dialogue(self.storage, memory_id, persona.name, owner,
+                                           last_user_msg.content))
         except Exception:
             logger.debug("原话记忆写入失败", exc_info=True)
 
@@ -282,12 +288,12 @@ class PostReplyFanoutMixin:
         # 每10轮对话触发AI记忆总结 + 每20轮触发自我反思
 
         from ...utils.contact_ids import is_owner_contact
-        owner = is_owner_contact(_scope, persona.name)
-        if owner and exchange_count % 10 == 0:
+        is_owner = is_owner_contact(_scope, persona.name)
+        if is_owner and exchange_count % 10 == 0:
 
             self._spawn(self._ai_summarize_memories(persona.name))
 
-        if owner and exchange_count % 20 == 0:
+        if is_owner and exchange_count % 20 == 0:
 
             self._spawn(self._ai_self_reflection(persona.name, response_text))
 
@@ -350,7 +356,6 @@ class PostReplyFanoutMixin:
             from ...services import fact_extractor
 
             # 事实指纹也按联系人隔离，不能因 A 已经记过而跳过 B 的同一句话。
-            owner = _scope or self._owner_contact_id(persona.name)
             if not hasattr(self, "_fact_fingerprints"):
                 self._fact_fingerprints = {}
             seen_fps = self._fact_fingerprints.setdefault((persona.name, owner), set())
@@ -363,7 +368,7 @@ class PostReplyFanoutMixin:
 
                     last_user_msg.content, clean_text, self.storage,
 
-                    seen=seen_fps,
+                    seen=seen_fps, memory_id=memory_id,
                     session_id=self.current_session.id, source_time=last_user_msg.timestamp.isoformat(),
 
                     owner_id=owner,

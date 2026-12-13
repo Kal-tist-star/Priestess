@@ -23,8 +23,11 @@ episodic（情景记忆）与 storage（记忆库）两条路共用这一把尺�
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Dict, Iterable, List
+
+from .keyword_extractor import ENTITY_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,7 @@ def is_used(reply: str, tokens: Iterable[str]) -> bool:
 
 def row_tokens(row: Dict) -> List[str]:
     """从一条记忆行里取独特词。keywords/topics/entities 都是写库时抽好的。"""
+    row = dict(row)  # SQLite Row 没有 get 方法。
     tokens: List[str] = []
 
     def _split(val) -> List[str]:
@@ -72,15 +76,22 @@ def row_tokens(row: Dict) -> List[str]:
 
     tokens.extend(_split(row.get("keywords")))
     tokens.extend(_split(row.get("topics")))
-    entities = row.get("entities") or {}
-    if isinstance(entities, dict):
-        for group in entities.values():
-            tokens.extend(_split(group))
+    for entities in (row.get("entities"), row.get("entity_tags")):
+        if isinstance(entities, str):
+            try:
+                entities = json.loads(entities)
+            except (ValueError, RecursionError):
+                continue
+        if isinstance(entities, dict):
+            for group in entities.values():
+                if isinstance(group, (list, tuple)):
+                    tokens.extend(v for v in group if isinstance(v, str))
     # 去重保序
     seen = set()
     out = []
     for t in tokens:
-        if t not in seen:
+        t = t.strip()
+        if t and t not in ENTITY_TYPES and t != "关键词" and t not in seen:
             seen.add(t)
             out.append(t)
     return out

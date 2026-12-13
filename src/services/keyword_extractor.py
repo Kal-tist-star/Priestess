@@ -144,6 +144,33 @@ _CATEGORY_PRIORITY = {
 
 # ── 主提取函数 ────────────────────────────────
 
+ENTITY_TYPES = ("人名", "地名", "事物", "事件")
+_GENERIC = frozenset("""
+    人名 地名 事物 事件 关键词 用户 主人 朋友 同事 同学 助手 大家 你们 我们 他们 她们 它们 自己
+    我 你 他 她 它 谁 这 那 今天 昨天 明天 这里 那里 去了 然后 还是 他说 她说 我说
+    这个 那个 这些 那些 什么 事情 东西 最近 时候 以后 之前 现在
+    可能 应该 已经 准备 打算 其实 真的 知道 就是 可以 这个人 那个人
+""".split())
+
+
+def meaningful_entity(value, category=None):
+    """丢掉空类别、代词、时间泛词和明显被截断的词组。"""
+    minimum = 1 if category == "事物" else 2
+    return (isinstance(value, str) and minimum <= len(value) <= 40 and value not in _STOP_WORDS
+            and value not in _GENERIC and not re.search(r"[,，。！？\n]", value)
+            and not value.endswith(("准备去", "打算去", "想要", "说要", "的", "了")))
+
+
+def dialogue_keywords(text):
+    """供后台补充原话索引，未安装 jieba 时保留原有规则结果。"""
+    try:
+        from jieba.analyse import extract_tags
+        words = extract_tags(text, topK=8, allowPOS=("n", "nr", "ns", "nt", "nz", "eng"))
+        return list(dict.fromkeys(w for w in words if meaningful_entity(w) and w in text))[:8]
+    except (ImportError, OSError, RuntimeError):
+        return []
+
+
 def extract_keywords(text: str) -> Dict[str, object]:
     """从文本中提取关键词、话题和实体分类
 
@@ -281,7 +308,7 @@ def _extract_names(text: str) -> Set[str]:
             if not any(c in name for c in "想有要是的了过着能会"):
                 names.add(name)
 
-    return names
+    return {name for name in names if meaningful_entity(name)}
 
 
 def _extract_places(text: str) -> Set[str]:
@@ -292,7 +319,7 @@ def _extract_places(text: str) -> Set[str]:
             place = match.group(1) if match.lastindex else match.group(0)
             if place and len(place) >= 2:
                 places.add(place)
-    return places
+    return {place for place in places if meaningful_entity(place)}
 
 
 def _extract_hobbies(text: str) -> Set[str]:
