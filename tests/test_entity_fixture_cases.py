@@ -148,7 +148,8 @@ def test_fixture_shape_and_coverage():
 
     covered = {category: 0 for category in ENTITY_TYPES}
     empty_facts = 0
-    assistant_only_name_cases = 0
+    assistant_only_case_ids = set()
+    name_contexts = {}
 
     for case in _CASES:
         assert _visible_len(case["user_msg"] + case["ai_msg"]) >= 24, case["id"]
@@ -174,13 +175,20 @@ def test_fixture_shape_and_coverage():
                 assert meaningful_entity(value, category), (
                     f"{case['id']} {category} 含无意义实体: {value}"
                 )
+                if category == "人名" and value in case["user_msg"]:
+                    name_contexts.setdefault(value, set()).add(case["user_msg"])
                 if value not in case["user_msg"]:
                     only_assistant.append(value)
+                    if category == "人名" and value in case["ai_msg"]:
+                        assistant_only_case_ids.add(case["id"])
+                        for item in facts:
+                            assert value not in item["fact"], (
+                                f"{case['id']} 助手提到的 {value} 被写进用户事实"
+                            )
         if only_assistant:
-            assistant_only_name_cases += 1
             for value in only_assistant:
                 assert value in case["excluded_entities"], (
-                    f"{case['id']} 助手独有名字 {value} 未登记为排除项"
+                    f"{case['id']} 助手独有实体 {value} 未登记为排除项"
                 )
 
         expected = case["expected_entities"]
@@ -193,6 +201,10 @@ def test_fixture_shape_and_coverage():
             assert value not in ENTITY_TYPES and value != "用户", case["id"]
 
     assert empty_facts >= 4, f"空事实样例只有 {empty_facts} 条"
-    assert assistant_only_name_cases >= 2, "助手独有名字的样例不足两条"
+    assert len(assistant_only_case_ids) >= 2, (
+        f"助手独有名字必须分布在至少两条不同样例: {assistant_only_case_ids}"
+    )
+    repeated_names = [name for name, contexts in name_contexts.items() if len(contexts) >= 2]
+    assert len(repeated_names) >= 2, f"不同语境同名不足两组: {repeated_names}"
     for category in ENTITY_TYPES:
         assert covered[category] >= 5, f"{category} 覆盖不足: {covered[category]}"

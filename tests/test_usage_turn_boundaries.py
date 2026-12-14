@@ -1,5 +1,5 @@
 from src.services.storage_service import StorageService
-from src.services.write_gate import WriteGate
+from src.services.write_gate import MIN_TEXT_LEN, WriteGate
 
 
 def _used_count(db, rid):
@@ -109,14 +109,22 @@ def test_short_dialogue_is_rejected_with_reason(tmp_path):
     db = StorageService(db_path=str(tmp_path / "fixture.db"))
     gate = WriteGate(db)
 
+    user_msg = "周末打算去西湖看摄影展，顺便拍照。"
+    ai_msg = "记得带相机。"
+    visible = len("".join((user_msg + ai_msg).split()))
+    assert visible == 23, f"用于钉门槛的对话应为 23 字，实际 {visible}"
+    assert MIN_TEXT_LEN == 24, f"门槛被改动: {MIN_TEXT_LEN}"
+
     ok, reason, rid = gate.admit_memory(
-        dict(
-            persona_id="角色",
-            user_msg="周末打算去西湖看摄影展，顺便拍照。",
-            ai_msg="记得带相机。",
-        ),
+        dict(persona_id="角色", user_msg=user_msg, ai_msg=ai_msg),
         "qq:D",
     )
     assert not ok
     assert reason == "short"
     assert rid is None
+
+    # 另一侧只补一字，防止实现把临界值也拒绝掉。
+    ok, reason, rid = gate.admit_memory(
+        dict(persona_id="角色", user_msg=user_msg, ai_msg="请" + ai_msg), "qq:D",
+    )
+    assert ok and rid is not None, reason
