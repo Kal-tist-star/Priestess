@@ -85,7 +85,25 @@ def _now_local() -> str:
 logger = logging.getLogger(__name__)
 
 # 记忆准入阈值（去重阈值/窗口与 storage 的写入侧共用，唯一真源在 storage_memory）
-MIN_TEXT_LEN = 24           # user_msg + ai_msg 少于这个字数不入库（"你好""在吗"这类）
+MIN_TEXT_LEN = 24  # 一般对话的去空白总长度。只有明确的用户短陈述可豁免。
+
+# 只匹配用户原话中完整的「归属 + 名称/位置 + 确定值」。不根据助手、
+# 实体标签或关键词补齐槽位，也不把原话升级为可取代旧值的 fact。
+_SHORT_STATEMENT = re.compile(
+    r"我(?:们)?(?:这边|的)?(?:"
+    r"(?:紧急联系人|联系人|对接人|(?:快递)?收件(?:人|名)|昵称|(?:项目)?代号|项目名称)"
+    r"(?:现在|目前)?(?:填的是|写的是|定成|改成|改为|换成|是|叫)"
+    r"(?P<name>[\u4e00-\u9fffA-Za-z]{2,12})"
+    r"|(?:合同|文件|证件|护照|钥匙|快递|包裹)(?:现在|目前)?(?:都)?"
+    r"(?:放在|存在|收在|寄到|送到)"
+    r"(?P<place>[\u4e00-\u9fffA-Za-z]{1,10}(?:柜子?|抽屉|架子?|箱子?|驿站|代收点|前台|办公室))"
+    r"(?:[，,](?:最[上下]|第[一二三四五六七八九十])层)?"
+    r")[。！!]?"
+)
+_UNCERTAIN_VALUE = re.compile(
+    r"谁|哪|什么|怎么|多少|为何|不|没|可能|大概|好像|也许|应该|还是|暂时|"
+    r"待定|待确认|未知|忘了|以前|那个|这个|原来|之前|别记|别存|别保存|[吗呢吧嘛么呀啊]$"
+)
 
 _QQ_SCOPE = """
     (:persona = '' OR kind <> 'incoming_msg' OR (
@@ -95,6 +113,11 @@ _QQ_SCOPE = """
         ) = :persona
     ))
 """
+
+
+def _explicit_short_statement(user: str) -> bool:
+    match = _SHORT_STATEMENT.fullmatch(user)
+    return bool(match and not _UNCERTAIN_VALUE.search(match["name"] or match["place"]))
 
 
 class WriteGate:
@@ -326,7 +349,8 @@ class WriteGate:
             if (not ai or ai == "[已读不回]" or payload.get("silence")
                     or (payload.get("metadata") or {}).get("silence")):
                 return result("silent")
-            if not user or len("".join((user + ai).split())) < MIN_TEXT_LEN:
+            short = len("".join((user + ai).split())) < MIN_TEXT_LEN
+            if not user or (short and not _explicit_short_statement(user)):
                 return result("short")
             if _is_meta_question(user) or (
                     user.endswith(("？", "?")) and not any((payload.get("entities") or {}).values())

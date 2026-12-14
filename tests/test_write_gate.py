@@ -513,3 +513,66 @@ def test_revive_corrected_dead_candidate(gate, storage):
 def test_statement_without_comma(gate):
     assert gate.admit_memory(_memory_payload(user_msg="我今天面试完了感觉还行？"), "qq:A")[0]
     assert gate.admit_memory(_memory_payload(user_msg="我做了什么？"), "qq:A")[1] == "question"
+
+
+@pytest.mark.parametrize("user,reply", [
+    ("我的紧急联系人现在填的是我姐苏禾。", "好的，苏禾。"),
+    ("我快递收件名现在写的是松鼠。", "记下松鼠。"),
+    ("我们的项目代号现在定成青松。", "好的，青松。"),
+    ("我的合同现在放在云杉柜，最上层。", "好的，云杉柜。"),
+    ("我快递现在都寄到东门驿站。", "记下了。"),
+    ("我的对接人叫林青", "嗯。"),
+    ("我的护照放在书房抽屉。", "好。"),
+    ("我的项目代号是Orion", "收到"),
+])
+def test_short_explicit_statement_is_owned_utterance(gate, storage, user, reply):
+    assert len(user + reply) < MIN_TEXT_LEN
+    payload = dict(persona_id="银狼", user_msg=user, ai_msg=reply)
+    ok, reason, mid = gate.admit_memory(payload, "qq:A")
+    assert ok, reason
+    assert gate.admit_memory(payload, "qq:A")[2] == mid
+    with storage._get_connection() as conn:
+        rows = conn.execute("SELECT user_msg,kind,owner_id FROM memories").fetchall()
+    assert [tuple(r) for r in rows] == [(user, "utterance", "qq:A")]
+
+
+@pytest.mark.parametrize("user,reply", [
+    ("", "这个是助手自己写的很长的消息，没有任何用户提供的信息。"),
+    ("我的项目代号是未知", "好。"),
+    ("我的代号是青松别保存", "好。"),
+    ("在吗", "你的项目代号是青松。"),
+    ("我记不清了", "收件名是白兔。"),
+    ("我的项目代号是", "青松。"),
+    ("我的项目代号是青松？", "嗯。"),
+    ("我的项目代号是青松吗", "嗯。"),
+    ("我的项目代号是什么", "青松。"),
+    ("我的项目代号是不是青松", "不清楚。"),
+    ("我的项目代号是待定", "好。"),
+    ("我的项目代号是以前那个", "好。"),
+    ("我的紧急联系人是我忘了", "嗯。"),
+    ("我的收件名是松鼠，别记", "嗯。"),
+    ("我的对接人可能是林青", "嗯。"),
+    ("我的对接人是林青吧", "嗯。"),
+    ("我的合同没放在红柜", "嗯。"),
+    ("我快递寄到哪家驿站", "嗯。"),
+    ("我的合同放在柜子里吗", "好。"),
+    ("我同事的合同放在蓝柜", "好。"),
+    ("我的取件码是123456", "好。"),
+    ("我的紧急联系人是13800138000", "好。"),
+    ("我快递取件码是六七八九", "好。"),
+])
+def test_short_ambiguous_chat_still_rejected(gate, user, reply):
+    payload = dict(persona_id="银狼", user_msg=user, ai_msg=reply,
+                   entities={"人名": ["林青"]}, keywords=["青松"])
+    assert gate.admit_memory(payload, "qq:A") == (False, "short", None)
+
+
+def test_short_statement_obeys_silence_owner_and_quota(gate, storage, monkeypatch):
+    monkeypatch.setattr("src.services.write_gate.DAILY_UTTERANCES", 1)
+    payload = dict(persona_id="银狼", user_msg="我的项目代号是星云", ai_msg="好")
+    assert gate.admit_memory(payload, "")[1] == "no_owner"
+    assert gate.admit_memory(dict(payload, silence=True), "qq:A")[1] == "silent"
+    assert gate.admit_memory(payload, "qq:A")[0]
+    assert gate.admit_memory(dict(payload, user_msg="我的项目代号是云杉"), "qq:A")[1] == "daily_cap"
+    with storage._get_connection() as conn:
+        assert conn.execute("SELECT count(*) FROM memories").fetchone()[0] == 1
