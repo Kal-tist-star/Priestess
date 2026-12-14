@@ -213,86 +213,8 @@ class MemoryService:
 
     def build_deep_context(self, persona: str, query: str = None,
                            storage=None) -> str:
-        """构建深度记忆上下文——结合结构化记忆和完整对话片段
-
-        Args:
-            persona: 人设名称
-            query: 当前用户消息（用于 RAG 排序，只挑相关的几段）
-            storage: StorageService 实例；None 时自建（兼容旧调用方）。
-                显式传入可避免「主链路写 A 库、这里读 B 库」的路径分裂
-                （2026-12-10 压测踩到：传了自定义 db_path 后这里读到空库，
-                整段深度回忆静默失效）。
-
-        2026-12-10 三处改动：
-        · limit 100 → 400（覆盖更长的历史，原来只摸到最近 100 条）
-        · 相关性：原来「重叠≥2 就收」然后取**过滤后时间最晚的 3 条**（跟
-          相关度无关）；现在按「重叠数优先、同分取更近」取前 5 条
-        · 整段加 1200 字符硬上限，防记忆段随轮次无限膨胀
-        """
-        parts = [self.build_context(persona, query=query)]
-        parts = [p for p in parts if p]  # 过滤空字符串
-
-        # 尝试从存储服务获取完整对话历史
-        try:
-            if storage is None:
-                from ..services.storage_service import StorageService
-                storage = StorageService()
-            exchanges = storage.get_all_messages_for_learning(persona, limit=400)
-            if exchanges and len(exchanges) > 5:
-                snippets = []
-                budget = 1200  # 记忆段字符硬上限：超了只裁不加
-                pushed: set = set()  # 同一句只推一次，别让复读吃掉预算
-
-                def _push(ex: dict) -> None:
-                    nonlocal budget
-                    key = (ex.get("user", ""), ex.get("ai", ""))
-                    if key in pushed:
-                        return
-                    block = (f"  他: {ex.get('user', '')[:80]}\n"
-                             f"  你: {ex.get('ai', '')[:80]}\n")
-                    if len(block) > budget:
-                        return
-                    pushed.add(key)
-                    budget -= len(block)
-                    snippets.append(block)
-
-                # RAG: 如果有 query，只保留与当前话题相关的对话
-                if query and len(query) > 2:
-                    query_chars = set(c for c in query
-                                      if c not in _QUERY_STOP and c.strip())
-                    scored = []
-                    for idx, ex in enumerate(exchanges):
-                        user_text = ex.get("user", "")
-                        overlap = sum(1 for c in query_chars if c in user_text)
-                        if overlap >= 2 or len(query_chars) < 3:
-                            scored.append((overlap, idx, ex))
-
-                    if scored:
-                        # 相关度优先；同分取更近的（idx 大）
-                        scored.sort(key=lambda t: (-t[0], -t[1]))
-                        picked = sorted(scored[:5], key=lambda t: t[1])
-                        snippets.append("相关的记忆：")
-                        for _ov, _idx, ex in picked:
-                            _push(ex)
-                else:
-                    # 无 query 时保持原有逻辑：最早 3 条 + 最近 5 条
-                    snippets.append("较早的对话片段：")
-                    for ex in exchanges[:3]:
-                        _push(ex)
-                    snippets.append("最近的对话：")
-                    for ex in exchanges[-5:]:
-                        _push(ex)
-
-                if len(snippets) > 1:
-                    parts.append(
-                        "## 你们的完整回忆\n"
-                        "（以下是过去的对话片段，只当背景；别把它们当成他现在的状态。）\n"
-                        + "\n".join(snippets))
-
-        except Exception:
-            pass  # 存储服务不可用时不影响基本功能
-
-        return "\n\n".join(parts)
+        """兼容旧签名。原话只经带归属与纠错过滤的检索入口进入提示词。"""
+        return self.build_context(persona, query=query)
 
     def get_memory(self, persona: str) -> dict:
         """公开方法：获取某个人设对用户的完整记忆（供UI展示）"""
@@ -479,12 +401,38 @@ class MemoryService:
                 mention.append(text)
         return mention, tone
 
-    def build_context(self, persona: str, query: str = None) -> str:
-        """构建自然化的记忆上下文——这是角色对用户的了解，不是数据报告
+    def legacy_coverage(self, persona, *, profile, storage):
+        """离线检查旧 JSON 是否能在主人画像或 SQL 找到字面依据。
 
-        Args:
-            query: 本轮用户消息。给了就按相关性挑 facts，不给按出现次数。
+        旧文件没有逐行归属，不自动写回或将未核实的内容塞进提示词。
+        只返回数量，不暴露原文。缺口需在迁移前另行核对。
         """
+        data = self._load(persona)
+        facts = data.get("facts") or []
+        mention, _ = self._split_fact_tiers(self._rank_facts(facts, limit=len(facts)))
+        owner = f"owner:{persona}"
+        ids = storage.fetch_memory_ids(persona, owner_id=owner)
+        sources = [profile.get_profile_text()]
+        for start in range(0, len(ids), 400):
+            rows = storage.fetch_memory_rows(persona, ids[start:start + 400], owner_id=owner)
+            sources.extend(row["user_msg"] for row in rows
+                           if row.get("proactive_use") != "no" and not row.get("sensitivity"))
+        candidates = {
+            "facts": mention,
+            "preferences": [p.get("value") for p in data.get("preferences", []) if isinstance(p, dict)],
+            "history": [h.get("user") if isinstance(h, dict) else h[2]
+                        for h in data.get("history", [])
+                        if isinstance(h, dict) or isinstance(h, (list, tuple)) and len(h) >= 4],
+        }
+        result = {}
+        for name, values in candidates.items():
+            unique = {v.strip() for v in values if isinstance(v, str) and v.strip()}
+            unmatched = sum(not any(v in text for text in sources) for v in unique)
+            result[name] = {"total": len(unique), "unmatched": unmatched}
+        return result
+
+    def build_context(self, persona: str, query: str = None) -> str:
+        """只读关系和话题。画像、SQL 原话与近期洞察各有独立入口。"""
         data = self._load(persona)
         if data["total_exchanges"] == 0:
             return ""
@@ -506,105 +454,9 @@ class MemoryService:
             rel = f"你们还在初识阶段，才聊了{exchanges}轮。你对他还不太熟悉，但每一轮对话都在慢慢建立起连接。"
         parts.append(rel)
 
-        # 关于用户的已知信息 — 用"知道"的句式，而不是标签
-        if data["facts"]:
-            top_facts = self._rank_facts(data["facts"], query)
-            mention, tone = self._split_fact_tiers(top_facts)
-            if mention:
-                parts.append(
-                    "你知道的关于他的事" + MEMORY_CONTRACT + "：\n"
-                    + "\n".join(f"· {f}" for f in mention))
-            if tone:
-                # tone 档不列原句：一句「袜子洗丢了」被当现状复述，比忘了更糟。
-                # 条数足够让口吻有"这人在我印象里还是有细节的"的底，又不会编造。
-                parts.append(
-                    f"你还有一些关于他近日琐事的旧印象（{len(tone)} 条），"
-                    "只影响你说话的自然度，不要复述具体内容。")
-
-        # 用户偏好 — 自然描述
-        if data["preferences"]:
-            prefs_by_key = {}
-            for p in data["preferences"]:
-                if isinstance(p, dict):
-                    k = p.get("key", "其他")
-                    v = p.get("value", "")
-                    if k not in prefs_by_key:
-                        prefs_by_key[k] = []
-                    prefs_by_key[k].append(v)
-            if prefs_by_key:
-                lines = []
-                for k, vals in list(prefs_by_key.items())[:5]:
-                    val_str = "、".join(vals[:3])
-                    if k == "喜欢":
-                        lines.append(f"他喜欢：{val_str}")
-                    elif k == "讨厌":
-                        lines.append(f"他讨厌：{val_str}")
-                    elif k == "不喜欢":
-                        lines.append(f"他不喜欢：{val_str}")
-                    elif k == "擅长":
-                        lines.append(f"他擅长：{val_str}")
-                    elif k == "习惯":
-                        lines.append(f"他习惯：{val_str}")
-                    elif k == "想做":
-                        lines.append(f"他想做：{val_str}")
-                    else:
-                        lines.append(f"他{k}：{val_str}")
-                if lines:
-                    parts.append("你记得的他的喜好：\n" + "\n".join(f"· {l}" for l in lines))
-
-        # 最近交流 — 让角色有"记忆"
-        if data["history"]:
-            # 同一轮被记了两次（重试/双写）时，注入段会出现两行一模一样的
-            # 「他: …」，白占预算还像复读（2026-12-11 实测大肥鱼 history 里
-            # 「电梯停了一层」出现两次）。这里按 (user, ai) 去重后再取最近 3 条。
-            seen, recent_rev = set(), []
-            for h in reversed(data["history"]):
-                if isinstance(h, dict):
-                    key = (h.get("user", ""), h.get("ai", ""))
-                elif isinstance(h, (tuple, list)) and len(h) >= 4:
-                    key = (h[2], h[3])
-                else:
-                    key = (str(h),)
-                if key in seen:
-                    continue
-                seen.add(key)
-                recent_rev.append(h)
-                if len(recent_rev) >= 3:
-                    break
-            recent = list(reversed(recent_rev))
-            memories = []
-            for h in recent:
-                u = h['user'][:80] if isinstance(h, dict) else h[2][:80]
-                a = h['ai'][:80] if isinstance(h, dict) else h[3][:80]
-                emotion = h.get("emotion", "") if isinstance(h, dict) else ""
-                emo_note = f"（他当时{emotion}）" if emotion and emotion != "中性" else ""
-                line = f"前几天他说：\"{u}\"{emo_note}"
-                # 旧版会把静默写入记忆，保留用户原话即可。
-                if a and a not in ("[沉默]", "[已读不回]"):
-                    line += f"，你回答：\"{a}\""
-                memories.append(line)
-            if memories:
-                parts.append("你们最近的聊天：\n" + "\n".join(f"· {m}" for m in memories))
-
         # 常聊话题
         if data["topics"]:
             parts.append(f"你们常聊的话题：{'、'.join(data['topics'][-8:])}")
-
-        # AI深度洞察（最重要的记忆）
-        insights = data.get("ai_insights", [])
-        if insights:
-            # 分离自省和普通洞察
-            reflections = [i for i in insights if '[自省]' in i.get('text', '')]
-            normal = [i for i in insights if '[自省]' not in i.get('text', '')]
-
-            if normal:
-                recent = normal[-5:]
-                parts.append("你通过聊天对他形成的深入了解：\n" + "\n".join(f"· {i['text']}" for i in recent))
-
-            if reflections:
-                # 只取最近一条自省，避免提示过长
-                latest = reflections[-1]
-                parts.append("你最近对自己的反思（注意改进）：\n" + latest['text'].replace('[自省]', ''))
 
         return "\n\n".join(parts)
 

@@ -412,7 +412,7 @@ def test_sl5_format_drift_falls_back_instead_of_dropping_the_word():
     assert sl._split_verdict("释义：形容离谱\n例句：「这波真抽象」")[1] == "这波真抽象"
 
 
-def test_group_words_reach_the_right_prompt_after_learning_and_consolidation(tmp_path, monkeypatch):
+def test_group_words_reach_the_right_prompt_after_learning_and_consolidation(tmp_path, monkeypatch, memory_prompt_base):
     from src.services.memory_consolidator import MemoryConsolidator
     import src.tools.builtin_web as bw
 
@@ -432,7 +432,7 @@ def test_group_words_reach_the_right_prompt_after_learning_and_consolidation(tmp
 
     def prompt(contact_id=None, query="怎么又说鳞币啊", audit=None):
         context = ContactContext(owner_id=contact_id, is_group=True, trust_tier=0) if contact_id else None
-        return PromptBuilder.build("角色", PERSONA, user_query=query, storage=storage,
+        return PromptBuilder.build(memory_prompt_base, PERSONA, user_query=query, storage=storage,
                                    contact_context=context, audit=audit)
 
     audit = {}

@@ -55,10 +55,10 @@ def test_r1_retriever_finds_old_memory_first(storage):
         )
 
 
-def test_r2_prompt_path_actually_injects(storage):
+def test_r2_prompt_path_actually_injects(storage, memory_prompt_base):
     """检索器捞到了 ≠ prompt 带上了 —— R-1 变异点（整条链回归）。"""
     out = PromptBuilder.build(
-        base_prompt="你是银狼。", persona_name=_FIXTURE["persona"],
+        base_prompt=memory_prompt_base, persona_name=_FIXTURE["persona"],
         storage=storage, user_query=_FIXTURE["recall_queries"][0]["query"],
     )
     assert "## 相关的过往记忆" in out

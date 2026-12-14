@@ -372,3 +372,10 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "probe" in item.keywords:
             item.add_marker(skip_probe)
+
+
+@pytest.fixture
+def memory_prompt_base():
+    """记忆注入正例使用完整人设。几个字的占位底座会触发 600 token 下限。"""
+    from config.default_personas import DEFAULT_PERSONAS
+    return next(p["system_prompt"] for p in DEFAULT_PERSONAS if p["name"] == "银狼")

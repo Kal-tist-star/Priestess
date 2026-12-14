@@ -335,7 +335,8 @@ class ContactViewMixin:
         # 再长行。失败只少强化一次，不碰回复。
         try:
             self._confirm_memory_usage(
-                getattr(message, "content", "") or "", persona)
+                getattr(message, "content", "") or "", persona,
+                (getattr(message, "metadata", None) or {}).get("reply_evidence"))
         except Exception:
             pass
 

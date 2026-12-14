@@ -258,3 +258,57 @@ def test_wiring_reply_paths_confirm_via_shared_anchor():
     assert "_confirm_memory_usage" in _call_names(tree)
     mixin = (ROOT / "src/core/chat_parts/prompt_context.py").read_text(encoding="utf-8")
     assert "def _confirm_memory_usage" in mixin     # 方法本体存在
+
+
+def test_turn_injection_is_bounded_and_copy_on_write(storage):
+    """移除复制或改回单槽，会丢掉父上下文或另一轮的记录。"""
+    from contextvars import copy_context
+    _seed(storage, "北极星望远镜的盒子", ["北极星望远镜"])
+    rows = storage.search_memories("大肥鱼", ["北极星望远镜"], limit=3)
+    for i in range(5):
+        storage.note_injection(rows, turn_id=str(i))
+    reply = "北极星望远镜的盒子"
+    assert storage.confirm_reply_usage(reply, turn_id="0") == []
+    copy_context().run(storage.note_injection, [], turn_id="1")
+    assert storage.confirm_reply_usage(reply, turn_id="1") == [rows[0]["id"]]
+    assert storage.confirm_reply_usage(reply, turn_id="1") == []
+    assert storage.confirm_reply_usage(reply, turn_id="2") == [rows[0]["id"]]
+
+
+@pytest.mark.parametrize("with_submission", [True, False])
+def test_official_reply_updates_its_prompt_audit(tmp_path, monkeypatch, with_submission):
+    """若生成入口没传原轮次，或确认时只更新最后一轮，落盘回读会失败。"""
+    from src.core import tool_reply
+    from src.core.chat_manager import ChatManager
+    from src.models.config import ConfigManager
+    from src.models.persona import PersonaManager
+    from src.services import prompt_audit_store
+    from unittest.mock import Mock
+    monkeypatch.setattr(prompt_audit_store, "_DIR", tmp_path)
+    db = StorageService(tmp_path / "official.db")
+    monkeypatch.setattr("src.core.chat_manager.StorageService", lambda: db)
+    cm = ChatManager(Mock(), PersonaManager(), ConfigManager())
+    cm.switch_persona("大肥鱼")
+    monkeypatch.setattr(cm, "_spawn", lambda coro: coro.close())
+    _seed(db, "把备用钥匙放进北极星望远镜的盒子里了", ["北极星望远镜", "备用钥匙"])
+    mid, = db.fetch_memory_ids("大肥鱼")
+    msg = cm.add_user_message("帮我回忆一下北极星望远镜的盒子里有什么？")
+    turn = msg.metadata["submission_id"]
+    if not with_submission:
+        del msg.metadata["submission_id"]
+        turn = f"{cm.current_session.id}:{msg.timestamp.isoformat()}"
+    seen = []
+
+    async def answer(manager, persona, messages, **kw):
+        seen.append(persona.system_prompt)
+        return "北极星望远镜的盒子里放着备用钥匙。"
+
+    monkeypatch.setattr(tool_reply, "reply_with_tools", answer)
+    result = asyncio.run(cm.get_ai_response())
+    assert seen and "备用钥匙" in seen[0] and result.content
+    saved = db.load_session(cm.current_session.id).messages[-1]
+    ev = saved.metadata["reply_evidence"]
+    entry = prompt_audit_store.latest()
+    assert entry["turn_id"] == ev["turn_id"] == turn
+    assert entry["memory_injected_ids"] == ev["memory_ids"] == [mid]
+    assert entry["memory_hit_ids"] == [mid]

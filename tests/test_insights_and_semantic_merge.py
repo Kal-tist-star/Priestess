@@ -71,13 +71,13 @@ def test_g1_recent_insights_freshness(tmp_path):
     assert all("坏时间行" not in i["text"] for i in svc.get_recent_insights("银狼", now=now))
 
 
-def test_g3_build_injects_insights():
+def test_g3_build_injects_insights(memory_prompt_base):
     """8A 注入点门禁(G9 同款): insights_text 进 prompt, 空不出现"""
     out = PromptBuilder.build(
         insights_text="## 你最近的自我观察（之前反思时沉淀的，供参考不必复述）\n- [自省] 测试洞察",
-        base_prompt="人设基础", persona_name="银狼")
+        base_prompt=memory_prompt_base, persona_name="银狼")
     assert "你最近的自我观察" in out and "测试洞察" in out
-    out2 = PromptBuilder.build(base_prompt="人设基础", persona_name="银狼")
+    out2 = PromptBuilder.build(base_prompt=memory_prompt_base, persona_name="银狼")
     assert "你最近的自我观察" not in out2
 
 

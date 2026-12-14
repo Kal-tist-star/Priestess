@@ -149,10 +149,10 @@ def test_g8_orchestration(tmp_path):
     assert len(sim5.data["recent"]) == 1, "失败不落盘"
 
 
-def test_g9_prompt_builder_injection():
+def test_g9_prompt_builder_injection(memory_prompt_base):
     """prompt_builder 注入点门禁: life_text 与 core_memory_text 都进系统提示"""
     from src.core.prompt_builder import PromptBuilder
-    kw = dict(base_prompt="人设基础", persona_name="银狼")
+    kw = dict(base_prompt=memory_prompt_base, persona_name="银狼")
     # life_text 注入
     out = PromptBuilder.build(life_text="## 你刚才的生活\n她在打排位", **kw)
     assert "## 你刚才的生活" in out and "她在打排位" in out

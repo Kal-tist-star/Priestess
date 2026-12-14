@@ -151,16 +151,16 @@ def test_id4_group_acquaintances_only_same_group(tmp_path):
     assert "别群的人" not in names
 
 
-def test_id5_group_prompt_drops_private_sections_and_redacts(tmp_path):
+def test_id5_group_prompt_drops_private_sections_and_redacts(tmp_path, memory_prompt_base):
     cm = _CM(_storage(tmp_path))
     ctx = cm.build_contact_context("银狼", "qq:group:7", speaker=_speaker())
     # 让画像里出现主人硬边界的字面量
     cm.profile["qq:20001"] = _Profile("## 你对他的了解\n- 他住在杭州\n- 秘密地址")
 
-    mem = SimpleNamespace(build_deep_context=lambda *a, **k: "PRIVATE_MEM")
+    mem = SimpleNamespace(build_context=lambda *a, **k: "PRIVATE_MEM")
     topic = SimpleNamespace(get_context_text=lambda: "PRIVATE_TOPIC")
     out = PromptBuilder.build(
-        base_prompt="你是银狼。",
+        base_prompt=memory_prompt_base,
         persona_name="银狼",
         contact_context=ctx,
         mem=mem,
@@ -192,7 +192,7 @@ def test_id6_private_contact_still_person_scoped(tmp_path):
     assert "群聊" not in ctx.as_prompt_hint()
 
 
-def test_id7_non_owner_private_keeps_person_episodic_but_drops_persona_memory(tmp_path):
+def test_id7_non_owner_private_keeps_person_episodic_but_drops_persona_memory(tmp_path, memory_prompt_base):
     """别人的私聊：保留这个人的画像/情景记忆，但不带主人/别人的人格级记忆。"""
     cm = _CM(_storage(tmp_path))
     ctx = cm.build_contact_context(
@@ -200,10 +200,10 @@ def test_id7_non_owner_private_keeps_person_episodic_but_drops_persona_memory(tm
         speaker=_speaker(is_group=False, group_id="", trust_tier=2))
     ctx.emotion_trend = SimpleNamespace(get_prompt_text=lambda: "PRIVATE_TREND")
     out = PromptBuilder.build(
-        base_prompt="你是银狼。",
+        base_prompt=memory_prompt_base,
         persona_name="银狼",
         contact_context=ctx,
-        mem=SimpleNamespace(build_deep_context=lambda *a, **k: "PRIVATE_MEM"),
+        mem=SimpleNamespace(build_context=lambda *a, **k: "PRIVATE_MEM"),
         core_memory_text="PRIVATE_CORE",
         insights_text="PRIVATE_INSIGHT",
         topic_chain=SimpleNamespace(get_context_text=lambda: "PRIVATE_TOPIC"),

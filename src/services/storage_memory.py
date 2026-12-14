@@ -1119,19 +1119,27 @@ class StorageMemoryMixin:
         from .memory_feedback import rules_for
         return rules_for(self, persona, owner)
 
-    def note_injection(self, rows: list) -> None:
+    def note_injection(self, rows: list, turn_id=None) -> None:
 
         """记录本轮注入给模型的记忆行（prompt 装配侧调用）。"""
 
         try:
 
-            self._injected_rows.set(tuple(rows or ()))
+            # ContextVar 的副本共享值，不能原地修改另一个异步任务的映射。
+            pending = dict(self._injected_rows.get())
+            key = turn_id or "default"
+            pending.pop(key, None)
+            if rows:
+                pending[key] = tuple(rows)
+            while len(pending) > 4:
+                pending.pop(next(iter(pending)))
+            self._injected_rows.set(pending)
 
         except Exception:
 
             pass  # 记账失败不影响检索本身
 
-    def confirm_reply_usage(self, reply_text: str) -> list:
+    def confirm_reply_usage(self, reply_text: str, turn_id=None) -> list:
 
         """对账：回复里真用上的记忆 used_count +1。返回命中的 id。
 
@@ -1142,8 +1150,9 @@ class StorageMemoryMixin:
 
         try:
 
-            rows = self._injected_rows.get()
-            self._injected_rows.set(())
+            pending = dict(self._injected_rows.get())
+            rows = pending.pop(turn_id or "default", ())
+            self._injected_rows.set(pending)
 
             if not rows or not (reply_text or "").strip():
 
@@ -1179,7 +1188,8 @@ class StorageMemoryMixin:
 
                     """, (rid,))
 
-                    hit_ids.append(rid)
+                    if cursor.rowcount:
+                        hit_ids.append(rid)
 
                 if hit_ids:
 

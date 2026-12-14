@@ -106,3 +106,14 @@ def test_health_prompt_warns_on_dropped(store_dir):
 def test_health_prompt_warns_when_no_record(store_dir):
     item = _run_prompt_check(store_dir)
     assert "尚无装配记录" in str(item.detail)
+
+
+def test_turn_scoped_hits_and_zero_tokens(store_dir):
+    """若按最后一条而非 turn_id 对账，交错回复会写错台账。"""
+    for turn in ("A", "B"):
+        prompt_audit_store.record_prompt_audit("角色", dict(
+            _audit(p0p1=0), turn_id=turn, memory_injected_ids=[2, 3], memory_tokens=0))
+    prompt_audit_store.record_memory_hits("角色", "A", [2])
+    a, b = prompt_audit_store.load_entries()
+    assert a["memory_share"] == 0
+    assert a["memory_hit_ids"] == [2] and b["memory_hit_ids"] == []

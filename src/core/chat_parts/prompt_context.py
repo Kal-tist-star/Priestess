@@ -24,7 +24,7 @@ class PromptContextMixin:
 
 
 
-    def _confirm_memory_usage(self, reply_text: str, persona: str) -> None:
+    def _confirm_memory_usage(self, reply_text: str, persona: str, evidence=None) -> None:
 
         """回复落库后对账：这轮注入的记忆里，回复真用上的 used_count +1。
 
@@ -39,7 +39,7 @@ class PromptContextMixin:
 
             episodic = self._get_episodic(persona, cid)
 
-            if episodic is not None and hasattr(episodic, "confirm_usage_reply"):
+            if (evidence or {}).get("recalled_injected", True) and hasattr(episodic, "confirm_usage_reply"):
 
                 episodic.confirm_usage_reply(reply_text)
 
@@ -53,7 +53,13 @@ class PromptContextMixin:
 
             if storage is not None and hasattr(storage, "confirm_reply_usage"):
 
-                storage.confirm_reply_usage(reply_text)
+                turn_id = (evidence or {}).get("turn_id")
+                if turn_id:
+                    from ...services.prompt_audit_store import record_memory_hits
+                    hits = storage.confirm_reply_usage(reply_text, turn_id=turn_id)
+                    record_memory_hits(persona, turn_id, hits)
+                else:
+                    storage.confirm_reply_usage(reply_text)
 
         except Exception:
 
@@ -84,11 +90,13 @@ class PromptContextMixin:
                                    personality_core=None, drive_behavior: dict = None,
 
                                    inner_thought: str = None, conversation_mode: str = None,
-                                   reply_evidence=None, memory_rules=(), allow_stickers=True) -> str:
+                                   reply_evidence=None, memory_rules=(), allow_stickers=True,
+                                   turn_id=None, provider="") -> str:
 
         """委托给 PromptBuilder 构建系统提示"""
 
         from ..prompt_builder import PromptBuilder
+        from ..context_budget import window_for
 
 
 
@@ -198,7 +206,9 @@ class PromptContextMixin:
             contact_context=contact_ctx,
 
             audit=audit, reply_evidence=reply_evidence, memory_rules=memory_rules,
-            allow_stickers=allow_stickers,
+            allow_stickers=allow_stickers, turn_id=turn_id,
+            context_window=window_for(provider, is_local=is_local),
+            runtime_facts=self._build_runtime_facts(persona_name, contact_ctx),
 
         )
 
@@ -208,13 +218,6 @@ class PromptContextMixin:
                 record_prompt_audit(persona_name, audit)
             except Exception:  # noqa: BLE001 —— 台账是观测件, 坏了不许拖聊天
                 pass
-
-        # 运行时事实：她在哪个渠道说话、QQ 桥接通没通。
-        # 不喂这条，她会按"我能回话 = 我连着"瞎推（2026-11-04 大肥鱼原话：
-        # 「连上了啊 不然我咋回你」，而当时桥接是断的）。
-        facts = self._build_runtime_facts(persona_name, contact_ctx)
-        if facts:
-            prompt = prompt + "\n\n" + facts
 
         return prompt
 

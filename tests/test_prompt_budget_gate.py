@@ -50,9 +50,7 @@ class _Episodic:
 
 
 class _Mem:
-    # storage=None：2026-12-10 起 build_deep_context 接受显式 storage
-    # （修"主链路写 A 库、深度回忆读 B 库"的路径分裂），替身跟上签名。
-    def build_deep_context(self, persona_name, query=None, storage=None):
+    def build_context(self, persona_name, query=None):
         return "- 他喜欢深夜聊天，讨厌早起"
 
 
@@ -350,3 +348,96 @@ def test_tool_discipline_is_recorded_in_audit():
     names = [s[1] for s in (audit.get("sections") or [])]
     assert "tool_discipline" in names, "漏进 sections 就没法在日志里看出它被裁了"
 
+
+
+# 2D：若将证据/注入提前到总预算裁剪前，耗尽、群词和召回日志会互相矛盾。
+def _mock_rows(monkeypatch):
+    from src.services.memory_retriever import HybridMemoryRetriever
+    rows = [dict(id=i, user_msg=f"观测点{i}号" + "星" * 65, ai_msg="答" * 70,
+                 keywords=[f"观测点{i}号"], significance=.8) for i in range(1, 11)]
+    monkeypatch.setattr(HybridMemoryRetriever, "retrieve_with_trace",
+                        lambda *args, **kw: dict(rows=rows, trace=dict(blocked=[])))
+    return rows
+
+
+@pytest.mark.parametrize("base", ["短", "人" * 15800], ids=["thin", "full"])
+def test_no_phantom_injection_when_budget_exhausted(monkeypatch, base, caplog):
+    from src.services import memory_recall_log
+    from unittest.mock import Mock
+    _mock_rows(monkeypatch)
+    log = Mock()
+    monkeypatch.setattr(memory_recall_log, "log_recall", log)
+    store = Mock()
+    evidence, audit = {}, {}
+    out = PromptBuilder.build(base, "角色", storage=store, user_query="观测点",
+                              core_memory_text="核心旧闻", recalled_memory="想起旧闻",
+                              reply_evidence=evidence, audit=audit, turn_id="thin")
+    assert "memory_budget_exhausted" in caplog.text
+    assert "观测点" not in out and "旧闻" not in out
+    assert audit["memory_tokens"] == audit["memory_budget"] == 0
+    assert not evidence["excerpts"] and not evidence["memory_ids"]
+    assert audit["memory_injected_ids"] == log.call_args.args[1]["selected"] == []
+    assert len(evidence["memory_trace"]["blocked"]) == 10
+    store.note_injection.assert_called_once_with([], turn_id="thin")
+
+
+@pytest.mark.parametrize("size,window", [
+    (420, 128000), (440, 128000), (480, 128000), (5000, 32768), (5000, 128000),
+])
+def test_final_seven_sections_on_disk(monkeypatch, tmp_path, size, window):
+    from unittest.mock import Mock
+    from src.services import conversation_knowledge, prompt_audit_store
+    from src.core.prompt_builder import estimate_tokens
+    monkeypatch.setattr(prompt_audit_store, "_DIR", tmp_path)
+    rows = _mock_rows(monkeypatch)
+    group = dict(id=50, ai_msg="鱼票就是饭票")
+    monkeypatch.setattr(conversation_knowledge, "build_knowledge_context",
+                        lambda *a: ("### 本群用语\n- 鱼票就是饭票\n- 小报记录了最近一周的观测成果和当地天气情况，夜间无云且视野良好。 来源 旧网址", [group]))
+    audit, evidence, store = {}, {}, Mock()
+    lines = "\n".join(f"- {i}" + "甲" * 75 for i in range(18))
+    out = PromptBuilder.build(
+        "人" * size, "角色", user_query="观测点", storage=store, turn_id="T",
+        context_window=window, reply_evidence=evidence, audit=audit,
+        user_profile=SimpleNamespace(get_profile_text=lambda: "住在山城"),
+        core_memory_text=lines, insights_text=lines.replace("甲", "乙"),
+        episodic=SimpleNamespace(get_episodes_for_prompt=lambda limit: lines.replace("甲", "丙")),
+        mem=SimpleNamespace(build_context=lambda persona, query: lines.replace("甲", "丁")),
+        recalled_memory="回忆" * 100, intake_text="新报 来源 新网址")
+    prompt_audit_store.record_prompt_audit("角色", audit)
+    saved = prompt_audit_store.latest()
+    tok = saved["section_tokens"]
+    total = sum(tok.get(name, 0) for name in (
+        "long_term_memory", "recalled_memory", "insights", "episodic",
+        "memory_retrieval", "core_memory", "conversation_knowledge"))
+    n = saved["non_memory_p0p1_tokens"]
+    assert saved["memory_budget"] == min(int(.65 * n), 1800, 11500-n, window // 20)
+    assert 0 < total == saved["memory_tokens"] <= saved["memory_budget"]
+    assert saved["total_tokens"] == estimate_tokens(out)
+    assert saved["memory_share"] == total / saved["total_tokens"] <= .40
+    assert total / saved["context_window"] <= .05
+    assert saved["core_tokens"] == tok.get("core_memory", 0) <= 480
+    assert saved["profile_tokens"] == tok.get("long_term_memory", 0) <= 400
+    assert saved["dropped_memory"] and saved["turn_id"] == "T"
+    assert saved["memory_hit_ids"] == []
+    assert "住在山城" in out and 0 < tok["memory_retrieval"] <= 550
+    selected = [r["id"] for r in rows if f"观测点{r['id']}号" in out]
+    assert 3 <= len(selected) <= 8
+    assert evidence["memory_trace"]["selected"] == selected
+    shown = ([50] if "鱼票就是饭票" in out else []) + selected
+    assert evidence["memory_ids"] == saved["memory_injected_ids"] == shown
+    assert set(evidence["excerpts"]) == set(map(str, shown))
+    assert [r["id"] for r in store.note_injection.call_args.args[0]] == shown
+    assert evidence["public_sources"] == (["旧网址"] if "旧网址" in out else []) + ["新网址"]
+    if size == 440:
+        assert "旧网址" not in out and "鱼票" not in out
+    elif size != 420:
+        assert "鱼票" in out and "旧网址" not in out
+    else:
+        assert "鱼票" in out and "旧网址" in out
+
+
+def test_corrections_survive_exhaustion():
+    rule = dict(user_text="住在旧城", reply_text="", message_time="", replacement="现在住在新城")
+    out = PromptBuilder.build("短", "角色", memory_rules=[rule], core_memory_text="住在旧城",
+                              relationship=SimpleNamespace(describe_for_prompt=lambda: "老朋友"))
+    assert "现在住在新城" in out and "老朋友" in out and "住在旧城" not in out

@@ -69,7 +69,7 @@ def test_g4_format_related_missing_ts_falls_back():
     assert "（之前）" in format_related_memories(rows2, now=NOW)
 
 
-def test_g5_build_end_to_end_injects_time(tmp_path):
+def test_g5_build_end_to_end_injects_time(tmp_path, memory_prompt_base):
     """全链路: 真库 + 真检索器 → build 输出含时间标注(注入点门禁, G9 教训)"""
     from src.services.storage_service import StorageService
     from src.services.keyword_extractor import extract_keywords, determine_category
@@ -82,7 +82,7 @@ def test_g5_build_end_to_end_injects_time(tmp_path):
         emotion="难过", significance=0.8, entities=kw.get("entities", {}),
     )
     out = PromptBuilder.build(
-        base_prompt="人设基础", persona_name="银狼", user_query="那家火锅店还开着吗",
+        base_prompt=memory_prompt_base, persona_name="银狼", user_query="那家火锅店还开着吗",
         storage=storage,
     )
     assert "相关的过往记忆" in out

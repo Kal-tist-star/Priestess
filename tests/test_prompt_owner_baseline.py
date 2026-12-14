@@ -91,7 +91,7 @@ class _FakeEpisodic:
 
 
 class _FakeMem:
-    def build_deep_context(self, persona_name, query=None, storage=None):
+    def build_context(self, persona_name, query=None):
         return "- 他喜欢火锅"
 
 
@@ -155,7 +155,7 @@ def _build_full():
     """覆盖全部 P0/P1/P2 分支的一次构建（除 storage+user_query 那条检索路）"""
     from src.core.prompt_builder import PromptBuilder
     return PromptBuilder.build(
-        base_prompt="你是银狼。",
+        base_prompt="你是银狼。这是桌面提示词快照使用的固定背景。上一次对话是在周末，聊天伙伴刚刚忙完一周的工作。两个人打算晚饭后一起去散步，路上顺便看看那家重新开张的旧书店。",
         persona_name="银狼",
         is_call_mode=False,
         mood_engine=_FakeMood(),
@@ -265,7 +265,7 @@ def test_g11c_baseline_actually_contains_the_sections(monkeypatch):
         assert marker in got, f"基线里缺了这一段: {marker!r}"
 
 
-def test_g11d_life_and_memory_survive_p2_budget_cut(monkeypatch):
+def test_g11d_life_and_memory_survive_p2_budget_cut(monkeypatch, memory_prompt_base):
     """生活段与记忆段必须在 P1：P2 预算吃完时它们仍留在 prompt 里
 
     2026-10-23 P1 真机验收发现：P2 裁剪是断尾，P0+P1 吃满 MAX_TOKENS 时
@@ -283,7 +283,7 @@ def test_g11d_life_and_memory_survive_p2_budget_cut(monkeypatch):
     monkeypatch.setattr(PromptBuilder, "MAX_TOKENS", 200)
     monkeypatch.setattr(PromptBuilder, "P2_ROOM", 0)   # 配饰零空间
     out = PromptBuilder.build(
-        base_prompt="你是银狼。",
+        base_prompt=memory_prompt_base,
         persona_name="银狼",
         life_text="## 你最近的生活\n[昨晚] 困得厉害，想消失一阵。",
         recalled_memory="- 他提过要转行",

@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import logging
+from threading import RLock
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -32,7 +33,8 @@ logger = logging.getLogger(__name__)
 _CAP = 200          # 滚动保留条数
 _DIR: Optional[Path] = None  # 测试注入点；None = 每次现算
 
-_SCHEMA = 1
+_SCHEMA = 2
+_LOCK = RLock()
 
 
 def _dir() -> Path:
@@ -83,14 +85,50 @@ def record_prompt_audit(persona: str, audit: Dict[str, Any],
             {"name": n, "tokens": t} for n, t in (audit.get("dropped_p2") or [])
         ],
         "included_p2": list(audit.get("included_p2") or []),
+        "turn_id": audit.get("turn_id"),
+        "context_window": audit.get("context_window"),
+        "non_memory_p0p1_tokens": audit.get("non_memory_p0p1_tokens"),
+        "section_tokens": dict(audit.get("section_tokens") or {}),
+        "memory_budget": audit.get("memory_budget", 0),
+        "memory_tokens": audit.get("memory_tokens", 0),
+        "memory_share": ((audit.get("memory_tokens") or 0) / audit["total_tokens"]
+                         if audit.get("total_tokens") else 0),
+        "core_tokens": audit.get("core_tokens", 0),
+        "profile_tokens": audit.get("profile_tokens", 0),
+        "dropped_memory": list(audit.get("dropped_memory") or []),
+        "memory_injected_ids": list(audit.get("memory_injected_ids") or []),
+        "memory_hit_ids": list(audit.get("memory_hit_ids") or []),
     }
     try:
-        entries = load_entries()
-        entries.append(entry)
-        if len(entries) > _CAP:
-            entries = entries[-_CAP:]
-        _dir().mkdir(parents=True, exist_ok=True)
-        save_json_atomic(_path(), {"schema": _SCHEMA, "entries": entries})
+        with _LOCK:
+            entries = load_entries()
+            entries.append(entry)
+            if len(entries) > _CAP:
+                entries = entries[-_CAP:]
+            _dir().mkdir(parents=True, exist_ok=True)
+            save_json_atomic(_path(), {"schema": _SCHEMA, "entries": entries})
     except Exception as exc:  # noqa: BLE001 —— 台账失败不许影响聊天主链
         logger.warning("prompt 装配台账落盘失败（不影响聊天）: %s", exc)
     return entry
+
+
+def record_memory_hits(persona, turn_id, hits):
+    """只更新本轮实际入账的 ID。未提及是正常情况，不能用候选填满。"""
+    if not turn_id:
+        return
+    try:
+        with _LOCK:
+            entries = load_entries()
+            for entry in reversed(entries):
+                if entry.get("persona") != persona or entry.get("turn_id") != turn_id:
+                    continue
+                injected = set(entry.get("memory_injected_ids", []))
+                ids = list(dict.fromkeys(hits or ()))
+                if len(ids) != len(hits or ()) or not injected.issuperset(ids):
+                    logger.warning("memory_usage_mismatch 人设=%s", persona)
+                if ids:
+                    entry["memory_hit_ids"] = [i for i in ids if i in injected]
+                    save_json_atomic(_path(), {"schema": _SCHEMA, "entries": entries})
+                break
+    except Exception as exc:
+        logger.warning("记忆命中台账写入失败: %s", exc)

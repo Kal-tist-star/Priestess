@@ -765,8 +765,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
             inner_thought=inner_thought.to_prompt_text() if inner_thought else None,
 
             conversation_mode=mode_modifier, reply_evidence=evidence, memory_rules=rules,
-            allow_stickers=allow_stickers,
-
+            allow_stickers=allow_stickers, provider=getattr(cfg.config, "default_provider", ""),
+            turn_id=(last_user_msg.metadata or {}).get("submission_id") or f"{session.id}:{last_user_msg.timestamp.isoformat()}",
         )
 
 

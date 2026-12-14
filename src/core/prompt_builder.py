@@ -1,32 +1,6 @@
-"""系统提示构建器 — 从 ChatManager 提取的独立模块
-
-按优先级分层拼接系统提示。
-
-2026-10-24 分层重排（「汇合点门禁」批次，修的是实测事故）：
-  旧语义是 P0/P1 无条件拼接、P2 超预算**断尾丢弃**（第一个装不下的
-  P2 段连同其后所有段一起没）且只记 debug 日志。后果：底座大的人设
-  （银狼 P0≈3022 tok，总预算 3200）每一轮都把**全部记忆段**裁掉——
-  检索、情景记忆、长期印象、反思，一次都没到过模型眼前；而库里 27 个
-  会话 21 个是银狼。上游还在调检索召回，等于给一个到不了模型的输出
-  做优化。新语义：
-
-    P0 身份（无条件）: 人设 + 语言技能 + 心情 + 模式指令 + 纪律 + 安全边界
-    P1 自我与记忆（无条件）: 关系/情感/画像/认知块/话题/时间/生活/
-       突然想起/反思/情景记忆/检索记忆/长期印象 —— **全部保送**，
-       记忆与生活同级：都是「她是谁」，不是配饰
-    P2 配饰（可裁，但必须可见）: 游戏/纠错教训/节奏/锚点/实时信息/表情包
-
-  预算不再是一把死尺：有效预算 = max(MAX_TOKENS, P0+P1 实占 + P2_ROOM)，
-  保证配饰段在任何人设底座下都有保底空间；裁剪从「断尾」改为「逐段」，
-  大段被裁不再连坐后面的小段。任何非空 P2 段被裁都打 **WARNING**；
-  P0+P1 超过 HARD_CAP 打 **ERROR**（身份段设计上不裁，超顶只能瘦身人设）。
-  顺带修掉 contact_hint 在非主人路径被 append 两次的重复注入。
-  门禁：tests/test_prompt_budget_gate.py；桌面端零回归快照见
-  tests/test_prompt_owner_baseline.py（实测本批**无需重录**：主人路径
-  无人设超支时新旧输出逐字节相同，层级边界在输出串里不留痕）。
-
-B1 P1（2026-10-21）加了 `contact_context` 参数，用来支持"同一人设
-同时跟多个人说话"（QQ 场景）。
+"""按优先级拼接系统提示。P0 身份、P1 关系与纠错常驻。
+七段记忆在 P1 内单独分配预算，最后按剩余空间逐段选择 P2。
+只有进入提示词的 SQL 行才交给证据面板和使用计数。
 """
 
 from datetime import datetime
@@ -129,12 +103,126 @@ def estimate_tokens(text: str) -> int:
     return int(cn / 1.5 + en / 4 + other / 2)
 
 
+
+# 按裁剪顺序排列。recalled_memory 是单条情景回忆，不能截成半句话。
+_MEMORY_LIMITS = {
+    "conversation_knowledge": 90,
+    "insights": 120,
+    "long_term_memory": 400,
+    "episodic": 160,
+    "recalled_memory": 160,
+    "core_memory": 480,
+    "memory_retrieval": 550,
+}
+
+
+def _fit_lines(name, text, limit):
+    """按完整行裁剪，不留下孤立标题。资料中的 URL 和群词释义必须完整。"""
+    if limit <= 0:
+        return ""
+    lines = text.splitlines()
+    if name == "core_memory":
+        lines = lines[:9]
+    if name == "episodic":
+        lines = lines[:5]  # 标题 + 四条
+    kept = []
+    for line in lines:
+        if estimate_tokens("\n".join([*kept, line])) > limit:
+            break
+        kept.append(line)
+    while kept and (not kept[-1].strip() or kept[-1].startswith("#")
+                    or kept[-1].endswith("：")):
+        kept.pop()
+    if name == "long_term_memory" and len(kept) == 1 and "自然印象和记忆" in kept[0]:
+        return ""
+    return "\n".join(kept)
+
+
+def _fit_memory(sections, window):
+    """先给检索与认知块留位，最终仍按原顺序拼接。N 不含 P2 和七段记忆。"""
+    base = "".join("\n\n" + text for tier, name, text in sections
+                   if tier != "p2" and name not in _MEMORY_LIMITS)
+    n = estimate_tokens(base)
+    budget = max(0, min(1800, int(.65 * n), PromptBuilder.HARD_CAP - n - 500, window // 20))
+    if budget < 600:
+        logger.error("memory_budget_exhausted N=%d budget=%d", n, budget)
+        budget = 0
+
+    originals = {name: text for _, name, text in sections if name in _MEMORY_LIMITS}
+    remaining = budget
+    fitted, dropped = {}, []
+    for name, cap in reversed(_MEMORY_LIMITS.items()):
+        if name not in originals:
+            continue
+        raw = originals[name]
+        limit = min(remaining, cap)
+        # 检索在 format_related_memories 内已经按整行限制到 550。
+        # 当总预算非零时至少有 600，第一优先级的检索可以完整保留。
+        if not limit:
+            text = ""
+        elif name == "memory_retrieval":
+            text = raw
+        else:
+            text = _fit_lines(name, raw, limit)
+        used = estimate_tokens(text)
+        if text:
+            fitted[name] = text
+            remaining -= used
+        if text != raw:
+            dropped.append(dict(name=name, tokens=estimate_tokens(raw) - used))
+
+    if dropped:
+        logger.warning("记忆段超预算被裁: %s", dropped)
+    final = [(tier, name, fitted.get(name, text)) for tier, name, text in sections
+             if name not in _MEMORY_LIMITS or name in fitted]
+    return final, n, budget, dropped
+
+
+def _record_injection(persona, final, related, group_terms, trace, storage, evidence, turn_id):
+    """从裁剪后的同一组段落生成来源、检索轨迹和待对账行。"""
+    knowledge = final.get("conversation_knowledge", "")
+    terms = [r for r in group_terms if f"- {r['ai_msg']}" in knowledge.splitlines()]
+    if "memory_retrieval" not in final:
+        if trace is not None:
+            trace["blocked"].extend({"id": r.get("id"), "reason": "budget"} for r in related)
+        related = []
+    rows = terms + related
+    ids = [r["id"] for r in rows if r.get("id") is not None]
+    if trace is not None:
+        from ..services.memory_recall_log import log_recall
+        trace["selected"] = [r.get("id") for r in related]
+        trace["turn_id"] = turn_id
+        log_recall(persona, trace)
+    if evidence is not None:
+        evidence.update(turn_id=turn_id, memory_ids=ids, recalled_injected="recalled_memory" in final)
+        evidence["excerpts"] = {str(r["id"]): r["ai_msg"] for r in terms}
+        evidence["excerpts"].update({str(r["id"]):
+            f"会话摘要：{r['user_msg'][:120]}" if r.get("kind") == "summary" else
+            f"原话：{r['user_msg'][:60]}\n当时回复：{r['ai_msg'][:60]}"
+            for r in related if "id" in r})
+        sources = (knowledge + "\n" + final.get("intake", "")).splitlines()
+        evidence["public_sources"] = list(dict.fromkeys(
+            line.rsplit(" 来源 ", 1)[1] for line in sources if " 来源 " in line))
+        evidence.pop("memory_trace", None)
+        if trace is not None:
+            evidence["memory_trace"] = trace
+    if storage is not None:
+        try:
+            if turn_id:
+                storage.note_injection(rows, turn_id=turn_id)
+            else:
+                storage.note_injection(rows)
+        except Exception as exc:
+            logger.warning("注入记账失败: %s", exc)
+    return ids
+
+
 class PromptBuilder:
     """系统提示构建器
 
-    优先级（2026-10-24 重排，详见模块 docstring）：
+    优先级：
       P0（必须）: 人设约束 + 心情 + 模式指令 + 纪律 + 安全边界
-      P1（重要）: 关系阶段 + 用户情感 + 时间上下文 + **生活 + 全部记忆段**
+      P1（重要）: 关系阶段 + 用户情感 + 时间上下文 + 生活与预算内记忆
       P2（配饰，可裁但可见）: 纠错教训 + 节奏 + 锚点 + 实时信息 + 表情包
     （game_context 是**模式感知**的：游戏模式里它是产品主体，升 P1 保送；
     非游戏模式不传值，传了也只算配饰。）
@@ -174,7 +262,8 @@ class PromptBuilder:
               future_task: str = None,
               future_task_history: str = None,
               audit: Optional[dict] = None, reply_evidence=None, memory_rules=(),
-              allow_stickers: bool = True) -> str:
+              allow_stickers: bool = True, turn_id=None, context_window=None,
+              runtime_facts: str = "") -> str:
         """构建完整系统提示
 
         Args:
@@ -205,6 +294,8 @@ class PromptBuilder:
         """
         # 每段 (层级, 名字, 文本)。名字进日志与 audit —— 裁剪必须能说出
         # 「裁掉了谁」，否则又是"系统自以为注入了"。
+        from .context_budget import window_for
+        window = window_for("", override=context_window)
         sections = []
 
         # ── B1 P1: 当前对话者（插入式，不传 contact_context 时整段跳过）──
@@ -395,7 +486,8 @@ class PromptBuilder:
                 if trend_text:
                     sections.append(("p1", "emotion_trend", f"## 用户的情感状态\n{trend_text}"))
 
-        # 用户画像
+        # 用户画像。只对完整、相同的事实去重，不能吞掉否定或改值。
+        profile_facts = set()
         if user_profile:
             profile_text = user_profile.get_profile_text()
             if profile_text and group_view and contact_context is not None:
@@ -412,6 +504,9 @@ class PromptBuilder:
                     pass
             if profile_text:
                 sections.append(("p1", "user_profile", profile_text))
+                if not memory_rules:
+                    profile_facts = {line.removeprefix("- ").strip().rstrip("。")
+                                     for line in profile_text.splitlines() if line.strip()}
 
         # 自编辑认知块（批次 5, MemGPT 式）—— 她自己维护的长期认知
         if core_memory_text:
@@ -458,9 +553,7 @@ class PromptBuilder:
             sections.append(("p1", "insights", insights_text))
 
         if episodic:
-            # limit 3 → 5（2026-12-10 压测：140 轮只留下 8 条 episode，取 3 条
-            # 等于每轮只看得到三条印象，早期细节全靠 luck）
-            ep_context = episodic.get_episodes_for_prompt(limit=5)
+            ep_context = episodic.get_episodes_for_prompt(limit=4)
             if ep_context:
                 sections.append(("p1", "episodic", ep_context))
 
@@ -475,19 +568,12 @@ class PromptBuilder:
                                   if not any(matches(line, r) for r in memory_rules))
             group_terms = [row for row in group_terms
                            if not any(matches(row["ai_msg"], r) for r in memory_rules)]
-        if reply_evidence is not None:
-            reply_evidence["memory_ids"] = [r["id"] for r in group_terms]
-            reply_evidence["excerpts"] = {str(r["id"]): r["ai_msg"] for r in group_terms}
-            source_lines = (knowledge + "\n" + (intake_text or "")).splitlines()
-            reply_evidence["public_sources"] = list(dict.fromkeys(
-                line.rsplit(" 来源 ", 1)[1] for line in source_lines
-                if " 来源 " in line and not any(matches(line, r) for r in memory_rules)))
         if knowledge:
             sections.append(("p1", "conversation_knowledge", knowledge))
 
         # 记忆数据库检索 — 使用混合检索器（Phase 2）
+        related, trace = [], None
         if storage and user_query:
-            related = []
             try:
                 from ..services.memory_retriever import HybridMemoryRetriever
                 relationship_stage = relationship.get_stage() if relationship else "stranger"
@@ -523,6 +609,9 @@ class PromptBuilder:
                     if row.get("category") == SLANG_CATEGORY:
                         trace["blocked"].append(
                             {"id": row.get("id"), "reason": "slang"})
+                    elif (row.get("kind") == "fact"
+                          and row.get("user_msg", "").strip().rstrip("。") in profile_facts):
+                        trace["blocked"].append({"id": row.get("id"), "reason": "duplicate"})
                     elif any(matches(row.get("user_msg"), r)
                              or matches(row.get("ai_msg"), r)
                              for r in memory_rules):
@@ -534,19 +623,6 @@ class PromptBuilder:
                 section = format_related_memories(kept, max_tokens=550, included=related)
                 for row in kept[len(related):]:
                     trace["blocked"].append({"id": row.get("id"), "reason": "budget"})
-                trace["selected"] = [r.get("id") for r in related]
-                if reply_evidence is not None:
-                    reply_evidence["memory_trace"] = trace
-                    reply_evidence["memory_ids"].extend(r["id"] for r in related if "id" in r)
-                    reply_evidence["excerpts"].update({str(r["id"]):
-                        f"会话摘要：{r['user_msg'][:120]}" if r.get("kind") == "summary" else
-                        f"原话：{r['user_msg'][:60]}\n当时回复：{r['ai_msg'][:60]}"
-                        for r in related if "id" in r})
-                try:
-                    from ..services.memory_recall_log import log_recall
-                    log_recall(persona_name, trace)
-                except Exception:
-                    pass
                 if related:
                     sections.append(("p1", "memory_retrieval", section))
             except Exception as exc:
@@ -554,18 +630,8 @@ class PromptBuilder:
                 #（2026-10-24：旧代码 except pass，检索坏了连日志都没有）
                 logger.warning("记忆检索段构建失败，本轮未注入检索记忆: %s", exc)
 
-            # 真用上的记忆才计使用次数。空列表同时清掉上一轮的注入记录。
-            try:
-                storage.note_injection(related + group_terms)
-            except Exception as exc:
-                logger.debug("注入记账失败（不影响检索）: %s", exc)
-
         if mem:
-            # 传 storage —— 原来 build_deep_context 内部自建 StorageService()，
-            # 一旦主链路用了自定义 db_path（沙箱/压测/多库），这里会读到空库，
-            # 整段深度回忆静默失效（2026-12-10 压测踩到）。
-            ctx = mem.build_deep_context(persona_name, query=user_query,
-                                         storage=storage)
+            ctx = mem.build_context(persona_name, query=user_query)
             if ctx:
                 sections.append(("p1", "long_term_memory",
                     f"以下是你通过长期相处，对你的聊天伙伴形成的**自然印象和记忆**。"
@@ -638,19 +704,23 @@ class PromptBuilder:
         except Exception:
             pass
 
-        # ── 装配：P0/P1 无条件，P2 按有效预算逐段裁 ──
+        if runtime_facts:
+            sections.append(("p1", "runtime_facts", runtime_facts))
+
+        # 先应用纠错，再算预算。检索原句已在格式化前按整行判过。
         if memory_rules:
             # 旧画像、情景摘要等没有消息级来源，无法可靠从转述中删除某一句。
             untraceable = {"user_profile", "core_memory", "topic_chain", "recalled_memory",
                            "insights", "episodic", "long_term_memory", "correction_lessons",
                            "emotion_anchor", "inner_thought", "inner_monologue"}
             sections = [(tier, name, text) for tier, name, text in sections if name not in untraceable]
-            sections = [(tier, name, "\n".join(line for line in text.splitlines()
+            sections = [(tier, name, text if name == "memory_retrieval" else "\n".join(line for line in text.splitlines()
                          if not any(matches(line, r) for r in memory_rules)))
                         for tier, name, text in sections]
             corrections = [r["replacement"] for r in memory_rules if r["replacement"]]
             if corrections:
                 sections.append(("p1", "corrections", "## 用户已纠正的记忆\n" + "\n".join(corrections)))
+        sections, non_memory, memory_budget, dropped_memory = _fit_memory(sections, window)
         prompt = ""
         p2_buffer = []
         for priority, name, text in sections:
@@ -665,6 +735,8 @@ class PromptBuilder:
         effective_budget = max(PromptBuilder.MAX_TOKENS,
                                p0p1_est + PromptBuilder.P2_ROOM)
 
+        tail = build_style_tail(persona_name)
+        effective_budget = min(effective_budget, PromptBuilder.HARD_CAP - estimate_tokens(tail) - 1)
         included_p2 = []
         dropped_p2 = []
         for name, text in p2_buffer:
@@ -689,7 +761,7 @@ class PromptBuilder:
         # ── 收尾：风格约束永远在最后（F-009）──
         # 放在 P2 裁剪之后：它不进 sections、不参与预算判断 —— 风格约束被预算
         # 裁掉就等于回到「约束写在开头」的老问题，而它只有 ~200 字。
-        prompt += "\n\n" + build_style_tail(persona_name)
+        prompt += "\n\n" + tail
         style_tail_applied = True
 
         total_est = estimate_tokens(prompt)
@@ -711,7 +783,20 @@ class PromptBuilder:
             ", ".join(f"{n}({t}tok)" for n, t in dropped_p2) or "全部在场",
         )
 
+        final = {name: text for tier, name, text in sections if tier != "p2" or name in included_p2}
+        ids = _record_injection(persona_name, final, related, group_terms, trace,
+                                storage, reply_evidence, turn_id)
         if audit is not None:
+            tokens = {name: estimate_tokens(text) for name, text in final.items()}
+            tokens["style_tail"] = estimate_tokens(tail)
+            memory_tokens = sum(tokens.get(name, 0) for name in _MEMORY_LIMITS)
+            audit.update(turn_id=turn_id, context_window=window, section_tokens=tokens,
+                         non_memory_p0p1_tokens=non_memory, memory_budget=memory_budget,
+                         dropped_memory=dropped_memory, memory_tokens=memory_tokens,
+                         memory_share=memory_tokens / total_est if total_est else 0,
+                         core_tokens=tokens.get("core_memory", 0),
+                         profile_tokens=tokens.get("long_term_memory", 0),
+                         memory_injected_ids=ids, memory_hit_ids=[])
             audit["sections"] = [(tier, name) for tier, name, _ in sections]
             audit["p0p1_tokens"] = p0p1_est
             audit["effective_budget"] = effective_budget

@@ -87,7 +87,7 @@ def storage(tmp_path, monkeypatch):
 
 # ── G-Q1: 回放到 prompt 边界，旧记忆必须真的到达 ───────────────────
 
-def test_gq1_old_memories_reach_the_prompt(storage):
+def test_gq1_old_memories_reach_the_prompt(storage, memory_prompt_base):
     """对每个召回查询构建真实 prompt，检索段必须在场且含预期记忆。
 
     这是「2026-10-24 银狼记忆从未到场」事故的直接回归网：上游检索
@@ -95,7 +95,7 @@ def test_gq1_old_memories_reach_the_prompt(storage):
     """
     for case in _FIXTURE["recall_queries"]:
         out = PromptBuilder.build(
-            base_prompt="你是银狼。", persona_name=_FIXTURE["persona"],
+            base_prompt=memory_prompt_base, persona_name=_FIXTURE["persona"],
             storage=storage, user_query=case["query"],
         )
         assert "## 相关的过往记忆" in out, \

@@ -9,7 +9,7 @@ from src.services.memory_feedback import clean_history, forget_command, revise_r
 from src.services.storage_service import StorageService
 
 
-def test_source_feedback_survives_reload_and_preserves_raw_history(tmp_path):
+def test_source_feedback_survives_reload_and_preserves_raw_history(tmp_path, memory_prompt_base):
     db = tmp_path / "chat.db"
     storage = StorageService(db)
     when = datetime.now()
@@ -23,7 +23,7 @@ def test_source_feedback_survives_reload_and_preserves_raw_history(tmp_path):
                         session_id=session.id, source_time=when.isoformat(), owner_id="owner:银狼")
     mid = storage.fetch_memory_ids("银狼")[0]
     evidence = {}
-    PromptBuilder.build("base", "银狼", user_query="雪松观测站", storage=storage,
+    PromptBuilder.build(memory_prompt_base, "银狼", user_query="雪松观测站", storage=storage,
                         reply_evidence=evidence)
     assert mid in evidence["memory_ids"]
     assert first.content in evidence["excerpts"][str(mid)]
@@ -35,7 +35,7 @@ def test_source_feedback_survives_reload_and_preserves_raw_history(tmp_path):
     current = ChatMessage("user", "雪松观测站是哪里的？")
     assert clean_history([first, answer, current], rules, current) == [current]
     after = {}
-    prompt = PromptBuilder.build("base", "银狼", user_query="周末计划", storage=storage,
+    prompt = PromptBuilder.build(memory_prompt_base, "银狼", user_query="周末计划", storage=storage,
                                  memory_rules=rules, reply_evidence=after, core_memory_text=first.content)
     assert first.content not in prompt and answer.content not in prompt
     assert "周日去海边" in prompt and mid not in after["memory_ids"]

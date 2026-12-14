@@ -244,7 +244,7 @@ def test_progress_favors_recent_update_without_reordering_ordinary_question():
     assert retriever.retrieve("陶艺比赛后来怎么样了", "角色", storage)[0]["id"] == 2
 
 
-def test_desktop_prompt_excludes_other_contacts_summary_and_keeps_legacy_rows(db, monkeypatch):
+def test_desktop_prompt_excludes_other_contacts_summary_and_keeps_legacy_rows(db, monkeypatch, memory_prompt_base):
     from src.core.prompt_builder import PromptBuilder
     monkeypatch.delenv("PURESIS_SEMANTIC", raising=False)
     db.save_memory("角色", "青岛旧记录里的风筝", "风筝很好看", ["青岛"])
@@ -253,14 +253,14 @@ def test_desktop_prompt_excludes_other_contacts_summary_and_keeps_legacy_rows(db
     mid = WriteGate(db).admit_memory(payload, "qq:A", source="summary")[2]
     assert mid
     evidence = {}
-    prompt = PromptBuilder.build(base_prompt="测试", persona_name="角色", storage=db,
+    prompt = PromptBuilder.build(base_prompt=memory_prompt_base, persona_name="角色", storage=db,
                                  user_query="青岛旅行", reply_evidence=evidence)
     assert "风筝" in prompt
     assert "读书会" not in prompt and mid not in evidence["memory_ids"]
     assert not db.search_memories("角色", ["青岛"], owner_id="qq:B")
 
 
-def test_private_prompt_uses_captured_contact_even_for_trusted_speaker(db, monkeypatch):
+def test_private_prompt_uses_captured_contact_even_for_trusted_speaker(db, monkeypatch, memory_prompt_base):
     from src.core.contact_context import ContactContext
     from src.core.prompt_builder import PromptBuilder
     monkeypatch.delenv("PURESIS_SEMANTIC", raising=False)
@@ -270,7 +270,7 @@ def test_private_prompt_uses_captured_contact_even_for_trusted_speaker(db, monke
     payload.update(session_id="B", user_msg="用户曾在青岛参加沙滩排球比赛。")
     assert WriteGate(db).admit_memory(payload, "qq:B", source="summary")[2]
     evidence = {}
-    prompt = PromptBuilder.build(base_prompt="测试", persona_name="角色", storage=db,
+    prompt = PromptBuilder.build(base_prompt=memory_prompt_base, persona_name="角色", storage=db,
                                  user_query="青岛旅行", reply_evidence=evidence,
                                  contact_context=ContactContext(owner_id="qq:A", trust_tier=0))
     assert "读书会" in prompt and "排球" not in prompt

@@ -51,8 +51,6 @@ def build_knowledge_context(persona_name, query, storage, group_id):
         return "", group_rows
     return (
         "## 当前话题背景\n"
-        "下面是参考资料。群里用这词时优先按本群语境理解。闲聊顺着对方这句话接，不背例句；"
-        "只问意思就一句话说清，出处、围观和额外玩笑能省就省。讲事实用资料里的日期，有需要可给来源。"
-        "别把资料说成自己刚看过的内容，也别给群词加上资料里没有的规则。\n"
+        "群词按本群语境，公开资料不当作亲历。\n"
         + "\n".join(sections), group_rows
     )
