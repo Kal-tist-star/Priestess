@@ -314,6 +314,8 @@ FAST = (
     "test_memory_write_single_owner.py",
     # 第 2B 批：合成模型返回、临时库回填与切换联系人。
     "test_entity_extraction.py",
+    # 第 2C 批：摘要回填、情景升级和检索裁剪，模拟 API 和临时数据库。
+    "test_memory_lifecycle.py",
     # 第 1C 批（2026-12-11）：三条埋点门禁，纯逻辑 / tmp_path，不建窗口。
     "test_perf_turn_log.py",
     # 知识图谱数据层(2026-10-29): 24 用例 / 1.3s，纯逻辑 + tmp_path 造库，不建窗口。

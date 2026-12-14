@@ -145,6 +145,11 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             cursor.execute("""CREATE TABLE IF NOT EXISTS memory_long_fingerprints (
                 memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
                 digest BLOB NOT NULL)""")
+            # 摘要进度和情景升级的回执随记忆行删除，在同一写事务内登记。
+            cursor.execute("""CREATE TABLE IF NOT EXISTS memory_write_events (
+                persona_id TEXT NOT NULL, owner_id TEXT NOT NULL, kind TEXT NOT NULL,
+                event_key TEXT NOT NULL, memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                PRIMARY KEY (persona_id, owner_id, kind, event_key))""")
             # 兼容旧表：添加 category 列（如果不存在）
             try:
                 cursor.execute("ALTER TABLE memories ADD COLUMN category TEXT DEFAULT '日常'")
@@ -804,6 +809,23 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                 conn.rollback()
             logger.error(f"保存会话失败: {e}")
             return False
+
+    def save_summary_metadata(self, session, owner_id, prior, update):
+        """只更新摘要字段，防止异步回调复活已删除会话或覆盖新进度。"""
+        with self._memory_transaction() as conn:
+            row = conn.execute("SELECT metadata FROM sessions WHERE id=? AND persona_id=?",
+                               (session.id, session.persona_id)).fetchone()
+            if not row:
+                return False
+            meta = json.loads(row[0] or "{}")
+            if (meta.get("contact_id") or f"owner:{session.persona_id}") != owner_id:
+                return False
+            if any(meta.get(k) != v for k, v in prior.items()):
+                return False
+            meta.update(update)
+            conn.execute("UPDATE sessions SET metadata=? WHERE id=?",
+                         (json.dumps(meta, ensure_ascii=False), session.id))
+        return True
 
     def load_session(self, session_id: str) -> Optional[ChatSession]:
         """加载会话"""

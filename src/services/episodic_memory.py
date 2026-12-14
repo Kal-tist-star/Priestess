@@ -8,7 +8,9 @@
 5. 有"仪式感"的时刻（第一次、最后一次、生日）
 """
 
+import hashlib
 import json
+import logging
 import math
 import random
 import re
@@ -19,6 +21,8 @@ from ..models.emotion_state import EmotionState
 from ..utils.path_utils import data_root
 from ..utils.contact_ids import persona_scoped_path
 from ..utils.state_lock import locked_state
+
+logger = logging.getLogger(__name__)
 
 
 def decayed_significance(significance, days, used_count):
@@ -48,6 +52,18 @@ class Episode:
     follow_up_update: str = ""
     follow_up_submission: str = ""
     care_only: bool = False
+    promoted: bool = False
+    faded: bool = False
+    source_digest: str = ""
+
+    def age(self, now):
+        try:
+            return now - datetime.fromisoformat(self.timestamp)
+        except (ValueError, TypeError):
+            return timedelta()
+
+    def ready(self, now):
+        return not self.promoted and self.used_count >= 2 and self.age(now) >= timedelta(days=1)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -173,11 +189,16 @@ class EpisodicMemory:
         if (context or {}).get("concern_matched"):
             significance = min(1.0, significance + 0.12)
 
+        digest = ""
+        if max(len(user_msg), len(ai_msg)) > 200:
+            from .storage_memory import dialogue_digest
+            digest = dialogue_digest(user_msg.strip(), ai_msg.strip()).hex()
         submission = (context or {}).get("submission_id")
         if submission:
             for ep in self._episodes:
                 if ep.follow_up_submission == submission:
                     ep.ai_msg = ai_msg[:200]
+                    ep.source_digest = digest
                     ep.emotion_discrete = emotion.discrete
                     ep.emotion_valence = emotion.valence
                     ep.emotion_intensity = emotion.intensity
@@ -198,6 +219,7 @@ class EpisodicMemory:
             timestamp=datetime.now().isoformat(),
             user_msg=user_msg[:200],
             ai_msg=ai_msg[:200],
+            source_digest=digest,
             emotion_discrete=emotion.discrete,
             emotion_valence=emotion.valence,
             emotion_intensity=emotion.intensity,
@@ -602,6 +624,68 @@ class EpisodicMemory:
         from ..utils.relative_time import relative_time_cn
         return relative_time_cn(timestamp_str)
 
+    def _fade_unused(self, now):
+        changed = False
+        for ep in self._episodes:
+            if not ep.faded and ep.used_count == 0 and ep.age(now) > timedelta(hours=72):
+                ep.significance *= 0.5
+                ep.faded = True
+                changed = True
+        if changed:
+            self._save()
+
+    @locked_state
+    def promote(self, episode, storage):
+        """仅成功写入或拿到同一事件的 SQL 回执才标记，JSON 保存失败可安全重试。"""
+        from .keyword_extractor import extract_keywords
+        from .write_gate import WriteGate
+        self._refresh()
+        ep = next((e for e in self._episodes if e.timestamp == episode.timestamp
+                   and e.user_msg == episode.user_msg and e.ai_msg == episode.ai_msg
+                   and e.source_digest == episode.source_digest), None)
+        if ep is None or not ep.ready(datetime.now()):
+            return False
+        owner = self._contact_id or f"owner:{self._persona}"
+        from .memory_feedback import matches
+        if any(matches(ep.user_msg, rule) or matches(ep.ai_msg, rule)
+               for rule in storage.memory_rules(self._persona, owner)):
+            return False
+        identity = json.dumps([ep.timestamp, ep.user_msg, ep.ai_msg, ep.source_digest])
+        payload = dict(persona_id=self._persona, user_msg=ep.user_msg, ai_msg=ep.ai_msg,
+                       significance=min(1.0, ep.significance + 0.15), emotion=ep.emotion_discrete,
+                       episode_key=hashlib.sha256(identity.encode()).hexdigest(),
+                       source_digest=ep.source_digest, **extract_keywords(ep.user_msg))
+        _, _, rid = WriteGate(storage).admit_memory(payload, owner, source="promoted")
+        if not rid:
+            return False
+        ep.promoted = True
+        try:
+            self._save()
+        except OSError:
+            ep.promoted = False
+            logger.warning("升级标记保存失败，下次将核对数据库回执")
+            return False
+        return True
+
+    @locked_state
+    def promote_due(self, storage):
+        self._refresh()
+        now = datetime.now()
+        self._fade_unused(now)
+        return sum(self.promote(ep, storage) for ep in self._episodes if ep.ready(now))
+
+    async def maintain_in_background(self, storage):
+        import asyncio
+        try:
+            await asyncio.to_thread(self.promote_due, storage)
+        except Exception:
+            logger.warning("情景升级未完成，保留原情景待重试", exc_info=True)
+
+    def needs_maintenance(self):
+        now = datetime.now()
+        return any(ep.ready(now) or (not ep.faded and ep.used_count == 0
+                   and ep.age(now) > timedelta(hours=72)) for ep in self._episodes)
+
     def _refresh(self):
         try:
             signature = self._persistence_path.stat().st_mtime_ns
@@ -610,6 +694,7 @@ class EpisodicMemory:
         if getattr(self, "_file_sig", None) != signature:
             self._load()
 
+    @locked_state
     def _load(self):
         """从磁盘加载情景记忆"""
         if not self._persistence_path.exists():
@@ -619,6 +704,7 @@ class EpisodicMemory:
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._episodes = [Episode.from_dict(ep) for ep in data.get("episodes", [])]
+            self._fade_unused(datetime.now())
         except Exception:
             pass
 

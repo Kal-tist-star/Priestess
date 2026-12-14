@@ -497,6 +497,12 @@ class PromptBuilder:
                 import os
                 retriever = HybridMemoryRetriever(
                     use_semantic=os.environ.get("PURESIS_SEMANTIC", "0") == "1")
+                # 底层 None 表示不限归属。只在桌面主人路径兼容未传联系人的旧调用。
+                scope = getattr(contact_context, "owner_id", None)
+                if not scope:
+                    if contact_context is not None and (group_view or not contact_context.is_owner):
+                        raise ValueError("当前会话缺少联系人，跳过记忆检索")
+                    scope = f"owner:{persona_name}"
                 res = retriever.retrieve_with_trace(
                     user_query, persona_name, storage,
                     current_emotion=current_emotion,
@@ -506,9 +512,7 @@ class PromptBuilder:
                     # 只放出 5 条 → 30 道记忆回归题错 14 道）
                     limit=10,
                     # 群里的发言者即使是主人，检索范围也仍是群。
-                    owner_id=(contact_context.owner_id
-                              if contact_context is not None
-                              and (group_view or not contact_context.is_owner) else None),
+                    owner_id=scope,
                 )
                 trace = res["trace"]
                 # 注入前最后两道闸（俚语分类 / memory_rules）也要留痕：
@@ -526,12 +530,16 @@ class PromptBuilder:
                             {"id": row.get("id"), "reason": "rule"})
                     else:
                         kept.append(row)
-                related = kept
+                related = []
+                section = format_related_memories(kept, max_tokens=550, included=related)
+                for row in kept[len(related):]:
+                    trace["blocked"].append({"id": row.get("id"), "reason": "budget"})
                 trace["selected"] = [r.get("id") for r in related]
                 if reply_evidence is not None:
                     reply_evidence["memory_trace"] = trace
                     reply_evidence["memory_ids"].extend(r["id"] for r in related if "id" in r)
                     reply_evidence["excerpts"].update({str(r["id"]):
+                        f"会话摘要：{r['user_msg'][:120]}" if r.get("kind") == "summary" else
                         f"原话：{r['user_msg'][:60]}\n当时回复：{r['ai_msg'][:60]}"
                         for r in related if "id" in r})
                 try:
@@ -540,8 +548,7 @@ class PromptBuilder:
                 except Exception:
                     pass
                 if related:
-                    sections.append(("p1", "memory_retrieval",
-                        format_related_memories(related)))
+                    sections.append(("p1", "memory_retrieval", section))
             except Exception as exc:
                 # 记忆检索失败 ≠ 可以静默：她这轮没有记忆可用，必须留痕
                 #（2026-10-24：旧代码 except pass，检索坏了连日志都没有）
@@ -731,7 +738,8 @@ def _memory_age_days(ts: str, now: datetime) -> float:
     return max(0.0, (now - t).total_seconds() / 86400)
 
 
-def format_related_memories(related: list, now: datetime = None) -> str:
+def format_related_memories(related: list, now: datetime = None, *,
+                            max_tokens: int = 550, included=None) -> str:
     """检索结果 → 注入段文本（批次 7: 每条加相对时间标注）。
 
     排序设计：**保持 retriever 的相关性排序不重排** —— 分数已含时间衰减
@@ -747,8 +755,12 @@ def format_related_memories(related: list, now: datetime = None) -> str:
     from ..utils.relative_time import relative_time_cn
     from ..services.memory_service import MEMORY_CONTRACT
     now = now or datetime.now()
+    header = ("## 相关的过往记忆（当话题相关时自然提及，不相关时忽略）\n"
+              + MEMORY_CONTRACT + "\n")
+    if estimate_tokens(header) > max_tokens:
+        return ""
     lines = []
-    for r in related:
+    for r in related[:8]:
         emo = f"（{r['emotion']}）" if r.get("emotion") and r["emotion"] != "中性" else ""
         cat = f"[{r['category']}]" if r.get("category") and r["category"] != "日常" else ""
         hints = []
@@ -765,7 +777,13 @@ def format_related_memories(related: list, now: datetime = None) -> str:
             hints.append("这条没把握，别当成现在的事实")
         pu_hint = (" (" + "；".join(hints) + ")") if hints else ""
         when = relative_time_cn(r.get("timestamp", ""), now=now)
-        lines.append(f"- {cat}（{when}）他曾经说：「{r['user_msg'][:60]}」{emo}，你回：「{r['ai_msg'][:60]}」{pu_hint}")
-    return ("## 相关的过往记忆（当话题相关时自然提及，不相关时忽略）\n"
-            + MEMORY_CONTRACT + "\n"
-            + "\n".join(lines))
+        if r.get("kind") == "summary":
+            line = f"- （{when}）会话摘要：{r['user_msg'][:120]}{pu_hint}"
+        else:
+            line = f"- {cat}（{when}）他曾经说：「{r['user_msg'][:60]}」{emo}，你回：「{r['ai_msg'][:60]}」{pu_hint}"
+        if estimate_tokens(header + "\n".join([*lines, line])) > max_tokens:
+            break
+        lines.append(line)
+        if included is not None:
+            included.append(r)
+    return header + "\n".join(lines)

@@ -308,7 +308,7 @@ def entity_boost_candidates(storage, persona: str, query_entities: dict,
             cursor.execute(f"""
                 SELECT id, user_msg, ai_msg, emotion, keywords, topics, category,
                        significance, timestamp, proactive_use, sensitivity,
-                       evidence_count, entity_tags
+                       evidence_count, entity_tags, kind, owner_id
                 FROM memories
                 WHERE persona_id = ? AND ({likes}){clause}
                 ORDER BY timestamp DESC LIMIT ?
@@ -330,7 +330,8 @@ def entity_boost_candidates(storage, persona: str, query_entities: dict,
                          "proactive_use": row[9] if len(row) > 9 else "yes",
                          "sensitivity": row[10] if len(row) > 10 else 0,
                          "evidence_count": row[11] if len(row) > 11 else 1,
-                         "entity_tags": row[12] if len(row) > 12 else "{}"},
+                         "entity_tags": row[12] if len(row) > 12 else "{}",
+                         "kind": row[13], "owner_id": row[14]},
                         overlap))
             out.sort(key=lambda x: -x[1])
             return out[:top_k]

@@ -303,9 +303,18 @@ class PostReplyFanoutMixin:
 
         if SummaryService.should_summarize(self.current_session):
 
-            self._spawn(self._summarize_conversation(persona.name))
+            self._spawn(self._summarize_conversation(
+                persona.name, self.current_session, self.storage, owner))
 
 
+
+        # 已满一天且确实用过的情景，按原联系人异步升级。
+        try:
+            if episodic and getattr(episodic, "needs_maintenance", lambda: False)() is True:
+                self._spawn(episodic.maintain_in_background(self.storage))
+        except Exception:
+            # 维护任务调度失败也不能中断后面的抽取和提醒。
+            logger.warning("情景维护未调度，保留下次重试", exc_info=True)
 
         # 每50轮对话触发记忆衰减
 

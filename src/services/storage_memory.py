@@ -37,6 +37,11 @@ _PAUSE = re.compile(r"[\s，。！？、；：…~!?]+")
 _FILLER = re.compile(r"^(?:嗯+|呃+|唔+)[，、。！\s]+|[，、。！\s]+(?:嗯+|呃+|唔+)$")
 
 
+def dialogue_digest(user, ai):
+    raw = json.dumps([user, ai], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
 def _memory_excerpt(text):
     """保留两端供召回，省略号占一个字符。查重使用截取前的全文。"""
     return text if len(text) <= 200 else text[:99] + "…" + text[-100:]
@@ -75,7 +80,7 @@ def _source_weight(row: dict) -> float:
     原文，她连问五道记忆题全答「没记到」。摘要在词频上天生更容易命中宽泛
     查询，所以排序时给它打折，让原文优先浮上来。
     """
-    return 0.6 if (row.get("kind") or "utterance") == "fact" else 1.0
+    return 0.6 if row.get("kind") in ("fact", "summary") else 1.0
 
 
 
@@ -140,7 +145,7 @@ class StorageMemoryMixin:
                     session_id: str = "", entities: dict = None,
                     owner_id: str = None, visibility: str = "shared", source_time: str = "",
                     kind: str = "utterance", *, daily_limit=None, monthly_limit=None,
-                    on_decision=None):
+                    on_decision=None, event_key=None, source_digest=""):
         """原子查重、检查配额并写入。返回 (id, inserted)，失败为 (None, False)。
 
         on_decision 在同一事务内确认收件箱。外层 _get_connection 只复用连接，
@@ -153,14 +158,36 @@ class StorageMemoryMixin:
             all_keywords = list(dict.fromkeys(all_keywords))[:15]
             kind = kind or "utterance"
             visibility = visibility or "shared"
-            digest = None
+            digest = bytes.fromhex(source_digest) if source_digest else None
             if max(len(user_msg), len(ai_msg)) > 200:
                 # 用 JSON 分隔双方原文，避免同一串文字分属不同说话人时碰撞。
-                raw = json.dumps([user_msg, ai_msg], ensure_ascii=False, separators=(",", ":"))
-                digest = hashlib.sha256(raw.encode("utf-8")).digest()
+                digest = dialogue_digest(user_msg, ai_msg)
                 user_msg, ai_msg = _memory_excerpt(user_msg), _memory_excerpt(ai_msg)
             with self._memory_transaction() as conn:
-                rows = conn.execute(
+                if event_key and kind == "summary":
+                    # 生成摘要和登记索引之间也可能发生纠错，在写事务内复核。
+                    from .memory_feedback import feedback_version, rules_from_connection
+                    current = rules_from_connection(conn, persona_id, owner_id)
+                    if json.loads(event_key)[2] != feedback_version(current):
+                        return None, False
+                if event_key:
+                    event = (persona_id, owner_id, kind, event_key)
+                    prior = conn.execute(
+                        "SELECT memory_id FROM memory_write_events WHERE persona_id=? "
+                        "AND owner_id=? AND kind=? AND event_key=?", event).fetchone()
+                    if prior:
+                        return prior[0], False
+                    if kind == "promoted":
+                        original = self._episode_original(conn, persona_id, owner_id, visibility,
+                                                          user_msg, ai_msg, digest)
+                        if original:
+                            conn.execute("UPDATE memories SET evidence_count=COALESCE(evidence_count,0)+1 "
+                                         "WHERE id=?", (original,))
+                            conn.execute("INSERT INTO memory_write_events VALUES (?,?,?,?,?)",
+                                         (*event, original))
+                            return original, False
+                # 摘要以会话进度为准，相同文字在不同会话也应独立。
+                rows = () if event_key else conn.execute(
                     "SELECT id,user_msg,ai_msg,keywords,topics,f.digest FROM memories "
                     "LEFT JOIN memory_long_fingerprints f ON f.memory_id=memories.id "
                     "WHERE persona_id=? AND owner_id IS ? AND COALESCE(kind,'utterance')=? "
@@ -207,6 +234,8 @@ class StorageMemoryMixin:
                       now.isoformat(), session_id, json.dumps(entities or {}, ensure_ascii=False),
                       owner_id, visibility, kind))
                 memory_id = cur.lastrowid
+                if event_key:
+                    conn.execute("INSERT INTO memory_write_events VALUES (?,?,?,?,?)", (*event, memory_id))
                 if digest is not None:
                     conn.execute("INSERT INTO memory_long_fingerprints(memory_id,digest) VALUES (?,?)",
                                  (memory_id, digest))
@@ -227,6 +256,29 @@ class StorageMemoryMixin:
         except Exception as exc:
             logger.warning("保存记忆失败: %s", type(exc).__name__)
             return None, False
+
+    @staticmethod
+    def _episode_original(conn, persona, owner, visibility, user, ai, digest):
+        """升级按人设、联系人和可见性匹配历史原话，不能只查最近 200 行。"""
+        from .fact_extractor import fingerprint
+        if digest:
+            row = conn.execute(
+                "SELECT m.id FROM memory_long_fingerprints f JOIN memories m ON m.id=f.memory_id "
+                "WHERE f.digest=? AND m.persona_id=? AND m.owner_id=? "
+                "AND COALESCE(m.visibility,'shared')=? AND m.kind IN ('utterance','promoted') "
+                "ORDER BY m.id DESC LIMIT 1", (digest, persona, owner, visibility)).fetchone()
+            return row[0] if row else None
+        wanted = (fingerprint(user), fingerprint(ai))
+        rows = conn.execute(
+            "SELECT m.id,m.user_msg,m.ai_msg FROM memories m "
+            "WHERE m.persona_id=? AND m.owner_id=? AND COALESCE(m.visibility,'shared')=? "
+            "AND COALESCE(m.kind,'utterance') IN ('utterance','promoted') "
+            "AND NOT EXISTS (SELECT 1 FROM memory_long_fingerprints f WHERE f.memory_id=m.id) "
+            "ORDER BY m.id DESC", (persona, owner, visibility))
+        for rid, old_user, old_ai in rows:
+            if wanted == (fingerprint(old_user), fingerprint(old_ai)):
+                return rid
+        return None
 
     def set_memory_entities(self, memory_id, entities, *, persona_id, owner_id):
         """只向同人设、同归属的原话回填非空实体，保留已有值。"""
@@ -268,11 +320,33 @@ class StorageMemoryMixin:
                          (json.dumps(tags, ensure_ascii=False), keywords, memory_id))
             return True
 
+    def recent_memory_topics(self, persona_id, owner_id):
+        """短查询只补同一归属最近的两个话题，旧桌面数据可归入主人。"""
+        from .memory_feedback import matches
+        owner = owner_id or f"owner:{persona_id}"
+        rules = self.memory_rules(persona_id, owner)
+        topics = []
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id,topics,user_msg,ai_msg FROM memories WHERE persona_id=? "
+                "AND COALESCE(owner_id,?)=? AND topics<>'' AND proactive_use='yes' "
+                "AND sensitivity=0 AND kind='utterance' ORDER BY timestamp DESC,id DESC LIMIT 12",
+                (persona_id, f"owner:{persona_id}", owner))
+            for rid, labels, user, reply in rows:
+                if any(rid in r["memory_ids"] or matches(user, r) or matches(reply, r) for r in rules):
+                    continue
+                for word in labels.split(","):
+                    if word and word not in topics and word not in ("日常", "人名", "地名", "事物", "事件"):
+                        topics.append(word)
+                        if len(topics) == 2:
+                            return topics
+        return topics
+
     def _owner_filter_sql(self, persona_id: str, owner_id: str):
         """记忆归属的 SQL 片段 → (子句, 参数)
 
-        `owner_id=None` 返回 `("", [])`，即**今天的查询一个字都不变** —— 桌面端
-        所有既有调用点都不传这个参数，必须逐字节等价。
+        `owner_id=None` 保留旧接口的全库查询。聊天时显式传归属，
+        仅主人可读尚未标注归属的旧记录。
 
         给值时**必须在 SQL 层过滤**，不能拿回来在 Python 里筛：FTS5 的
         `LIMIT 50` 名额一旦被别人的记忆占满，Python 层再删就剩不下几条，
@@ -280,8 +354,9 @@ class StorageMemoryMixin:
         """
         if not owner_id:
             return "", []
+        legacy = " OR owner_id IS NULL" if owner_id == f"owner:{persona_id}" else ""
         return (
-            " AND (owner_id = ? OR (visibility = 'shared'"
+            f" AND (owner_id = ?{legacy} OR (visibility = 'shared'"
             " AND owner_id = 'world:' || ?))",
             [owner_id, persona_id],
         )
@@ -493,7 +568,7 @@ class StorageMemoryMixin:
 
                                        proactive_use, sensitivity, evidence_count, entity_tags,
                                        COALESCE(used_count, 0) AS used_count,
-                                       COALESCE(kind, 'utterance') AS kind
+                                       COALESCE(kind, 'utterance') AS kind, owner_id
 
 
                                 FROM memories
@@ -592,6 +667,7 @@ class StorageMemoryMixin:
 
                                         "used_count": row[13] if len(row) > 13 else 0,
                                         "kind": row[14] if len(row) > 14 else "utterance",
+                                        "owner_id": row[15] if len(row) > 15 else None,
 
 
                                         "_score": final_score,
@@ -635,7 +711,7 @@ class StorageMemoryMixin:
 
                                    proactive_use, sensitivity, evidence_count, entity_tags,
                                    COALESCE(used_count, 0) AS used_count,
-                                   COALESCE(kind, 'utterance') AS kind
+                                   COALESCE(kind, 'utterance') AS kind, owner_id
 
 
                             FROM memories
@@ -734,6 +810,7 @@ class StorageMemoryMixin:
 
                                     "used_count": row[13] if len(row) > 13 else 0,
                                     "kind": row[14] if len(row) > 14 else "utterance",
+                                    "owner_id": row[15] if len(row) > 15 else None,
 
 
                                     "_score": score,
@@ -822,7 +899,7 @@ class StorageMemoryMixin:
 
                                proactive_use, sensitivity, evidence_count, entity_tags,
                                COALESCE(used_count, 0) AS used_count,
-                               COALESCE(kind, 'utterance') AS kind
+                               COALESCE(kind, 'utterance') AS kind, owner_id
 
 
                         FROM memories
@@ -923,6 +1000,7 @@ class StorageMemoryMixin:
 
                                 "used_count": row[13] if len(row) > 13 else 0,
                                 "kind": row[14] if len(row) > 14 else "utterance",
+                                "owner_id": row[15] if len(row) > 15 else None,
 
 
                                 "_score": score,
@@ -1523,7 +1601,7 @@ class StorageMemoryMixin:
                            topics, category, significance, timestamp,
 
                            proactive_use, sensitivity, evidence_count, entity_tags,
-                           kind
+                           kind, owner_id
 
                     FROM memories
 
@@ -1554,6 +1632,7 @@ class StorageMemoryMixin:
 
                         "entity_tags": row[12] if len(row) > 12 else "{}",
                         "kind": row[13] if len(row) > 13 else "utterance",
+                        "owner_id": row[14] if len(row) > 14 else None,
 
                     })
 

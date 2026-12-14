@@ -8,6 +8,7 @@
 """
 
 import copy
+from datetime import datetime
 from typing import List
 from ..models.chat_message import is_silent_reply
 from ..utils.logger import get_logger
@@ -37,7 +38,8 @@ class SummaryService:
         return uns_summarized >= SUMMARIZE_THRESHOLD
 
     @staticmethod
-    async def summarize(session, api_client, persona_manager, persona_name: str) -> bool:
+    async def summarize(session, api_client, persona_manager, persona_name: str, *,
+                        storage=None, owner_id=None) -> bool:
         """执行对话摘要
 
         将旧消息压缩为摘要，存储在 session.metadata["summary_text"] 中。
@@ -46,6 +48,15 @@ class SummaryService:
         if not session or not session.messages:
             return False
 
+        from .memory_feedback import summary_view
+        original = session
+        prior = {k: (session.metadata or {}).get(k) for k in
+                 ("summary_offset", "summary_time", "feedback_version")}
+        contact = (session.metadata or {}).get("contact_id") or f"owner:{persona_name}"
+        if session.persona_id != persona_name or (owner_id and owner_id != contact):
+            return False
+        rules = storage.memory_rules(persona_name, contact) if storage is not None else []
+        session = summary_view(original, rules)
         messages = session.messages
         total = len(messages)
         summary_offset = session.metadata.get("summary_offset", 0) if session.metadata else 0
@@ -108,13 +119,35 @@ class SummaryService:
             if not result or len(result.strip()) < 5:
                 return False
 
-            # 更新 session metadata
-            if not session.metadata:
-                session.metadata = {}
-
-            session.metadata["summary_text"] = result.strip()
-            session.metadata["summary_offset"] = end_idx
-            session.metadata["summary_time"] = __import__("datetime").datetime.now().isoformat()
+            # 模型等待期间可能出现新摘要、用户纠错或会话切换。
+            if any((original.metadata or {}).get(k) != v for k, v in prior.items()):
+                return False
+            update = {"summary_text": result.strip(), "summary_offset": end_idx,
+                      "summary_time": datetime.now().isoformat()}
+            if rules:
+                update["feedback_version"] = session.metadata["feedback_version"]
+            if storage is not None:
+                if rules != storage.memory_rules(persona_name, contact):
+                    return False
+                if not storage.save_summary_metadata(original, contact, prior, update):
+                    return False
+            if original.metadata is None:
+                original.metadata = {}
+            original.metadata.update(update)
+            # 索引失败不能影响已保存的会话摘要。
+            if storage is not None:
+                try:
+                    from .keyword_extractor import extract_keywords
+                    from .write_gate import WriteGate
+                    payload = dict(persona_id=persona_name, session_id=original.id, user_msg=result.strip(),
+                                   category="会话摘要", summary_offset=end_idx,
+                                   feedback_version=update.get("feedback_version", ""),
+                                   **extract_keywords(result.strip()))
+                    _, reason, rid = WriteGate(storage).admit_memory(payload, contact, source="summary")
+                    if rid is None:
+                        logger.warning("摘要索引未保存: %s", reason)
+                except Exception:
+                    logger.warning("摘要索引失败，保留会话摘要", exc_info=True)
 
             logger.info(
                 f"对话摘要完成: {len(to_summarize)} 条消息 → {len(result)} 字摘要"

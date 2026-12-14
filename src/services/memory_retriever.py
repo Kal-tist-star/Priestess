@@ -19,6 +19,8 @@ S9(2026-12-10): 新增 `retrieve_with_trace()` —— 同一次检索附带**决
 """
 
 import math
+import re
+import sqlite3
 from datetime import datetime
 from typing import List
 
@@ -34,6 +36,54 @@ SEM_WEIGHT = 4.0  # 语义余弦权重
 SUPERSEDED_FACTOR = 0.6  # S3：同一 fact_key 组里旧值的降权系数（不删，只靠后）
 SEM_FLOOR = 0.42  # 噪声地板: 无关中文句对余弦 0.42~0.55(实测), 减去后再加权
 ENT_WEIGHT = 1.0  # 实体链接: 共享实体数/3(封顶 1.0)
+
+
+def _rewrite_query(query, topics=()):
+    """去掉回忆请求的口头框架，保留话题、时间方向和否定词。"""
+    text = query.strip(" \t\n？?。")
+    text = re.sub(r"^(?:你还记得|你记不记得|你记得|帮我回忆一下)", "", text)
+    text = re.sub(r"(?:的事)?你还记得吗$", "", text)
+    text = re.sub(r"(?:的事)?吗[，,]后来(?:怎么样|如何)(?:了)?$", " 后来", text)
+    text = re.sub(r"(?:汇报|总结|回顾|梳理)一下[，,]?", " ", text)
+    # “搬家后我有点担心……”的具体事件比尾随的泛化情绪更利于定位历史。
+    event = re.match(r"(.{2,24}之后)[，,]?我(?:有点|还是|一直)?(?:担心|害怕|紧张|焦虑)", text)
+    if event:
+        text = event.group(1)
+    return " ".join([text.strip() or query, *topics])
+
+
+def _deduplicate(scored, blocked):
+    """在取前 N 条之前按原话和回答去重，数字、否定和单值事实变化需保留。"""
+    from .fact_extractor import fingerprint
+    from .fact_key import derive_fact_key
+
+    kept, seen, prior = [], set(), []
+    for row in scored:
+        user = row.get("user_msg") or ""
+        reply = row.get("ai_msg") or ""
+        text = user + "\n" + reply
+        signals = tuple(re.findall(r"[-+]?\d+(?:\.\d+)?|[零一二三四五六七八九十百千万两]+|不|没|无|别|否|未|改成|换成", text))
+        key = (row.get("owner_id"), fingerprint(user), fingerprint(reply), signals)
+        joined = key[1] + "\n" + key[2]
+        grams = set(zip(joined, joined[1:]))
+        duplicate = key in seen and bool(joined.strip())
+        fact = row.get("fact_key") or derive_fact_key(user)
+        if not duplicate and len(grams) >= 5:
+            for old_key, old_grams, old_fact in prior:
+                if key[0] != old_key[0] or signals != old_key[3]:
+                    continue
+                if (fact or old_fact) and key[1] != old_key[1]:
+                    continue
+                if len(grams & old_grams) > 0.8 * len(grams | old_grams):
+                    duplicate = True
+                    break
+        if duplicate:
+            blocked.append({"id": row.get("id"), "reason": "duplicate"})
+            continue
+        seen.add(key)
+        prior.append((key, grams, fact))
+        kept.append(row)
+    return kept
 
 
 class HybridMemoryRetriever:
@@ -132,8 +182,19 @@ class HybridMemoryRetriever:
         if not query or not query.strip():
             return [], trace
 
+        compact = query.strip(" ？?。！!")
+        topics = []
+        if len(compact) < 4 or re.fullmatch(r"(?:以前|上次|之前)?(?:那|这)(?:个|件事|回事|些)(?:呢|啊)?", compact):
+            try:
+                topics = storage.recent_memory_topics(persona, owner_id)
+            except (AttributeError, OSError, ValueError, sqlite3.Error):
+                topics = []
+        trace["context_topics"] = topics
+        focus = _rewrite_query(query, topics)
         kw = extract_keywords(query)
-        trace["kw"] = list(kw.get("keywords") or [])[:8]
+        kw["keywords"] = list(dict.fromkeys(topics + list(kw.get("keywords") or [])))[:8]
+        trace["kw"] = kw["keywords"]
+        pool_size = max(30, limit * 3)
 
         # ── 候选融合池: rrf 值越大越靠前 ──
         fused = {}
@@ -141,7 +202,7 @@ class HybridMemoryRetriever:
         # 路1: 词法(FTS5 + 分类/关键词匹配) —— 原样保留
         if kw.get("keywords"):
             raw_results = storage.search_memories(
-                persona, kw["keywords"], limit=limit * 3,
+                persona, kw["keywords"], limit=pool_size,
                 query_entities=kw.get("entities"),
                 owner_id=owner_id,
             )
@@ -165,9 +226,9 @@ class HybridMemoryRetriever:
                     # 编码回填(慢)丢后台 —— 主线程零阻塞(批次 9 卡死修复);
                     # 缺失 id 本轮不参与语义命中, 词法路兜底, 语义允许一轮延迟
                     schedule_backfill(storage.db_path, persona, embedder)
-                qvec = embedder.encode([query])[0]
+                qvec = embedder.encode([focus])[0]
                 sem = semantic_search(storage, persona, index, qvec,
-                                      top_k=limit * 3, owner_id=owner_id)
+                                      top_k=pool_size, owner_id=owner_id)
                 trace["paths"]["semantic"] = len(sem)
                 trace["semantic"] = True
                 for rank, (row, _cos) in enumerate(sem):
@@ -184,7 +245,7 @@ class HybridMemoryRetriever:
                 from .semantic_memory import entity_boost_candidates
                 ent_rows = entity_boost_candidates(storage, persona,
                                                    kw["entities"],
-                                                   top_k=limit * 3,
+                                                   top_k=pool_size,
                                                    owner_id=owner_id)
                 trace["paths"]["entity"] = len(ent_rows)
                 for rank, (row, overlap_n) in enumerate(ent_rows):
@@ -204,9 +265,12 @@ class HybridMemoryRetriever:
             return [], trace
 
         now = datetime.now()
+        # 追问后续时，近期进展比背景更有用。一般回忆仍保留原衰减曲线。
+        progress = re.search(r"后来|近况|最新|目前|现在.{0,6}(?:情况|进展|进度|哪一步)", query)
         scored = []
 
         from .memory_feedback import matches
+        from .storage_memory import _source_weight
         rules = getattr(storage, "memory_rules", lambda *_: [])(persona, owner_id)
         for item in fused.values():
             mem = item["row"]
@@ -227,6 +291,8 @@ class HybridMemoryRetriever:
                 except (ValueError, TypeError):
                     pass
             time_decay = 0.7 + 0.3 * math.exp(-TIME_DECAY_LAMBDA * age_days)
+            if progress and ts_str:
+                time_decay *= 1.0 + 0.5 * math.exp(-max(0, age_days) / 7)
 
             # 2. 重要性加权 —— significance 同样只做温和倾斜。它是时间衰减
             # 分，和「这条多相关」正交；整乘会让噪声条目压死真答案
@@ -274,7 +340,7 @@ class HybridMemoryRetriever:
             final_score = ((item["rrf"] + item.get("sem", 0.0)
                             + item.get("ent", 0.0)) * emotion_bonus
                            * time_decay
-                           * importance * policy_factor * sensitivity_factor)
+                           * importance * policy_factor * sensitivity_factor * _source_weight(mem))
 
             if policy_factor == 0 or sensitivity_factor == 0:
                 # 记录**为什么**被挡下 —— 这正是"她为什么没想起这件事"
@@ -297,8 +363,9 @@ class HybridMemoryRetriever:
         from .fact_key import derive_fact_key
 
         def _key_of(mem):
-            return ((mem.get("fact_key") or "").strip()
-                    or (derive_fact_key(mem.get("user_msg") or "") or ""))
+            key = ((mem.get("fact_key") or "").strip()
+                   or derive_fact_key(mem.get("user_msg") or ""))
+            return (mem.get("owner_id"), key) if key else None
 
         latest_by_key = {}
         for m in scored:
@@ -319,6 +386,7 @@ class HybridMemoryRetriever:
             trace["superseded"] = superseded
             scored.sort(key=lambda x: x["_retrieval_score"], reverse=True)
 
+        scored = _deduplicate(scored, trace["blocked"])
         result = scored[:limit]
         for item in scored[limit:]:
             trace["blocked"].append({"id": item.get("id"), "reason": "cut"})

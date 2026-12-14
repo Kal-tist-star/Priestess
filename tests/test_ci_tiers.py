@@ -321,9 +321,11 @@ def test_fast_tier_stays_fast():
     6 个用例，AST 扫描约 0.6 秒，不导入业务模块。
 
     2026-12-14 调到 140: 第 2B 批增加 test_entity_extraction.py，假模型和临时库。
+
+    2026-12-14 调到 141: 第 2C 批新增 test_memory_lifecycle.py。
     """
-    assert len(ci.FAST) <= 140, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 140 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 141, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 141 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

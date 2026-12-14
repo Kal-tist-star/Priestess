@@ -18,17 +18,21 @@ def init_tables(conn):
 
 def rules_for(storage, persona, owner):
     with storage._get_connection() as conn:
-        rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM memory_feedback WHERE persona=? AND owner=? ORDER BY rowid",
-            (persona, owner or f"owner:{persona}"))]
-        for rule in rows:
-            rule["memory_ids"] = {r[0] for r in conn.execute(
-                """SELECT o.memory_id FROM memory_origins o JOIN memories m ON m.id=o.memory_id
-                   WHERE o.message_time=? AND m.session_id=? AND m.persona_id=?""",
-                (rule["message_time"], rule["session_id"], persona))}
-            if rule["source_key"].startswith("mem:"):
-                rule["memory_ids"].add(int(rule["source_key"][4:]))
-        return rows
+        return rules_from_connection(conn, persona, owner)
+
+
+def rules_from_connection(conn, persona, owner):
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM memory_feedback WHERE persona=? AND owner=? ORDER BY rowid",
+        (persona, owner or f"owner:{persona}"))]
+    for rule in rows:
+        rule["memory_ids"] = {r[0] for r in conn.execute(
+            """SELECT o.memory_id FROM memory_origins o JOIN memories m ON m.id=o.memory_id
+               WHERE o.message_time=? AND m.session_id=? AND m.persona_id=?""",
+            (rule["message_time"], rule["session_id"], persona))}
+        if rule["source_key"].startswith("mem:"):
+            rule["memory_ids"].add(int(rule["source_key"][4:]))
+    return rows
 
 
 def matches(text, rule):
@@ -64,6 +68,12 @@ def save_rule(storage, persona, owner, source_key, session_id, stamp, user, repl
             ON CONFLICT(persona,owner,source_key) DO UPDATE SET replacement=excluded.replacement""",
             (persona, owner or f"owner:{persona}", source_key, session_id or "",
              stamp or "", user, reply, replacement.strip()))
+        if session_id:
+            # 旧摘要可能把待忘内容改写成了别的措辞，不能只做原文子串匹配。
+            conn.execute(
+                "UPDATE memories SET proactive_use='no' WHERE persona_id=? AND owner_id=? "
+                "AND session_id=? AND kind='summary'",
+                (persona, owner or f"owner:{persona}", session_id))
 
 
 def revise_record(storage, persona, owner, mid, replacement=""):
@@ -98,6 +108,13 @@ def clean_history(messages, rules, current, session_id=None):
     return result
 
 
+def feedback_version(rules):
+    if not rules:
+        return ""
+    return hashlib.sha256(repr([(r["source_key"], r["replacement"], sorted(r["memory_ids"]))
+                                   for r in rules]).encode()).hexdigest()
+
+
 def summary_view(session, rules, current=None):
     """在原消息坐标上清理摘要输入，旧摘要只在规则版本相同时复用。"""
     if not rules:
@@ -105,8 +122,7 @@ def summary_view(session, rules, current=None):
     from ..models.chat_message import ChatMessage
     view = copy.copy(session)
     view.metadata = dict(session.metadata or {})
-    version = hashlib.sha256(repr([(r["source_key"], r["replacement"], sorted(r["memory_ids"]))
-                                   for r in rules]).encode()).hexdigest()
+    version = feedback_version(rules)
     if view.metadata.get("feedback_version") != version:
         view.metadata.pop("summary_text", None)
         view.metadata.pop("summary_offset", None)

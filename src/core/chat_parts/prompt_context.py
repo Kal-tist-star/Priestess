@@ -470,41 +470,15 @@ class PromptContextMixin:
 
 
 
-    async def _summarize_conversation(self, persona_name: str):
-
-        """异步压缩旧对话为摘要"""
-
+    async def _summarize_conversation(self, persona_name, session, storage, owner_id):
+        """只使用安排任务时捕获的会话、存储和联系人。"""
         try:
-
-            rules = getattr(self.storage, "memory_rules", lambda *_: [])(
-                persona_name, self._current_contact_scope(persona_name))
-            from ...services.memory_feedback import summary_view
-            session = self.current_session
-            view = summary_view(session, rules)
-            updated = await SummaryService.summarize(
-
-                view, self.api_client,
-
-                self.persona_manager, persona_name,
-
-            )
-
-            if rules and updated:
-                for key in ("summary_text", "summary_offset", "summary_time", "feedback_version"):
-                    session.metadata[key] = view.metadata[key]
-            # 摘要完成后保存 session（更新 metadata）
-
-            if self.current_session:
-
-                self.storage.save_session(self.current_session)
-
-                logger.info("对话摘要已保存")
-
-        except Exception as e:
-
-            logger.warning(f"对话摘要失败: {e}")
-
-
+            return await SummaryService.summarize(
+                session, self.api_client, self.persona_manager, persona_name,
+                storage=storage, owner_id=owner_id)
+        except Exception:
+            logger.warning("对话摘要任务失败", exc_info=True)
+            return False
 
     async def _ai_summarize_memories(self, persona_name: str):
 

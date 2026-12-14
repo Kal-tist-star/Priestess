@@ -259,7 +259,9 @@ class WriteGate:
         persona = (payload.get("persona_id") or "").strip()
         user = (payload.get("user_msg") or "").strip()
         ai = (payload.get("ai_msg") or "").strip()
-        kind = "fact" if source in ("extract", "remember") else "utterance"
+        kind = {"extract": "fact", "remember": "fact", "summary": "summary",
+                "promoted": "promoted"}.get(source, "utterance")
+        event_key = None
 
         def result(reason, rid=None):
             _audit(persona, contact_id, reason)
@@ -287,6 +289,16 @@ class WriteGate:
         elif source == "remember":
             if not user or len(user) > 120:
                 return result("invalid_fact")
+        elif source == "summary":
+            offset = payload.get("summary_offset")
+            sid = payload.get("session_id")
+            if not sid or len(user) < 5 or type(offset) is not int or offset <= 0:
+                return result("invalid_summary")
+            event_key = json.dumps([sid, offset, payload.get("feedback_version", "")])
+        elif source == "promoted":
+            event_key = payload.get("episode_key")
+            if not user or not event_key:
+                return result("invalid_episode")
         elif source == "slang":
             if not contact_id.startswith("qq:group:") or not user or not ai:
                 return result("invalid_group")
@@ -314,13 +326,16 @@ class WriteGate:
                 persona_id=persona, user_msg=user, ai_msg=ai, kind=kind,
                 keywords=payload.get("keywords") or [], topics=payload.get("topics"),
                 category=payload.get("category", "日常"), emotion=payload.get("emotion", ""),
-                significance=0.8 if source == "remember" else float(payload.get("significance", 0.5)),
+                significance=(0.8 if source == "remember" else 0.7 if source == "summary"
+                              else float(payload.get("significance", 0.5))),
                 session_id=payload.get("session_id", ""), source_time=payload.get("source_time", ""),
                 entities=payload.get("entities"), owner_id=contact_id,
                 visibility="private" if source == "slang" else payload.get("visibility", "shared"),
-                daily_limit=DAILY_FACT_QUOTA if kind == "fact" else DAILY_UTTERANCES,
+                daily_limit={"fact": DAILY_FACT_QUOTA, "utterance": DAILY_UTTERANCES}.get(kind),
                 monthly_limit=None if kind == "fact" else MONTHLY_MEMORIES,
                 on_decision=record_decision,
+                **({"event_key": event_key, "source_digest": payload.get("source_digest", "")}
+                   if event_key else {}),
             )
         except Exception:
             return result("error")
