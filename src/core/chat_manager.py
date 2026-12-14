@@ -453,7 +453,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
             try:
                 freeze(self.storage, session, message)
             except Exception:
-                logger.warning("未能固定记忆命中，保留原始展示证据")
+                logger.warning("event=freeze_failed 未能固定记忆命中，保留原始展示证据")
         if not self.storage.add_message(session.id, message):
             raise ReplySaveError("回复保存失败，请检查数据库状态")
         session.add_message(message)

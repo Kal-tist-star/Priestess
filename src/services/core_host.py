@@ -739,6 +739,9 @@ class CoreRuntime:
         """
         for clock in self.stack.life_clocks:
             try:
+                schedule = getattr(clock, "schedule_daily", None)
+                if schedule:
+                    schedule()
                 if not clock.due():
                     continue
                 await clock.tick()

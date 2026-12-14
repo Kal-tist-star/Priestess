@@ -399,6 +399,9 @@ class BackgroundWiringMixin:
         import asyncio
         for clock in list(getattr(self, "_life_clocks", []) or []):
             try:
+                schedule = getattr(clock, "schedule_daily", None)
+                if schedule:
+                    schedule()
                 if not clock.due():
                     continue
                 asyncio.ensure_future(self._safe_tick(clock))

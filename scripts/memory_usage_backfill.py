@@ -55,6 +55,7 @@ def rollback(path, run):
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("BEGIN EXCLUSIVE")
         with closing(sqlite3.connect(backup.as_uri()+"?mode=ro", uri=True)) as old:
+            conflicts, plan = [], []
             for change in manifest["changes"]:
                 mid = change["memory_id"]
                 query = "SELECT used_count,persona_id,owner_id,timestamp FROM memories WHERE id=?"
@@ -63,13 +64,22 @@ def rollback(path, run):
                 ledger = "SELECT reply_id,ts FROM memory_usage_ledger WHERE memory_id=?"
                 previous = set(old.execute(ledger, (mid,)))
                 added = {tuple(item) for item in manifest["added"][str(mid)]}
-                if (not before or not now or before[1:] != now[1:]
-                        or (now[0] or 0) != (before[0] or 0) + change["delta"]
-                        or added & previous or set(c.execute(ledger, (mid,))) != previous | added):
-                    raise ValueError("回填后数据已变化，拒绝覆盖")
+                if not now:
+                    conflicts.append(f"{mid}: 记忆行已不存在")
+                elif not before or before[1:] != now[1:]:
+                    conflicts.append(f"{mid}: 无备份或归属已变")
+                elif (now[0] or 0) != (before[0] or 0) + change["delta"]:
+                    conflicts.append(f"{mid}: used_count 已变")
+                elif added & previous or set(c.execute(ledger, (mid,))) != previous | added:
+                    conflicts.append(f"{mid}: 账本已变")
+                else:
+                    plan.append((mid, added, before[0]))
+            if conflicts:
+                raise ValueError("回填后数据已变化，拒绝覆盖：" + "；".join(conflicts))
+            for mid, added, count in plan:
                 c.executemany("DELETE FROM memory_usage_ledger WHERE memory_id=? AND reply_id=?",
                               [(mid, key) for key, _ in added])
-                c.execute("UPDATE memories SET used_count=? WHERE id=?", (before[0], mid))
+                c.execute("UPDATE memories SET used_count=? WHERE id=?", (count, mid))
     return {"rolled_back": run}
 
 
@@ -81,6 +91,7 @@ def reconcile(path, apply=False, *, report=None):
     info = dict(run_id=uuid.uuid4().hex, db=str(db), noncanonical=0, unavailable=0,
                 changes=[], added={})
     changes = {}
+    created = False
     try:
         if apply:
             # 已存在写事务时立即拒绝，避免为已知无法执行的任务创建备份。
@@ -90,6 +101,7 @@ def reconcile(path, apply=False, *, report=None):
             version = conn.execute("PRAGMA data_version").fetchone()[0]
             folder = _folder(db, info["run_id"])
             folder.mkdir(mode=0o700)
+            created = True
             with closing(sqlite3.connect(folder / "before.db")) as dest:
                 def check_busy(status, remaining, total):
                     if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
@@ -137,6 +149,10 @@ def reconcile(path, apply=False, *, report=None):
         return stats
     finally:
         conn.close()
+        # 仅清理本次专用目录内未生成回滚清单的失败备份，保留已提交批次。
+        if created and folder.is_dir() and not (folder / "run.json").exists():
+            (folder / "before.db").unlink(missing_ok=True)
+            folder.rmdir()
 
 
 if __name__ == "__main__":

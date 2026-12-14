@@ -5,6 +5,7 @@
 
 
 import difflib
+import sqlite3
 import hashlib
 import json
 import re
@@ -45,6 +46,11 @@ def dialogue_digest(user, ai):
 def _memory_excerpt(text):
     """保留两端供召回，省略号占一个字符。查重使用截取前的全文。"""
     return text if len(text) <= 200 else text[:99] + "…" + text[-100:]
+
+
+def locked_database(exc):
+    return (isinstance(exc, sqlite3.OperationalError)
+            and getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 
 
 def _same_wording(text):
@@ -165,6 +171,10 @@ class StorageMemoryMixin:
                 digest = dialogue_digest(user_msg, ai_msg)
                 user_msg, ai_msg = _memory_excerpt(user_msg), _memory_excerpt(ai_msg)
             with self._memory_transaction() as conn:
+                if event_key and kind == "fact":
+                    from .daily_consolidation import current
+                    if not current(conn, persona_id, owner_id, visibility, event_key):
+                        return None, False
                 if event_key and kind == "summary":
                     # 生成摘要和登记索引之间也可能发生纠错，在写事务内复核。
                     from .memory_feedback import feedback_version, rules_from_connection
@@ -263,6 +273,8 @@ class StorageMemoryMixin:
                     on_decision(conn, "accepted")
             return memory_id, True
         except Exception as exc:
+            if on_decision and locked_database(exc):
+                raise
             logger.warning("保存记忆失败: %s", type(exc).__name__)
             return None, False
 

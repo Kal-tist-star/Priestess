@@ -192,6 +192,8 @@ class HybridMemoryRetriever:
         trace["context_topics"] = topics
         focus = _rewrite_query(query, topics)
         kw = extract_keywords(query)
+        if re.search(r"住址|我(?:现在|目前)?住(?:在)?哪", query):
+            kw["keywords"] = list(dict.fromkeys([*(kw.get("keywords") or []), "住址"]))
         kw["keywords"] = list(dict.fromkeys(topics + list(kw.get("keywords") or [])))[:8]
         trace["kw"] = kw["keywords"]
         pool_size = max(30, limit * 3)

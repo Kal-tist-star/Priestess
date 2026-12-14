@@ -108,6 +108,25 @@ class LifeClock:
         self._gap = timedelta(minutes=minutes)
         return self._gap
 
+    def schedule_daily(self, now=None):
+        """独立于生活模拟间隔，后台执行；重启和多进程由数据库认领。"""
+        import asyncio
+        now = now or datetime.now()
+        if (now.hour < 4 or getattr(self, "_daily_day", None) == now.date()
+                or getattr(self._cm, "storage", None) is None):
+            return
+        self._daily_task = asyncio.ensure_future(self._daily(now))
+        self._daily_day = now.date()
+
+    async def _daily(self, now):
+        from .memory_consolidator import MemoryConsolidator
+        try:
+            await MemoryConsolidator().run_daily(self._persona, self._cm, now=now)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("每日巩固未完成：%s", type(exc).__name__)
+            self._daily_day = None
+
     def due(self, now: datetime = None) -> bool:
         """到点了吗 —— 纯查询，不写盘、不调 LLM。
 

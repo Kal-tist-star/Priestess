@@ -482,3 +482,34 @@ def test_merged_fact_is_seen_without_inflating_new_count(storage):
     assert dedup_facts(facts, seen)[0] == []
     with storage._get_connection() as c:
         assert c.execute("SELECT evidence_count FROM memories").fetchone()[0] == 2
+
+
+def test_busy_never_uses_poison_budget(gate, storage):
+    import sqlite3
+    from contextlib import closing
+    gate.submit("memory_candidate", "qq:A", _memory_payload())
+    with storage._get_connection() as c:
+        c.execute("PRAGMA busy_timeout=1")
+        with closing(sqlite3.connect(storage.db_path)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            for _ in range(6):
+                assert gate.drain()["errors"]
+        assert tuple(c.execute("SELECT status,attempts FROM inbox").fetchone()) == ("pending", 0)
+    assert gate.drain()["consumed"] == 1
+
+
+def test_revive_corrected_dead_candidate(gate, storage):
+    import json
+    mid = gate.submit("memory_candidate", "qq:A", {**_memory_payload(), "significance":"高"})
+    for _ in range(5):
+        gate.drain()
+    with storage._get_connection() as c, c:
+        c.execute("UPDATE inbox SET payload=? WHERE id=?", (json.dumps(_memory_payload()),mid))
+    assert gate.revive_candidate(mid)
+    assert not gate.revive_candidate(mid)
+    assert gate.drain()["consumed"] == 1
+
+
+def test_statement_without_comma(gate):
+    assert gate.admit_memory(_memory_payload(user_msg="我今天面试完了感觉还行？"), "qq:A")[0]
+    assert gate.admit_memory(_memory_payload(user_msg="我做了什么？"), "qq:A")[1] == "question"

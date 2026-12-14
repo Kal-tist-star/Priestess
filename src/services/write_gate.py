@@ -17,13 +17,13 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
 import re
 import sqlite3
 import threading
-import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
@@ -31,11 +31,14 @@ from typing import Any, Dict, List
 from .fact_extractor import DAILY_FACT_QUOTA
 from .fact_key import derive_fact_key
 from .memory_service import _is_meta_question
+from .storage_memory import locked_database
 
 DAILY_UTTERANCES = 200
 MONTHLY_MEMORIES = 5000
 
 
+# 每个进程独立的审计别名，避免把可枚举的联系人 ID 直接散列到磁盘。
+_AUDIT_KEY = os.urandom(32)
 _AUDIT_LOCK = threading.Lock()
 _AUDIT_BYTES = 5 * 1024 * 1024 // 2
 _MAX_FAILURES = 5
@@ -47,7 +50,7 @@ def _audit(persona, owner, reason):
         from ..utils.path_utils import log_dir
         directory = Path(os.environ.get("PURESIS_LOG_DIR") or log_dir())
         directory.mkdir(parents=True, exist_ok=True)
-        alias = hashlib.sha256(str(owner).encode()).hexdigest()[:20]
+        alias = hmac.digest(_AUDIT_KEY, str(owner).encode(), "sha256").hex()[:20]
         record = dict(ts=_now_local(), persona=persona, owner_id=alias, reason=reason)
         path = directory / "memory_admission.jsonl"
         line = (json.dumps(record, ensure_ascii=False) + "\n").encode()
@@ -172,7 +175,13 @@ class WriteGate:
             # 已经落库，去重才看得见它。整批预取会让同批重复内容全部漏过。
             last_id = 0
             for _ in range(max_items):
-                rows = self._fetch_pending(1, last_id)
+                try:
+                    rows = self._fetch_pending(1, last_id)
+                except sqlite3.OperationalError as exc:
+                    if not locked_database(exc):
+                        raise
+                    stats["errors"].append("inbox busy")
+                    break
                 if not rows:
                     break
                 inbox_id, kind, contact_id, payload = rows[0]
@@ -187,7 +196,14 @@ class WriteGate:
                 except Exception as exc:  # noqa: BLE001 —— 单条失败不能拖垮整批
                     logger.error("inbox #%s 消费失败(%s): %s", inbox_id, kind, exc)
                     stats["errors"].append(f"#{inbox_id}: {exc}")
-                    self._mark_error(inbox_id, str(exc))
+                    if locked_database(exc):
+                        break  # 同一数据库暂时不可写，保留 pending，不消耗失败预算。
+                    try:
+                        self._mark_error(inbox_id, str(exc))
+                    except sqlite3.OperationalError as mark_exc:
+                        if not locked_database(mark_exc):
+                            raise
+                        break
                     continue
                 if outcome == "dropped":
                     stats["dropped"] += 1
@@ -226,6 +242,13 @@ class WriteGate:
                 (_now_local(), inbox_id),
             )
             conn.commit()
+
+    def revive_candidate(self, inbox_id: int) -> bool:
+        """维护入口：仅重驱指定的已修正记忆候选，绝不重发聊天消息。"""
+        with self._storage._get_connection() as conn, conn:
+            return conn.execute("""UPDATE inbox SET status='pending', attempts=0,
+                error=NULL,consumed_at=NULL WHERE id=? AND kind='memory_candidate'
+                AND status='dead'""", (inbox_id,)).rowcount == 1
 
     def _mark_error(self, inbox_id: int, error: str) -> None:
         with self._storage._get_connection() as conn, conn:
@@ -286,7 +309,7 @@ class WriteGate:
         persona = (payload.get("persona_id") or "").strip()
         user = (payload.get("user_msg") or "").strip()
         ai = (payload.get("ai_msg") or "").strip()
-        kind = {"extract": "fact", "remember": "fact", "summary": "summary",
+        kind = {"arbitration": "fact", "extract": "fact", "remember": "fact", "summary": "summary",
                 "promoted": "promoted"}.get(source, "utterance")
         event_key = None
 
@@ -308,8 +331,13 @@ class WriteGate:
             if _is_meta_question(user) or (
                     user.endswith(("？", "?")) and not any((payload.get("entities") or {}).values())
                     and not derive_fact_key(user)
-                    and not re.search(r"我(?:喜欢|讨厌|有|要|计划|打算|养|叫|是|在|[^？?]{1,30}了[，,。])", user)):
+                    and not re.search(r"我(?:喜欢|讨厌|有|要|计划|打算|养|叫|是|在|[^？?]{1,30}了(?:[，,。]|感觉|觉得|心情))", user)):
                 return result("question")
+        elif source == "arbitration":
+            event_key = payload.get("arbitration_key")
+            if (not isinstance(event_key, str) or not event_key.startswith("daily:")
+                    or not user.startswith("用户") or not 5 <= len(user) <= 120):
+                return result("invalid_fact")
         elif source == "extract":
             if not 5 <= len(user) <= 120:
                 return result("invalid_fact")
@@ -364,7 +392,9 @@ class WriteGate:
                 **({"event_key": event_key, "source_digest": payload.get("source_digest", "")}
                    if event_key else {}),
             )
-        except Exception:
+        except Exception as exc:
+            if inbox_id is not None and locked_database(exc):
+                raise
             return result("error")
         if rid is None:
             return result(decision if decision in ("daily_cap", "monthly_cap") else "error")

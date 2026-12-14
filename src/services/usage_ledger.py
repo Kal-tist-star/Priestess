@@ -1,5 +1,6 @@
 """正式回复与离线回填共享的校验。调用方负责事务。"""
 import json
+import logging
 from datetime import datetime
 
 from .memory_usage import is_used, row_tokens
@@ -34,7 +35,7 @@ def freeze(storage, session, message):
         ev["usage_owner"] = (session.metadata or {}).get("contact_id") or f"owner:{session.persona_id}"
 
 
-def candidates(conn, msg, *, persona=None, turn=None, report=None):
+def candidates(conn, msg, *, persona=None, turn=None, report=None, original=None):
     sid, ts, body, raw, name, scope = msg
     if not isinstance(body, str) or not body.strip() or not sid or not name:
         return
@@ -71,6 +72,11 @@ def candidates(conn, msg, *, persona=None, turn=None, report=None):
     if "used_ids" in ev and ("reply_id" not in ev or not isinstance(frozen, list)
                              or any(type(i) is not int for i in frozen)):
         return
+    if original is not None:
+        logging.getLogger(__name__).debug("event=usage_confirm mode=%s",
+                                         "frozen" if frozen is not None else "legacy")
+        if frozen is None and body != original:
+            return
     for mid in dict.fromkeys(i for i in ev["memory_ids"] if type(i) is int and 0 < i < 2**63):
         row = conn.execute("""SELECT * FROM memories WHERE id=? AND persona_id=?
                               AND COALESCE(owner_id,'owner:'||persona_id)=?""",
@@ -110,7 +116,7 @@ def confirm(conn, key, persona, turn, text, displayed):
     session, _, date = sid.rpartition(":")
     messages = conn.execute(MESSAGES + " AND m.session_id=? AND m.timestamp=? LIMIT 2",
                             (session, date + "T" + stamp)).fetchall()
-    if len(messages) != 1 or messages[0]["content"] != text:
+    if len(messages) != 1:
         return []
-    return [mid for mid, saved, ts, _ in candidates(conn, messages[0], persona=persona, turn=turn)
+    return [mid for mid, saved, ts, _ in candidates(conn, messages[0], persona=persona, turn=turn, original=text)
             if mid in displayed and saved == key and register(conn, mid, key, ts) == "increment"]

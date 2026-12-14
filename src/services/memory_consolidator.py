@@ -10,7 +10,7 @@
 
 2. 同实体/同情感 → 合并，增加 evidence_count
 
-3. 矛盾记忆 → 标记待LLM解决
+3. 矛盾事实由 LifeClock 另行触发 run_daily，不进入同步合并或 50 轮判重
 
 4. 衰减低召回旧记忆（已有的Ebbinghaus曲线）
 
@@ -155,11 +155,12 @@ class MemoryConsolidator:
 
                     SELECT id, keywords, emotion, significance, evidence_count,
 
-                           proactive_use, sensitivity
+                           proactive_use, sensitivity, owner_id, visibility, kind
 
                     FROM memories
 
                     WHERE persona_id = ? AND timestamp > ? AND category IS NOT ?
+                      AND kind IS NOT 'fact'
 
                     ORDER BY timestamp DESC
 
@@ -177,7 +178,7 @@ class MemoryConsolidator:
 
                     memories.append({
 
-                        "id": row[0],
+                        "id": row[0], "scope": tuple(row[7:10]),
 
                         "keywords": keywords,
 
@@ -212,6 +213,8 @@ class MemoryConsolidator:
 
 
                         a, b = memories[i], memories[j]
+                        if a["scope"] != b["scope"]:
+                            continue
 
 
 
@@ -334,7 +337,6 @@ class MemoryConsolidator:
         try:
             from .semantic_memory import SemanticEmbedder
             import copy as _copy
-            import json as _json
             import math as _math
 
             embedder = SemanticEmbedder.instance()
@@ -347,9 +349,10 @@ class MemoryConsolidator:
                 from .slang_learner import SLANG_CATEGORY
 
                 cursor.execute("""
-                    SELECT id, user_msg, keywords, significance, evidence_count
+                    SELECT id, user_msg, keywords, significance, evidence_count, owner_id, visibility, kind
                     FROM memories
                     WHERE persona_id = ? AND timestamp > ? AND category IS NOT ?
+                      AND kind IS NOT 'fact'
                     ORDER BY timestamp DESC
                     LIMIT 200
                 """, (persona, cutoff, SLANG_CATEGORY))
@@ -366,6 +369,8 @@ class MemoryConsolidator:
             pairs = []
             for i in range(len(rows)):
                 for j in range(i + 1, len(rows)):
+                    if tuple(rows[i][5:]) != tuple(rows[j][5:]):
+                        continue
                     va, vb = vecs[i], vecs[j]
                     denom = (_math.sqrt(sum(x * x for x in va))
                              * _math.sqrt(sum(x * x for x in vb)))
@@ -460,7 +465,7 @@ class MemoryConsolidator:
 
                     DELETE FROM memories
 
-                    WHERE persona_id = ? AND timestamp < ?
+                    WHERE persona_id = ? AND timestamp < ? AND kind IS NOT 'fact'
 
                     AND significance < 0.2
 
@@ -494,66 +499,21 @@ class MemoryConsolidator:
 
     def detect_contradiction_pairs(self, persona: str, storage,
                                    max_pairs: int = 3) -> list:
-        """矛盾事实配对（批次 4）—— 共享实体 + 文本不同的抽取事实对
+        """只选同一人设、归属和可见性内的旧→新事实。"""
+        from .daily_consolidation import pairs
+        with storage._get_connection() as conn:
+            return pairs(conn, persona, max_pairs)
 
-        启发式（精度低是设计假设, 配对后由 LLM 仲裁, 这里只管"可能相关"）:
-        - 只看抽取事实（ai_msg = 已记下 标记）
-        - entity_tags 共享 ≥1 实体
-        - 文本不同（完全相同会被指纹去重拦住, 理论上不会出现, 防御性跳过）
-        Returns:
-            [(row_a, row_b, shared_entities), ...] 最多 max_pairs 对
-        """
-        import json as _json
-        try:
-            with storage._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT id, user_msg, ai_msg, entity_tags, significance, timestamp
-                    FROM memories
-                    WHERE persona_id = ? AND ai_msg = '（已记下）'
-                    AND entity_tags != '{}' AND entity_tags != ''
-                    ORDER BY timestamp DESC LIMIT 80
-                """, (persona,))
-                rows = []
-                for row in cursor.fetchall():
-                    try:
-                        tags = _json.loads(row[3] or "{}")
-                    except Exception:
-                        tags = {}
-                    ents = {e for vals in tags.values() for e in (vals or [])}
-                    if ents:
-                        rows.append({"id": row[0], "user_msg": row[1],
-                                     "entity_tags": row[3], "entities": ents,
-                                     "significance": row[4] or 0.5})
-                pairs = []
-                used = set()
-                for i in range(len(rows)):
-                    if rows[i]["id"] in used:
-                        continue
-                    for j in range(i + 1, len(rows)):
-                        if rows[j]["id"] in used:
-                            continue
-                        shared = rows[i]["entities"] & rows[j]["entities"]
-                        if not shared or rows[i]["user_msg"] == rows[j]["user_msg"]:
-                            continue
-                        pairs.append((rows[i], rows[j], sorted(shared)))
-                        used.add(rows[i]["id"])
-                        used.add(rows[j]["id"])
-                        break
-                    if len(pairs) >= max_pairs:
-                        break
-                return pairs
-        except Exception as e:
-            logger.warning(f"矛盾配对失败: {e}")
-            return []
-
+    async def run_daily(self, persona, manager, *, now=None, timeout=12):
+        from .daily_consolidation import run
+        return await run(self, persona, manager, now, timeout)
 
     @staticmethod
     def build_arbitration_prompt(row_a, row_b, shared) -> str:
         return (
             "下面是同一主题的两条记忆。判断第二条是否更新/修正/否定了第一条。\n"
-            '只输出 JSON：{"supersede": true/false, "merged": "合并后的最新事实(一句话, 仅 supersede 为 true 时)"}\n'
-            "若两条只是互补而非矛盾，supersede 为 false。\n\n"
+            '只输出 JSON：{"supersede": true/false, "merged": "逐字照抄记忆二，保留用户主语"}\n'
+            "若只是互补、推测或不确定，supersede 为 false。\n\n"
             f"记忆一：{row_a}\n记忆二：{row_b}\n共享实体：{','.join(shared)}"
         )
 

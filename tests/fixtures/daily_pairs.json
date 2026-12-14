@@ -1,0 +1,244 @@
+{
+  "schema": "dsh-2f/daily-pair-boundaries@1",
+  "note": "仅含合成样例，无真人数据。timestamp 为显式构造值，用于确定旧→新顺序；数组顺序即插入顺序（决定 id 大小）。",
+  "scenarios": [
+    {
+      "name": "single_key_different_entities",
+      "why": "同一个 derive_fact_key 单值键（用户.住址）但实体不同（成都/重庆），属于同一件事的两个值，应作为矛盾候选配对；shared 无交集为空。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-01-01T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到重庆了", "entities": {"地名": ["重庆"]}, "timestamp": "2026-01-05T09:00:00"},
+        {"alias": "c", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "今天天气不错", "entities": {"话题": ["天气"]}, "timestamp": "2026-01-03T09:00:00"}
+      ],
+      "expect": {"count": 1, "pairs": [{"old": "a", "new": "b", "shared": []}]}
+    },
+    {
+      "name": "insert_order_reversed",
+      "why": "先插入时间更晚的一条（id 更小），再插入时间更早的一条；输出必须按 timestamp、id 旧→新，而不是按插入序或 DESC 序。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我也住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-02-10T09:00:00"},
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-02-01T09:00:00"}
+      ],
+      "expect": {"count": 1, "pairs": [{"old": "a", "new": "b", "shared": ["成都"]}]}
+    },
+    {
+      "name": "same_timestamp_by_id",
+      "why": "两条 timestamp 完全相同，旧新只能由 id 决定（先插入的 id 更小为旧）。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我养了只猫叫团子", "entities": {"宠物": ["团子"]}, "timestamp": "2026-03-01T12:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "团子今天打疫苗了", "entities": {"宠物": ["团子"]}, "timestamp": "2026-03-01T12:00:00"}
+      ],
+      "expect": {"count": 1, "pairs": [{"old": "a", "new": "b", "shared": ["团子"]}]}
+    },
+    {
+      "name": "two_contacts_not_paired",
+      "why": "同一人设下两个联系人（qq:A / qq:B）都提到同一地点，属于各自归属，不能互相矛盾配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-01T09:00:00"},
+        {"alias": "b", "owner_id": "qq:B", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬去成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-02T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "visibility_mismatch_not_paired",
+      "why": "private 与 shared 属于不同可见性范围，同一实体也只在本范围内成立，不能跨可见性配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "private", "kind": "fact",
+         "user_msg": "我养了只猫叫团子", "entities": {"宠物": ["团子"]}, "timestamp": "2026-04-05T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "团子最近很粘人", "entities": {"宠物": ["团子"]}, "timestamp": "2026-04-06T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "same_text_not_paired",
+      "why": "两条文本完全相同，是重复而不是矛盾，配对前应跳过。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-07T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-08T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "non_fact_summary_excluded",
+      "why": "kind=summary 的摘要即使带 ai_msg=已记下、共享实体，也不是抽取事实，不参与矛盾配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "summary",
+         "user_msg": "这周聊到搬去成都的事", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-09T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-10T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "non_fact_reply_excluded",
+      "why": "ai_msg 不是已记下标记的普通对话，不是抽取事实。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact", "ai_msg": "好的",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-11T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-04-12T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "unrelated_topics_not_paired",
+      "why": "无单值键、无共享实体，主题无关。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我养了只猫叫团子", "entities": {"宠物": ["团子"]}, "timestamp": "2026-04-13T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "周末想去吃火锅", "entities": {"食物": ["火锅"]}, "timestamp": "2026-04-14T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "shared_entity_without_key",
+      "why": "没有单值键时，双方共享同一有意义的实体即可作为矛盾候选配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我喜欢吃火锅", "entities": {"食物": ["火锅"]}, "timestamp": "2026-05-01T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我最近不太想吃火锅", "entities": {"食物": ["火锅"]}, "timestamp": "2026-05-02T09:00:00"}
+      ],
+      "expect": {"count": 1, "pairs": [{"old": "a", "new": "b", "shared": ["火锅"]}]}
+    },
+    {
+      "name": "cap_three_of_five",
+      "why": "5 组独立主题各 2 条可配对，默认上限 3 对；每对必须同组、每条最多出现一次、输出按旧→新排序。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "g1a", "group": "g1", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我最近特别想吃火锅", "entities": {"食物": ["火锅"]}, "timestamp": "2026-06-01T09:00:00"},
+        {"alias": "g1b", "group": "g1", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "今晚还是想吃火锅", "entities": {"食物": ["火锅"]}, "timestamp": "2026-06-02T09:00:00"},
+        {"alias": "g2a", "group": "g2", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "这周想去吃日料", "entities": {"食物": ["日料"]}, "timestamp": "2026-06-03T09:00:00"},
+        {"alias": "g2b", "group": "g2", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "那家日料店还开着吗", "entities": {"食物": ["日料"]}, "timestamp": "2026-06-04T09:00:00"},
+        {"alias": "g3a", "group": "g3", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "团子最近掉毛厉害", "entities": {"宠物": ["团子"]}, "timestamp": "2026-06-05T09:00:00"},
+        {"alias": "g3b", "group": "g3", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "团子今天又躲床底", "entities": {"宠物": ["团子"]}, "timestamp": "2026-06-06T09:00:00"},
+        {"alias": "g4a", "group": "g4", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我下周要去杭州出差", "entities": {"地名": ["杭州"]}, "timestamp": "2026-06-07T09:00:00"},
+        {"alias": "g4b", "group": "g4", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "杭州那边下雨了", "entities": {"地名": ["杭州"]}, "timestamp": "2026-06-08T09:00:00"},
+        {"alias": "g5a", "group": "g5", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我最近在听摇滚", "entities": {"音乐": ["摇滚"]}, "timestamp": "2026-06-09T09:00:00"},
+        {"alias": "g5b", "group": "g5", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "摇滚现场太吵了", "entities": {"音乐": ["摇滚"]}, "timestamp": "2026-06-10T09:00:00"}
+      ],
+      "expect": {"count": 3, "same_group": true, "ordered": true}
+    },
+    {
+      "name": "max_pairs_zero",
+      "why": "max_pairs=0 必须返回空列表（不得先加一对再判断上限）；数据本身是可配对的一对，才能压到上限闸。",
+      "persona": "persona-daily",
+      "max_pairs": 0,
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-01T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-02T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "max_pairs_negative",
+      "why": "max_pairs 为负数同样返回空列表；数据本身可配对，才能压到上限闸。",
+      "persona": "persona-daily",
+      "max_pairs": -1,
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-03T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-04T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "proactive_disabled_excluded",
+      "why": "proactive_use=no 表示这条记忆被禁止使用/撤回，不得进入矛盾配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact", "proactive_use": "no",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-05T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我也住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-06T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "other_persona_excluded",
+      "why": "同一联系人但不同人设，事实归属不同，不配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-07T09:00:00"},
+        {"alias": "b", "persona": "persona-other", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-08T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "null_owner_not_paired",
+      "why": "归属为空（owner_id=NULL）无法确认是同一个人，不满足『同人设同非空归属同可见性』。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": null, "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-09T09:00:00"},
+        {"alias": "b", "owner_id": null, "visibility": "shared", "kind": "fact",
+         "user_msg": "我也住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-07-10T09:00:00"}
+      ],
+      "expect": {"count": 0}
+    },
+    {
+      "name": "one_pair_per_memory_three_rows",
+      "why": "三条共享同一实体，每条最多出现一次，因此只能产出一对；第三条不得出现在结果里。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-08-01T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都东边了", "entities": {"地名": ["成都"]}, "timestamp": "2026-08-02T09:00:00"},
+        {"alias": "c", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都南边了", "entities": {"地名": ["成都"]}, "timestamp": "2026-08-03T09:00:00"}
+      ],
+      "expect": {"count": 1, "exclusive": true, "ordered": true}
+    },
+    {
+      "name": "same_key_same_entity",
+      "why": "同一单值键且共享实体，文本不同即应配对。",
+      "persona": "persona-daily",
+      "memories": [
+        {"alias": "a", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我搬到成都了", "entities": {"地名": ["成都"]}, "timestamp": "2026-09-01T09:00:00"},
+        {"alias": "b", "owner_id": "qq:A", "visibility": "shared", "kind": "fact",
+         "user_msg": "我住在成都", "entities": {"地名": ["成都"]}, "timestamp": "2026-09-02T09:00:00"}
+      ],
+      "expect": {"count": 1, "pairs": [{"old": "a", "new": "b", "shared": ["成都"]}]}
+    }
+  ]
+}

@@ -268,6 +268,7 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("PRAGMA user_version").fetchone()[0] > _USAGE_VERSION:
+                logger.warning("数据库版本高于当前支持版本，跳过使用账本迁移")
                 return
             conn.execute("""CREATE TABLE IF NOT EXISTS memory_usage_ledger (
                 memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
@@ -286,6 +287,10 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                     reply_id TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY(memory_id, reply_id))""")
                 conn.execute("""INSERT INTO usage_upgrade SELECT l.* FROM memory_usage_ledger l
                                 JOIN memories m ON m.id=l.memory_id""")
+                lost = conn.execute("""SELECT (SELECT count(*) FROM memory_usage_ledger)
+                                        - (SELECT count(*) FROM usage_upgrade)""").fetchone()[0]
+                if lost:
+                    logger.warning("账本升级跳过 %d 条已无记忆的记录", lost)
                 conn.execute("DROP TABLE memory_usage_ledger")
                 conn.execute("ALTER TABLE usage_upgrade RENAME TO memory_usage_ledger")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_ledger_reply ON memory_usage_ledger(reply_id)")

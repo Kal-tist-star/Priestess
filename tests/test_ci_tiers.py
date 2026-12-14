@@ -322,11 +322,12 @@ def test_fast_tier_stays_fast():
 
     2026-12-14 调到 140: 第 2B 批增加 test_entity_extraction.py，假模型和临时库。
 
+    2026-12-14 调到 147: 2F 新增每日仲裁与独立配对边界测试。
     2026-12-14 调到 145: 2E 新增端到端、边界、实体样例和回填。
     2026-12-14 调到 141: 第 2C 批新增 test_memory_lifecycle.py。
     """
-    assert len(ci.FAST) <= 145, (
-        f"快档文件数 {len(ci.FAST)} 超过上限 145 —— 提交前门禁已经慢到会被绕开。"
+    assert len(ci.FAST) <= 147, (
+        f"快档文件数 {len(ci.FAST)} 超过上限 147 —— 提交前门禁已经慢到会被绕开。"
         f"请把重活挪进 KNOWN_SLOW。"
     )
     assert ci.FAST_BUDGET_S <= 90, (

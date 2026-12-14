@@ -66,6 +66,7 @@ def test_atomic(tmp_path):
                      BEGIN SELECT RAISE(ABORT,'blocked'); END""")
         with pytest.raises(sqlite3.IntegrityError):
             reconcile(path, True)
+        assert not list(tmp_path.glob("rollback.db.usage-*"))
         with pytest.raises(RuntimeError), c:
             register(c, 999, "key", "now")
         assert c.execute("SELECT count(*) FROM memory_usage_ledger").fetchone()[0] == 0
@@ -199,3 +200,35 @@ def test_wal_backup_rejects_conflicting_undo(tmp_path):
         with pytest.raises(ValueError):
             rollback(path, info["run_id"])
         assert counts(db) == [4, 0]
+
+
+@pytest.mark.parametrize("freeze", [True, False])
+def test_online_confirmation_after_channel_rewrite(tmp_path, freeze):
+    db = seed(tmp_path / "channel.db")
+    add(db, 1, 1, True)
+    with db._get_connection() as c, c:
+        if freeze:
+            c.execute("""UPDATE messages SET metadata=json_set(metadata,
+                       '$.reply_evidence.used_ids',json('[1]'),'$.reply_evidence.usage_owner','qq:1')""")
+        c.execute("UPDATE messages SET content='渠道改写后'")
+    key = reply_id("qq:1", datetime(2026,1,1,microsecond=1).isoformat())
+    for _ in range(2):
+        db.note_injection([{"id":1}], turn_id="1")
+        db.confirm_reply_usage("北极星望远镜", turn_id="1", reply_id=key, persona="p")
+    assert counts(db) == [int(freeze), 0]
+
+
+def test_rollback_preflight_reports_all_conflicts(tmp_path):
+    from scripts.memory_usage_backfill import rollback
+    path = tmp_path / "preflight.db"
+    db = seed(path)
+    for i in (1, 2):
+        add(db, i, 1)
+    report = {}
+    reconcile(path, True, report=report)
+    with db._get_connection() as c, c:
+        c.execute("DELETE FROM memories WHERE id=1")
+        c.execute("UPDATE memories SET used_count=4 WHERE id=2")
+    with pytest.raises(ValueError, match="1: 记忆行已不存在.*2: used_count 已变"):
+        rollback(path, report["run_id"])
+    assert counts(db) == [4]
