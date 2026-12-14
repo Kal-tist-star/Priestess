@@ -267,17 +267,32 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
     def _migrate_usage(conn):
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("PRAGMA user_version").fetchone()[0] >= _USAGE_VERSION:
+            if conn.execute("PRAGMA user_version").fetchone()[0] > _USAGE_VERSION:
                 return
             conn.execute("""CREATE TABLE IF NOT EXISTS memory_usage_ledger (
-                memory_id INTEGER NOT NULL, reply_id TEXT NOT NULL, ts TEXT NOT NULL,
+                memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                reply_id TEXT NOT NULL, ts TEXT NOT NULL,
                 PRIMARY KEY(memory_id, reply_id))""")
             columns = [(r[1], r[2], r[3], r[5]) for r in
                        conn.execute("PRAGMA table_info(memory_usage_ledger)")]
             if columns != [("memory_id", "INTEGER", 1, 1), ("reply_id", "TEXT", 1, 2),
                            ("ts", "TEXT", 1, 0)]:
                 raise RuntimeError("unexpected memory_usage_ledger schema")
-            conn.execute(f"PRAGMA user_version = {_USAGE_VERSION}")
+            # 兼容已建表的早期 v10 副本。孤儿记录不能再引用已删除记忆。
+            if not any(r[2:5] == ("memories", "memory_id", "id") and r[6] == "CASCADE"
+                       for r in conn.execute("PRAGMA foreign_key_list(memory_usage_ledger)")):
+                conn.execute("""CREATE TABLE usage_upgrade (
+                    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                    reply_id TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY(memory_id, reply_id))""")
+                conn.execute("""INSERT INTO usage_upgrade SELECT l.* FROM memory_usage_ledger l
+                                JOIN memories m ON m.id=l.memory_id""")
+                conn.execute("DROP TABLE memory_usage_ledger")
+                conn.execute("ALTER TABLE usage_upgrade RENAME TO memory_usage_ledger")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_ledger_reply ON memory_usage_ledger(reply_id)")
+            if "attempts" not in {r[1] for r in conn.execute("PRAGMA table_info(inbox)")}:
+                conn.execute("ALTER TABLE inbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            if conn.execute("PRAGMA user_version").fetchone()[0] < _USAGE_VERSION:
+                conn.execute(f"PRAGMA user_version = {_USAGE_VERSION}")
 
     def _repair_fts_if_needed(self):
         """FTS 索引与内容表失同步时整体重建。

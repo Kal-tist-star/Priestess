@@ -242,6 +242,10 @@ def test_progress_favors_recent_update_without_reordering_ordinary_question():
     retriever = HybridMemoryRetriever()
     assert retriever.retrieve("陶艺比赛", "角色", storage)[0]["id"] == 1
     assert retriever.retrieve("陶艺比赛后来怎么样了", "角色", storage)[0]["id"] == 2
+    rows[0]["used_count"] = 1
+    for query in ("陶艺比赛最近怎么样", "近期陶艺比赛有什么进展"):
+        assert retriever.retrieve(query, "角色", storage)[0]["id"] == 2
+    assert retriever.retrieve("陶艺比赛", "角色", storage)[0]["id"] == 1
 
 
 def test_desktop_prompt_excludes_other_contacts_summary_and_keeps_legacy_rows(db, monkeypatch, memory_prompt_base):

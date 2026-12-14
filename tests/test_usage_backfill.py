@@ -117,3 +117,85 @@ def test_hardlink(tmp_path):
     os.link(path, alias)
     with pytest.raises(ValueError):
         reconcile(alias, True)
+
+
+def test_cascade_and_index(tmp_path):
+    db = seed(tmp_path / "cascade.db")
+    with db._get_connection() as c, c:
+        register(c, 1, "key", "now")
+        c.execute("DELETE FROM memories WHERE id=1")
+        assert not c.execute("SELECT * FROM memory_usage_ledger").fetchall()
+        plan = c.execute("EXPLAIN QUERY PLAN SELECT * FROM memory_usage_ledger WHERE reply_id='key'")
+        assert "idx_ledger_reply" in plan.fetchone()[3]
+
+
+def test_exclusive_backup_and_undo(tmp_path):
+    path = tmp_path / "undo.db"
+    db = seed(path)
+    add(db, 1, 1)
+    with db._get_connection() as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError):
+            reconcile(path, True)
+    info = {}
+    reconcile(path, True, report=info)
+    assert counts(db) == [1, 0]
+    assert info["changes"] == [{"memory_id": 1, "old": 0, "delta": 1}]
+    assert reconcile(path, True)["increment"] == 0
+    from scripts.memory_usage_backfill import rollback
+    rollback(path, info["run_id"])
+    assert counts(db) == [0, 0]
+    assert reconcile(path)["increment"] == 1
+
+
+def test_frozen_hits_survive_body_change(tmp_path):
+    path = tmp_path / "changed.db"
+    db = seed(path)
+    add(db, 1, 1, True)
+    add(db, 1, 2, True)
+    with db._get_connection() as c, c:
+        c.execute("""UPDATE messages SET metadata=json_set(metadata,'$.reply_evidence.used_ids',
+                     json(CASE WHEN id=1 THEN '[1]' ELSE '[]' END)),
+                     content=CASE WHEN id=1 THEN '改写' ELSE content END""")
+    assert reconcile(path, True)["increment"] == 1
+    with db._get_connection() as c:
+        assert c.execute("SELECT ts FROM memory_usage_ledger").fetchone()[0].endswith("000001")
+
+
+def test_previous_v10_and_deleted_target(tmp_path):
+    path = tmp_path / "legacy.db"
+    db = seed(path)
+    add(db, 1, 1, True)
+    with db._get_connection() as c:
+        c.executescript("""DROP TABLE memory_usage_ledger;
+            CREATE TABLE memory_usage_ledger(memory_id INTEGER NOT NULL,reply_id TEXT NOT NULL,
+                ts TEXT NOT NULL,PRIMARY KEY(memory_id,reply_id));
+            INSERT INTO memory_usage_ledger VALUES(1,'old','now'),(999,'missing','now');""")
+    with StorageService(path)._get_connection() as c, c:
+        assert [r[0] for r in c.execute("SELECT memory_id FROM memory_usage_ledger")] == [1]
+        c.execute("DELETE FROM memories WHERE id=1")
+    for _ in range(2):
+        info = {}
+        assert reconcile(path, True, report=info)["registered"] == 0
+        assert info["unavailable"] >= 1
+    assert counts(db) == [0]
+
+
+def test_wal_backup_rejects_conflicting_undo(tmp_path):
+    from scripts.memory_usage_backfill import rollback
+    path = tmp_path / "wal.db"
+    db = seed(path)
+    with db._get_connection() as c:
+        assert c.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        add(db, 1, 1)
+        info = {}
+        reconcile(path, True, report=info)
+        backup = tmp_path / ("wal.db.usage-" + info["run_id"]) / "before.db"
+        with sqlite3.connect(backup) as snapshot:
+            assert snapshot.execute("SELECT count(*) FROM messages").fetchone()[0] == 1
+            assert snapshot.execute("SELECT sum(used_count) FROM memories").fetchone()[0] == 0
+        with c:
+            c.execute("UPDATE memories SET used_count=4 WHERE id=1")
+        with pytest.raises(ValueError):
+            rollback(path, info["run_id"])
+        assert counts(db) == [4, 0]

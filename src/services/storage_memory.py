@@ -52,6 +52,7 @@ def _same_wording(text):
 
 
 def _duplicate_reason(old_user, old_ai, user, ai):
+    old_user, old_ai = old_user or "", old_ai or ""
     if old_user == user and old_ai == ai:
         return "duplicate"
     if (_same_wording(old_user) != _same_wording(user)
@@ -199,6 +200,13 @@ class StorageMemoryMixin:
                         reason = "duplicate" if digest == old_digest else None
                     else:
                         reason = _duplicate_reason(old_user, old_ai, user_msg, ai_msg)
+                        # 同一句明确自述，助手换措辞不产生第二份事实。排除群术语和泛问句。
+                        if (not reason and kind == "utterance" and old_user == user_msg
+                                and len(user_msg) >= 6 and re.search(
+                                    r"我(?:喜欢|讨厌|有|计划|打算|养|叫|是|在|[^？?]{1,30}了)", user_msg)
+                                and not user_msg.endswith(("吗？", "吗?", "呢？", "呢?"))
+                                and not (owner_id or "").startswith("qq:group:")):
+                            reason = "duplicate"
                     if reason:
                         conn.execute(
                             "UPDATE memories SET evidence_count=COALESCE(evidence_count,0)+1, "
@@ -245,11 +253,12 @@ class StorageMemoryMixin:
                 # 延续既有容量管理：超过 5 万条时保留重要性最高的 4 万条。
                 if conn.execute("SELECT COUNT(*) FROM memories WHERE persona_id=?",
                                 (persona_id,)).fetchone()[0] > 50000:
-                    conn.execute("""
+                    removed = conn.execute("""
                         DELETE FROM memories WHERE persona_id = ? AND id NOT IN (
                             SELECT id FROM memories WHERE persona_id = ?
                             ORDER BY significance DESC, timestamp DESC LIMIT 40000)
                     """, (persona_id, persona_id))
+                    logger.warning("记忆容量裁剪 %d 行", removed.rowcount)
                 if on_decision:
                     on_decision(conn, "accepted")
             return memory_id, True
@@ -352,8 +361,10 @@ class StorageMemoryMixin:
         `LIMIT 50` 名额一旦被别人的记忆占满，Python 层再删就剩不下几条，
         表现为"她突然什么都想不起来了"，且极难 debug。
         """
-        if not owner_id:
-            return "", []
+        if owner_id is None:
+            return "", []  # 保留桌面旧调用的未限定查询契约
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            return " AND 1=0", []
         legacy = " OR owner_id IS NULL" if owner_id == f"owner:{persona_id}" else ""
         return (
             f" AND (owner_id = ?{legacy} OR (visibility = 'shared'"
@@ -1133,6 +1144,7 @@ class StorageMemoryMixin:
                 pending[key] = tuple(rows)
             while len(pending) > 4:
                 pending.pop(next(iter(pending)))
+                logger.warning("待对账轮次超过 4，已移除最早一轮")
             self._injected_rows.set(pending)
 
         except Exception:

@@ -23,6 +23,7 @@ import os
 import re
 import sqlite3
 import threading
+import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
@@ -35,15 +36,34 @@ DAILY_UTTERANCES = 200
 MONTHLY_MEMORIES = 5000
 
 
+_AUDIT_LOCK = threading.Lock()
+_AUDIT_BYTES = 5 * 1024 * 1024 // 2
+_MAX_FAILURES = 5
+
+
 def _audit(persona, owner, reason):
     """仅写准入结果，不记录聊天正文。审计失败不改变写入状态。"""
     try:
         from ..utils.path_utils import log_dir
         directory = Path(os.environ.get("PURESIS_LOG_DIR") or log_dir())
         directory.mkdir(parents=True, exist_ok=True)
-        record = dict(ts=_now_local(), persona=persona, owner_id=owner, reason=reason)
-        with (directory / "memory_admission.jsonl").open("a", encoding="utf8") as fp:
-            fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+        alias = hashlib.sha256(str(owner).encode()).hexdigest()[:20]
+        record = dict(ts=_now_local(), persona=persona, owner_id=alias, reason=reason)
+        path = directory / "memory_admission.jsonl"
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode()
+        with _AUDIT_LOCK:
+            if path.exists() and path.stat().st_size + len(line) > _AUDIT_BYTES:
+                previous = path.with_suffix(".jsonl.1")
+                path.replace(previous)
+                if previous.stat().st_size > _AUDIT_BYTES:
+                    # 旧版无界文件只保留末尾完整行。
+                    with previous.open("rb") as fp:
+                        fp.seek(-_AUDIT_BYTES, 2)
+                        fp.readline(_AUDIT_BYTES)
+                        tail = fp.read()
+                    previous.write_bytes(tail)
+            with path.open("ab") as fp:
+                fp.write(line)
     except Exception:
         logger.debug("写记忆准入审计失败", exc_info=True)
 
@@ -210,9 +230,16 @@ class WriteGate:
     def _mark_error(self, inbox_id: int, error: str) -> None:
         with self._storage._get_connection() as conn, conn:
             conn.execute(
-                "UPDATE inbox SET error = ? WHERE id = ? AND status = 'pending'",
+                "UPDATE inbox SET error = ?, attempts=attempts+1 WHERE id = ? AND status = 'pending'",
                 (error[:500], inbox_id),
             )
+
+            dead = conn.execute(
+                "UPDATE inbox SET status='dead', consumed_at=? "
+                "WHERE id=? AND status='pending' AND attempts>=?",
+                (_now_local(), inbox_id, _MAX_FAILURES))
+            if dead.rowcount:
+                logger.error("inbox dead id=%s failures=%s", inbox_id, _MAX_FAILURES)
 
     def _mark_dropped(self, inbox_id: int, reason: str) -> None:
         with self._storage._get_connection() as conn, conn:
@@ -281,7 +308,7 @@ class WriteGate:
             if _is_meta_question(user) or (
                     user.endswith(("？", "?")) and not any((payload.get("entities") or {}).values())
                     and not derive_fact_key(user)
-                    and not re.search(r"我(?:喜欢|讨厌|有|要|计划|打算|养|叫|是|在)", user)):
+                    and not re.search(r"我(?:喜欢|讨厌|有|要|计划|打算|养|叫|是|在|[^？?]{1,30}了[，,。])", user)):
                 return result("question")
         elif source == "extract":
             if not 5 <= len(user) <= 120:

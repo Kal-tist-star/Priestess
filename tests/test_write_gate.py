@@ -436,3 +436,49 @@ def test_long_memory_checks_full_content_before_dedup(gate, storage, field):
     with storage._get_connection() as conn, conn:
         conn.execute('DELETE FROM memories WHERE id=?', (rid,))
         assert conn.execute('SELECT COUNT(*) FROM memory_long_fingerprints').fetchone()[0] == 2
+
+
+def test_poison_stops_after_five(gate, storage):
+    for bad in ({"entities": "猫"}, {"significance": "高"}):
+        gate.submit("memory_candidate", "qq:A", {**_memory_payload(), **bad})
+    gate.submit("memory_candidate", "qq:A", _memory_payload())
+    for _ in range(6):
+        gate.drain()
+    assert gate.pending_count() == 0
+    with storage._get_connection() as c:
+        assert list(map(tuple, c.execute("SELECT status,attempts FROM inbox ORDER BY id"))) == [
+            ("dead", 5), ("dead", 5), ("consumed", 0)]
+
+
+def test_uncertain_statement_and_different_answers(gate, storage):
+    for i in range(3):
+        payload = _memory_payload(user_msg="我今天面试完了，感觉还行？",
+                                  ai_msg=["现在放松一点了吗，晚上好好休息。", "下一轮是什么时候，能先歇歇了。", "这一场终于过去了，你辛苦啦。"][i])
+        assert gate.admit_memory(payload, "qq:A")[2] == 1
+    with storage._get_connection() as c:
+        assert [r[0] for r in c.execute("SELECT evidence_count FROM memories")] == [3]
+    assert not storage.search_memories("银狼", ["闸门"], owner_id="")
+
+
+def test_private_rotating_audit(gate, tmp_path, monkeypatch):
+    monkeypatch.setenv("PURESIS_LOG_DIR", str(tmp_path))
+    path = tmp_path / "memory_admission.jsonl"
+    path.write_bytes(b"x" * (5 * 1024 * 1024 + 1))
+    gate.admit_memory(_memory_payload(), "qq:123456789")
+    assert path.stat().st_size < 1000
+    assert "123456789" not in path.read_text(encoding="utf8")
+    assert sum(p.stat().st_size for p in tmp_path.glob("memory_admission*")) <= 5 * 1024 * 1024
+
+
+def test_merged_fact_is_seen_without_inflating_new_count(storage):
+    from src.services.fact_extractor import dedup_facts, fingerprint, save_facts
+    facts = [{"fact": "用户喜欢抹茶蛋糕", "significance": .7}] * 3
+    kept, _ = dedup_facts(facts, set())
+    assert len(kept) == 1
+    assert save_facts(storage, "银狼", kept, owner_id="qq:A")
+    seen = set()
+    assert save_facts(storage, "银狼", kept, owner_id="qq:A", confirmed=seen) == []
+    assert seen == {fingerprint(facts[0]["fact"])}
+    assert dedup_facts(facts, seen)[0] == []
+    with storage._get_connection() as c:
+        assert c.execute("SELECT evidence_count FROM memories").fetchone()[0] == 2

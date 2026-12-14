@@ -78,6 +78,7 @@ def test_formal_reply(tmp_path, monkeypatch, answer):
     assert 1 in evidence["memory_ids"]
     key = f"{new.id}:{msg.timestamp.isoformat()}"
     assert evidence["reply_id"] == key
+    assert evidence["used_ids"] == ([1] if answer.startswith("北") else [])
     db.note_injection([{"id": 1, "keywords": "北极星望远镜"}], turn_id=evidence["turn_id"])
     cm._note_sticker_usage(msg, "大肥鱼")
     with db._get_connection() as c:

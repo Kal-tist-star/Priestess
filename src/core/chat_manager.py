@@ -446,10 +446,14 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
         """正文确认落库后才进入内存与后处理；会话元数据失败独立反馈。"""
         session = self.current_session
         evidence = (message.metadata or {}).get("reply_evidence")
-        from ..services.usage_ledger import formal_body, reply_id
+        from ..services.usage_ledger import formal_body, freeze, reply_id
         if (isinstance(evidence, dict) and evidence.get("turn_id")
                 and formal_body(message.content, message.metadata)):
             evidence["reply_id"] = reply_id(session.id, message.timestamp.isoformat())
+            try:
+                freeze(self.storage, session, message)
+            except Exception:
+                logger.warning("未能固定记忆命中，保留原始展示证据")
         if not self.storage.add_message(session.id, message):
             raise ReplySaveError("回复保存失败，请检查数据库状态")
         session.add_message(message)

@@ -22,14 +22,29 @@ def formal_body(body, meta):
                         "interrupted", "is_interrupted", "is_cancelled", "aborted")))
 
 
-def candidates(conn, msg, *, persona=None, turn=None):
+def freeze(storage, session, message):
+    """在正文可被外部渠道改写之前固定已命中集合。空列表表示已判定且无命中。"""
+    ev = message.metadata["reply_evidence"]
+    if "used_ids" in ev:
+        return
+    row = (session.id, message.timestamp.isoformat(), message.content,
+           json.dumps(message.metadata), session.persona_id, json.dumps(session.metadata or {}))
+    with storage._get_connection() as conn:
+        ev["used_ids"] = [mid for mid, *_ in candidates(conn, row)]
+        ev["usage_owner"] = (session.metadata or {}).get("contact_id") or f"owner:{session.persona_id}"
+
+
+def candidates(conn, msg, *, persona=None, turn=None, report=None):
     sid, ts, body, raw, name, scope = msg
     if not isinstance(body, str) or not body.strip() or not sid or not name:
         return
     try:
         if "T" not in ts:
             return
-        datetime.fromisoformat(ts)
+        if datetime.fromisoformat(ts).isoformat() != ts:
+            if report is not None:
+                report["noncanonical"] += 1
+            return
         meta = json.loads(raw)
         session = json.loads(scope if scope is not None else "{}")
     except (ValueError, TypeError, RecursionError):
@@ -47,20 +62,30 @@ def candidates(conn, msg, *, persona=None, turn=None):
     if not isinstance(ev, dict) or not isinstance(ev.get("memory_ids"), list):
         return
     key = reply_id(sid, ts)
-    if ev.get("reply_id", key) != key:
+    if ev.get("reply_id", key) != key or ev.get("usage_owner", owner) != owner:
         return
     if persona is not None and (persona != name or ev.get("turn_id") != turn or not turn
                                 or "reply_id" not in ev):
+        return
+    frozen = ev.get("used_ids")
+    if "used_ids" in ev and ("reply_id" not in ev or not isinstance(frozen, list)
+                             or any(type(i) is not int for i in frozen)):
         return
     for mid in dict.fromkeys(i for i in ev["memory_ids"] if type(i) is int and 0 < i < 2**63):
         row = conn.execute("""SELECT * FROM memories WHERE id=? AND persona_id=?
                               AND COALESCE(owner_id,'owner:'||persona_id)=?""",
                            (mid, name, owner)).fetchone()
-        if row and is_used(body, row_tokens(dict(row))):
+        if row is None:
+            if report is not None:
+                report["unavailable"] += 1
+            continue
+        if (mid in frozen if frozen is not None else is_used(body, row_tokens(dict(row)))):
             yield mid, key, ts, "reply_id" in ev
 
 
 def register(conn, mid, key, ts, *, historical=False):
+    if not conn.execute("SELECT 1 FROM memories WHERE id=?", (mid,)).fetchone():
+        raise RuntimeError("missing memory during usage confirmation")
     if not conn.execute("INSERT OR IGNORE INTO memory_usage_ledger VALUES(?,?,?)",
                         (mid, key, ts)).rowcount:
         return "duplicate"

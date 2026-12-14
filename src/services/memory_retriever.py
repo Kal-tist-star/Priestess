@@ -266,7 +266,7 @@ class HybridMemoryRetriever:
 
         now = datetime.now()
         # 追问后续时，近期进展比背景更有用。一般回忆仍保留原衰减曲线。
-        progress = re.search(r"后来|近况|最新|目前|现在.{0,6}(?:情况|进展|进度|哪一步)", query)
+        progress = re.search(r"后来|近况|最近|近期|最新|目前|现在.{0,6}(?:情况|进展|进度|哪一步)", query)
         scored = []
 
         from .memory_feedback import matches

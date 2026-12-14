@@ -124,7 +124,7 @@ def dedup_facts(facts, seen: set) -> tuple:
     kept, new_fps = [], set()
     for f in facts:
         fp = fingerprint(f["fact"])
-        if fp and fp not in seen:
+        if fp and fp not in seen and fp not in new_fps:
             kept.append(f)
             new_fps.add(fp)
     return kept, new_fps
@@ -152,7 +152,7 @@ async def index_dialogue(storage, memory_id, persona, owner, text):
 
 
 def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id='',
-               source_time='', entities=None) -> list:
+               source_time='', entities=None, confirmed=None) -> list:
     """事实经统一入口写入，user_msg=事实，ai_msg=（已记下）
 
     owner_id: 这条事实归谁。不传则落 NULL，语义是"对所有对话可见"——
@@ -199,6 +199,8 @@ def save_facts(storage, persona: str, facts, owner_id: str = None, *, session_id
         if inserted:
             saved_fps.append(fingerprint(fact))
             left -= 1
+        elif reason in ("duplicate", "merged") and confirmed is not None:
+            confirmed.add(fingerprint(fact))
         elif reason == "daily_cap":
             break
     return saved_fps
@@ -269,7 +271,7 @@ async def maybe_extract_and_save(api_client, persona_manager, persona_name: str,
         kept, _ = dedup_facts(facts, seen)
         if not kept:
             return []
-        saved_fps = save_facts(storage, persona_name, kept, owner_id=owner_id,
+        saved_fps = save_facts(storage, persona_name, kept, owner_id=owner_id, confirmed=seen,
                                session_id=session_id, source_time=source_time, entities=entities)
         seen |= set(saved_fps)
         return saved_fps
