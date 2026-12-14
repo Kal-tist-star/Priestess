@@ -445,6 +445,11 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
     def _commit_reply(self, message):
         """正文确认落库后才进入内存与后处理；会话元数据失败独立反馈。"""
         session = self.current_session
+        evidence = (message.metadata or {}).get("reply_evidence")
+        from ..services.usage_ledger import formal_body, reply_id
+        if (isinstance(evidence, dict) and evidence.get("turn_id")
+                and formal_body(message.content, message.metadata)):
+            evidence["reply_id"] = reply_id(session.id, message.timestamp.isoformat())
         if not self.storage.add_message(session.id, message):
             raise ReplySaveError("回复保存失败，请检查数据库状态")
         session.add_message(message)

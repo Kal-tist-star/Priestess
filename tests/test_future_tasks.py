@@ -53,16 +53,16 @@ def test_ft1_migration_idempotent(tmp_path):
     st, ft = _tasks(tmp_path)
     with st._get_connection() as conn:
         # 版本号跟着最新迁移走：A2a 的 input 表是 8，S1 的 kind 回填把
-        # user_version 推到 9（storage_service._M1_KIND_VERSION）⇒ 现为 9。
+        # user_version 推到 9（storage_service._M1_KIND_VERSION）⇒ 使用账本再推到 10。
         # 断言的是「迁移链跑完后的最终版本」，不是某个历史中间值。
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         names = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     assert {"future_tasks", "future_task_runs"} <= names
     # 重新打开不炸
     st2 = StorageService(db_path=str(tmp_path / "chats.db"))
     with st2._get_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
 def test_ft2_create_validate_duplicate_list_cancel(tmp_path):

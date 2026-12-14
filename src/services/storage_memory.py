@@ -1139,7 +1139,7 @@ class StorageMemoryMixin:
 
             pass  # 记账失败不影响检索本身
 
-    def confirm_reply_usage(self, reply_text: str, turn_id=None) -> list:
+    def confirm_reply_usage(self, reply_text: str, turn_id=None, *, reply_id=None, persona=None) -> list:
 
         """对账：回复里真用上的记忆 used_count +1。返回命中的 id。
 
@@ -1157,6 +1157,12 @@ class StorageMemoryMixin:
             if not rows or not (reply_text or "").strip():
 
                 return []
+
+            if reply_id is not None:
+                from .usage_ledger import confirm
+                with self._memory_transaction() as conn:
+                    return confirm(conn, reply_id, persona, turn_id, reply_text,
+                                   {r.get("id") for r in rows})
 
             from .memory_usage import is_used, row_tokens
 

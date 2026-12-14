@@ -24,7 +24,7 @@ import pytest
 from src.services import fact_extractor
 from src.services.storage_memory import _source_weight
 from src.services.storage_service import (FACT_AI_MSG_MARK, StorageService,
-                                          _M1_KIND_VERSION)
+                                          _M1_KIND_VERSION, SCHEMA_VERSION)
 
 PERSONA = "银狼"
 
@@ -142,7 +142,8 @@ def test_legacy_rows_are_backfilled_on_upgrade(tmp_path):
     assert kinds[ids[0]] == "fact"
     assert kinds[ids[1]] == "fact"   # 旧判据也给它打折，保持升级前后一致
     assert kinds[ids[2]] == "utterance"
-    assert _user_version(upgraded) == _M1_KIND_VERSION
+    assert _user_version(upgraded) == SCHEMA_VERSION
+    assert _M1_KIND_VERSION == 9
 
 
 def test_backfill_is_idempotent(tmp_path):
@@ -155,5 +156,6 @@ def test_backfill_is_idempotent(tmp_path):
     after_first = _kinds(first)
     second = StorageService(db_path=str(path))
     assert _kinds(second) == after_first
-    assert _user_version(second) == _M1_KIND_VERSION
+    assert _user_version(second) == SCHEMA_VERSION
+    assert _M1_KIND_VERSION == 9
     assert after_first[ids[1]] == "utterance"

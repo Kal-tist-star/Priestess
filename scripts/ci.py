@@ -289,6 +289,10 @@ FAST = (
     # 阈值(G-MU3)/检索加分换 used_count(G-MU4)/账只对一次(G-MU5)/episodic
     # 想起不计数(G-MU6)/抗遗忘换信号(G-MU7)/接线存在 AST(G-MU8)。
     "test_memory_usage_loop.py",
+    "test_memory_loop_e2e.py",
+    "test_usage_turn_boundaries.py",
+    "test_entity_fixture_cases.py",
+    "test_usage_backfill.py",
     # 模糊题门禁(2026-10-27): 3 用例 / 1.0s，走生产检索路径(假编码器不联网)。
     # 守的是"上次那个也要想得起来"——桥词模糊题词法棘轮(hit3 全中+MRR≥0.6)/
     # 纯指代词法理应落空(反证)/语义路补位捞到第 1 位(同义词组假编码器)。

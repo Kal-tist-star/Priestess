@@ -29,7 +29,9 @@ logger = get_logger(__name__)
 #   7 = 2026-11-03：bridge_requests（角色卡上点「接上 QQ」→ core 的交接）
 #   8 = 2026-11-12：desktop_drafts / input_submissions（草稿与输入提交）
 #   9 = 2026-12-10：memories.kind（'fact' / 'utterance'）+ 存量按「用户」前缀回填
-SCHEMA_VERSION = 9
+#  10 = 2026-12-14：正式回复使用账本
+SCHEMA_VERSION = 10
+_USAGE_VERSION = 10
 
 # 每一步迁移自己的目标版本号。**不能都写 SCHEMA_VERSION**：老库（version=0）
 # 跑完 P0 会把版本直接顶到最新，后面的步骤就永远进不去了。
@@ -259,6 +261,23 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
             # ── S1：memories.kind 存量回填（user_version 9，只跑一次）──────
             self._migrate_m1_kind_backfill(conn, cursor)
             self._migrate_input_state(conn)
+            self._migrate_usage(conn)
+
+    @staticmethod
+    def _migrate_usage(conn):
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= _USAGE_VERSION:
+                return
+            conn.execute("""CREATE TABLE IF NOT EXISTS memory_usage_ledger (
+                memory_id INTEGER NOT NULL, reply_id TEXT NOT NULL, ts TEXT NOT NULL,
+                PRIMARY KEY(memory_id, reply_id))""")
+            columns = [(r[1], r[2], r[3], r[5]) for r in
+                       conn.execute("PRAGMA table_info(memory_usage_ledger)")]
+            if columns != [("memory_id", "INTEGER", 1, 1), ("reply_id", "TEXT", 1, 2),
+                           ("ts", "TEXT", 1, 0)]:
+                raise RuntimeError("unexpected memory_usage_ledger schema")
+            conn.execute(f"PRAGMA user_version = {_USAGE_VERSION}")
 
     def _repair_fts_if_needed(self):
         """FTS 索引与内容表失同步时整体重建。

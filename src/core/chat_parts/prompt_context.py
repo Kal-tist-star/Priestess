@@ -56,10 +56,10 @@ class PromptContextMixin:
                 turn_id = (evidence or {}).get("turn_id")
                 if turn_id:
                     from ...services.prompt_audit_store import record_memory_hits
-                    hits = storage.confirm_reply_usage(reply_text, turn_id=turn_id)
+                    hits = storage.confirm_reply_usage(
+                        reply_text, turn_id=turn_id, reply_id=evidence.get("reply_id", ""),
+                        persona=persona)
                     record_memory_hits(persona, turn_id, hits)
-                else:
-                    storage.confirm_reply_usage(reply_text)
 
         except Exception:
 
