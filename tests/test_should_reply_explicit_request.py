@@ -79,3 +79,38 @@ def test_request_markers_are_not_empty_and_lowercase_safe(ps: ProactiveSystem) -
     """词表本身要非空且全是字符串 —— 空串进表会让判断恒真。"""
     assert ProactiveSystem._REQUEST_MARKERS
     assert all(isinstance(m, str) and m.strip() for m in ProactiveSystem._REQUEST_MARKERS)
+
+
+@pytest.mark.parametrize("text", ["我也想吃。","下班了","我来啦😂","1","42","？","  ","","\u200d","\ufe0f","🙃A","[图片]","[sticker:ok]我来了"])
+def test_non_emoji_text_is_not_a_sticker(ps, text):
+    assert not ps._is_just_emoji(text)
+
+
+@pytest.mark.parametrize("text", ["😂","❤️","👍🏽","🐟", "👩‍💻", "👨‍👩‍👧‍👦", "🇨🇳", "1️⃣", "☀️ 🐱", "[sticker:smug]", "[表情包:得意]"])
+def test_emoji_sequences_are_eligible(ps, text):
+    assert ps._is_just_emoji(text)
+
+
+def test_silence_is_bounded_per_contact_and_reset_on_forced_reply(ps, monkeypatch):
+    monkeypatch.setattr("src.services.proactive_system.random.random", lambda: 0)
+    assert not ps.should_reply("嗯", "calm", "A")
+    assert not ps.should_reply("嗯", "calm", "A")
+    assert not ps.should_reply("嗯", "calm", "B")
+    assert ps.should_reply("嗯", "calm", "A")
+    assert not ps.should_reply("嗯", "calm", "B")
+    assert ps.should_reply("接着聊", "cold", "B", True)
+    assert not ps.should_reply("嗯", "calm", "B")
+    assert [ps.should_reply("行", "calm", "C", False) for _ in range(3)] == [False, False, True]
+
+
+def test_silence_uses_one_draw_and_never_swallows_requests(ps, monkeypatch):
+    from unittest.mock import Mock
+    draw = Mock(return_value=.09)
+    monkeypatch.setattr("src.services.proactive_system.random.random", draw)
+    assert not ps.should_reply("拜拜", "cold")
+    assert draw.call_count == 1
+    draw.return_value = 0
+    for msg in ("我说过的那个", "上次提过的", "你还记得", "帮我写一段", "把这段润色得更口语化", "你在吗", "我有点撑不住了"):
+        assert ps.should_reply(msg, "annoyed"), msg
+    assert draw.call_count == 1
+    assert ps.should_reply("我也想吃。")

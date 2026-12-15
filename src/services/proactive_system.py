@@ -21,6 +21,7 @@
 
 import json
 import random
+import re
 from uuid import uuid4
 from ..utils.state_lock import locked_state
 from datetime import datetime, timedelta
@@ -45,6 +46,14 @@ _STREAK_QUIET_COOLDOWN = 2      # streak 1-2: 45 → 90 分钟
 _STREAK_SUPPRESS_LONELY = 3     # streak >=3: 冷却 ×3，且不再"催问"
 _STREAK_DAILY_CAP = 5           # streak >=5: 当天主动消息上限 2 条
 _DAILY_CAP_WHEN_QUIET = 2
+_TOTAL_DAILY_CAP = 15
+_PEER_DAILY_CAP = 3
+# 非连续的符号区段，不能用一个范围跨越整个中日韩文字区。
+_EMOJI = re.compile(
+    r"(?:[\U0001F1E6-\U0001F1FF]{2}|[0-9#*]\ufe0f?\u20e3"
+    r"|[\U0001F300-\U0001FAFF\u2600-\u27bf\u2b50\u2b55\u231a\u231b\u23e9-\u23f3]"
+    r"[\ufe0e\ufe0f]?[\U0001f3fb-\U0001f3ff]?|\[(?:表情包|sticker)[:：][\w-]+\])"
+)
 # 凌晨到这个点算"新的一天"（每天上限按这个换日）
 _DAY_CUTOFF_HOUR = 4
 
@@ -70,6 +79,7 @@ class ProactiveSystem:
         self._last_check: datetime = datetime.now()
         # 无人回应收敛（A 线 P3）：连续几条主动消息没被回
         self._unanswered_streak: int = 0
+        self._silence_streak = {}  # 按联系范围计数，不持久化联系人。
         self._last_user_reply_at: Optional[datetime] = None
         self._persistence_path = (
             data_root() / "memories" / f"{persona}_proactive.json"
@@ -120,7 +130,7 @@ class ProactiveSystem:
                 return None
 
         # 收敛：没人理的时候，她当天的话会变少（A 线 P3）
-        if self._sent_today(now) >= self._daily_cap():
+        if not self._owner_slot_available(now):
             return None
 
         streak = self._unanswered_streak
@@ -174,7 +184,8 @@ class ProactiveSystem:
         """桌面和 QQ 争用同一个人设投递位。过期的生成任务可以自动让位。"""
         self._refresh()
         now = datetime.now()
-        if (self._pending(now) or self._data.get("last_delivery") != result["previous_delivery"]
+        if (not self._owner_slot_available(now) or self._pending(now)
+                or self._data.get("last_delivery") != result["previous_delivery"]
                 or now - datetime.fromisoformat(result["created_at"]) > timedelta(minutes=5)
                 or (self._last_user_reply_at and self._last_user_reply_at.isoformat() > result["created_at"])
                 or not self._period_available(result, now) or not self.topic_current(result)):
@@ -201,7 +212,9 @@ class ProactiveSystem:
         self._refresh()
         token = result["delivery_id"]
         delivered = token == self._data.get("last_delivery")
-        held = token == self._data.get("pending") and self._pending(datetime.now())
+        now = datetime.now()
+        held = (token == self._data.get("pending") and self._pending(now)
+                and self._owner_slot_available(now))
         return (delivered or held) and self.topic_current(result, delivered=delivered)
 
     @locked_state
@@ -291,9 +304,45 @@ class ProactiveSystem:
         """当天主动消息上限（连续 5 条没人回就降到 2 条）。"""
         if self._unanswered_streak >= _STREAK_DAILY_CAP:
             return _DAILY_CAP_WHEN_QUIET
-        return 999
+        return 8
 
-    def _day_key(self, now: datetime) -> str:
+    def _peer_slots_today(self, now):
+        day = self._day_key(now)
+        return {key: date for key, date in self._data.get("peer_slots", {}).items()
+                if date == day}
+
+    def _owner_slot_available(self, now):
+        count = self._sent_today(now)
+        return (count < self._daily_cap()
+                and count + len(self._peer_slots_today(now)) < _TOTAL_DAILY_CAP)
+
+    @locked_state
+    def claim_outbound_slot(self, now=None):
+        """为其他联系人预占人设共享额度。主人用 pending 占位，送达后才转 sent_at。
+
+        peer 成功入队即计一次，失败退还。只存随机令牌和日期，不记录联系人或正文。
+        """
+        self._load()
+        now = now or datetime.now()
+        slots = self._peer_slots_today(now)
+        used = self._sent_today(now) + len(slots) + int(self._pending(now))
+        if used >= _TOTAL_DAILY_CAP or len(slots) >= _PEER_DAILY_CAP:
+            return None
+        key = uuid4().hex
+        slots[key] = self._day_key(now)
+        self._data["peer_slots"] = slots
+        self._save()
+        return key
+
+    @locked_state
+    def release_outbound_slot(self, key):
+        """只退当前失败的 peer 投递，重复调用不影响其他投递。"""
+        self._load()
+        if self._data.get("peer_slots", {}).pop(key, None) is not None:
+            self._save()
+
+    @staticmethod
+    def _day_key(now: datetime) -> str:
         """当天日期键 —— 凌晨 4 点换日。
 
         她本来就是深夜活着的；一个在 3:50 发的"还没睡？"和在 4:10 发的，
@@ -320,46 +369,27 @@ class ProactiveSystem:
         log = [d.isoformat() for d in self._sent_at()] + [now.isoformat()]
         self._data["sent_at"] = log[-60:]
 
-    def should_reply(self, message: str, mood: str = "calm") -> bool:
-        """沉默决策——决定是否要回复
-
-        真人会"已读不回"的场景：
-        1. 对方发了一个表情包，没什么好回的
-        2. 对方说了"嗯"、"哦"等终结话题的词
-        3. 故意冷落（生气时）
-        4. 不知道怎么回
-
-        Returns:
-            True = 要回复, False = 不回复
-        """
-        # 明确的请求优先于所有「已读不回」的理由（2026-12-10）。
-        # 旧逻辑里只有 len(message) > 10 才保底必回，于是
-        # 「帮我扔个骰子」（6 字）实测 15% 概率不回、「来，骂我」（4 字）10%。
-        # 真人失约和 AI 装死是两回事——他要骰子你就得扔，
-        # 表情包回错都比这强。
-        if self._is_explicit_request(message):
-            return True
-        # 一定回复的场景
-        if self._is_direct_question(message):
-            return True
-        if self._is_emotional_need(message):
-            return True
-        if len(message) > 10:
+    def should_reply(self, message: str, mood: str = "calm", scope: str = "",
+                     decision: Optional[bool] = None) -> bool:
+        """合并本轮明确意图和可选沉默。不同联系人的连续沉默互不影响。"""
+        streaks = self.__dict__.setdefault("_silence_streak", {})
+        streak = streaks.pop(scope, 0)
+        text = (message or "").strip()
+        if (decision is True or streak >= 2 or len(text) > 10
+                or self._is_explicit_request(text) or self._is_direct_question(text)
+                or self._is_emotional_need(text)
+                or any(key in text for key in ("你记得", "还记得", "我说过", "上次"))):
             return True
 
-        # 可能不回复的场景（大幅降低不回复概率，避免用户体验差）
-        if mood == "cold" and random.random() < 0.08:
+        # 多个理由只抽一次，不叠加沉默概率。
+        chance = {"cold": 0.08, "annoyed": 0.05}.get(mood, 0.0)
+        if self._is_conversation_ender(text) or self._is_just_emoji(text):
+            chance = 0.1
+        if decision is False or (chance and random.random() < chance):
+            if len(streaks) >= 512:
+                streaks.pop(next(iter(streaks)))
+            streaks[scope] = streak + 1
             return False
-
-        if mood == "annoyed" and random.random() < 0.05:
-            return False
-
-        if self._is_conversation_ender(message) and random.random() < 0.1:
-            return False
-
-        if self._is_just_emoji(message) and random.random() < 0.1:
-            return False
-
         return True
 
     # ── 分享她自己的生活（A 线 P3，第八类触发）──
@@ -673,25 +703,24 @@ class ProactiveSystem:
     def _is_emotional_need(self, message: str) -> bool:
         """是否是情感求助"""
         need_words = ["难过", "伤心", "哭", "害怕", "担心", "焦虑", "烦", "累",
-                      "不想", "受不了", "崩溃", "压力", "孤独", "寂寞"]
+                      "不想", "受不了", "崩溃", "压力", "孤独", "寂寞",
+                      "撑不住", "扛不住", "撑不下去", "快垮了"]
         return any(w in message for w in need_words)
 
     def _is_conversation_ender(self, message: str) -> bool:
         """是否是话题终结"""
         enders = ["嗯", "哦", "好吧", "行吧", "知道了", "嗯嗯", "哦哦",
-                  "好的", "行", "ok", "OK", "Ok"]
-        return message.strip() in enders
+                  "好的", "行", "ok", "OK", "Ok", "睡了", "拜拜", "下了", "再见", "晚安"]
+        return message.strip().rstrip("。！!") in enders
 
     def _is_just_emoji(self, message: str) -> bool:
         """是否只是emoji/表情"""
-        import re
-        # 移除所有emoji后看是否为空
-        cleaned = re.sub(r'[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff'
-                         r'\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff'
-                         r'\U00002702-\U000027b0\U000024c2-\U0001f251'
-                         r'\U0001f900-\U0001f9ff\U0001fa00-\U0001fa6f'
-                         r'\U0001fa70-\U0001faff\s]+', '', message)
-        return len(cleaned.strip()) == 0
+        text = (message or "").strip()
+        # 每个连接符两边都要有图形；单独的空白、选择符或数字不算。
+        return bool(text) and all(
+            part and not _EMOJI.sub("", part)
+            for part in re.split(r"\s+|\u200d", text)
+        )
 
     # 「在要一个动作」的信号词。做成类属性，门禁可以直接引用它，
     # 不用在测试里另抄一份（抄一份就迟早和实现不一致）。
@@ -699,7 +728,7 @@ class ProactiveSystem:
         "帮我", "帮忙", "给我", "替我", "你来", "来一个", "来个",
         "扔个", "扔一下", "掷个", "掷一下", "查一下", "查查",
         "算一下", "算算", "搜一下", "搜搜", "读一下", "翻译",
-        "写个", "生成", "打开", "关掉", "设个", "定个", "讲讲",
+        "写个", "润色", "改写", "生成", "打开", "关掉", "设个", "定个", "讲讲",
         # 祈使句：骂我/夸我/抱抱 —— 都是「在要一个反应」，
         # 跟「嗯」「哦」那种终结话题的词正好相反。
         "骂我", "夸我", "夸夸", "抱抱", "说句",

@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.services import proactive_peers as pp
+from src.services.proactive_system import ProactiveSystem
 from src.services.contact_registry import ContactRegistry
 from src.services.outbox import Outbox
 from src.services.qq_sender import QqReplySink
@@ -46,8 +47,9 @@ class _PM:
         return SimpleNamespace(system_prompt="银狼是个嘴硬的游戏少女")
 
 
-class _Proactive:
+class _Proactive(ProactiveSystem):
     def __init__(self, last=None):
+        super().__init__("银狼")
         self._last = last
 
     def last_proactive_at(self):
@@ -114,6 +116,7 @@ class _CM:
 @pytest.fixture(autouse=True)
 def _isolate_data(tmp_path, monkeypatch):
     monkeypatch.setattr("src.services.relationship_stage.data_root", lambda: tmp_path)
+    monkeypatch.setattr("src.services.proactive_system.data_root", lambda: tmp_path)
     monkeypatch.setattr("src.services.proactive_peers.data_root", lambda: tmp_path)
     monkeypatch.setattr("src.services.owner_facts.data_root", lambda: tmp_path)
     monkeypatch.setattr("src.services.qq_sender.OwnerFacts", _NoFacts, raising=False)
@@ -258,3 +261,55 @@ def test_p8_sink_approved_by_relation(tmp_path):
     row = Outbox(st).list_auto(limit=5)[0]
     assert row["status"] == "approved"
     assert row["approved_by"] == "auto:relation"
+
+
+def _peer_with_budget(tmp_path, sink=None, api=None):
+    st = StorageService(db_path=str(tmp_path / "chats.db"))
+    reg = _seed(st, tmp_path)
+    cm = _CM(st, sink=sink, api=api)
+    p = pp.PeerProactive(
+        SimpleNamespace(persona="银狼", owner_uin="99999"), cm,
+        bridge=SimpleNamespace(connections=1), registry=reg,
+        path=tmp_path / "银狼_peer_proactive.json")
+    return p, cm
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_peer_failed_enqueue_returns_shared_slot(tmp_path, monkeypatch, raises):
+    monkeypatch.setattr("src.services.proactive_system._TOTAL_DAILY_CAP", 1)
+    p, cm = _peer_with_budget(tmp_path)
+    cm._sink.next_id = None
+    if raises:
+        def fail(*a, **kw):
+            raise RuntimeError("queue offline")
+        cm._sink.submit_reply = fail
+    assert asyncio.run(p.fire(NOW)) is None
+    cm._sink = _Sink()
+    assert asyncio.run(p.fire(NOW))["outbox_id"] == 42
+    assert not cm._proactive.claim_outbound_slot(NOW)
+
+
+def test_peer_two_drafts_only_one_enqueued(tmp_path):
+    class Parallel(_API):
+        async def chat(self, messages, persona):
+            await asyncio.sleep(0)
+            return "TARGET: 1\nTEXT: 好久不见"
+    p, cm = _peer_with_budget(tmp_path, api=Parallel())
+    async def run():
+        return await asyncio.gather(p.fire(NOW), p.fire(NOW))
+    assert sum(bool(x) for x in asyncio.run(run())) == 1
+    assert len(cm._sink.calls) == 1
+
+
+def test_peer_denied_when_owner_has_taken_last_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.services.proactive_system._TOTAL_DAILY_CAP", 1)
+    p, cm = _peer_with_budget(tmp_path)
+    cm._proactive.ack_proactive({"delivery_id": "owner"}, sent_at=NOW - timedelta(hours=2))
+    assert asyncio.run(p.fire(NOW)) is None
+    assert cm._sink.calls == []
+
+
+def test_peer_count_and_shared_slots_roll_over_together():
+    sent = [{"ts": "2026-10-27T23:00:00"}, {"ts": "2026-10-28T02:00:00"}]
+    assert pp._today_count(sent, datetime(2026, 10, 28, 3, 59)) == 2
+    assert pp._today_count(sent, datetime(2026, 10, 28, 4)) == 0

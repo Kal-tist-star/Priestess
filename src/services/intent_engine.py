@@ -101,6 +101,8 @@ _HELP = re.compile(
     r"你?(?:能不能|可不可以|可以|能|请|来)?(?:帮我|给我|替我)(?:看|想|挑|选|改|写|分析|找|拿|出|整理|推荐|讲|说说|提)"
     r"|你?(?:能不能|可不可以|可以|能|请)?给我(?:一句|一段|一版|一个|两句).{0,12}(?:开头|标题|文案|草稿|提纲|回复|说法|改法)"
     r"|我?(?:想|需要)(?:听听)?你(?:帮我|给(?:点|个|我)?建议|出主意)"
+    r"|(?:请)?(?:帮我)?把(?:这|那)(?:段|句|份|篇)(?:话|文字|文案|介绍|文章)?(?:润色|改写|翻译|精简|缩短)"
+    r"|(?:帮我|替我)(?:定|设|设置)(?:一?个)?.{0,16}(?:提醒|闹钟)"
     r"|(?:有(?:没有|什么)|给(?:点|个))建议|怎么办(?:才好)?|我(?:该|应该)怎么"
 )
 _CORRECTION = re.compile(
@@ -117,6 +119,19 @@ _OFFER = re.compile(
 _REFERENCE = re.compile(r"^(?:刚(?:才|刚)(?:的|说的)?)?(?:那个(?:事|时间|安排)?|那件事|这件事)(?:啊|呀)?[，, ]*(?:又|已经|后来|现在)?(?:改|推迟|取消|提前|定|换到)")
 
 
+# 只看当事人的当下感受，不能把“服务器撑不住了”也判成倾诉。
+_DISTRESS = re.compile(
+    r"(?:(?:最近|这阵子|这几天|说实话|其实)?我(?:其实|现在|最近|真的?|有点|已经|感觉|一直在){0,4}"
+    r"(?:快要?|都快|要)?(?:撑不住|撑不下去|扛不住|扛不下去|崩溃|垮|硬撑)"
+    r"|(?:我)?心里(?:挺|特别|有点|好|很|真|总是)?(?:慌|发慌|没底|不安)|感觉快(?:垮|撑不住)了)"
+    r"(?:了|的|啊|啦|呢|…)*"
+)
+_UPDATE = re.compile(
+    r"我(?:现在|最近|已经|上个?月|这周|上周|今年|刚)(?:搬(?:到|去|回)|改住|转(?:到|行|岗)?|换(?:了|成)).{1,16}了$"
+    r"|(?:早就?|已经)?送人了[，,]\s*现在(?:改)?养.{1,8}$"
+)
+
+
 def _explicit_turn(text: str, previous: str):
     """只让明确的接话关系决定本轮是否开口；一般闲聊沿用原先的意愿判断。"""
     # 取最后一个明确要求，允许在一条消息内自我修正。
@@ -128,6 +143,16 @@ def _explicit_turn(text: str, previous: str):
             return _make_result("ask", 1.0, reply=True)
     if _CORRECTION.search(text):
         return _make_result("correct", 1.0, reply=True)
+    if not text.endswith(("?", "？")):
+        if (not re.search(r"(?:他说|她说|别人说|朋友说|同事说)[，,：:]", text)
+                and any(_DISTRESS.fullmatch(c.strip()) for c in _CLAUSES.split(text))):
+            return _make_result("vent", 1.0, reply=True)
+        if _UPDATE.fullmatch(text.rstrip("。！!")):
+            return _make_result("share", 1.0, reply=True)
+    # 上一轮的夸张比喻有明确呼应时才按接梗处理，不抢普通请求。
+    if (re.search(r"坟头|上坟|入土", previous)
+            and re.fullmatch(r"那你(?:就)?帮我(?:上[一二两三几]?炷?香|烧点纸)[啊吧。！!]*", text)):
+        return _make_result("tease", 1.0, reply=True)
     if previous and _ACK.fullmatch(text):
         if _CLOSING.search(previous.rstrip("？?")):
             return _make_result("goodbye", 1.0, reply=False)

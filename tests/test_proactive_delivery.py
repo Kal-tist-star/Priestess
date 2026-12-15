@@ -267,3 +267,87 @@ def test_cross_day_concern_uses_owner_ledger_and_forget_rules(tmp_path, monkeypa
     assert care_window(restarted, now=tomorrow.replace(hour=12, minute=45))
     restarted.observe_follow_up("面试通过了", tomorrow.replace(hour=13))
     assert pending_concerns(restarted, now=tomorrow.replace(hour=13)) == []
+
+
+def test_owner_cap_blocks_stale_drafts_and_resets_at_four(state):
+    pro = state()
+    now = datetime.now()
+    ticket = dict(delivery_id="new", previous_delivery="7", type="分享", created_at=now.isoformat())
+    for i in range(8):
+        pro.ack_proactive({"delivery_id": str(i)}, owner=False, sent_at=now)
+    assert pro._daily_cap() == 8
+    assert not state().reserve(ticket)
+    assert pro._sent_today(now) == 8
+    next_day = (now + timedelta(hours=20)).replace(hour=4, minute=0, second=0)
+    assert pro._sent_today(next_day) == 0
+    assert pro._sent_today(next_day - timedelta(minutes=1)) == 8
+
+
+def test_shared_slots_honor_pending_rollback_and_duplicate_receipt(state, monkeypatch):
+    monkeypatch.setattr(proactive_system, "_TOTAL_DAILY_CAP", 2)
+    pro, other = state(), state()
+    now = datetime.now()
+    owner = dict(delivery_id="one", previous_delivery=None, type="分享", created_at=now.isoformat())
+    assert pro.reserve(owner)
+    key = other.claim_outbound_slot(now)
+    assert key and not state().claim_outbound_slot(now)
+    other.release_outbound_slot(key)
+    other.release_outbound_slot(key)
+    pro.ack_proactive(owner)
+    other.ack_proactive(owner)
+    assert state().claim_outbound_slot(now)
+    assert not pro.claim_outbound_slot(now)
+    assert not state().reserve(dict(owner, delivery_id="two", previous_delivery="one"))
+    assert state().claim_outbound_slot(now + timedelta(days=1))
+
+
+def test_shared_slot_race(state, monkeypatch):
+    monkeypatch.setattr(proactive_system, "_TOTAL_DAILY_CAP", 1)
+    now = datetime.now()
+    copies = [state() for _ in range(6)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda p: p.claim_outbound_slot(now), copies))
+    assert sum(bool(r) for r in results) == 1
+
+
+def test_user_scheduled_deliveries_bypass_full_budget(state, monkeypatch):
+    from src.services import future_tasks, reminders
+    from src.services.core_host import CoreRuntime
+
+    pro = state()
+    monkeypatch.setattr(proactive_system, "_TOTAL_DAILY_CAP", 1)
+    assert pro.claim_outbound_slot() and not pro.claim_outbound_slot()
+    sent, marked = [], []
+    sink = SimpleNamespace(submit_reply=lambda cid, text: sent.append((cid, text)))
+    cm = SimpleNamespace(api_client=None, persona_manager=None, storage=object(),
+                         get_qq_reply_sink=lambda: sink, _get_proactive=lambda _: pro)
+    core = SimpleNamespace(stack=SimpleNamespace(chat_manager=cm, persona_names=[PERSONA],
+                                                settings=SimpleNamespace(owner_uin="123")))
+
+    async def remind(api, pm, persona, handle):
+        handle({}, "提醒")
+
+    async def scheduled(storage, execute):
+        pass
+
+    jobs = SimpleNamespace(pending_qq=lambda: [{"run_id": 42}], mark_qq_delivered=marked.append)
+    monkeypatch.setenv("PURESIS_REMINDER", "1")
+    monkeypatch.setenv("PURESIS_FUTURE_TASK", "1")
+    monkeypatch.setattr(reminders, "run_due", remind)
+    monkeypatch.setattr(future_tasks, "run_due", scheduled)
+    monkeypatch.setattr(future_tasks, "FutureTasks", lambda _: jobs)
+    monkeypatch.setattr(future_tasks, "format_run", lambda _: "任务完成")
+    asyncio.run(CoreRuntime.reminder_tick(core))
+    asyncio.run(CoreRuntime.future_task_tick(core))
+    assert sent == [("qq:123", "提醒"), ("qq:123", "任务完成")]
+    assert marked == [42]
+    assert not pro.claim_outbound_slot()
+
+
+def test_peer_slots_do_not_increment_owner_streak_or_survive_cutoff(state):
+    pro = state()
+    now = MONDAY.replace(hour=3, minute=59)
+    assert all(pro.claim_outbound_slot(now) for _ in range(3))
+    assert not state().claim_outbound_slot(now)
+    assert state()._unanswered_streak == 0 and state()._sent_today(now) == 0
+    assert state().claim_outbound_slot(now + timedelta(minutes=1))

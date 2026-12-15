@@ -29,6 +29,8 @@ from typing import Dict, List, Optional
 
 from ..utils.atomic_json import save_json_atomic
 from ..utils.path_utils import data_root
+from ..utils.state_lock import locked_state
+from .proactive_system import ProactiveSystem, _PEER_DAILY_CAP
 
 logger = logging.getLogger("puresis.peer_proactive")
 
@@ -59,7 +61,9 @@ def _dt(value) -> Optional[datetime]:
 
 
 def _today_count(sent: List[dict], now: datetime) -> int:
-    return sum(1 for r in sent if (_dt(r.get("ts")) or now).date() == now.date())
+    # 与主人共享凌晨 4 点的换日边界，避免午夜和凌晨各重置一次。
+    day = ProactiveSystem._day_key(now)
+    return sum(1 for r in sent if ProactiveSystem._day_key(_dt(r.get("ts")) or now) == day)
 
 
 def _last_by_contact(ledger: dict) -> Dict[str, str]:
@@ -197,8 +201,8 @@ class PeerProactive:
         cfg = dict(config or {})
         self._enabled = bool(cfg.get("enabled", True))
         self._min_intimacy = float(cfg.get("min_intimacy", 60) or 60)
-        self._per_contact_h = float(cfg.get("per_contact_cooldown_hours", 24) or 24)
-        self._daily_max = max(1, int(cfg.get("daily_max", 3) or 3))
+        self._per_contact_h = max(24, float(cfg.get("per_contact_cooldown_hours", 24) or 24))
+        self._daily_max = min(_PEER_DAILY_CAP, max(1, int(cfg.get("daily_max") or _PEER_DAILY_CAP)))
         self._min_gap_min = max(1, int(cfg.get("min_gap_min", 60) or 60))
         self._candidate_limit = max(1, int(cfg.get("candidate_limit", 5) or 5))
         persona = getattr(settings, "persona", "") or "银狼"
@@ -306,29 +310,31 @@ class PeerProactive:
 
     def due(self, now: Optional[datetime] = None) -> bool:
         now = now or datetime.now()
+        return bool(self._eligible_targets(now, self._load()))
+
+    def _eligible_targets(self, now, data):
         if not self._enabled or self._connections() <= 0:
-            return False
+            return []
         try:
             from . import qq_friends
             if not qq_friends.fetched():
-                return False
+                return []
         except Exception:
-            return False
-        data = self._load()
+            return []
         if _today_count(data.get("sent") or [], now) >= self._daily_max:
-            return False
+            return []
         last = _dt(data.get("last_sent"))
         if last is not None and (now - last).total_seconds() / 60.0 < self._min_gap_min:
-            return False
+            return []
         if self._owner_recently_active(now):
-            return False
+            return []
         owner = str(getattr(self._settings, "owner_uin", "") or "")
         targets = select_targets(
             self._reg(), self._persona, owner_uin=owner,
             min_intimacy=self._min_intimacy, limit=self._candidate_limit,
             cooldown_hours=self._per_contact_h, ledger=data, now=now)
         if not targets:
-            return False
+            return []
         last_consider = _dt(data.get("last_consider"))
         if last_consider is not None and \
                 (now - last_consider).total_seconds() / 3600.0 < 6.0:
@@ -336,21 +342,15 @@ class PeerProactive:
             try:
                 sim = self._cm._get_life_sim(self._persona)
                 if not sim.has_event_since(last_consider, now=now):
-                    return False
+                    return []
             except Exception:
-                return False
-        return True
+                return []
+        return targets
 
     async def fire(self, now: Optional[datetime] = None) -> Optional[dict]:
+        fixed_now = now
         now = now or datetime.now()
-        if not self.due(now):
-            return None
-        data = self._load()
-        owner = str(getattr(self._settings, "owner_uin", "") or "")
-        targets = select_targets(
-            self._reg(), self._persona, owner_uin=owner,
-            min_intimacy=self._min_intimacy, limit=self._candidate_limit,
-            cooldown_hours=self._per_contact_h, ledger=data, now=now)
+        targets = self._eligible_targets(now, self._load())
         if not targets:
             return None
 
@@ -376,12 +376,22 @@ class PeerProactive:
             return None
 
         idx, text = parse_peer_reply(raw, len(targets))
+        target = targets[idx - 1] if idx is not None else None
+        return self._enqueue(target, text, fixed_now or datetime.now())
+
+    @locked_state
+    def _enqueue(self, target, text, now):
+        # 不在模型调用期间持锁。生成后重读台账，另一进程可能已完成投递。
+        data = self._load()
+        if target is not None:
+            eligible = self._eligible_targets(now, data)
+            if not any(t.contact_id == target.contact_id for t in eligible):
+                return None
         data["last_consider"] = now.isoformat(timespec="seconds")
-        if idx is None:
+        if target is None:
             self._save(data)
             return None
 
-        target = targets[idx - 1]
         # 主人硬边界 / PII：命中就整条不发（不是替换成半句话发出去）
         try:
             from .owner_facts import OwnerFacts
@@ -411,6 +421,11 @@ class PeerProactive:
             sink = None
         if sink is None:
             return None
+        budget = self._cm._get_proactive(self._persona)
+        slot = budget.claim_outbound_slot(now)
+        if not slot:
+            return None
+        outbox_id = None
         try:
             outbox_id = sink.submit_reply(
                 target.contact_id, text, approved_by="auto:relation")
@@ -418,6 +433,9 @@ class PeerProactive:
             self.last_error = str(exc)
             logger.warning("主动私聊投递失败: %s", exc)
             return None
+        finally:
+            if not outbox_id:
+                budget.release_outbound_slot(slot)
         if not outbox_id:
             return None
 

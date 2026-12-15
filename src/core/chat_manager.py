@@ -725,9 +725,10 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
             if explicit_preference_hint(last_user_msg.content):
                 reply = True
-        if reply is None:
-            reply = self._get_proactive(persona.name).should_reply(last_user_msg.content, mood_engine.mood)
-        if not reply:
+        # 明确的应答和告别也要纳入同一联系范围的连续静默计数。
+        willing = self._get_proactive(persona.name).should_reply(
+            last_user_msg.content, mood_engine.mood, _scope, reply)
+        if reply is not True and not willing:
 
             # 用户输入已单独提交；静默是本轮结果，并无助手发言可入库。
             return ChatMessage(

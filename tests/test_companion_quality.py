@@ -158,3 +158,42 @@ def test_gq3b_drift_detector_fires_on_slop():
             f"满篇 AI 客套没被检出漂移（score={report.drift_score:.2f}）—— "
             "检测器失明等于没有"
         )
+
+
+@pytest.mark.parametrize("text", [
+    "其实我最近老出错，心里挺慌的", "说实话，我有点撑不下去了",
+    "我其实一直在硬撑，感觉快垮了", "这阵子我快撑不住了", "心里特别慌",
+])
+def test_distress_after_banter_stops_the_joke(text):
+    from config.persona_language_skills import build_turn_language_hint
+    result = detect_intent(text, [{"role": "assistant", "content": "快成仙了"}])
+    assert (result["intent"], result["reply"]) == ("vent", True)
+    hint = build_turn_language_hint("大肥鱼", result["intent"], text)
+    assert "认真听" in hint and "开玩笑" not in hint
+
+
+@pytest.mark.parametrize("text", [
+    "我家的架子快垮了", "他说自己快撑不下去了", "她说，我快撑不住了", "我最近没觉得慌",
+    "这个服务器撑不住了", "我现在心里不慌了", "把这句话翻译成英文：我快撑不住了",
+])
+def test_conditional_or_third_party_text_is_not_personal_distress(text):
+    assert detect_intent(text)["intent"] != "vent"
+
+
+@pytest.mark.parametrize("text,intent", [
+    ("把这段润色得更口语化", "ask"), ("请把这段话改写一下", "ask"),
+    ("我有点撑不住了，帮我想个办法", "ask"),
+    ("帮我定个九点半的提醒", "ask"), ("我现在搬去西边了", "share"),
+    ("我上个月转产品了", "share"), ("早送人了，现在养狗", "share"),
+    ("你记错了，我现在住西边", "correct"),
+])
+def test_short_request_or_change_gets_a_response(text, intent):
+    r = detect_intent(text)
+    assert (r["intent"], r["reply"]) == (intent, True)
+
+
+def test_joking_request_needs_banter_context():
+    history = [{"role":"assistant", "content":"坟头草都替你长好了"}]
+    assert detect_intent("那你帮我上两炷香", history)["intent"] == "tease"
+    assert detect_intent("帮我推荐一家咖啡馆", history)["intent"] == "ask"
+    assert detect_intent("那你帮我上两炷香")["intent"] != "tease"
