@@ -405,3 +405,42 @@ def test_after_save_failure_does_not_replace_committed_reply(tmp_path, monkeypat
     assert [m.content for m in cm.storage.load_session("a").messages if m.role == "assistant"] == ["正式回复。"]
     assert cm.current_session.messages[-1].metadata[flag]
     win.chat_view.display_ai_response.assert_called_once_with("正式回复。")
+
+
+@pytest.mark.parametrize("chunks,expected", [
+    (["最", "后一班车走了"], "最后一班车走了"),
+    (["你说得对。", "[情绪:开", "心]"], "你说得对。"),
+    (["我在呢。", "如果您还有其他", "问题，请随时联系我。"], "我在呢。"),
+    (["首先，", "等我。", "其次，", "别急。"], "等我。别急。"),
+    (["你说得对。", "那就这样吧。"], "那就这样吧。"),
+    (["先说一句。", "好耶！！"], "先说一句。好耶！！"),
+    (["好了。", "[情绪:开心]", "又来一局。"], "好了。又来一局。"),
+    pytest.param(["好。", "喵" * 900], "好。" + "喵" * 798, id="ceiling"),
+])
+def test_stream_speaks_processed_body_once(tmp_path, monkeypatch, chunks, expected):
+    from src.services.de_ai_processor import DeAIPostProcessor
+    cm, memory, *_ = manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(cm, "_get_de_ai_processor", DeAIPostProcessor)
+    routed = []
+    monkeypatch.setattr(cm, "_route_reply_outbound", lambda text, *a: routed.append(text))
+
+    async def stream(**kwargs):
+        for part in chunks:
+            yield part
+
+    async def run():
+        cm.api_client = NS(chat_stream=stream)
+        events = [event async for event in cm.get_ai_response_events()]
+        if cm._bg_tasks:
+            await asyncio.gather(*cm._bg_tasks)
+        return events
+
+    events = asyncio.run(run())
+    assert "".join(e.text for e in events if e.kind == "sentence") == expected
+    assert events[-1].message.content == expected
+    trace = events[-1].message.metadata["postprocess_trace"]
+    assert trace["length_before"] == len("".join(chunks))
+    assert trace["retry_count"] == 0
+    assert cm.storage.load_session("a").messages[-1].content == expected
+    assert routed == [expected]
+    assert memory.record_exchange.call_count == 1

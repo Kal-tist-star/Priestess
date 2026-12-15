@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 import re
 
 from .reply_scope import capture_reply_scope, check_reply_cancelled
-from ..utils.text_cleaner import extract_pet_emotion
+from ..services.de_ai_processor import DeAIPostProcessor, MAX_REPLY_CHARS
+from ..services.sticker_service import strip_sticker_tags
 
 
 class ReplyStreamInterrupted(RuntimeError):
@@ -33,44 +34,43 @@ class ReplyGeneration:
     def __init__(self, publish, *, is_call_mode=False):
         self.publish = publish
         self.is_call_mode = is_call_mode
-        self.spoken = False
-        self._pending = ""
+        self._spoken = ""
 
-    def sentence(self, text, *, final=False):
-        # 标签可能跨片段，闭合前保留，避免把半个情绪/搜索指令念出来。
-        self._pending += text
-        ready = self._pending
-        for opening, closing in (("[", "]"), ("【", "】"), ("［", "］")):
-            start = ready.rfind(opening)
-            if start > ready.rfind(closing):
-                ready, self._pending = ready[:start], ready[start:]
-                break
-        else:
-            self._pending = ""
-        if final:
-            self._pending = ""
-        ready, _ = extract_pet_emotion(ready)
-        ready = re.sub(r"\[搜索[：:][^\]]*\]", "", ready)
-        if ready.strip() and not ready.lstrip().startswith("["):
-            self.spoken = True
-            self.publish(ReplyEvent("sentence", text=ready))
+    def _speak(self, body: str):
+        # 流式预读过的前缀不重复发。搜索补答可能是独立的第二段正文。
+        tail = body.removeprefix(self._spoken)
+        if tail.strip() and not tail.lstrip().startswith("["):
+            self.publish(ReplyEvent("sentence", text=tail))
+            self._spoken = body
+
+    def finish(self, body: str):
+        # 入库时已去掉情绪标记。搜索请求、表情包和残缺标签不交给语音。
+        body = strip_sticker_tags(body)
+        body = re.sub(r"\[搜索[：:][^\]]*\]", "", body)
+        body = re.sub(r"[\[【［][^\]】］]*$", "", body)
+        self._speak(body)
 
     async def chat(self, api_client, messages, persona, *, is_game_mode):
         parts = []
+        preview = ""
         try:
             async for text in api_client.chat_stream(
                     messages=messages, persona=persona,
                     is_game_mode=is_game_mode, is_call_mode=self.is_call_mode):
                 check_reply_cancelled()
                 parts.append(text)
-                self.sentence(text)
+                if preview is not None:
+                    preview = (preview + text).lstrip()
+                    if DeAIPostProcessor.can_speak_early(preview):
+                        self._speak(preview)
+                    elif len(preview) > MAX_REPLY_CHARS // 2:
+                        preview = None
             check_reply_cancelled()
         except Exception as error:
             check_reply_cancelled()
             if parts:
                 raise ReplyStreamInterrupted("".join(parts)) from error
             raise
-        self.sentence("", final=True)
         return "".join(parts)
 
 
@@ -88,9 +88,8 @@ async def reply_events(manager, *, is_call_mode=False, is_game_mode=None):
             message = await manager.get_ai_response(_generation=generation, _reply_scope=scope)
             check_reply_cancelled()
             if message and not (message.metadata or {}).get("is_error"):
-                # 工具接口按回合返回，正式提交后再把正文交给朗读。
-                if not generation.spoken and not (message.metadata or {}).get("silence"):
-                    generation.sentence(message.content, final=True)
+                if not (message.metadata or {}).get("silence"):
+                    generation.finish(message.content)
             queue.put_nowait(ReplyEvent("completed", message=message))
         except ReplyStreamInterrupted as error:
             queue.put_nowait(ReplyEvent("partial", message=error.message, error=error))

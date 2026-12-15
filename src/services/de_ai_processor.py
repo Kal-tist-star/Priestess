@@ -12,46 +12,34 @@
 V2 的随机化辅助（PERSONA_QUIRKS / _decide_length / _apply_quirks 等）已移除。
 """
 
+import logging
 import re
 from typing import Optional
 
+from ..utils.text_cleaner import extract_pet_emotion
 
-# ── 去AI味正则规则（继承V2） ──
-_AI_SLOP_PATTERNS = [
-    # 结构套话
-    (r'首先[，,]?\s*', ''),
-    (r'其次[，,]?\s*', ''),
-    (r'再次[，,]?\s*', ''),
-    (r'最后[，,]?\s*', ''),
-    (r'总[之的][，,]?\s*', ''),
-    (r'综上[所而]述[，,]?\s*', ''),
-    # AI废话
-    (r'值得注意的[是事][，,]?\s*', ''),
-    (r'在当今社会[背景环]?境?下[，,]?\s*', ''),
-    (r'从某种[意角]义?[上来]?说[，,]?\s*', ''),
-    (r'不可否认[的的是]?[，,]?\s*', ''),
-    (r'不得不说[，,]?\s*', ''),
-    (r'众所周[知周][，,]?\s*', ''),
-    # 客服语气（只删结尾客服套话，不删句首）
-    (r'很高兴[能为能]?[您你][服解]?[务答][。！]\s*$', ''),
-    (r'如果[您你]还有[其任]何?[问他疑][题问惑][，,]\s*[请欢]?[随时]?[联咨][系询][我咱][。！]\s*$', ''),
-    # 报告句式
-    (r'根据[我我]?的?分[析数]?[据显]?[示明][，,]?\s*', ''),
-    (r'通过[以对]?上?[分研调]?[析究查][，,]?\s*', ''),
-    (r'让我[们来]?深入[分了]?[析解][一以]?下[。！]?\s*', ''),
-    # 讨好语
-    (r'这是一个[非很]?[常好]的?[问想][题法][！。，]?\s*', ''),
-    (r'你说[得的][非很]?[对好][！。，]?\s*', ''),
-    (r'你提[出到]的[这个]?[问观][题点][非很]?[有帮]?[意助][义思][。！]?\s*', ''),
-    # 幼儿园老师
-    (r'让我们[一起]?[共努]?[同力][吧！。]?\s*', ''),
-    (r'我[们相]?[信相]?[你您]?[一能]?定[可会]?[以的][！。]?\s*', ''),
-    # AI独有标签
-    (r'作[为作]?一[个名位]?AI[语助模言手型模]?[型手]?[，,]?\s*', ''),
-    (r'我理解[您你]的[感心][受情][，,]?\s*', ''),
-    # 结尾总结告别
-    (r'总[之的][，,]?(?:希望|祝)[^。！？]{2,20}[。！]?\s*$', ''),
-]
+logger = logging.getLogger(__name__)
+
+
+# 只移除句首完整的提示语。标点是边界，“最后一班车”不是“最后，”。
+_AI_SLOP_PATTERNS = (
+    r"(?:首先|其次|再次|最后|总之|综上所述|总的来说|简单来说)[，,：:]",
+    r"\A(?:好的|明白了?)[，,]",
+    r"(?:值得注意的是|从某种意义上说|不可否认的是|众所周知)[，,：:]",
+    r"(?:根据我的分析|根据数据显示|通过以上分析|让我来分析一下)[，,：:]",
+    r"作为(?:一个|一名)?AI(?:语言模型|助手)?[，,：:]",
+    r"我理解[您你]的(?:感受|心情)[，,。！!]",
+    r"(?:这是一个(?:非常)?好的问题|你说得(?:非常|很)?对)[，,。！!]",
+    r"(?:您好[，,])?请问有什么可以帮助[您你]的吗[？?]",
+    r"很高兴(?:能)?为[您你]服务[。！!]",
+    r"(?:希望(?:这)?(?:对[你您]有(?:所)?帮助|能帮到[你您])|祝[你您](?:生活|工作|使用)愉快)[。！!]\Z",
+    r"(?:还有(?:什么|其他)问题[，,]?|如果[你您]需要(?:帮助)?[，,])(?:请)?随时(?:告诉|联系|咨询)我[。！!]\Z",
+    r"如果[您你]还有(?:其他|任何)问题[，,]请随时(?:联系|咨询)我[。！!]",
+)
+_SLOP = re.compile(
+    r"(?:^|(?<=[。！？!?\n]))(?:(?:" + "|".join(_AI_SLOP_PATTERNS) + r")[ \t]*)+",
+    re.IGNORECASE,
+)
 
 # emoji 检测（常用区段: 符号+象形+表情+扩展）—— 只需「有没有」, 不需精确归类
 _EMOJI_RE = re.compile(r'[🀀-🫿☀-➿⬀-⯿]')
@@ -74,7 +62,8 @@ class DeAIPostProcessor:
     """
 
     def process(self, text: str, persona: str = "银狼",
-                mood: str = "calm", force_length: Optional[int] = None) -> str:
+                mood: str = "calm", force_length: Optional[int] = None,
+                *, trace: Optional[dict] = None) -> str:
         """只去 AI 套话 + 安全天花板；不缩短、不加料。
 
         `persona` / `mood` / `force_length` 保留为兼容旧调用，不再参与改写。
@@ -82,11 +71,28 @@ class DeAIPostProcessor:
         if not text or not text.strip():
             return text
 
-        # 2026-10-27 去脚本化：长度/语气/emoji/标点归她自己。
-        text = self._remove_ai_slop(text)
-        text = self._ceiling(text, MAX_REPLY_CHARS)
-        text = self._cleanup(text)
-        return text
+        original = text.strip()
+        fallback = False
+        try:
+            cleaned = self._remove_ai_slop(original)
+            if cleaned != original:
+                # 标签随后还会被剥离，不能拿它们充当正文。
+                from .sticker_service import strip_sticker_tags
+                body, _ = extract_pet_emotion(strip_sticker_tags(cleaned))
+                if not re.search(r"\w", body):
+                    cleaned = original
+                    fallback = True
+        except Exception:
+            # 不把原文或可能含原文的异常写进日志。
+            logger.warning("回复清理失败，保留原文")
+            cleaned = original
+            fallback = True
+        output = self._ceiling(cleaned, MAX_REPLY_CHARS)
+        if trace is not None:
+            trace.update(length_before=len(text), length_after=len(output),
+                         slop_removed=cleaned != original, truncated=output != cleaned,
+                         fallback=fallback)
+        return output
 
     @staticmethod
     def _ceiling(text: str, limit: int) -> str:
@@ -100,20 +106,17 @@ class DeAIPostProcessor:
                 return cut[:idx + 1]
         return cut
 
-    # ── 内部方法 ──
+    @staticmethod
+    def _remove_ai_slop(text: str) -> str:
+        # 不在引述或代码内部推测哪些字来自用户。
+        if any(ch in text for ch in ('`', '"', '“', '「', '『', '‘')):
+            return text
+        return _SLOP.sub("", text).strip()
 
-    def _remove_ai_slop(self, text: str) -> str:
-        """去除AI味套话"""
-        for pattern, replacement in _AI_SLOP_PATTERNS:
-            text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
-        return text.strip()
-
-    def _cleanup(self, text: str) -> str:
-        """最终清理"""
-        # 去多余标点
-        text = re.sub(r'[，,]{2,}', '，', text)
-        text = re.sub(r'[。！]{2,}', '。', text)
-        text = re.sub(r'\s{2,}', ' ', text)
-        # 去首尾空白
-        text = text.strip()
-        return text
+    @staticmethod
+    def can_speak_early(prefix: str) -> bool:
+        """只提前朗读不会被清理或被安全上限截去的完整前缀。"""
+        return (len(prefix) <= MAX_REPLY_CHARS // 2
+                and prefix.endswith(("。", "！", "？", "!", "?"))
+                and not re.search(r"[\[【［]|[ \t]{2,}", prefix)
+                and not _SLOP.search(prefix))

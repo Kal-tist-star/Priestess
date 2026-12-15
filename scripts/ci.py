@@ -54,7 +54,7 @@ FAST = (
     "test_behavior_profile.py",
     "test_homeostasis.py",
     "test_chat_manager.py",
-    "test_chat_text_postprocess.py",
+    "test_de_ai_processor.py",
     "test_config.py",
     "test_config_security.py",
     "test_contact_isolation.py",

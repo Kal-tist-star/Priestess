@@ -26,7 +26,6 @@ from .reply_scope import ReplyScopeMixin, bound_reply, check_reply_cancelled
 from .reply_generation import ReplyStreamInterrupted, ReplySaveError
 from .chat_parts.service_getters import ServiceGettersMixin
 from .chat_parts.contact_view import ContactViewMixin
-from .chat_parts.text_postprocess import TextPostprocessMixin
 from .chat_parts.game_misc import GameMiscMixin
 from .chat_parts.session_ops import SessionOpsMixin
 from .chat_parts.prompt_context import PromptContextMixin
@@ -183,7 +182,7 @@ def _proactive_search(text: str, persona_name: str) -> str:
     return ""
 
 
-class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPostprocessMixin, GameMiscMixin, SessionOpsMixin, PromptContextMixin, PostReplyFanoutMixin):
+class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMiscMixin, SessionOpsMixin, PromptContextMixin, PostReplyFanoutMixin):
 
     """聊天管理器
 
@@ -964,36 +963,12 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
 
 
-            # 后处理：去AI味V2
+            # 搜索补答会替换本轮正文和清理指标。只对最终生成结果做重复检查。
+            post_trace = {"retry_count": 0}
 
-            response_text = de_ai.process(response_text, persona=persona.name, mood=mood_engine.mood)
+            response_text = de_ai.process(response_text, persona=persona.name, mood=mood_engine.mood, trace=post_trace)
 
 
-
-            # 人设风格检查：只记录，不重写（2026-10-27 去脚本化）。
-            # 长度/句长/关键词/重复都不再触发第二次生成；她的原话就是最终稿。
-            try:
-                from ..services.persona_checker import PersonaChecker
-                from ..services.persona_drift_detector import PersonaDriftDetector
-
-                check_result = PersonaChecker().check(response_text, persona.name)
-                drift = PersonaDriftDetector.check(response_text, persona.name)
-                if check_result.get("issues") or drift.drift_details:
-                    logger.info(
-                        "人设风格提示（只记录，不重写）: issues=%s drift=%.2f %s",
-                        check_result.get("issues"), drift.drift_score,
-                        drift.drift_details)
-            except Exception:
-                pass
-
-            # 反重复：只记录，不重写（人也会重复，重复不犯法）。
-            try:
-                rep_result = self._get_rep_detector(persona.name).check(response_text)
-                if rep_result.get("is_repetitive"):
-                    logger.info("检测到重复回复（只记录，不重写）: %s",
-                                rep_result.get("pattern"))
-            except Exception:
-                pass
 
             # 检测搜索请求
 
@@ -1029,7 +1004,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
                             response_text = await plain_reply(
                                 self, persona_copy, api_messages, generation=_generation)
 
-                            response_text = de_ai.process(response_text, persona=persona.name, mood=mood_engine.mood)
+                            response_text = de_ai.process(response_text, persona=persona.name, mood=mood_engine.mood, trace=post_trace)
 
                 except ReplyStreamInterrupted:
                     raise
@@ -1039,7 +1014,35 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
 
 
-            # 去掉动作描写 + 剥掉桌宠情绪标记再保存 —— 顺序与兜底口径都收在
+            # 人设风格检查：只记录，不重写（2026-10-27 去脚本化）。
+            # 长度/句长/关键词/重复都不再触发第二次生成；她的原话就是最终稿。
+            try:
+                from ..services.persona_checker import PersonaChecker
+                from ..services.persona_drift_detector import PersonaDriftDetector
+
+                check_result = PersonaChecker().check(response_text, persona.name)
+                drift = PersonaDriftDetector.check(response_text, persona.name)
+                if check_result.get("issues") or drift.drift_details:
+                    logger.info(
+                        "人设风格提示（只记录，不重写）: issues=%s drift=%.2f %s",
+                        check_result.get("issues"), drift.drift_score,
+                        drift.drift_details)
+            except Exception:
+                pass
+
+            # 反重复：只记录，不重写（人也会重复，重复不犯法）。
+            try:
+                rep_result = self._get_rep_detector(persona.name).check(response_text)
+                score = rep_result.get("similarity")
+                if isinstance(score, (int, float)):
+                    post_trace["repetition_score"] = score
+                if rep_result.get("is_repetitive"):
+                    logger.info("检测到重复回复（只记录，不重写）: %s",
+                                rep_result.get("pattern"))
+            except Exception:
+                pass
+
+            # 保留动作描写，剥掉桌宠情绪标记再保存 —— 顺序与兜底口径都收在
 
             # `clean_for_storage` 里(它是**入库正文的唯一出口**)。
 
@@ -1084,6 +1087,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, TextPo
 
                     "pet_emotion": pet_emotion,
                     "gentle_reply": affect.gentle,
+                    "postprocess_trace": post_trace,
                     "reply_evidence": evidence,
 
                 }

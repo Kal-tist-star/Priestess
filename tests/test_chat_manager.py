@@ -142,26 +142,15 @@ def test_split_gates_have_teeth(tmp_path):
         raise AssertionError("棘轮比较器吃掉了超限反例 —— 判据失明")
 
 
-# ── chat_manager 拆分批 2 门禁（2026-10-22）────────────────────────────
-# C4 文本后处理（_humanize_response）已迁 src/core/chat_parts/text_postprocess.py。
-# 行为锁定在 tests/test_chat_text_postprocess.py（拆前基线快照）。
+def test_reply_processor_is_the_only_text_cleanup_entry():
+    from src.services.de_ai_processor import DeAIPostProcessor
 
-_TEXT_METHODS = ("_humanize_response",)
-_TP_MIXIN_PATH = "src/core/chat_parts/text_postprocess.py"
-
-
-def test_text_postprocess_lives_in_mixin_not_chatmanager():
-    """① C4 方法归 mixin；ChatManager 类体不得再定义 _humanize_response"""
-    mixin_defs = _class_body_defs(_TP_MIXIN_PATH, "TextPostprocessMixin")
-    cm_defs = _class_body_defs(_CM_PATH, "ChatManager")
-    assert set(_TEXT_METHODS) <= mixin_defs, "C4 文本后处理方法流失在 mixin 之外"
-    assert not (set(_TEXT_METHODS) & cm_defs), "C4 文本后处理方法回流 ChatManager 类体"
-
-
-def test_text_postprocess_reachable_on_chatmanager():
-    """② 公开面: _humanize_response 在 ChatManager 上照样可达"""
-    for name in _TEXT_METHODS:
-        assert hasattr(ChatManager, name), f"ChatManager 丢失 {name}"
+    assert not hasattr(ChatManager, "_humanize_response")
+    manager = ChatManager.__new__(ChatManager)
+    manager._de_ai_processor = None
+    processor = manager._get_de_ai_processor()
+    assert isinstance(processor, DeAIPostProcessor)
+    assert manager._get_de_ai_processor() is processor
 
 
 # ── chat_manager 拆分批 3 门禁（2026-10-22）────────────────────────────
