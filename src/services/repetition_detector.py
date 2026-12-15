@@ -24,7 +24,7 @@ class RepetitionDetector:
         self._history: List[str] = []  # 最近的 AI 回复
         self._fingerprints: List[Set[str]] = []  # 每条回复的指纹
 
-    def check(self, response: str) -> Dict:
+    def check(self, response: str, *, record: bool = True) -> Dict:
         """检查回复是否重复
 
         Returns:
@@ -36,7 +36,10 @@ class RepetitionDetector:
             }
         """
         if not response or len(response) < 3:
-            return {"is_repetitive": False, "similarity": 0, "pattern": None, "suggestion": None}
+            if record and response:
+                self.remember(response)
+            return {"is_repetitive": False, "similarity": 0, "pattern": None,
+                    "suggestion": None, "opening_pattern": None, "actionable": False}
 
         fp = self._extract_fingerprint(response)
 
@@ -61,19 +64,24 @@ class RepetitionDetector:
         if is_repetitive:
             suggestion = self._generate_suggestion(response, worst_pattern or opening_pattern)
 
-        # 添加到历史
-        self._history.append(response)
-        self._fingerprints.append(fp)
-        if len(self._history) > self.HISTORY_SIZE:
-            self._history.pop(0)
-            self._fingerprints.pop(0)
+        if record:
+            self.remember(response)
 
         return {
             "is_repetitive": is_repetitive,
-            "similarity": round(max_sim, 2),
+            "similarity": round(max_sim, 4),
+            "opening_pattern": opening_pattern,
+            "actionable": max_sim > 0.8 or opening_pattern is not None,
             "pattern": worst_pattern or opening_pattern,
             "suggestion": suggestion,
         }
+
+    def remember(self, response: str):
+        """生成链路在正式落库后仅记录一次；短答也会打断连续开头。"""
+        self._history.append(response)
+        self._fingerprints.append(self._extract_fingerprint(response))
+        del self._history[:-self.HISTORY_SIZE]
+        del self._fingerprints[:-self.HISTORY_SIZE]
 
     def _extract_fingerprint(self, text: str) -> Set[str]:
         """提取文本指纹（2-gram 集合）"""
@@ -130,25 +138,12 @@ class RepetitionDetector:
 
     def _check_opening_pattern(self, response: str) -> Optional[str]:
         """检查是否连续使用相同开头"""
-        if len(self._history) < 3:
-            return None
-
-        # 检查最近3条历史回复 + 当前回复
-        recent = self._history[-3:] + [response]
-        openings = [r[:3] for r in recent if len(r) >= 3]
-
-        if len(openings) >= 4:  # 需要4条才判断
-            # 检查最近3条历史是否都以语气词开头（当前回复不算）
-            hist_openings = [r[:3] for r in self._history[-3:] if len(r) >= 3]
-            particle_starts = [o for o in hist_openings if o[0] in "嗯哦啊呢吧嘛"]
-            if len(particle_starts) >= 3 and response[0] in "嗯哦啊呢吧嘛":
+        recent = self._history[-2:] + [response]
+        if len(recent) == 3 and all(len(t) >= 3 for t in recent):
+            if all(t[0] in "嗯哦啊呢吧嘛" for t in recent):
                 return "连续以语气词开头"
-
-            # 检查最近3条历史 + 当前是否都以相同字开头
-            first_chars = [o[0] for o in openings]
-            if len(set(first_chars)) == 1:
-                return f"连续以「{first_chars[0]}」开头"
-
+            if len({t[:3] for t in recent}) == 1:
+                return "连续以相同短语开头"
         return None
 
     def _generate_suggestion(self, response: str, pattern: str) -> str:

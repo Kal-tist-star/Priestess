@@ -413,7 +413,7 @@ class QqResponder:
                 self._voice_last[contact_id] = datetime.now()
                 self.stats["voice"] += 1
                 return content
-            sink.submit_reply(target, voiced)
+            sink.submit_reply(target, voiced, pacing=meta.get("pacing"))
             return content
 
         if sink is not None:
@@ -422,10 +422,10 @@ class QqResponder:
                 cancel()  # 没走语音（silence / 空 / 未命中），别留残余请求
         # 主人从 QQ 私聊来：回复也投一份回主人 QQ（2026-10-23 用户选「2」）。
         # 桌面端那条会话照旧显示 —— 这里只是多投一份，两条线互不影响。
-        self._maybe_echo_to_owner_qq(contact_id, content)
+        self._maybe_echo_to_owner_qq(contact_id, content, meta.get("pacing"))
         return content
 
-    def _maybe_echo_to_owner_qq(self, contact_id: str, content: str) -> None:
+    def _maybe_echo_to_owner_qq(self, contact_id: str, content: str, pacing=None) -> None:
         """主人 QQ 私聊的回复，额外投进 outbox 发回主人 QQ。
 
         `normalize_event` 把主人私聊归一成 `owner:<persona>`（桌面线），而
@@ -459,7 +459,7 @@ class QqResponder:
             sink = (cm.get_qq_reply_sink(_persona)
                     if cm is not None else None)
             if sink is not None:
-                sink.submit_reply(f"qq:{uin}", content)
+                sink.submit_reply(f"qq:{uin}", content, pacing=pacing)
         except Exception:  # noqa: BLE001
             logger.debug("回执主人 QQ 失败", exc_info=True)
 

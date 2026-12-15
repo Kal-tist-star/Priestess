@@ -957,8 +957,9 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             # 局部 import 是刻意的 —— 工具层是可选的，装不上也要能聊天。
             from .tool_reply import reply_with_tools
 
+            tool_state = {}
             response_text = await reply_with_tools(
-                self, persona_copy, api_messages,
+                self, persona_copy, api_messages, tool_state=tool_state,
                 **({"generation": _generation} if _generation is not None else {}))
             check_reply_cancelled()
 
@@ -1016,7 +1017,6 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
 
             # 人设风格检查：只记录，不重写（2026-10-27 去脚本化）。
-            # 长度/句长/关键词/重复都不再触发第二次生成；她的原话就是最终稿。
             try:
                 from ..services.persona_checker import PersonaChecker
                 from ..services.persona_drift_detector import PersonaDriftDetector
@@ -1031,17 +1031,19 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             except Exception:
                 pass
 
-            # 反重复：只记录，不重写（人也会重复，重复不犯法）。
+            detector = None
             try:
-                rep_result = self._get_rep_detector(persona.name).check(response_text)
-                score = rep_result.get("similarity")
-                if isinstance(score, (int, float)):
-                    post_trace["repetition_score"] = score
-                if rep_result.get("is_repetitive"):
-                    logger.info("检测到重复回复（只记录，不重写）: %s",
-                                rep_result.get("pattern"))
+                from .reply_generation import review_repetition
+                detector = self._get_rep_detector((persona.name, owner))
+                response_text = await review_repetition(
+                    self, persona_copy, api_messages, response_text, post_trace,
+                    detector=detector, user=last_user_msg.content, processor=de_ai,
+                    mood=mood_engine.mood, generation=_generation,
+                    restricted=bool(tool_state or _search_match or search_context or search_triggered
+                                    or intent_result["intent"] == "correct"))
             except Exception:
-                pass
+                check_reply_cancelled()
+                logger.warning("复读检查异常，保留首稿")
 
             # 保留动作描写，剥掉桌宠情绪标记再保存 —— 顺序与兜底口径都收在
 
@@ -1064,6 +1066,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
 
 
+            from .reply_generation import pacing_context
+            pacing = pacing_context(session.messages, last_user_msg.content, intent_result["intent"])
             ai_message = ChatMessage(
 
                 role="assistant",
@@ -1089,6 +1093,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                     "pet_emotion": pet_emotion,
                     "gentle_reply": affect.gentle,
                     "postprocess_trace": post_trace,
+                    "pacing": pacing,
                     "reply_evidence": evidence,
 
                 }
@@ -1096,9 +1101,14 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             )
 
             self._commit_reply(ai_message)
+            if detector is not None:
+                try:
+                    detector.remember(clean_text)
+                except Exception:
+                    logger.warning("复读历史未更新")
             self._note_sticker_usage(ai_message, persona.name)
             try:
-                self._route_reply_outbound(ai_message.content or "", persona.name)
+                self._route_reply_outbound(ai_message.content or "", persona.name, pacing)
             except Exception:
                 ai_message.metadata["outbound_failed"] = True
                 logger.exception("回复已保存，但出站路由失败")

@@ -300,7 +300,7 @@ class ContactViewMixin:
         except Exception:
             return None
 
-    def _route_reply_outbound(self, content: str, persona: str):
+    def _route_reply_outbound(self, content: str, persona: str, pacing=None):
         """回复落地时投进 outbox 等主人审。桌面端（scope=None）直接返回。"""
         scope = self._current_contact_scope(persona)
         if not scope or not str(scope).startswith("qq:"):
@@ -308,10 +308,7 @@ class ContactViewMixin:
         sink = self.get_qq_reply_sink(persona)
         if sink is None:
             return
-        try:
-            sink.submit_reply(scope, content)
-        except Exception:
-            pass
+        sink.submit_reply(scope, content, pacing=pacing)
 
     def _note_sticker_usage(self, message, persona: str):
         """她把 [sticker:x] 真发出去了才记一笔（同图冷却 / 连发抑制要用）

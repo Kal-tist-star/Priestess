@@ -106,7 +106,7 @@ class MessageFlowMixin(InputSubmissionMixin):
         if request and request.task is asyncio.current_task():
             request.state = state
 
-    def _display_reply(self, response, session, *, speak=True):
+    async def _display_reply(self, response, session, *, speak=True):
         """所有输出入口展示同一正式消息与里程碑。"""
         if is_silent_reply(response):
             if getattr(self, "_turn_t", None):
@@ -120,8 +120,23 @@ class MessageFlowMixin(InputSubmissionMixin):
         if not _is_current_reply(self.chat_manager, session):
             return
         if response and response.content:
-            self.chat_view.display_ai_response(response.content)
-            self._write_turn_row(response)
+            import asyncio
+            from ..core.reply_generation import segment_plan
+            pacing = (response.metadata or {}).get("pacing")
+            plan = segment_plan(response.content, **pacing) if pacing else [(response.content, 0)]
+            for index, (piece, delay) in enumerate(plan):
+                if delay:
+                    await asyncio.sleep(delay / 1000)
+                if not _is_current_reply(self.chat_manager, session):
+                    return
+                if len(plan) > 1:
+                    self.chat_view.display_ai_response(piece, source=response)
+                else:
+                    self.chat_view.display_ai_response(piece)
+                if index == 0:
+                    if getattr(self, "_turn_t", None):
+                        self._turn_t.update(segments=len(plan), delay_total_ms=sum(d for _, d in plan))
+                    self._write_turn_row(response)
             if (response.metadata or {}).get("session_save_failed"):
                 Toast.warning(self, "回复已保存，但会话信息保存失败")
             if (response.metadata or {}).get("outbound_failed"):
@@ -161,7 +176,7 @@ class MessageFlowMixin(InputSubmissionMixin):
             "length": len(response.content or "") if response is not None else 0,
             "silence": bool(meta.get("silence")) or bool(t.get("silence")),
             "error": bool(meta.get("is_error")),
-            "retry_count": 0,
+            "retry_count": (meta.get("postprocess_trace") or {}).get("retry_count", 0),
         })
         perf_log.write_row("turn.jsonl", t)
 
@@ -319,7 +334,7 @@ class MessageFlowMixin(InputSubmissionMixin):
         try:
             response = await self.chat_manager.get_ai_response(
                 **({"_reply_scope": reply_scope} if reply_scope else {}))
-            self._display_reply(response, session)
+            await self._display_reply(response, session)
         except Exception as e:
             self._set_reply_outcome("failed")
             logger.error(f"图片消息处理失败: {e}")
@@ -353,7 +368,7 @@ class MessageFlowMixin(InputSubmissionMixin):
         try:
             response = await self.chat_manager.get_ai_response(
                 **({"_reply_scope": reply_scope} if reply_scope else {}))
-            self._display_reply(response, session)
+            await self._display_reply(response, session)
         except asyncio.TimeoutError:
             self._set_reply_outcome("failed")
             logger.warning("API 请求超时 (60s)")
@@ -490,7 +505,7 @@ class MessageFlowMixin(InputSubmissionMixin):
                                 with suppress(Exception):
                                     self.voice_service.stop_speaking()
                     elif event.kind == "completed":
-                        self._display_reply(event.message, session, speak=False)
+                        await self._display_reply(event.message, session, speak=False)
                     elif event.kind == "partial":
                         self._set_reply_outcome("partial")
                         if _is_current_reply(self.chat_manager, session):

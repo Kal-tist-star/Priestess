@@ -83,7 +83,7 @@ async def plain_reply(cm, persona_copy, api_messages, *, generation=None) -> str
     )
 
 
-async def reply_with_tools(cm, persona_copy, api_messages, *, generation=None) -> str:
+async def reply_with_tools(cm, persona_copy, api_messages, *, generation=None, tool_state=None) -> str:
     """主对话的生成口。返回她要说的话（永远非空，除非模型自己给了空串）。"""
     try:
         from ..tools import spec as tools_spec
@@ -157,10 +157,14 @@ async def reply_with_tools(cm, persona_copy, api_messages, *, generation=None) -
         check_reply_cancelled()
         if isinstance(exc, ReplyStreamInterrupted) or plain_started:
             raise
+        if tool_state is not None:
+            tool_state["uncertain"] = True
         logger.warning("工具循环失败，退回纯文本: %s", exc, exc_info=True)
         return await plain_reply(cm, persona_copy, api_messages, generation=generation)
 
     if trace:
+        if tool_state is not None:
+            tool_state["used"] = True
         logger.info("本轮工具: %s", summarize_trace(trace))
 
     # 她只调了工具、一句正文都没给 —— 主人那边会是空白，这是不可接受的

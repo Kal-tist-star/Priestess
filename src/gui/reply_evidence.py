@@ -120,8 +120,9 @@ def bubble_action(view, bubble, *, forget=False):
     session = manager.current_session
     if not session or session.id != bubble._source_session:
         return
+    content = getattr(bubble, "_source_content", bubble._msg_content)
     msg = next((m for m in session.messages if m.role == bubble._msg_role and
-                m.timestamp == bubble._source_time and m.content == bubble._msg_content), None)
+                m.timestamp == bubble._source_time and m.content == content), None)
     owner = (session.metadata or {}).get("contact_id")
     if forget:
         if not msg:

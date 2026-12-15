@@ -35,6 +35,7 @@ B2.2 起表情包有了真载体：``kind == sticker`` 的行由 ``QqReplySink``
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -77,7 +78,7 @@ def _split_long_line(text: str, max_chars: int = MAX_BUBBLE_CHARS) -> List[str]:
     return [t for t in out if t]
 
 
-def split_bubbles(text: str) -> List[str]:
+def split_bubbles(text: str, *, max_chars=MAX_BUBBLE_CHARS) -> List[str]:
     """她的话 → 气泡列表。**分条权在她，发送层只兜底。**
 
     约定：换行 = 分条；全角空格「　」= 行内分条；单条超 500 字按句界硬拆。
@@ -87,16 +88,20 @@ def split_bubbles(text: str) -> List[str]:
     bubbles: List[str] = []
     for line in str(text or "").split("\n"):
         for piece in line.split(BURST_SEP):
-            bubbles.extend(_split_long_line(piece))
+            bubbles.extend(_split_long_line(piece, max_chars))
     return bubbles
 
 
-def delay_for(text: str, settings) -> float:
+def delay_for(text: str, settings, planned_ms=None) -> float:
     """按字数算打字延迟，夹在 [1.2s, max_ms] 之间。
 
     `max_ms` 是上限而不是目标值：一条 200 字的长文不该让她"打"一分半钟，
     那比不延迟更像假。
     """
+    if os.getenv("PURESIS_TYPING") == "0":
+        return 0.0
+    if isinstance(planned_ms, (int, float)):
+        return max(0, min(6000, planned_ms)) / 1000
     text = text or ""
     per_char_ms = float(getattr(settings, "typing_delay_ms_per_char", 45) or 45)
     max_ms = float(getattr(settings, "typing_delay_max_ms", 3000) or 3000)
@@ -314,7 +319,15 @@ class QqSender:
                 payload = item.get("payload") or {}
                 text = str(payload.get("text") or "")
                 if text:
-                    await asyncio.sleep(delay_for(text, self._settings))
+                    delay = delay_for(text, self._settings, payload.get("_delay_ms"))
+                    if delay:
+                        try:
+                            await asyncio.sleep(delay)
+                        except asyncio.CancelledError:
+                            # 仅等待期间可以确认尚未投递；发包后中断仍按未知处理。
+                            self._outbox._transition(
+                                item["id"], from_status="sending", to_status="approved", extra={})
+                            raise
                 ticket = payload.get("_proactive")
                 tracker = None
                 if ticket:
@@ -471,7 +484,7 @@ class QqReplySink:
                                    scrub_hits=scrub_hits)
 
     def submit_reply(self, contact_id: str, text: str,
-                     approved_by: str = "", *, proactive=None) -> int:
+                     approved_by: str = "", *, proactive=None, pacing=None) -> int:
         """提交一条回复，返回**第一条**落库的行 id（没有可提交内容时 0）。
 
         `approved_by` 非空 = 调用方已经替主人做过这道决定（目前只有
@@ -509,6 +522,22 @@ class QqReplySink:
             owner_facts = facts or None
         except Exception:  # noqa: BLE001
             owner_facts = None
+
+        if pacing is not None and not proactive:
+            from .sticker_service import iter_sticker_tags
+            if not iter_sticker_tags(text):
+                # 完整正文先过隐私闸，避免硬拆切断手机号或主人事实。
+                from ..core.reply_generation import segment_plan
+                cleaned, hits = scrub_outgoing(text, contact, owner_facts=owner_facts)
+                first_id = 0
+                for piece, delay in segment_plan(cleaned, **pacing):
+                    if not piece.strip():
+                        continue
+                    row_id = self._submit(contact_id, KIND_TEXT,
+                                          {"text": piece, "_delay_ms": delay}, scrub_hits=hits)
+                    self._approve(contact_id, row_id, contact, approved_by=approved_by)
+                    first_id = first_id or row_id
+                return first_id
 
         first_id = 0
         for kind, content in self._outbound_segments(text):

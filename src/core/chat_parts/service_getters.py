@@ -389,15 +389,15 @@ class ServiceGettersMixin:
 
 
 
-    def _get_rep_detector(self, persona: str):
+    def _get_rep_detector(self, scope: tuple):
 
-        if persona not in self._rep_detectors:
+        if scope not in self._rep_detectors:
 
             from ...services.repetition_detector import RepetitionDetector
 
-            self._rep_detectors[persona] = RepetitionDetector()
+            self._rep_detectors[scope] = RepetitionDetector()
 
-        return self._rep_detectors[persona]
+        return self._rep_detectors[scope]
 
 
 

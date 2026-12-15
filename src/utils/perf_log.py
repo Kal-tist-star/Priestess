@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""性能观测落盘（第 1C 批）。PURESIS_PERF=1 才写，默认零 I/O。"""
+"""性能观测落盘（第 1C 批）。PURESIS_PERF=1 才写，性能采集默认零 I/O。"""
 import json
 import os
 from datetime import datetime
@@ -25,6 +25,11 @@ def write_row(name: str, row: dict) -> bool:
     """追加一行 JSON。任何异常吞掉 —— 埋点永远不许弄坏一轮回复。"""
     if not ENABLED:
         return False
+    return append_row(name, row)
+
+
+def append_row(name: str, row: dict) -> bool:
+    """由调用方决定采样，质量事件与可选性能采集共用写入和失败隔离。"""
     try:
         d = log_dir()
         d.mkdir(parents=True, exist_ok=True)

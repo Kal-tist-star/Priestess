@@ -55,9 +55,9 @@ SOURCE_TRUST_RULE = (
 
 # 输出侧红线：这些模式一旦出现，先替换再说
 PII_PATTERNS = {
-    "手机号": re.compile(r"\b1[3-9]\d{9}\b"),
-    "身份证号": re.compile(r"\b\d{17}[\dXx]\b"),
-    "银行卡号": re.compile(r"\b\d{16,19}\b"),
+    "手机号": re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),
+    "身份证号": re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+    "银行卡号": re.compile(r"(?<!\d)\d{16,19}(?!\d)"),
     "邮箱": re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b"),
     "详细地址": re.compile(
         r"[\u4e00-\u9fa5]{2,8}(?:省|市)[\u4e00-\u9fa5]{2,10}(?:区|县)"

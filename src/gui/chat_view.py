@@ -1127,7 +1127,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
                 ab.setFixedWidth(cap)
 
     def _render_message(self, role, content, persona_name=None, timestamp=None, *,
-                        at_top=False, force_scroll=None):
+                        at_top=False, force_scroll=None, source_content=None):
         """渲染一条消息行 —— 追加与顶部插入的**唯一**实现
 
         at_top 只影响两件事: 插在哪一端(末尾/开头)与滚不滚(追加后滚到底,
@@ -1337,6 +1337,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         session = self.chat_manager.current_session
         bubble._source_session = getattr(session, "id", None)
         bubble._source_time = timestamp
+        bubble._source_content = source_content or content
         bubble._msg_role = role
         bubble._msg_content = content
         bubble._display_content = display_content
@@ -1509,7 +1510,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         session = self.chat_manager.current_session
         if not session:
             return
-        content = bubble._msg_content
+        content = getattr(bubble, "_source_content", bubble._msg_content)
         idx = -1
         for i, msg in enumerate(session.messages):
             if msg.content == content and msg.role == bubble._msg_role:
@@ -1670,11 +1671,15 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
     def _load_more_messages(self, button_widget):
         self._load_earlier_messages(button_widget)
 
-    def display_ai_response(self, content):
+    def display_ai_response(self, content, *, source=None):
         self._hide_thinking()
         persona = self.chat_manager.current_session.persona_id if self.chat_manager.current_session else ""
         session = self.chat_manager.current_session
         last = session.messages[-1] if session and session.messages else None
+        if source is not None:
+            self._render_message("assistant", content, persona, source.timestamp,
+                                 source_content=source.content)
+            return
         stamp = last.timestamp if last and last.role == "assistant" and last.content == content else None
         self._add_message("assistant", content, persona, stamp)
 
