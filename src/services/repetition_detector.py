@@ -24,7 +24,7 @@ class RepetitionDetector:
         self._history: List[str] = []  # 最近的 AI 回复
         self._fingerprints: List[Set[str]] = []  # 每条回复的指纹
 
-    def check(self, response: str, *, record: bool = True) -> Dict:
+    def check(self, response: str, *, record: bool = True, action_threshold: float = .8) -> Dict:
         """检查回复是否重复
 
         Returns:
@@ -71,7 +71,7 @@ class RepetitionDetector:
             "is_repetitive": is_repetitive,
             "similarity": round(max_sim, 4),
             "opening_pattern": opening_pattern,
-            "actionable": max_sim > 0.8 or opening_pattern is not None,
+            "actionable": max_sim > max(.75, min(.85, action_threshold)) or opening_pattern is not None,
             "pattern": worst_pattern or opening_pattern,
             "suggestion": suggestion,
         }

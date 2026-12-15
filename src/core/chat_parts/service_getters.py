@@ -142,8 +142,12 @@ class ServiceGettersMixin:
         except Exception:
             drive_mods = None
         homeo = self._get_homeostasis(persona).state()
-        return build_profile(base_max_tokens or 4096, mood_mods=mood_mods,
-                             drive_mods=drive_mods, homeo=homeo)
+        from dataclasses import replace
+        profile = build_profile(base_max_tokens or 4096, mood_mods=mood_mods,
+                                drive_mods=drive_mods, homeo=homeo)
+        policy = self._quality_policy(persona, self._current_contact_scope(persona))
+        return replace(profile, length_hint="简短" if policy.short else profile.length_hint,
+                       gap_base=policy.gap_base)
 
 
 
@@ -340,6 +344,16 @@ class ServiceGettersMixin:
             return ""
 
 
+
+    def _quality_policy(self, persona, scope=None):
+        from ...services.quality_scorer import QualityPolicy
+        try:
+            policy = self._get_quality_scorer(persona).policy(scope)
+            if isinstance(policy, QualityPolicy):
+                return policy
+        except Exception:
+            pass
+        return QualityPolicy()
 
     def _get_quality_scorer(self, persona: str):
 

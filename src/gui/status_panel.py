@@ -350,7 +350,7 @@ class StatusPanel(QWidget):
 
         profile = self._cm._get_behavior_profile(self._persona)
         bias = float(profile.proactive_bias)
-        gap = int(proactive_gap_seconds(bias)) // 60
+        gap = int(proactive_gap_seconds(bias, getattr(profile, "gap_base", 1800))) // 60
         return f"{bias:.2f}（最短间隔约 {gap} 分钟）"
 
     def _proactive_last(self) -> str:
@@ -364,7 +364,7 @@ class StatusPanel(QWidget):
         if last is None:
             return "随时（还没有上次）"
         profile = self._cm._get_behavior_profile(self._persona)
-        gap = float(proactive_gap_seconds(profile.proactive_bias))
+        gap = float(proactive_gap_seconds(profile.proactive_bias, getattr(profile, "gap_base", 1800)))
         target = _parse_dt(last) + timedelta(seconds=gap)
         now = datetime.now()
         if target <= now:

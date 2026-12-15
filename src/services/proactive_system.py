@@ -259,6 +259,13 @@ class ProactiveSystem:
         channel = "owner" if owner else "group"
         if channel not in receipts[token]:
             if owner:
+                # 同一投递的多次确认只产生一个观察点，不包含消息、QQ 号或令牌。
+                samples = self._data.setdefault("owner_responses", [])
+                replied = bool(self._last_user_reply_at and
+                               0 < (self._last_user_reply_at - now).total_seconds() <= 600)
+                samples.append([now.isoformat(), replied])
+                samples.sort(key=lambda item: item[0])
+                del samples[:-20]
                 if not self._last_user_reply_at or self._last_user_reply_at <= now:
                     self._unanswered_streak += 1
                 if result.get("episode"):
@@ -288,8 +295,25 @@ class ProactiveSystem:
         now = now or datetime.now()
         self._unanswered_streak = 0
         self._last_user_reply_at = now
+        samples = self._data.get("owner_responses", [])
+        if samples:
+            try:
+                elapsed = (now - datetime.fromisoformat(samples[-1][0])).total_seconds()
+                if 0 < elapsed <= 600:
+                    samples[-1][1] = True
+            except (TypeError, ValueError, IndexError, KeyError):
+                self._data.pop("owner_responses", None)
         self._data.update(pending=None, pending_until=None, pending_topic=None)
         self._save()
+
+    def response_sample(self, now=None):
+        """仅统计已走满十分钟的主人私聊，至少七次投递再评估 15% 阈值。"""
+        self._refresh()
+        cutoff = ((now or datetime.now()) - timedelta(minutes=10)).isoformat()
+        mature = [row for row in self._data.get("owner_responses", []) if row[0] <= cutoff]
+        if len(mature) < 7:
+            return None
+        return sum(hit for _, hit in mature) / len(mature), mature[-1][0]
 
     def share_cooldown_min(self) -> int:
         """当前该隔多久才分享一次 —— 没人理就越拉越开。"""
@@ -765,6 +789,13 @@ class ProactiveSystem:
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._data = data if isinstance(data, dict) else {}
+            # 可选的反馈样本损坏时仍需恢复原有投递回执、额度与冷却。
+            responses = self._data.get("owner_responses", [])
+            if not isinstance(responses, list) or not all(
+                    isinstance(row, list) and len(row) == 2
+                    and isinstance(row[0], str) and isinstance(row[1], bool)
+                    for row in responses):
+                self._data.pop("owner_responses", None)
             raw_delivery = data.get("last_proactive")
             self._last_proactive = datetime.fromisoformat(raw_delivery) if raw_delivery else None
             self._unanswered_streak = int(data.get("unanswered_streak", 0) or 0)

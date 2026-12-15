@@ -344,6 +344,8 @@ FAST = (
 KNOWN_SLOW = (
     "test_memory_feedback.py",
     "test_startup_loading.py",  # 启动阻断、按需模型与跨线程加载
+    "test_prompt_persona_voice.py",  # 五位角色实际装配的动作提示
+    "test_quality_governance_bounds.py",  # 分范围反馈、限时调整和回退
     "test_repetition_gate.py",  # 复读重试、历史和落账
     "test_reply_pacing.py",  # 桌面和 QQ 的分段与停止
     "test_reply_pipeline.py",  # 普通/流式共享工具、记忆、取消与订阅契约

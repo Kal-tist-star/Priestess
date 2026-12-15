@@ -21,7 +21,8 @@ class PostReplyFanoutMixin:
 
                                user_emotion, emotion_trend, mood_engine, relationship,
 
-                               episodic, mem, anchor_svc, _scope=None, concern_matched=False):
+                               episodic, mem, anchor_svc, _scope=None, concern_matched=False,
+                               post_trace=None):
 
         """回复已入库后的一整串副作用：记忆、关系、里程碑、情绪、进化、总结。
 
@@ -173,13 +174,15 @@ class PostReplyFanoutMixin:
 
 
 
-        # 对话质量评分（异步，不阻塞）
+        # 仅正式保存后更新评分，候选、取消、静默均不计数。
 
         try:
 
             scorer = self._get_quality_scorer(persona.name)
 
             quality_result = scorer.score_exchange(
+                scope=_scope, trace=post_trace,
+                proactive=lambda: self._get_proactive(persona.name).response_sample(),
 
                 user_msg=last_user_msg.content,
 

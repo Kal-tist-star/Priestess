@@ -53,6 +53,13 @@ def _contains_emoji(text: str) -> bool:
 MAX_REPLY_CHARS = 800
 
 
+_FORMAL = re.compile(r"^(?:非常感谢您的提问|感谢您的咨询|很荣幸为您解答)[。！!]")
+
+
+def has_formal_opener(text):
+    return bool(_FORMAL.match(text) or _SLOP.match(text))
+
+
 class DeAIPostProcessor:
     """去AI味后处理器
 
@@ -60,6 +67,9 @@ class DeAIPostProcessor:
         processor = DeAIPostProcessor()
         result = processor.process(text, persona="银狼", mood="happy")
     """
+
+    def __init__(self, *, aggressive=False):
+        self.aggressive = aggressive
 
     def process(self, text: str, persona: str = "银狼",
                 mood: str = "calm", force_length: Optional[int] = None,
@@ -75,6 +85,8 @@ class DeAIPostProcessor:
         fallback = False
         try:
             cleaned = self._remove_ai_slop(original)
+            if self.aggressive and not any(c in original for c in ('`', '"', '“', '「', '『', '‘')):
+                cleaned = _FORMAL.sub("", cleaned).strip()
             if cleaned != original:
                 # 标签随后还会被剥离，不能拿它们充当正文。
                 from .sticker_service import strip_sticker_tags
@@ -119,4 +131,4 @@ class DeAIPostProcessor:
         return (len(prefix) <= MAX_REPLY_CHARS // 2
                 and prefix.endswith(("。", "！", "？", "!", "?"))
                 and not re.search(r"[\[【［]|[ \t]{2,}", prefix)
-                and not _SLOP.search(prefix))
+                and not _FORMAL.match(prefix) and not _SLOP.search(prefix))

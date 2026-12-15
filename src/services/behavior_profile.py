@@ -58,6 +58,8 @@ DELAY_ENERGY_WEIGHT = 0.50
 DELAY_FATIGUE_WEIGHT = 0.70
 DELAY_RANGE = (0.05, 1.20)
 
+PROACTIVE_GAP_BASE_SEC = 1800
+
 # 分档只用于 prompt 文案与调试面板显示
 HINT_SHORT = "简短"
 HINT_NORMAL = "正常"
@@ -78,6 +80,7 @@ class BehaviorProfile:
     length_hint: str
     warmth: float
     proactive_bias: float
+    gap_base: int = PROACTIVE_GAP_BASE_SEC
 
     def summary(self) -> str:
         return (f"{self.length_hint} · {self.max_tokens} tok · "
@@ -210,18 +213,17 @@ def profile_for(persona: object, base_max_tokens: int) -> BehaviorProfile:
 # 所以没状态时行为一目不差；累了拉长、想找人时缩短，但有上下限 ——
 # 再想也不能 5 分钟一条，再累也不能一整天不开口（那是"人设坏了"不是"累了"）。
 
-PROACTIVE_GAP_BASE_SEC = 1800
 PROACTIVE_GAP_RANGE = (900.0, 2700.0)
 PROACTIVE_MUTE_BELOW = 0.25
 
 
-def proactive_gap_seconds(proactive_bias: float) -> int:
+def proactive_gap_seconds(proactive_bias: float, base=PROACTIVE_GAP_BASE_SEC) -> int:
     """把主动倾向（0~1）折算成"多久才允许她再开口"（秒）。
 
     `bias=0.5` → 1800（历史行为）；`bias=1.0` → 900（一半）；`bias=0.0` → 2700。
     """
     bias = max(0.0, min(1.0, float(proactive_bias)))
-    raw = PROACTIVE_GAP_BASE_SEC * (1.3 - 0.6 * bias)
+    raw = base * (1.3 - 0.6 * bias)
     low, high = PROACTIVE_GAP_RANGE
     return int(max(low, min(high, raw)))
 

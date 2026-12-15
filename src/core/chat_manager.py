@@ -705,6 +705,13 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
         turn_history = [] if (last_user_msg.metadata or {}).get("is_group") else history_dicts
         intent_result = detect_intent(last_user_msg.content, turn_history)
+        policy = self._quality_policy(persona.name, _scope)
+        allow_style = (intent_result["intent"] in ("chat", "tease", "share")
+                       and not any(w in last_user_msg.content for w in (
+                           "详细", "步骤", "列一下", "展开说", "复述", "逐字", "原样", "成稿", "照抄")))
+        if policy.aggressive and allow_style:
+            from ..services.de_ai_processor import DeAIPostProcessor
+            de_ai = DeAIPostProcessor(aggressive=True)
         from ..services.affective import pending_concerns, reply_affect
         from ..utils.contact_ids import is_owner_contact
 
@@ -914,6 +921,9 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
         )
 
+        if (policy.short and allow_style and intent_result["intent"] == "chat"
+                and not preference_hint and not affect.gentle):
+            style_hint += "\n[这轮闲聊可以简短些，按对方需要说完整。]"
         api_messages[-1]["content"] += style_hint
 
 
@@ -1038,6 +1048,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                 response_text = await review_repetition(
                     self, persona_copy, api_messages, response_text, post_trace,
                     detector=detector, user=last_user_msg.content, processor=de_ai,
+                    action_threshold=policy.action_threshold,
                     mood=mood_engine.mood, generation=_generation,
                     restricted=bool(tool_state or _search_match or search_context or search_triggered
                                     or intent_result["intent"] == "correct"))
@@ -1156,7 +1167,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                     anchor_svc=anchor_svc,
 
                     _scope=_scope,
-                    concern_matched=bool(concerns),
+                    concern_matched=bool(concerns), post_trace=post_trace,
 
                 )
             except Exception:
@@ -1299,10 +1310,11 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                 proactive_gap_seconds,
             )
 
-            bias = self._get_behavior_profile(persona_name).proactive_bias
+            profile = self._get_behavior_profile(persona_name)
+            bias = profile.proactive_bias
             if bias < PROACTIVE_MUTE_BELOW:
                 return None
-            gap = proactive_gap_seconds(bias)
+            gap = proactive_gap_seconds(bias, getattr(profile, "gap_base", 1800))
         except Exception:
             pass
 

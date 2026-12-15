@@ -145,17 +145,18 @@ _RETRY_HINT = "换一个开头，不要复用上一句的前五个字"
 
 
 async def review_repetition(cm, persona, messages, response, trace, *, detector, user,
-                            processor, mood, generation, restricted):
+                            processor, mood, generation, restricted, action_threshold=.8):
     """只评估未承诺的候选。已播、工具、搜索、复述、短答和事实更正保留首稿。"""
     from ..utils.text_cleaner import extract_pet_emotion
     from ..utils.perf_log import append_row
     from .tool_reply import plain_reply
 
     body = extract_pet_emotion(response)[0].strip()
-    result = detector.check(body, record=False)
+    result = detector.check(body, record=False, action_threshold=action_threshold)
     if not isinstance(result, dict):
         return response
     trace["repetition_score"] = result["similarity"]
+    trace["final_repetitive"] = result["is_repetitive"]
     if not result["is_repetitive"]:
         return response
 
@@ -181,8 +182,9 @@ async def review_repetition(cm, persona, messages, response, trace, *, detector,
             if (not clean or re.search(r"\[搜索[:：]", clean) or iter_sticker_tags(clean)):
                 trace["retry_failed"] = True
             else:
-                second = detector.check(clean, record=False)
+                second = detector.check(clean, record=False, action_threshold=action_threshold)
                 trace.update(edits, retry_score=second["similarity"],
+                             final_repetitive=second["is_repetitive"],
                              retry_failed=second["actionable"])
                 response = candidate
         except Exception:
