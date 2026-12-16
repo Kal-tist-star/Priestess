@@ -239,7 +239,9 @@ class HistoryPanelMixin:
             self.chat_view._messages_loaded = False
             self.chat_view.clear_messages()
             self.chat_view.load_messages(switch=timing)
-            self._update_persona_ui(session.persona_id)
+            # 同一角色的历史切换只改变消息和草稿，无需重刷整窗及重建角色卡。
+            if getattr(self, "_header_persona", None) != session.persona_id:
+                self._update_persona_ui(session.persona_id)
             self._hide_history()
 
     def _on_history_context_menu(self, pos):

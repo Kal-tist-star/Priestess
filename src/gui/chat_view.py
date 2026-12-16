@@ -130,11 +130,15 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         self._thinking_frame = 0
         self._game_chat_mode = False
         self._view_generation = 0
+        self._reflow_timer = QTimer(self)
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.timeout.connect(lambda: self._reflow_bubbles())
         self._scroll_revision = 0
         self._setting_scroll = False
 
         self.init_ui()
         self._init_composer()
+        self.scroll.viewport().installEventFilter(self)
 
     def init_ui(self):
         self.setObjectName("chatArea")
@@ -751,8 +755,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         super().resizeEvent(event)
         # 对话柱切档 / 窗口改尺寸之后，气泡要跟着重排宽度（防抖：一帧后再排，
         # 那会儿子控件的几何才落定）
-        from PyQt6.QtCore import QTimer as _QTimer
-        _QTimer.singleShot(60, self._reflow_bubbles)
+        self._reflow_timer.start(60)
 
     def eventFilter(self, obj, event):
         """本控件**唯一**的事件过滤器 —— 这里的重定义曾经吃掉"回车发送"
@@ -763,6 +766,10 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         两份合并为一份; 另加全仓门禁 tests/test_no_shadowed_methods.py: 同一个类里
         不得重定义同名方法(全仓扫过, 这一处是唯一的)。
         """
+        # 历史较长时，滚动条在布局后出现，只有视口宽度改变，外层尺寸不变。
+        if (event.type() == QEvent.Type.Resize and obj is self.scroll.viewport()
+                and event.size().width() != event.oldSize().width()):
+            self._reflow_timer.start(16)
         # ① 朗读中点击状态标签 → 请求中止朗读
         if (obj is self.call_status_label
                 and event.type() == QEvent.Type.MouseButtonPress
@@ -1073,8 +1080,8 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
 
         用户主动发送跟到底部；收到回复只在原本靠近底部时跟随。
         历史批量加载传 False，不安排逐条滚动。"""
-        self._render_message(role, content, persona_name, timestamp, at_top=False,
-                             force_scroll=force_scroll)
+        return self._render_message(role, content, persona_name, timestamp, at_top=False,
+                                    force_scroll=force_scroll)
 
     def _add_message_at_top(self, role, content, persona_name=None, timestamp=None):
         """在顶部插入一条消息(向上滚动加载更早的历史)"""
@@ -1427,6 +1434,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
                 self._schedule_scroll_to_bottom()
             elif force_scroll is None:
                 self.new_reply_btn.show()
+        return row
 
     def _show_msg_context_menu(self, pos, bubble):
         """消息右键菜单"""
@@ -1555,6 +1563,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         if self._paint_counter is not None:
             self._paint_counter.pending_switch = None
             self._paint_counter._flush()
+        self._reflow_timer.stop()
         self._view_generation += 1
         self._messages_loaded = False
         self.new_reply_btn.hide()
@@ -1617,30 +1626,39 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         all_msgs = self._visible_history_messages(session)
         total = len(all_msgs)
 
-        if total > BATCH_SIZE:
-            # 还有更早的消息，添加"加载更多"按钮
-            self._oldest_rendered_idx = total - BATCH_SIZE
-            self._add_load_more_button(total - BATCH_SIZE)
-        else:
-            self._oldest_rendered_idx = 0
+        # 只暂停滚动区。保留外层已禁用绘制的状态，失败后可以直接重试。
+        painting = self.scroll.updatesEnabled()
+        if painting:
+            self.scroll.setUpdatesEnabled(False)
+        try:
+            if total > BATCH_SIZE:
+                # 还有更早的消息，添加"加载更多"按钮
+                self._oldest_rendered_idx = total - BATCH_SIZE
+                self._add_load_more_button(total - BATCH_SIZE)
+            else:
+                self._oldest_rendered_idx = 0
 
-        # 渲染最后 BATCH_SIZE 条
-        last_date = None
-        for msg in all_msgs[max(0, total - BATCH_SIZE):]:
-            # 插入时间分隔线
-            msg_date = msg.timestamp.strftime("%Y-%m-%d")
-            if msg_date != last_date:
-                self._add_time_separator(msg.timestamp)
-                last_date = msg_date
-            self._add_message(msg.role, msg.content, session.persona_id, getattr(msg, 'timestamp', None), force_scroll=False)
-            self._history_rows()[-1]._submission_id = (msg.metadata or {}).get('submission_id')
+            # 渲染最后 BATCH_SIZE 条
+            last_date = None
+            for msg in all_msgs[max(0, total - BATCH_SIZE):]:
+                # 插入时间分隔线
+                msg_date = msg.timestamp.strftime("%Y-%m-%d")
+                if msg_date != last_date:
+                    self._add_time_separator(msg.timestamp)
+                    last_date = msg_date
+                row = self._add_message(msg.role, msg.content, session.persona_id,
+                                        msg.timestamp, force_scroll=False)
+                row._submission_id = (msg.metadata or {}).get('submission_id')
+        except Exception:
+            self.clear_messages()
+            raise
+        finally:
+            if painting:
+                self.scroll.setUpdatesEnabled(True)
 
         self._messages_loaded = True
-        # 布局这会儿才把对话柱的宽度定下来（load_messages 早于
-        # _apply_ambient_geometry），下一帧再按真实可用宽把气泡收一遍。
-        from PyQt6.QtCore import QTimer as _QTimer
-        _QTimer.singleShot(0, self._reflow_bubbles)
-        _QTimer.singleShot(600, self._reflow_bubbles)
+        # 合并同轮的尺寸变化和历史加载，后续实际尺寸变化由 resizeEvent 接管。
+        self._reflow_timer.start(16)
         self._schedule_scroll_to_bottom()
         if switch is not None and self._paint_counter is not None:
             switch.update(t_loaded=perf_counter(), persona=session.persona_id, session_id=session.id)

@@ -418,3 +418,76 @@ def test_loading_history_rejoins_continuous_message_group(chat):
     assert not boundary._chat_avatar.isVisible()
     assert not boundary._chat_timestamp.isVisible()
     assert _rows(chat)[0][0]._chat_avatar.isVisible()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_history_batch_restores_paint_and_retries_cleanly(chat, monkeypatch, enabled):
+    chat.scroll.setUpdatesEnabled(enabled)
+    original = chat._add_message
+    seen = []
+
+    def fail_second(*args, **kwargs):
+        seen.append(chat.scroll.updatesEnabled())
+        if len(seen) == 2:
+            raise RuntimeError("synthetic render failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(chat, "_add_message", fail_second)
+    with pytest.raises(RuntimeError, match="synthetic render failure"):
+        _seed(chat, 32)
+    assert seen == [False, False]
+    assert chat.scroll.updatesEnabled() is enabled
+    assert not chat._messages_loaded and not _rows(chat)
+    monkeypatch.setattr(chat, "_add_message", original)
+    chat.load_messages()
+    assert len(_rows(chat)) == 30
+    assert chat.scroll.updatesEnabled() is enabled
+    chat.scroll.setUpdatesEnabled(True)
+    QTest.qWait(150)
+    assert len(chat.findChildren(QPushButton, "loadMoreBtn")) == 1
+    _load_more(chat)
+    assert len(_rows(chat)) == 32
+
+
+def test_history_batch_one_reflow_and_synthetic_image(chat, monkeypatch, tmp_path):
+    from PyQt6.QtGui import QPixmap
+    image = QPixmap(34, 22)
+    image.fill()
+    path = tmp_path / "synthetic.png"
+    assert image.save(str(path))
+    monkeypatch.setattr("src.services.sticker_service.parse_stickers",
+                        lambda content, *a: (content, [str(path)]))
+    chat.resize(540, 600)
+    chat.show()
+    QTest.qWait(120)
+    seen = []
+    original = chat._reflow_bubbles
+
+    def reflow():
+        seen.append(chat.chat_manager.current_session.id)
+        original()
+
+    monkeypatch.setattr(chat, "_reflow_bubbles", reflow)
+    _seed(chat, 10, settle=750)
+    assert seen == ["history"]
+    assert len(chat.findChildren(QLabel, "chatStickerLabel")) == 5
+    cap = max(220, min(560, chat.scroll.viewport().width() - 140))
+    assert all(b.width() <= cap for _, b in _rows(chat))
+    assert chat._is_near_bottom()
+
+
+@pytest.mark.parametrize("persona", ["银狼", "流萤"])
+def test_history_only_rebuilds_persona_ui_for_different_persona(chat, persona):
+    from src.gui.history_panel import HistoryPanelMixin
+
+    _seed(chat, 3)
+    cm = chat.chat_manager
+    cm.persona_manager = SimpleNamespace(get_persona_names=lambda: ["银狼", "流萤"])
+    cm._cfg = chat.config_manager
+    assert cm.storage.save_session(ChatSession("other", "另一段对话", persona))
+    updated = []
+    host = SimpleNamespace(chat_manager=cm, chat_view=chat, _header_persona="银狼",
+                           _update_persona_ui=updated.append, _hide_history=lambda: None)
+    HistoryPanelMixin._on_history_item_clicked(host, SimpleNamespace(data=lambda _: "other"))
+    assert cm.current_session.id == "other"
+    assert updated == ([] if persona == "银狼" else [persona])
