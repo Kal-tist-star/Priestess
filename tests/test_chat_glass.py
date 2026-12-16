@@ -4465,6 +4465,49 @@ def test_waveform_bars_follow_the_persona(chat):
         chat.refresh_theme()
 
 
+@pytest.mark.parametrize("dpr", [1.0, 1.25, 1.5, 1.75, 2.0, 1.33])
+def test_static_dots_match_vector_paint_across_dirty_regions(qapp, dpr):
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtGui import QColor, QImage, QPainter
+    from src.gui.bg_grid import BackgroundGrid, TINT_ALPHA
+
+    grid = BackgroundGrid()
+    grid.resize(120, 96)
+    grid._visible_rect = grid.rect()
+
+    def render(drift, color, partial=False):
+        grid._drift_enabled = drift  # 零位移的漂移路径保留原逐点绘制，作为对照
+        image = QImage(round(120 * dpr), round(96 * dpr),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(QColor("#53657c"))
+        with QPainter(image) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if partial:
+                painter.setClipRect(QRect(19, 20, 69, 41))
+            grid._paint_dot(painter, color)
+        return image
+
+    def pixels(image):
+        return image.constBits().asstring(image.sizeInBytes())
+
+    for tint in ("#ff4010", "#20caff"):
+        color = QColor(tint)
+        color.setAlpha(TINT_ALPHA)
+        for partial in (False, True):
+            expected = render(True, color, partial)
+            actual = render(False, color, partial)
+            assert actual.pixelColor(round(24*dpr), round(24*dpr)) != QColor("#53657c")
+            assert max(abs(a-b) for a, b in zip(pixels(actual), pixels(expected))) <= 1
+        tile = grid._dot_tile
+        if (24 * dpr).is_integer():
+            assert tile is not None and tile.width() == 24 * dpr
+            render(False, color)
+            assert grid._dot_tile is tile
+        else:
+            assert tile is None
+
+
 def test_bg_grid_tint_follows_the_tokens(chat):
     """底纹色调 = 令牌 primary(alpha 不变) —— **取色出口与渲染像素都断**
 

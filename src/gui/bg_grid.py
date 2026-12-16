@@ -9,8 +9,9 @@
 import math
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import Qt, QTimer, QPointF
-from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QBrush
+from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QBrush, QPixmap
 
+from .dpi import scale_pixmap
 from .styles import resolved_tokens
 
 
@@ -45,6 +46,8 @@ class BackgroundGrid(QWidget):
         self._drift_phase = 0.0
         self._drift_enabled = False
         self._hex_size = 28
+        self._dot_tile_key = None
+        self._dot_tile = None
 
         self._drift_timer = QTimer(self)
         self._drift_timer.timeout.connect(self._tick_drift)
@@ -182,6 +185,27 @@ class BackgroundGrid(QWidget):
         """点阵底纹（只绘制可见区域）"""
         spacing = 24
         dot_r = 1.2
+        # 静态点阵只画一个周期。缩放后周期非整数时保留矢量路径，避免累积偏移。
+        dpr = p.device().devicePixelRatioF()
+        side = spacing * dpr
+        if not self._drift_enabled and side.is_integer():
+            key = (color.rgba(), dpr)
+            if self._dot_tile_key != key:
+                tile = QPixmap(int(side), int(side))
+                tile.fill(Qt.GlobalColor.transparent)
+                tile = scale_pixmap(tile, spacing, spacing, dpr=dpr)
+                with QPainter(tile) as brush:
+                    brush.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    brush.setPen(Qt.PenStyle.NoPen)
+                    brush.setBrush(color)
+                    for x in (0, spacing):
+                        for y in (0, spacing):
+                            brush.drawEllipse(QPointF(x, y), dot_r, dot_r)
+                self._dot_tile = tile
+                self._dot_tile_key = key
+            # 由 Qt 按脏区剪裁，图案原点固定在控件左上角。
+            p.drawTiledPixmap(self.rect(), self._dot_tile)
+            return
 
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(color))
