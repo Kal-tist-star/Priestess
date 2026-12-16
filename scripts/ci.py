@@ -342,6 +342,8 @@ FAST = (
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
 KNOWN_SLOW = (
+    "test_anchor_migration.py",  # 离线 SQLite 快照、跨联系人恢复及实际提示词
+    "test_persona_drift_report.py",  # 离线 CLI 子进程
     "test_message_sync.py",  # 两端独立 SQLite 连接和 PyQt6 消息视图
     "test_search_responsiveness.py",  # 真实线程、取消和 SQLite 跨会话检查
     "test_quality_report.py",  # 3G 离线报告，SQLite 快照及跨进程命令行检查

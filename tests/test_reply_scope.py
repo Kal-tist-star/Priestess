@@ -19,7 +19,7 @@ def make_manager(tmp_path, monkeypatch):
                      storage=StorageService(str(tmp_path / "chat.db")))
     for name in ("_get_emotion_tracker", "_get_relationship", "_get_episodic",
                  "_get_user_profile", "_get_topic_chain", "_get_rhythm_analyzer",
-                 "_get_emotion_anchor", "_get_personality_core", "_get_conversation_mode",
+                 "_get_personality_core", "_get_conversation_mode",
                  "_get_inner_monologue", "_get_rep_detector"):
         monkeypatch.setattr(cm, name, MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(cm, "_get_memory", lambda: None)

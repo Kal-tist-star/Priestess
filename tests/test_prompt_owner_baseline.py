@@ -115,11 +115,6 @@ class _FakeRhythm:
         return "## 对话节奏\n他喜欢短句"
 
 
-class _FakeEmotionAnchor:
-    def get_prompt_text(self, current_emotion=""):
-        return f"## 情绪锚点\n现在是{current_emotion}"
-
-
 class _FakePersonalityCore:
     def describe_for_prompt(self):
         return "## 你的性格内核\n嘴硬心软"
@@ -175,7 +170,6 @@ def _build_full():
         topic_chain=_FakeTopicChain(),
         correction_learner=_FakeCorrectionLearner(),
         rhythm_analyzer=_FakeRhythm(),
-        emotion_anchor=_FakeEmotionAnchor(),
         personality_core=_FakePersonalityCore(),
         drive_behavior={"好奇": 0.6},
         inner_thought="他今天话很少",
@@ -209,6 +203,7 @@ def test_g11_owner_prompt_matches_baseline(monkeypatch):
     """
     _freeze(monkeypatch)
     got = _render()
+    assert '## 情绪锚点' not in got
 
     if _UPDATE:
         _SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
@@ -248,6 +243,7 @@ def test_g11c_baseline_actually_contains_the_sections(monkeypatch):
     """快照非空且真的含有各段 —— 防"基线被录成空串"这种假绿"""
     _freeze(monkeypatch)
     got = _render()
+    assert '## 情绪锚点' not in got
     for marker in (
         "你是银狼。",                  # P0 人设
         "## 你现在的心情",              # P0 心情

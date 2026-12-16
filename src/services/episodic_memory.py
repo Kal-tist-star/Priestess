@@ -55,6 +55,7 @@ class Episode:
     promoted: bool = False
     faded: bool = False
     source_digest: str = ""
+    anchor: bool = False
 
     def age(self, now):
         try:
@@ -189,6 +190,15 @@ class EpisodicMemory:
         if (context or {}).get("concern_matched"):
             significance = min(1.0, significance + 0.12)
 
+        from .emotion_anchor import anchor_kind
+        anchor = bool(anchor_kind(user_msg, emotion.intensity, (context or {}).get("turning_point")))
+        if anchor:
+            now = datetime.now()
+            anchor = not any(e.anchor and e.age(now) < timedelta(minutes=1)
+                             for e in self._episodes)
+        if anchor:
+            significance = max(significance, 0.9)
+
         digest = ""
         if max(len(user_msg), len(ai_msg)) > 200:
             from .storage_memory import dialogue_digest
@@ -197,6 +207,7 @@ class EpisodicMemory:
         if submission:
             for ep in self._episodes:
                 if ep.follow_up_submission == submission:
+                    ep.anchor = ep.anchor or anchor
                     ep.ai_msg = ai_msg[:200]
                     ep.source_digest = digest
                     ep.emotion_discrete = emotion.discrete
@@ -224,6 +235,7 @@ class EpisodicMemory:
             emotion_valence=emotion.valence,
             emotion_intensity=emotion.intensity,
             significance=significance,
+            anchor=anchor,
             tags=tags,
             follow_up_resolved=bool("提醒" in user_msg or _STOP.search(user_msg) or
                                     _MOVE.search(user_msg) or _RESULT.fullmatch(user_msg) or
@@ -269,6 +281,11 @@ class EpisodicMemory:
         scored.sort(key=lambda x: -x[1])
         return [ep for ep, _ in scored[:limit]]
 
+    def _select_recall(self, episode):
+        text = self._format_recall(episode)
+        self._last_recalled = episode if text else None
+        return text
+
     def maybe_recall(self, text: str, emotion: EmotionState) -> Optional[str]:
         """概率性回忆——"突然想起来"
 
@@ -284,6 +301,7 @@ class EpisodicMemory:
         if not self._episodes:
             return None
 
+        self._last_recalled = None
         # 强关联触发
         strong_matches = self.recall(text, emotion, threshold=0.6, limit=1)
         if strong_matches and random.random() < 0.7:
@@ -291,8 +309,7 @@ class EpisodicMemory:
             # 回访闭环（2026-10-27）：想起不算用上，不在此处计数 ——
             # 这条记忆挂到本轮（_last_recalled），回复落了由
             # confirm_usage_reply 对账，真用上才 used_count +1。
-            self._last_recalled = ep
-            return self._format_recall(ep)
+            return self._select_recall(ep)
 
         # 情感触发
         if emotion.intensity > 0.5:
@@ -303,16 +320,14 @@ class EpisodicMemory:
             ]
             if emotion_matches and random.random() < 0.2:
                 ep = random.choice(emotion_matches)
-                self._last_recalled = ep
-                return self._format_recall(ep)
+                return self._select_recall(ep)
 
         # 随机回忆
         if random.random() < 0.03:
             recent = [ep for ep in self._episodes if ep.significance > 0.5]
             if recent:
                 ep = random.choice(recent)
-                self._last_recalled = ep
-                return self._format_recall(ep)
+                return self._select_recall(ep)
 
         return None
 
@@ -494,7 +509,9 @@ class EpisodicMemory:
             except Exception:
                 return ep.significance
 
-        important = sorted(self._episodes, key=_decayed_significance, reverse=True)[:limit]
+        # 本轮已走单条回忆通道的锚点，不再占用情景摘要名额。
+        candidates = (e for e in self._episodes if not (e.anchor and e is self._last_recalled))
+        important = sorted(candidates, key=_decayed_significance, reverse=True)[:limit]
         if not important:
             return ""
 

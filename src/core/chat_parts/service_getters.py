@@ -451,18 +451,6 @@ class ServiceGettersMixin:
 
 
 
-    def _get_emotion_anchor(self, persona: str):
-
-        if persona not in self._emotion_anchors:
-
-            from ...services.emotion_anchor import EmotionAnchor
-
-            self._emotion_anchors[persona] = EmotionAnchor(persona)
-
-        return self._emotion_anchors[persona]
-
-
-
     def _get_persona_evolution(self, persona: str):
 
         if persona not in self._persona_evolutions:

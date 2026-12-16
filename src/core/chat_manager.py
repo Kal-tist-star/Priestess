@@ -290,7 +290,6 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
         self._rhythm_analyzers = {}   # 每人设独立节奏分析器
 
-        self._emotion_anchors = {}    # 每人设独立情感锚点
 
         self._persona_evolutions = {} # 每人设独立人格进化
 
@@ -644,12 +643,6 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
         except Exception:
 
             pass
-
-
-
-        # 情感锚点
-
-        anchor_svc = self._get_emotion_anchor(persona.name)
 
 
 
@@ -1061,15 +1054,10 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             # 人设风格检查：只记录，不重写（2026-10-27 去脚本化）。
             try:
                 from ..services.persona_checker import PersonaChecker
-                from ..services.persona_drift_detector import PersonaDriftDetector
 
                 check_result = PersonaChecker().check(response_text, persona.name)
-                drift = PersonaDriftDetector.check(response_text, persona.name)
-                if check_result.get("issues") or drift.drift_details:
-                    logger.info(
-                        "人设风格提示（只记录，不重写）: issues=%s drift=%.2f %s",
-                        check_result.get("issues"), drift.drift_score,
-                        drift.drift_details)
+                if check_result.get("issues"):
+                    logger.info("人设风格提示（只记录，不重写）: issues=%s", check_result["issues"])
             except Exception:
                 pass
 
@@ -1195,8 +1183,6 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                     episodic=episodic,
 
                     mem=mem,
-
-                    anchor_svc=anchor_svc,
 
                     _scope=_scope,
                     concern_matched=bool(concerns), post_trace=post_trace,

@@ -200,8 +200,6 @@ class PromptContextMixin:
 
             rhythm_analyzer=self._get_rhythm_analyzer(persona_name),
 
-            emotion_anchor=self._get_emotion_anchor(persona_name),
-
             personality_core=personality_core,
 
             drive_behavior=drive_behavior,

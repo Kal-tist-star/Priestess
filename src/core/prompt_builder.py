@@ -252,7 +252,6 @@ class PromptBuilder:
               topic_chain=None,
               correction_learner=None,
               rhythm_analyzer=None,
-              emotion_anchor=None,
               personality_core=None,
               drive_behavior: dict = None,
               inner_thought: str = None,
@@ -658,14 +657,6 @@ class PromptBuilder:
             if rhythm_text:
                 sections.append(("p2", "rhythm", rhythm_text))
 
-        # 情感锚点
-        if emotion_anchor:
-            anchor_text = emotion_anchor.get_prompt_text(
-                current_emotion=emotion_trend.current.discrete if emotion_trend else ""
-            )
-            if anchor_text:
-                sections.append(("p2", "emotion_anchor", anchor_text))
-
         # 实时信息（天气/热梗/节日）
         try:
             from ..services.realtime_info import get_realtime_service
@@ -711,7 +702,7 @@ class PromptBuilder:
             # 旧画像、情景摘要等没有消息级来源，无法可靠从转述中删除某一句。
             untraceable = {"user_profile", "core_memory", "topic_chain", "recalled_memory",
                            "insights", "episodic", "long_term_memory", "correction_lessons",
-                           "emotion_anchor", "inner_thought", "inner_monologue"}
+                           "inner_thought", "inner_monologue"}
             sections = [(tier, name, text) for tier, name, text in sections if name not in untraceable]
             sections = [(tier, name, text if name == "memory_retrieval" else "\n".join(line for line in text.splitlines()
                          if not any(matches(line, r) for r in memory_rules)))

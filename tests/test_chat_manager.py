@@ -59,7 +59,7 @@ _GETTERS = (
     "_get_user_profile", "_get_core_memory", "_get_life_sim", "_get_insights_text",
     "_get_quality_scorer", "_get_topic_chain", "_get_dashboard",
     "_get_milestone_service", "_get_rep_detector", "_get_briefing",
-    "_get_correction_learner", "_get_rhythm_analyzer", "_get_emotion_anchor",
+    "_get_correction_learner", "_get_rhythm_analyzer",
     "_get_persona_evolution", "_get_personality_core", "_get_conversation_mode",
     "_get_inner_monologue", "_get_de_ai_processor", "_is_local",
 )

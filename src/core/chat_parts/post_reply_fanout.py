@@ -21,7 +21,7 @@ class PostReplyFanoutMixin:
 
                                user_emotion, emotion_trend, mood_engine, relationship,
 
-                               episodic, mem, anchor_svc, _scope=None, concern_matched=False,
+                               episodic, mem, _scope=None, concern_matched=False,
                                post_trace=None):
 
         """回复已入库后的一整串副作用：记忆、关系、里程碑、情绪、进化、总结。
@@ -52,6 +52,7 @@ class PostReplyFanoutMixin:
 
                                 {"exchange_count": exchange_count,
                                  "submission_id": (last_user_msg.metadata or {}).get("submission_id"),
+                                 "turning_point": getattr(emotion_trend, "turning_point", None),
                                  "concern_matched": concern_matched})
 
         except Exception:
@@ -223,32 +224,6 @@ class PostReplyFanoutMixin:
         except Exception:
 
             pass
-
-        # 情感锚点创建（高强度情感时刻）
-
-        try:
-
-            anchor_svc.check_and_create(
-
-                user_msg=last_user_msg.content,
-
-                ai_msg=clean_text,
-
-                emotion_valence=user_emotion.valence,
-
-                emotion_intensity=user_emotion.intensity,
-
-                emotion_discrete=user_emotion.discrete,
-
-                turning_point=emotion_trend.turning_point if emotion_trend else None,
-
-            )
-
-        except Exception:
-
-            pass
-
-
 
         # 人格进化记录
 

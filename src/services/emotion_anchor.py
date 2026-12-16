@@ -1,17 +1,4 @@
-"""情感锚点记忆 — 高强度情感时刻自动创建锚点
-
-触发条件：
-  - 情感强度 > 0.8（大哭/大笑/崩溃/狂喜）
-  - 情感转折点（从开心急剧转为难过）
-  - 用户明确表达强烈情感（"我受不了了""太开心了"）
-
-锚点特点：
-  - 回忆时优先触发
-  - 衰减更慢（半衰期 x3）
-  - 带有情感标签和强度
-
-存储：data/memories/{persona}_anchors.json
-"""
+"""情绪锚点判定。EmotionAnchor 仅供旧格式兼容，聊天链路统一写入 Episode。"""
 
 import json
 import math
@@ -33,6 +20,15 @@ _HIGH_INTENSITY_KEYWORDS = {
     "surprise": ["卧槽", "天哪", "我的天", "不是吧", "怎么可能", "逆天", "炸裂",
                   "震惊", "离谱", "我惊了"],
 }
+
+
+def anchor_kind(user_msg, intensity, turning_point=None):
+    for category, keywords in _HIGH_INTENSITY_KEYWORDS.items():
+        if any(word in user_msg for word in keywords):
+            return f"关键词触发: {category}"
+    if turning_point:
+        return f"情感转折: {turning_point}"
+    return "高强度情感" if intensity > 0.8 else ""
 
 
 class EmotionAnchor(SyncedJsonState):
@@ -63,27 +59,8 @@ class EmotionAnchor(SyncedJsonState):
             锚点对象，或 None
         """
         self._refresh()   # 写前同步
-        should_create = False
-        anchor_type = ""
-
-        # 高强度情感
-        if emotion_intensity > 0.8:
-            should_create = True
-            anchor_type = "高强度情感"
-
-        # 情感转折点
-        if turning_point:
-            should_create = True
-            anchor_type = f"情感转折: {turning_point}"
-
-        # 关键词匹配
-        for category, keywords in _HIGH_INTENSITY_KEYWORDS.items():
-            if any(kw in user_msg for kw in keywords):
-                should_create = True
-                anchor_type = f"关键词触发: {category}"
-                break
-
-        if not should_create:
+        anchor_type = anchor_kind(user_msg, emotion_intensity, turning_point)
+        if not anchor_type:
             return None
 
         # 检查是否和最近的锚点太近（避免重复）

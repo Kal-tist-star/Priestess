@@ -209,7 +209,7 @@ def test_g3_smoke_uses_temp_db(tmp_path, monkeypatch):
 # ── G4 · 风格检查只记录，不重写（2026-10-27 去脚本化）──────────────
 
 def test_g4_style_checks_do_not_rewrite(tmp_path, monkeypatch):
-    """漂移/重复检测可以记录，但不许再生成一版覆盖她的话。"""
+    """保留风格检查，逐轮禁用漂移检测，不能多生成一版覆盖原文。"""
     import src.services.persona_checker as pc
     import src.services.persona_drift_detector as pdd
 
@@ -232,25 +232,21 @@ def test_g4_style_checks_do_not_rewrite(tmp_path, monkeypatch):
     # 主生成的调用数会被它污染，门禁测不出"风格重试"。
     monkeypatch.setattr("src.services.reminders.maybe_record", _noop)
 
-    class _Drift:
-        should_retry = True
-        drift_score = 0.9
-        drift_details = ["句长偏离"]
-        correction_hint = "换一种说法"
+    from unittest.mock import Mock
+    offline = Mock()
+    checker = Mock(return_value={"pass": True, "score": 1.0,
+                                 "issues": ["测试"], "should_retry": False})
 
-    monkeypatch.setattr(
-        pc.PersonaChecker, "check",
-        lambda self, text, name: {"pass": True, "score": 1.0,
-                                  "issues": ["测试"], "should_retry": False})
-    monkeypatch.setattr(
-        pdd.PersonaDriftDetector, "check",
-        classmethod(lambda cls, text, name: _Drift()))
+    monkeypatch.setattr(pc.PersonaChecker, "check", checker)
+    monkeypatch.setattr(pdd.PersonaDriftDetector, "check", offline)
 
     cm = _make_chat_manager(tmp_path, monkeypatch)
     cm.new_session_for_current_persona()
     cm.current_session.add_message(ChatMessage(role="user", content=USER_MSG))
     result = asyncio.run(cm.get_ai_response())
     assert result is not None and "查表函数" in result.content
+    offline.assert_not_called()
+    checker.assert_called_once()
     assert len(cm.api_client.calls) == 1, (
         f"风格检查触发了二次生成: api.calls={len(cm.api_client.calls)}")
 
