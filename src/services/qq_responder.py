@@ -287,10 +287,19 @@ class QqResponder:
         # 收图 → 她看得见（批次 C，2026-10-26）：图片段描述进上下文，
         # 全链路失败退回占位（看不清不该炸聊天）。在空文本判断**之前**：
         # 只发一张图也算"他说了一句台词"。
+        persona = getattr(self._settings, "persona", "") or "银狼"
+        image_metadata = {}
         try:
             from .qq_vision import annotate_images
-            text = annotate_images(text, payload.get("images"))
+            if payload.get("images"):
+                details = {}
+                text = await asyncio.wait_for(asyncio.to_thread(
+                    annotate_images, text, payload["images"], persona=persona, metadata=details), 30)
+                image_metadata = details
+            else:
+                text = annotate_images(text, None)
         except Exception:
+            image_metadata = {"user_sent_image": True}
             logger.warning("收图描述失败（退占位）", exc_info=True)
             if not text:
                 text = "[图片]"
@@ -315,7 +324,6 @@ class QqResponder:
             self.stats["skipped"] += 1
             return None
 
-        persona = getattr(self._settings, "persona", "") or "银狼"
         # 语音判定放在生成之前：sink 那一侧要靠 `request_voice` 把这一条
         # 文本"改签"成语音，`get_ai_response` 内部投递时才拦得住。
         # 替身 sink（测试/外部）没有这套方法时直接当"不发语音"处理。
@@ -356,6 +364,7 @@ class QqResponder:
                     group_id=payload.get("group_id"),
                     is_group=bool(payload.get("is_group")),
                     at_self=bool(payload.get("at_self")),
+                    **({"image_metadata": image_metadata} if image_metadata else {}),
                 )
                 # 3) 生成。内部的 _route_reply_outbound 会把结果投进 outbox。
                 response = await cm.get_ai_response()

@@ -46,6 +46,15 @@ class ChatMessage:
         description = (self.metadata or {}).get("image_description")
         if self.role == "user" and description:
             content += f"\n\n[用户图片内容: {description}]"
+            meaning = self.metadata.get("sticker_meaning") or {}
+            emotions = meaning.get("emotion") if isinstance(meaning, dict) else None
+            if isinstance(emotions, list) and emotions:
+                content += f"[对方发来的表情包像在表达：{'、'.join(map(str, emotions))}]"
+            else:
+                content += "[只依据可见内容，看不懂就问，不要装懂]"
+        elif self.role == "user" and ((self.metadata or {}).get("image_base64")
+                                     or (self.metadata or {}).get("user_sent_image")):
+            content += "\n\n[对方发来了图片，但你没看清内容，不要猜测，可以询问]"
         return {"role": self.role, "content": content}
 
     def __str__(self) -> str:

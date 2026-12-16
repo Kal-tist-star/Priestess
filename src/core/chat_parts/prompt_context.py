@@ -91,7 +91,7 @@ class PromptContextMixin:
 
                                    inner_thought: str = None, conversation_mode: str = None,
                                    reply_evidence=None, memory_rules=(), allow_stickers=True,
-                                   turn_id=None, provider="") -> str:
+                                   turn_id=None, provider="", sticker_candidates=None) -> str:
 
         """委托给 PromptBuilder 构建系统提示"""
 
@@ -144,7 +144,17 @@ class PromptContextMixin:
         # 这里只负责把事实记进滚动台账（健康面板/事后排查读它）。
         audit = {}
 
+        # 只看本轮输入，不从历史里搜索上一张图，也不解析用户手打的占位符。
+        messages = getattr(self.current_session, "messages", None) or []
+        last = messages[-1] if messages else None
+        image = (last.metadata or {}) if last and last.role == "user" else {}
+        if turn_id and image.get("submission_id") not in (None, turn_id):
+            image = {}
+        sent_image = bool(image.get("image_description") or image.get("image_base64")
+                          or image.get("user_sent_image"))
         prompt = PromptBuilder.build(
+            user_sent_image=sent_image, sticker_meaning=image.get("sticker_meaning"),
+            sticker_contact=self._current_contact_scope(persona_name),
 
             base_prompt=base_prompt,
 
@@ -212,6 +222,8 @@ class PromptContextMixin:
 
         )
 
+        if sticker_candidates is not None:
+            sticker_candidates.extend(audit.pop("sticker_candidates", ()))
         if audit:
             try:
                 from ...services.prompt_audit_store import record_prompt_audit

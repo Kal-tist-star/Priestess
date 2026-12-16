@@ -313,7 +313,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                          trust_tier: int = None, *, sender_id: str = None,
                          sender_name: str = None, group_id: str = None,
                          is_group: bool = False,
-                         at_self: bool = False, submission_id: str = None) -> ChatMessage:
+                         at_self: bool = False, submission_id: str = None,
+                         image_metadata=None) -> ChatMessage:
 
         """同步提交入口；成功提交后才更新内存和输入后处理。"""
         self._ensure_session()
@@ -322,6 +323,10 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             content, contact_id, trust_tier, sender_id=sender_id,
             sender_name=sender_name, group_id=group_id, is_group=is_group,
             at_self=at_self, submission_id=submission_id)
+        if image_metadata:
+            message.metadata.update({k: image_metadata[k] for k in
+                                     ("image_description", "user_sent_image", "sticker_meaning")
+                                     if k in image_metadata})
         committed, inserted = self.storage.commit_user_message(
             session, message, message.metadata['submission_id'])
         return self.accept_user_message(session, committed, inserted)
@@ -752,6 +757,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
         allow_stickers = (not affect.gentle
                           and getattr(user_emotion, "valence", 0) > -0.65)
+        sticker_candidates = []
         full_prompt = self._build_full_system_prompt(
 
             persona.get_system_prompt(is_local=self._is_local),
@@ -781,7 +787,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             inner_thought=inner_thought.to_prompt_text() if inner_thought else None,
 
             conversation_mode=mode_modifier, reply_evidence=evidence, memory_rules=rules,
-            allow_stickers=allow_stickers, provider=getattr(cfg.config, "default_provider", ""),
+            allow_stickers=allow_stickers, sticker_candidates=sticker_candidates, provider=getattr(cfg.config, "default_provider", ""),
             turn_id=(last_user_msg.metadata or {}).get("submission_id") or f"{session.id}:{last_user_msg.timestamp.isoformat()}",
         )
 
@@ -1064,14 +1070,14 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
             # 全程干净, 情绪只活在 metadata 里, 微信一行都不用改。
 
-            if persona.name in ("大肥鱼", "银狼"):
-                from ..services.sticker_service import limit_reply_stickers
-                from ..utils.text_cleaner import extract_pet_emotion
-                limited = limit_reply_stickers(response_text, allow_stickers)
-                if limited != response_text and not extract_pet_emotion(limited)[0].strip():
-                    return self._commit_reply(ChatMessage("assistant", "", metadata={
-                        "persona": persona.name, "silence": True, "reply_evidence": evidence}))
-                response_text = limited
+            from ..services.sticker_service import limit_reply_stickers
+            from ..utils.text_cleaner import extract_pet_emotion
+            limited = limit_reply_stickers(response_text, allow_stickers,
+                                            offered=sticker_candidates, persona=persona.name)
+            if limited != response_text and not extract_pet_emotion(limited)[0].strip():
+                return self._commit_reply(ChatMessage("assistant", "", metadata={
+                    "persona": persona.name, "silence": True, "reply_evidence": evidence}))
+            response_text = limited
             clean_text, pet_emotion = clean_for_storage(response_text)
             check_reply_cancelled()
 
@@ -1182,7 +1188,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
         except ReplyStreamInterrupted as error:
             check_reply_cancelled()
             body = de_ai.process(error.text, persona=persona.name, mood=mood_engine.mood)
-            clean_text, pet_emotion = clean_for_storage(body)
+            from ..services.sticker_service import strip_sticker_tags
+            clean_text, pet_emotion = clean_for_storage(strip_sticker_tags(body))
             partial = ChatMessage(role="assistant", content=clean_text, metadata={
                 "is_game_mode": self.is_game_mode, "persona": persona.name,
                 "reply_status": "partial", "pet_emotion": pet_emotion, "reply_evidence": evidence,

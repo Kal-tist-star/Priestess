@@ -21,12 +21,16 @@
   拿到的仍是同一个实例、同一份老文件
 """
 
+from ...utils.logger import get_logger
 from ..contact_context import (
     MAX_ACQUAINTANCES,
     ContactContext,
     TIER_OWNER,
     TIER_UNKNOWN,
 )
+
+
+logger = get_logger(__name__)
 
 
 class ContactViewMixin:
@@ -317,15 +321,13 @@ class ContactViewMixin:
         但那是"回看"，不是"刚发过" —— 混在一起会让重开一次应用就把冷却刷满。
         """
         try:
-            from ...services.sticker_service import (
-                bump_sticker_turn, iter_sticker_tags, note_sticker_used)
+            from ...services.sticker_service import record_reply_turn
             cid = self._current_contact_scope(persona)
-            turn = bump_sticker_turn(persona)
-            for tag in iter_sticker_tags(getattr(message, "content", "") or ""):
-                note_sticker_used(persona, tag, contact_id=cid,
-                                  turn_index=turn or None)
+            evidence = (getattr(message, "metadata", None) or {}).get("reply_evidence") or {}
+            turn_id = evidence.get("turn_id") or str(message.timestamp)
+            record_reply_turn(persona, cid, turn_id, message.content)
         except Exception:
-            pass
+            logger.warning("表情包轮次未登记", exc_info=True)
         # 回访闭环对账（2026-10-27）也挂这里：本方法是三条回复路径
         # （主路 + 流式 + 流式兜底）落库时**唯一**共同经过的锚点 —— 对账
         # 必须在"回复已定稿(clean)落库"的时刻，LOC 棘轮也不许 chat_manager

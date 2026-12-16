@@ -109,7 +109,7 @@ def describe_qq_image(img: dict) -> Optional[str]:
         return None
 
 
-def annotate_images(text: str, images: Optional[list]) -> str:
+def annotate_images(text: str, images: Optional[list], *, persona="", metadata=None) -> str:
     """把 payload 里的图片段变成「[系统: …]」附言拼到正文后。
 
     表情包段（mface，2026-10-26 用户问「发表情包她能不能识别意图」后
@@ -126,6 +126,7 @@ def annotate_images(text: str, images: Optional[list]) -> str:
     if not images:
         return text or "[图片]"
     descs = []
+    meanings = []
     saw_image = False
     budget = _MAX_DESC_PER_MESSAGE
     for img in images:
@@ -135,6 +136,7 @@ def annotate_images(text: str, images: Optional[list]) -> str:
         is_sticker = str(img.get("sub_type") or "") == "sticker"
         if budget <= 0:
             continue
+        budget -= 1
         try:
             desc = describe_qq_image(img)
         except Exception:   # noqa: BLE001 —— 描述器炸了降级占位，G-I2
@@ -143,9 +145,18 @@ def annotate_images(text: str, images: Optional[list]) -> str:
         if desc:
             descs.append(("表情包" if is_sticker else "图片",
                           desc))
-            budget -= 1
+            from .sticker_service import sticker_meaning
+            meanings.append(sticker_meaning(desc, persona))
     if not saw_image:
         return text
+    # 正式入站将描述和正文分开落库，由 ChatMessage 统一拼装一次。
+    if metadata is not None:
+        metadata["user_sent_image"] = True
+        if descs:
+            metadata["image_description"] = "；".join(f"{label}：{d}" for label, d in descs)
+            if len(images) == 1 and meanings[0]:
+                metadata["sticker_meaning"] = meanings[0]
+        return text or "[图片]"
     if not descs:
         # 一张都看不清：至少让她知道图的存在
         return (text + "\n\n[系统: 对方发来了图片，但你没看清内容]" ).strip()

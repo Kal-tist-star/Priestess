@@ -263,7 +263,8 @@ class PromptBuilder:
               future_task_history: str = None,
               audit: Optional[dict] = None, reply_evidence=None, memory_rules=(),
               allow_stickers: bool = True, turn_id=None, context_window=None,
-              runtime_facts: str = "") -> str:
+              runtime_facts: str = "", user_sent_image=False, sticker_meaning=None,
+              sticker_contact=None) -> str:
         """构建完整系统提示
 
         Args:
@@ -687,13 +688,11 @@ class PromptBuilder:
                 relationship=relationship,
                 mood_engine=mood_engine,
                 emotion_trend=emotion_trend,
-                # 旧代码读的是不存在的 `contact_context.contact_id`，异常被
-                # 外层 except 吞掉 ⇒ QQ 路径的贴纸推荐一直静默缺席。按人取。
-                contact_id=((getattr(contact_context, "person_contact_id", "")
-                             or getattr(contact_context, "owner_id", ""))
-                            if contact_context is not None else None),
+                contact_id=sticker_contact,
+                got_image=user_sent_image, meaning=sticker_meaning, user_query=user_query,
             )
-            if allow_stickers and decision["offer"]:
+            # 看不清或多张图意不一致时只依据文字和可见描述回答。
+            if allow_stickers and decision["offer"] and (not user_sent_image or sticker_meaning):
                 sticker_section = get_sticker_recommendation_text(
                     user_emotion=emotion_trend.current.discrete if emotion_trend else "",
                     ai_mood=mood_engine.mood if mood_engine else "",
@@ -787,6 +786,9 @@ class PromptBuilder:
         ids = _record_injection(persona_name, final, related, group_terms, trace,
                                 storage, reply_evidence, turn_id)
         if audit is not None:
+            if final.get("stickers"):
+                audit["sticker_candidates"] = [tag for tag in decision["tags"]
+                                               if f"[{tag}]" in final["stickers"]]
             tokens = {name: estimate_tokens(text) for name, text in final.items()}
             tokens["style_tail"] = estimate_tokens(tail)
             memory_tokens = sum(tokens.get(name, 0) for name in _MEMORY_LIMITS)

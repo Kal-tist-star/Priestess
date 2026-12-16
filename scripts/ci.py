@@ -342,6 +342,7 @@ FAST = (
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
 KNOWN_SLOW = (
+    "test_sticker_scene.py",  # 双端合成图、Qt 输入、SQLite 及模拟 QQ 投递
     "test_memory_feedback.py",
     "test_startup_loading.py",  # 启动阻断、按需模型与跨线程加载
     "test_prompt_persona_voice.py",  # 五位角色实际装配的动作提示

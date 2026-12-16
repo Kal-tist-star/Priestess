@@ -7,7 +7,11 @@
 用户可以随时添加新的官方表情包，程序自动识别。
 """
 
+import hashlib
+import io
 import os
+import threading
+from pathlib import Path
 import re
 import zlib
 import random
@@ -136,53 +140,109 @@ _installed_cache: Dict[str, Dict[str, List[str]]] = {}
 _cache_valid = False
 
 # ── 共用梗图库（pack）──
-_pack_cache: Dict[str, tuple] = {}      # pack_id -> (mtime_ns, tags, meta)
+_pack_cache: Dict[str, tuple] = {}
+_write_lock = threading.RLock()
 
 
-def _scan_packs() -> Dict[str, List[str]]:
-    """扫描共用梗图库：``tag -> [图片绝对路径]``
-
-    与 ``_scan_installed()`` 的区别：
-
-    - 人设目录（``silver_wolf/``）是"她自己的脸"，按文件名约定出 tag；
-    - pack 目录（``_packs/<pack_id>/``）是"反应图库"，tag **由 ``stickers.json``
-      指定**（``bqb_deyi``），文件名只是文件名。共用梗图里的 tag 一律带包前缀，
-      所以不会和人设自有 tag 撞名，``_get_stickers_for_persona`` 可以直接并集。
-
-    读不到或格式不合法时返回空 dict —— 少了梗图库只是少几十张反应图，不该让
-    整个表情包链路抛异常。
-    """
-    result: Dict[str, List[str]] = {}
-    if not PACKS_DIR.exists():
-        return result
-
-    for pack_dir in sorted(PACKS_DIR.iterdir()):
-        if not pack_dir.is_dir():
-            continue
-        meta_path = pack_dir / _META_FILENAME
+def _pack_entries(extra_root=None):
+    """运行时只加载内置包。第二个根仅供显式指定的隔离收藏演练。"""
+    roots = [PACKS_DIR]
+    if extra_root is not None:
+        roots.append(Path(extra_root))
+    for root in roots:
         try:
-            mtime = meta_path.stat().st_mtime_ns
+            folders = sorted(root.iterdir())
         except OSError:
             continue
-        cached = _pack_cache.get(pack_dir.name)
-        if cached and cached[0] == mtime:
-            entries = cached[1]
-        else:
-            raw = load_json_or(meta_path, {})
-            tags = raw.get("tags") if isinstance(raw, dict) else None
-            entries = tags if isinstance(tags, dict) else {}
-            _pack_cache[pack_dir.name] = (mtime, entries)
+        for folder in folders:
+            index = folder / _META_FILENAME
+            try:
+                key = str(folder.resolve())
+                if not folder.resolve().is_relative_to(root.resolve()):
+                    continue
+                mtime = index.stat().st_mtime_ns
+            except (OSError, RuntimeError):
+                continue
+            cached = _pack_cache.get(key)
+            if not cached or cached[0] != mtime:
+                raw = load_json_or(index, {})
+                tags = raw.get("tags") if isinstance(raw, dict) else None
+                cached = (mtime, tags if isinstance(tags, dict) else {})
+                _pack_cache[key] = cached
+            for tag, item in cached[1].items():
+                if not isinstance(item, dict) or not item.get("file"):
+                    continue
+                try:
+                    path = (folder / str(item["file"])).resolve()
+                    if (path.is_relative_to(key) and path.is_file()
+                            and path.suffix.lower() in {".png", ".webp", ".gif", ".jpg", ".jpeg"}):
+                        yield str(tag).lower(), path, item
+                except (OSError, RuntimeError, ValueError):
+                    continue
 
-        for tag, item in entries.items():
-            if not isinstance(item, dict):
-                continue
-            rel = str(item.get("file") or "")
-            if not rel:
-                continue
-            path = pack_dir / rel
-            if path.is_file():
-                result.setdefault(str(tag).lower(), []).append(str(path))
+
+def _scan_packs(extra_root=None) -> Dict[str, List[str]]:
+    result = {}
+    for tag, path, _ in _pack_entries(extra_root):
+        result.setdefault(tag, [str(path)])
     return result
+
+
+def save_user_sticker(image_bytes: bytes, persona: str, description: str, *,
+                      collection_root=None) -> Optional[str]:
+    """默认关闭。只向调用方明确提供的演练目录写入，不接收聊天附件。"""
+    if (collection_root is None or not re.fullmatch(r"[\w-]{1,64}", persona)
+            or not image_bytes or len(image_bytes) > 5 * 1024 * 1024):
+        return None
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(image_bytes)) as im:
+            kind = im.format
+            if kind not in {"PNG", "JPEG", "GIF", "WEBP"} or im.width * im.height > 16000000:
+                return None
+            if not (kind in {"GIF", "WEBP"} or "A" in im.getbands() or "transparency" in im.info
+                    or re.search("表情|梗图|卡通|二次元", description)):
+                return None
+            im.load()
+        digest = hashlib.sha256(image_bytes).hexdigest()
+        tag = "user_" + digest[:8]
+        folder = Path(collection_root) / ("user_" + persona)
+        with _write_lock:
+            folder.mkdir(parents=True, exist_ok=True)
+            if folder.resolve().parent != Path(collection_root).resolve():
+                return None
+            index = folder / _META_FILENAME
+            raw = load_json_or(index, None) if index.exists() else {"tags": {}}
+            if not isinstance(raw, dict) or not isinstance(raw.get("tags"), dict):
+                return None
+            tags = raw["tags"]
+            if tag in tags and tags[tag].get("hash") != digest:
+                tag = "user_" + digest
+            file = folder / (digest + "." + kind.lower())
+            if file.exists():
+                if file.is_symlink() or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+                    return None
+                if tags.get(tag, {}).get("hash") == digest:
+                    return tag
+            created = False
+            try:
+                if not file.exists():
+                    with file.open("xb") as output:
+                        created = True
+                        output.write(image_bytes)
+                meaning = understand_sticker(description, persona) or {}
+                tags[tag] = dict(file=file.name, source="user", hash=digest,
+                                 description=description, emotion=meaning.get("emotion", []))
+                save_json_atomic(index, raw)
+            except Exception:
+                if created:
+                    file.unlink(missing_ok=True)
+                raise
+            invalidate_pack_cache()
+            return tag
+    except Exception:
+        logger.warning("表情包收藏演练未保存")
+        return None
 
 
 def invalidate_pack_cache():
@@ -264,28 +324,10 @@ def get_sticker_path(emotion: str, persona: str = "") -> Optional[str]:
     """根据情绪标签返回贴纸图片绝对路径"""
     stickers = _get_stickers_for_persona(persona or "银狼")
 
-    # 直接匹配
-    files = stickers.get(emotion)
-    if files:
-        filename = random.choice(files)
-        # 如果是完整路径直接返回，否则拼接 chibi 目录
-        if os.path.isabs(filename):
-            return filename if os.path.exists(filename) else None
-        path = str(CHIBI_DIR / filename)
-        return path if os.path.exists(path) else None
-
-    # 通过中文别名匹配
-    eng = EMOTION_TO_STICKER.get(emotion)
-    if eng:
-        files = stickers.get(eng)
-        if files:
-            filename = random.choice(files)
-            if os.path.isabs(filename):
-                return filename if os.path.exists(filename) else None
-            path = str(CHIBI_DIR / filename)
-            return path if os.path.exists(path) else None
-
-    return None
+    files = stickers.get(emotion) or stickers.get(EMOTION_TO_STICKER.get(emotion)) or []
+    paths = [f if os.path.isabs(f) else str(CHIBI_DIR / f) for f in files]
+    available = [path for path in paths if os.path.isfile(path)]
+    return random.choice(available) if available else None
 
 
 def get_sticker_files(tag: str, persona: str = "") -> List[str]:
@@ -355,14 +397,25 @@ def strip_sticker_tags(text: str) -> str:
     return _STICKER_RE.sub('', text).strip()
 
 
-def limit_reply_stickers(text: str, allow_one: bool) -> str:
+def limit_reply_stickers(text: str, allow_one: bool, *, offered=None, persona='') -> str:
     """只保留本轮允许的第一张，正文和原有换行原样通过。"""
     first = _STICKER_RE.search(text)
     if first is None:
         return text
     if not allow_one:
         return strip_sticker_tags(text)
-    return text[:first.end()] + _STICKER_RE.sub("", text[first.end():])
+    kept = False
+
+    def select(match):
+        nonlocal kept
+        tag = match.group(1).lower()
+        if kept or (offered is not None and
+                    (tag not in offered or not get_sticker_path(tag, persona))):
+            return ""
+        kept = True
+        return match.group() if offered is None else f"[sticker:{tag}]"
+
+    return _STICKER_RE.sub(select, text)
 
 
 def iter_sticker_segments(text: str) -> List[Tuple[str, str]]:
@@ -428,7 +481,7 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
     """获取贴纸推荐的 prompt 注入文本
 
     ``tags`` 给值时只列这几个（P4：决定了"这轮可能发图"之后，把候选从 20 个
-    收窄到 3-5 个 —— 选项太多模型反而挑不准，且整套标签每轮注入就是噪声源）。
+    收窄到最多 3 个 —— 选项太多模型反而挑不准，且整套标签每轮注入就是噪声源）。
     """
     stickers = _get_stickers_for_persona(persona or "银狼")
     available = list(stickers.keys())
@@ -461,16 +514,8 @@ def get_sticker_recommendation_text(user_emotion: str = "", ai_mood: str = "",
         lines.append(f"  [{tag}] — {desc}")
 
     lines.append("")
-    if tags:
-        lines.append("规则：这轮可以发图，但最多1个，而且只在真的对味时发；"
-                     "没有合适的就别硬塞。")
-    else:
-        lines.append("规则：每条消息最多1个，约30%的回复带表情包，不要每条都用。")
-
-    recommended = recommend_sticker(user_emotion=user_emotion, ai_mood=ai_mood, persona=persona)
-    if recommended in available:
-        lines.append(f"\n当前推荐: [sticker:{recommended}]")
-
+    lines.append("对方发图时可回同情绪的图，低落时不发搞笑图。间隔至少3轮，一轮最多1张。"
+                 "只从上面挑，没合适的就用文字回应。")
     return "\n".join(lines)
 
 
@@ -567,36 +612,19 @@ def _merge_pack_meta(meta: Dict[str, dict]) -> Dict[str, dict]:
     return merged
 
 
-def load_pack_meta() -> Dict[str, dict]:
-    """共用梗图库的三件套：``tag -> {emotion, description, recommendation, ...}``
-
-    结构与 ``load_sticker_meta`` 的输出一致，所以上层（收窄候选、理解收图、
-    画廊）都不需要知道"这张图是人设自己的还是梗图库的"。
-    """
-    meta: Dict[str, dict] = {}
-    if not PACKS_DIR.exists():
-        return meta
-
-    for pack_dir in sorted(PACKS_DIR.iterdir()):
-        if not pack_dir.is_dir():
-            continue
-        raw = load_json_or(pack_dir / _META_FILENAME, {})
-        tags = raw.get("tags") if isinstance(raw, dict) else None
-        if not isinstance(tags, dict):
-            continue
-        for tag, item in tags.items():
-            if not isinstance(item, dict):
-                continue
-            emo = item.get("emotion") or []
-            if isinstance(emo, str):
-                emo = [emo]
-            meta[str(tag).lower()] = {
-                "emotion": [str(e) for e in emo],
-                "description": str(item.get("description") or ""),
-                "recommendation": str(item.get("recommendation") or ""),
-                "styles": [str(s) for s in (item.get("styles") or [])],
-                "ocr": str(item.get("ocr") or ""),
-            }
+def load_pack_meta(extra_root=None) -> Dict[str, dict]:
+    meta = {}
+    for tag, _, item in _pack_entries(extra_root):
+        emo = item.get("emotion") or []
+        if isinstance(emo, str):
+            emo = [emo]
+        meta.setdefault(tag, {
+            "emotion": [str(e) for e in emo] if isinstance(emo, list) else [],
+            "description": str(item.get("description") or ""),
+            "recommendation": str(item.get("recommendation") or ""),
+            "styles": item.get("styles") if isinstance(item.get("styles"), list) else [],
+            "ocr": str(item.get("ocr") or ""),
+        })
     return meta
 
 
@@ -632,11 +660,27 @@ def understand_sticker(description: str, persona: str = "",
     if not description or not description.strip():
         return None
     best = None
+    tied = False
+    compact = description.replace("着", "")
+    expressive = (re.search(r"表情|卡通|梗图|笑|哭|脸|嘴|眼|惊吓|气鼓鼓|叉腰|比心", compact)
+                  or any(len(k) >= 2 and k in compact for k in EMOTION_TO_STICKER))
     for tag, item in load_sticker_meta(persona).items():
-        score = _similarity(description, item.get("description") or tag)
+        target = item.get("description") or tag
+        score = _similarity(description, target)
+        if expressive:
+            # “叉着腰”和“叉腰”指同一动作，物件描述不放宽门槛。
+            score = max(score, _similarity(compact, target.replace("着", "")))
+        elif (score < 0.35 and description not in target
+              and sum(any(part[i:i+2] in description for i in range(len(part)-1))
+                      for part in re.split("[，、。]", target)) < 2):
+            # 单个物件也可能与梗图局部重合，不能据此猜测对方的情绪。
+            continue
         if best is None or score > best[1]:
             best = (tag, score, item)
-    if not best or best[1] < threshold:
+            tied = False
+        elif score == best[1]:
+            tied = True
+    if not best or tied or best[1] < threshold:
         return None
     tag, score, item = best
     return {
@@ -646,6 +690,17 @@ def understand_sticker(description: str, persona: str = "",
         "description": item.get("description") or tag,
         "recommendation": item.get("recommendation") or "",
     }
+
+
+def sticker_meaning(description, persona):
+    """只把匹配到的标签与情绪写入当前消息，不保存图片或补猜情绪。"""
+    try:
+        match = understand_sticker(description, persona)
+        if match and match["emotion"]:
+            return {"tag": match["tag"], "emotion": match["emotion"]}
+    except Exception:
+        logger.warning("未能匹配图意，保留原始描述")
+    return None
 
 
 # ── 时机与频控 ──
@@ -677,13 +732,13 @@ def save_usage(persona: str, data: dict) -> None:
 
 
 def sticker_on_cooldown(persona: str, tag: str, contact_id: Optional[str] = None,
-                        now: Optional[datetime] = None, hours: Optional[float] = None) -> bool:
+                        now: Optional[datetime] = None, hours: Optional[float] = None, *, usage=None) -> bool:
     """同一张图在冷却期内不重发（真人不会连着发同一张）
 
     ``contact_id`` 参与判定：对 A 发过的图，对 B 还能发 —— 两个人不会互相
     对账，但同一个人会记得"你刚发过"。
     """
-    data = load_usage(persona)
+    data = usage if usage is not None else load_usage(persona)
     limit = hours if hours is not None else float(data.get("same_tag_cooldown_h", 6))
     now = now or datetime.now()
     for item in data.get("recent", []):
@@ -747,6 +802,26 @@ def bump_sticker_turn(persona: str) -> int:
         return 0
 
 
+def record_reply_turn(persona, contact_id, turn_id, text):
+    """正式回复一次写入轮次和至多一张图。重试沿用同一输入标识。"""
+    with _write_lock:
+        usage = load_usage(persona)
+        seen = usage.get("reply_keys", [])
+        key = hashlib.sha256(f"{contact_id}:{turn_id}".encode()).hexdigest()
+        if key in seen:
+            return
+        usage["reply_keys"] = (seen + [key])[-256:]
+        usage["turn"] = int(usage["turn"]) + 1
+        tags = iter_sticker_tags(text)
+        if tags:
+            usage["last_sticker_turn"] = usage["turn"]
+            usage["recent"] = (usage["recent"] + [{
+                "tag": tags[0], "contact_id": contact_id,
+                "ts": datetime.now().isoformat(timespec="seconds"),
+            }])[-20:]
+        save_usage(persona, usage)
+
+
 def should_offer_sticker(*, relation_stage: str, mood: str,
                           user_emotion: str, last_sticker_turn: int,
                           turn_index: int, got_image: bool,
@@ -773,7 +848,7 @@ def should_offer_sticker(*, relation_stage: str, mood: str,
     if turn_index - last_sticker_turn < 3:
         return False
 
-    if got_image:
+    if got_image and relation_stage != "acquaintance":
         return True
 
     if freq is None:
@@ -794,43 +869,53 @@ def _stage_frequency(relationship) -> float:
         return 0.5
 
 
-def resolve_sticker_tags(persona: str, user_emotion: str = "",
-                          ai_mood: str = "", limit: int = 4) -> List[str]:
-    """按当前对话情绪把可用 tag 收窄到 3-5 个
+_EMOTION_ALIASES = {
+    **EMOTION_TO_STICKER, "愉悦": "happy", "低落": "sad", "沮丧": "sad",
+    "疲惫": "tired", "疑惑": "confused", "无语": "annoyed",
+}
 
-    优先用用户情绪对应的 tag；再按 mood 兜底；最后补几个常用档，保证候选
-    不为空。用标注里的 ``emotion`` 做匹配，没有标注就走老映射表。
-    """
-    meta = load_sticker_meta(persona or "银狼")
-    installed = set(_get_stickers_for_persona(persona or "银狼").keys())
-    picked: List[str] = []
 
-    def _add(tag: Optional[str]):
-        if tag and tag in installed and tag not in picked and len(picked) < limit:
-            picked.append(tag)
+def _emotion_key(word):
+    word = str(word).strip().lower()
+    return _EMOTION_ALIASES.get(word, word)
 
-    _add(EMOTION_TO_STICKER.get(user_emotion))
-    _add(MOOD_TO_STICKER.get(ai_mood))
-    # 标注里 emotion 命中的 tag（用户情绪词直接出现在 emotion 列表里）
-    for tag, item in meta.items():
-        if user_emotion and user_emotion in (item.get("emotion") or []):
-            _add(tag)
-    for tag in ("happy", "thinking", "smug", "sad"):
-        _add(tag)
-    # 2026-10-30：上面那四个是"银狼那套英文 tag"的命名。大肥鱼/流萤的图库
-    # 全是 `bqb_*` 风格（24~28 个），四个硬编码一个都不命中 ⇒ 兜底拿空 ⇒
-    # `offer_sticker_for_prompt` 前半段判定通过也会被这里清成 offer=False。
-    # 实测「大肥鱼 resolve_sticker_tags → []」，等于这个人设永远发不了图。
-    # 兜底改成"从已装里取" —— 名字对不对不重要，能发出去才重要。
-    if not picked:
-        for tag in sorted(installed)[: max(1, limit)]:
-            _add(tag)
-    return picked
+
+def resolve_sticker_tags(persona: str, user_emotion: str = "", ai_mood: str = "",
+                          limit: int = 3, *, user_query="", meaning=None, exclude=()) -> List[str]:
+    """只在当前情绪匹配的可用图里排序，AI 自身心情不代替用户的场景。"""
+    emotion = _emotion_key(user_emotion)
+    image_emotions = [_emotion_key(e) for e in (meaning or {}).get("emotion", [])]
+    if emotion == "sad" or "sad" in image_emotions or re.search(
+            "难过|低落|沮丧|伤心|想哭|心情不好|不开心|(?:没|不)(?:生气|喜欢|高兴)|(?:别|不要)发图", user_query):
+        return []
+    if emotion in {"", "中性", "平静", "neutral", "calm"}:
+        emotion = next((e for e in image_emotions if e and e != "calm"), "")
+        if not emotion:
+            emotion = next((_emotion_key(k) for k in _EMOTION_ALIASES
+                            if len(k) >= 2 and k == user_query.strip(" 。！!")), "")
+    if not emotion or emotion == "sad" or limit <= 0:
+        return []
+    persona = persona or "银狼"
+    meta = load_sticker_meta(persona)
+    scores = []
+    for tag, files in _get_stickers_for_persona(persona).items():
+        if tag in exclude or not any(os.path.isfile(f) for f in files):
+            continue
+        item = meta.get(tag, {})
+        emotions = [_emotion_key(e) for e in item.get("emotion", [])] or [tag]
+        if emotion not in emotions or "sad" in emotions:
+            continue
+        similarity = max(_similarity(user_query, item.get(key, ""))
+                         for key in ("recommendation", "description"))
+        scores.append((tag, tag == (meaning or {}).get("tag"), similarity,
+                       emotion == emotions[0], len(emotions)))
+    scores.sort(key=lambda x: (not x[1], -x[2], not x[3], x[4], x[0]))
+    return [row[0] for row in scores[:min(limit, 3)]]
 
 
 def offer_sticker_for_prompt(*, persona: str, relationship=None, mood_engine=None,
                               emotion_trend=None, contact_id: Optional[str] = None,
-                              got_image: bool = False) -> dict:
+                              got_image: bool = False, user_query="", meaning=None) -> dict:
     """给 ``PromptBuilder`` 用的一站式判定（只读，不落盘）
 
     返回 ``{"offer": bool, "tags": [...], "turn_index": int}``。
@@ -860,22 +945,16 @@ def offer_sticker_for_prompt(*, persona: str, relationship=None, mood_engine=Non
             turn_index=turn_index,
             got_image=got_image,
             persona=persona,
-            # 设计 §8.1 的 0.6 折减放在这里：阶段频率是"关系允许的上限"，不是
-            # 实际出手频率。放在 should_offer_sticker 里会让显式传进来的 freq
-            # 也再打一次折，测试和线上就两套口径了。
-            #
-            # 2026-10-30：折减从 0.6 提到 0.9。实测 694 条回复里一次图都没发
-            # 过（`银狼_sticker.json` 的 `recent` 一直是空数组）。折减只是其中
-            # 一环（还有 tag 兜底拿空的问题），但 0.6 让"认识但不熟"这一档的
-            # 实际频率掉到 18%/轮，配合 turn 的 crc32 分桶，35 轮只命中 7 轮，
-            # 再被采样噪声一冲就接近零。0.9 是"上限几乎就等于实际频率"。
+            # 未收图时沿用已有关系频率和确定性抽样。
             freq=_stage_frequency(relationship) * 0.9,
         )
         if not offer:
             return {"offer": False, "tags": [], "turn_index": turn_index}
 
-        tags = [t for t in resolve_sticker_tags(persona, emotion, mood)
-                if not sticker_on_cooldown(persona, t, contact_id)]
+        blocked = {r["tag"] for r in usage["recent"] if isinstance(r, dict) and r.get("tag")
+                   and sticker_on_cooldown(persona, r["tag"], contact_id, usage=usage)}
+        tags = resolve_sticker_tags(persona, emotion, mood, user_query=user_query or "",
+                                     meaning=meaning if got_image else None, exclude=blocked)
         if not tags:
             return {"offer": False, "tags": [], "turn_index": turn_index}
         return {"offer": True, "tags": tags, "turn_index": turn_index}

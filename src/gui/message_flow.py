@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from ..core.reply_scope import capture_reply_scope
 
 
+_IMAGE_TIMEOUT = 30
+
+
 class TTSUnavailable(RuntimeError):
     """语音尚未开始，可以安全改用普通生成。"""
 
@@ -318,12 +321,20 @@ class MessageFlowMixin(InputSubmissionMixin):
         session, message = await self._persist_input(text or "[图片]", reply_scope, submission, image_base64)
         try:
             from ..services.vision_service import describe_image_base64
-            image_desc = await asyncio.to_thread(describe_image_base64, image_base64)
-            if image_desc:
-                ok = await asyncio.to_thread(self.chat_manager.storage.save_input_image_description,
-                                             session.id, message.metadata['submission_id'], image_desc)
+            from ..services.sticker_service import sticker_meaning
+            image_desc = await asyncio.wait_for(
+                asyncio.to_thread(describe_image_base64, image_base64), _IMAGE_TIMEOUT)
+            if image_desc and image_desc.strip():
+                persona = self.chat_manager.persona_manager.get_persona(session.persona_id)
+                meaning = sticker_meaning(image_desc, getattr(persona, "name", ""))
                 message.metadata['image_description'] = image_desc
-                if not ok:
+                if meaning:
+                    message.metadata['sticker_meaning'] = meaning
+                else:
+                    message.metadata.pop('sticker_meaning', None)
+                ok = await asyncio.to_thread(self.chat_manager.storage.save_input_image_description,
+                                             session.id, message.metadata['submission_id'], image_desc, meaning)
+                if not ok and _is_current_reply(self.chat_manager, session):
                     Toast.warning(self, "图片说明未保存，原消息和附件已保留")
         except asyncio.CancelledError:
             raise
@@ -331,6 +342,8 @@ class MessageFlowMixin(InputSubmissionMixin):
             logger.warning("图片识别失败: %s", type(e).__name__)
             if _is_current_reply(self.chat_manager, session):
                 Toast.warning(self, "图片识别失败，原消息和附件已保留")
+        if not reply_scope and not _is_current_reply(self.chat_manager, session):
+            return
         try:
             response = await self.chat_manager.get_ai_response(
                 **({"_reply_scope": reply_scope} if reply_scope else {}))

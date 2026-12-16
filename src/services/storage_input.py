@@ -134,9 +134,9 @@ class StorageInputMixin:
                     if row is not None:
                         previous_meta = json.loads(row['metadata'] or '{}')
                         original_meta = {k: v for k, v in previous_meta.items()
-                                         if k != 'image_description'}
+                                         if k not in ('image_description', 'sticker_meaning')}
                         incoming_meta = {k: v for k, v in metadata.items()
-                                         if k != 'image_description'}
+                                         if k not in ('image_description', 'sticker_meaning')}
                         if (row['session_id'] != session.id or row['role'] != message.role
                                 or row['content'] != message.content or original_meta != incoming_meta):
                             raise UserMessageSaveError('输入提交编号与原会话或内容不一致')
@@ -164,7 +164,7 @@ class StorageInputMixin:
             logger.error('用户输入提交失败: %s', type(error).__name__)
             raise UserMessageSaveError('输入未能保存，请重试') from error
 
-    def save_input_image_description(self, session_id, submission_id, description):
+    def save_input_image_description(self, session_id, submission_id, description, meaning=None):
         """仅补充已提交附件的识别结果，不能创建或迁移用户消息。"""
         try:
             with self._get_connection() as conn:
@@ -180,6 +180,10 @@ class StorageInputMixin:
                         return False
                     metadata = json.loads(row['metadata'] or '{}')
                     metadata['image_description'] = description
+                    if meaning:
+                        metadata['sticker_meaning'] = meaning
+                    else:
+                        metadata.pop('sticker_meaning', None)
                     conn.execute('UPDATE messages SET metadata=? WHERE id=?',
                                  (json.dumps(metadata, ensure_ascii=False), row['id']))
                     conn.commit()
