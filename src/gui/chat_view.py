@@ -1612,7 +1612,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
 
     # ── 公开方法 ──────────────────────────────────────
 
-    def load_messages(self, *, switch=None):
+    def load_messages(self, *, switch=None, history_limit=30):
         self.sync_draft_session()
         if self._messages_loaded:
             return
@@ -1622,7 +1622,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         self._current_persona = session.persona_id
 
         # 懒加载：只渲染最近 30 条消息
-        BATCH_SIZE = 30
+        BATCH_SIZE = history_limit
         all_msgs = self._visible_history_messages(session)
         total = len(all_msgs)
 
@@ -1724,46 +1724,51 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
             self.call_status_label.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def sync_if_needed(self):
-        """检查数据库是否有新消息（其他渠道写入的），有则刷新显示
-
-        使用消息 (timestamp, role, content) 三元组去重，避免重复追加。
-        """
-        if not self._messages_loaded:
-            return
+        """按库中自增 ID 读取；编辑、删除、重连或补写旧时间时重新校准。"""
         session = self.chat_manager.current_session
-        if not session:
+        if not self._messages_loaded or not session:
             return
-        db_session = self.chat_manager.storage.load_session(session.id)
-        if not db_session or not db_session.messages:
+        request = getattr(self.window(), "_reply_request", None)
+        if request and request.task and not request.task.done():
             return
-
-        # 构建本地消息的去重集合
-        local_keys = set()
-        for m in session.messages:
-            ts = m.timestamp.isoformat() if hasattr(m.timestamp, 'isoformat') else str(m.timestamp)
-            local_keys.add((ts, m.role, m.content))
-
-        # 只追加本地没有的消息
-        new_appended = False
-        follow = self._is_near_bottom()
-        for db_msg in db_session.messages:
-            if db_msg.role not in ("user", "assistant"):
-                continue
-            ts = db_msg.timestamp.isoformat() if hasattr(db_msg.timestamp, 'isoformat') else str(db_msg.timestamp)
-            key = (ts, db_msg.role, db_msg.content)
-            if key not in local_keys:
-                session.messages.append(db_msg)
-                local_keys.add(key)
-                if is_silent_reply(db_msg):
-                    continue
-                self._add_message(db_msg.role, db_msg.content,
-                                  db_session.persona_id,
-                                  getattr(db_msg, 'timestamp', None), force_scroll=False)
-                new_appended = True
-
-        if new_appended:
-            session.updated_at = db_session.updated_at
-            self._follow_incoming_content(follow)
+        try:
+            page = self.chat_manager.storage.read_message_changes(session)
+        except Exception as error:
+            from ..utils.logger import get_logger
+            get_logger(__name__).warning("消息同步待重试 (%s)", type(error).__name__)
+            return
+        if page is None or session is not self.chat_manager.current_session:
+            return
+        reset, incoming, cursor = page
+        if reset:
+            if incoming != session.messages:
+                visible_count = sum(m.role in ("user", "assistant") and not is_silent_reply(m)
+                                    for m in incoming)
+                limit = max(30, len(self._history_rows()), visible_count - self._oldest_rendered_idx)
+                follow = self._is_near_bottom()
+                position = self.scroll.verticalScrollBar().value()
+                session.messages[:] = incoming
+                self.clear_messages()
+                self.load_messages(history_limit=limit)
+                if not follow:
+                    self._scroll_revision += 1
+                    self._defer_scroll(lambda: self._set_scroll_value(position))
+        else:
+            pending = len(session.messages) - session._message_cursor.count
+            follow = self._is_near_bottom()
+            visible = False
+            for message in incoming[pending:]:
+                if message.role in ("user", "assistant") and not is_silent_reply(message):
+                    row = self._add_message(message.role, message.content, session.persona_id,
+                                            message.timestamp, force_scroll=False)
+                    row._submission_id = (message.metadata or {}).get("submission_id")
+                    visible = True
+                session.messages.append(message)
+            if visible:
+                self._follow_incoming_content(follow)
+        if incoming and incoming[-1].timestamp.isoformat() > session.updated_at.isoformat():
+            session.updated_at = incoming[-1].timestamp
+        session._message_cursor = cursor
 
     def _scroll_bottom(self):
         self._scroll_revision += 1

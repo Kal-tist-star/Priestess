@@ -13,6 +13,7 @@ from pathlib import Path
 from ..models.chat_message import ChatMessage, ChatSession
 from ..utils.logger import get_logger
 from .storage_memory import StorageMemoryMixin
+from . import storage_sync
 from .storage_input import StorageInputMixin
 from ..utils.state_lock import state_lock
 
@@ -113,6 +114,7 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                 )
             """)
 
+            storage_sync.init_tables(conn)
             # 创建索引
             cursor.execute("""
                 CREATE INDEX IF NOT EXISTS idx_messages_session_id
@@ -826,8 +828,15 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                     for row in cursor.fetchall():
                         existing_ts.add((row[0], row[1], row[2]))
 
+                    prior = getattr(session, "_message_cursor", None)
+                    new_session = not existing_ts and prior is None
+                    stale = (prior and prior.session_id == session.id and
+                             storage_sync.revision(conn, session.id) != prior.revision)
                     new_count = 0
                     for message in session.messages:
+                        # 只跳过已经持久化的旧行，不能按列表长度跳过新插入的消息。
+                        if stale and getattr(message, "_stored_session", None) == session.id:
+                            continue
                         key = (message.timestamp.isoformat() if hasattr(message.timestamp, 'isoformat') else str(message.timestamp),
                                message.role, message.content)
                         if key not in existing_ts:
@@ -840,7 +849,16 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                     for message in session.messages:
                         self._save_message(cursor, session.id, message)
 
+                initial = None
+                if incremental and new_session and new_count == len(session.messages):
+                    initial = storage_sync.MessageCursor(
+                        session.id, id(conn), storage_sync.revision(conn, session.id),
+                        cursor.lastrowid if new_count else 0, new_count)
                 conn.commit()
+                if initial is not None:
+                    session._message_cursor = initial
+                for message in session.messages:
+                    message._stored_session = session.id
                 return True
 
         except Exception as e:
@@ -881,14 +899,6 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                 if not session_row:
                     return None
 
-                # 加载消息
-                cursor.execute("""
-                    SELECT * FROM messages
-                    WHERE session_id = ?
-                    ORDER BY timestamp ASC
-                """, (session_id,))
-                message_rows = cursor.fetchall()
-
                 # 创建会话对象
                 try:
                     meta = json.loads(session_row["metadata"]) if session_row["metadata"] else {}
@@ -904,21 +914,17 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                     metadata=meta,
                 )
 
-                # 添加消息
-                for row in message_rows:
-                    message = ChatMessage(
-                        role=row["role"],
-                        content=row["content"],
-                        timestamp=datetime.fromisoformat(row["timestamp"]),
-                        metadata=json.loads(row["metadata"]) if row["metadata"] else {}
-                    )
-                    session.messages.append(message)
-
+                _, session.messages, session._message_cursor = storage_sync.read_page(conn, session)
                 return session
 
         except Exception as e:
             logger.error(f"加载会话失败: {e}")
             return None
+
+    def read_message_changes(self, session):
+        """Read without advancing the displayed cursor on errors."""
+        with self._get_connection() as conn:
+            return storage_sync.read_page(conn, session)
 
     def load_latest_session_by_persona(self, persona_id: str,
                                        contact_id: str = None) -> Optional[ChatSession]:
@@ -1044,6 +1050,7 @@ class StorageService(StorageInputMixin, StorageMemoryMixin):
                 """, (datetime.now().isoformat(), session_id))
 
                 conn.commit()
+                message._stored_session = session_id
                 return True
 
         except Exception as e:

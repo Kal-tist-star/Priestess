@@ -154,6 +154,7 @@ class StorageInputMixin:
                     cursor.execute('DELETE FROM desktop_drafts WHERE session_id=? AND revision=?',
                                    (session.id, submission_id))
                     conn.commit()
+                    committed._stored_session = session.id
                     return committed, inserted
                 except Exception:
                     conn.rollback()

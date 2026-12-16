@@ -269,49 +269,8 @@ class MessageFlowMixin(InputSubmissionMixin):
             logger.debug(f"实时信息更新失败: {e}")
 
     def _check_external_messages(self):
-        """定时从 SQLite 检查其他渠道写入的新消息（双向同步）
-
-        使用消息 (timestamp, role, content) 三元组去重，避免位置索引不同步导致重复。
-        优先以数据库为准——数据库有但内存没有的消息才追加到UI。
-        """
-        try:
-            if not self.chat_manager.current_session:
-                return
-            session_id = self.chat_manager.current_session.id
-            db_session = self.chat_manager.storage.load_session(session_id)
-            if not db_session or not db_session.messages:
-                return
-
-            mem_msgs = self.chat_manager.current_session.messages
-            db_msgs = db_session.messages
-
-            # 构建内存消息的去重集合 (timestamp, role, content)
-            mem_keys = set()
-            for m in mem_msgs:
-                ts = m.timestamp.isoformat() if hasattr(m.timestamp, 'isoformat') else str(m.timestamp)
-                mem_keys.add((ts, m.role, m.content))
-
-            # 只追加数据库中存在但内存中没有的消息
-            new_appended = False
-            for db_msg in db_msgs:
-                ts = db_msg.timestamp.isoformat() if hasattr(db_msg.timestamp, 'isoformat') else str(db_msg.timestamp)
-                key = (ts, db_msg.role, db_msg.content)
-                if key not in mem_keys:
-                    self.chat_manager.current_session.messages.append(db_msg)
-                    mem_keys.add(key)
-                    if is_silent_reply(db_msg):
-                        continue
-                    self.chat_view._add_message(db_msg.role, db_msg.content,
-                                                db_session.persona_id,
-                                                getattr(db_msg, 'timestamp', None))
-                    new_appended = True
-
-            # 更新会话时间戳
-            if new_appended:
-                self.chat_manager.current_session.updated_at = db_session.updated_at
-
-        except Exception:
-            pass
+        """与窗口激活共用游标，统一处理输入和回复期间的同步。"""
+        self.chat_view.sync_if_needed()
 
     async def _async_handle_image_message(self, text: str, image_base64: str, reply_scope=None, submission=None):
         """原输入与附件提交后，再在后台识别图片。"""
