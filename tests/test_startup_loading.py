@@ -393,3 +393,78 @@ def test_desktop_initialization_survives_cancel_and_configuration_refresh(monkey
     cfg.get_api_key = lambda _: ""
     api._initialize_clients()
     assert len(builds) == 1 and not api.is_available(APIProvider.DEEPSEEK)
+
+
+def test_semantic_warmup_does_not_block_first_retrieval(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from src.services import semantic_memory as sm
+    from src.services.memory_retriever import HybridMemoryRetriever
+    from src.services.storage_service import StorageService
+
+    store = StorageService(tmp_path / "synthetic.db")
+    mid, inserted = store.save_memory("银狼", "周末去雪松展览", "一起去",
+                                      ["雪松", "展览"], owner_id="owner:银狼")
+    assert inserted
+    retriever = HybridMemoryRetriever(use_semantic=True)
+
+    def query():
+        return retriever.retrieve_with_trace("雪松展览", "银狼", store, owner_id="owner:银狼")
+
+    monkeypatch.setenv("PURESIS_EMBED_MODEL", str(tmp_path))
+    monkeypatch.setattr(sm.SemanticEmbedder, "_instance", None)
+    monkeypatch.setattr(sm, "_pick_device", lambda: "cpu")
+    entered, release = threading.Event(), threading.Event()
+    model = MagicMock()
+
+    def wait_for_device(device):
+        entered.set()
+        assert release.wait(10)
+
+    model.to.side_effect = wait_for_device
+    factories = MagicMock()
+    factories.AutoModel.from_pretrained.return_value = model
+    monkeypatch.setitem(sys.modules, "transformers", factories)
+    monkeypatch.setitem(sys.modules, "torch", MagicMock())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        embedder = sm.SemanticEmbedder.instance()
+        loading = pool.submit(embedder._ensure_loaded)
+        try:
+            assert entered.wait(3)
+            result = pool.submit(query).result(timeout=3)
+            rows, trace = result["rows"], result["trace"]
+            assert not trace["semantic"] and trace["paths"]["lexical"] > 0
+            assert mid in [row["id"] for row in rows]
+            assert not sm.is_model_loaded(embedder)
+        finally:
+            release.set()
+        loading.result(timeout=3)
+    assert sm.is_model_loaded(embedder)
+    assert sm.SemanticEmbedder.instance() is embedder
+    model.eval.assert_called_once()
+
+
+def test_cold_instance_does_not_probe_hardware(monkeypatch):
+    from src.services import semantic_memory as sm
+    monkeypatch.setattr(sm.SemanticEmbedder, "_instance", None)
+    detect = MagicMock(return_value="cpu")
+    monkeypatch.setattr(sm, "_pick_device", detect)
+    assert not sm.is_model_loaded()
+    detect.assert_not_called()
+
+
+def test_failed_device_setup_does_not_publish_partial_model(monkeypatch, tmp_path):
+    from src.services import semantic_memory as sm
+    monkeypatch.setattr(sm, "_pick_device", lambda: "cpu")
+    factories = MagicMock()
+    first, second = MagicMock(), MagicMock()
+    first.to.side_effect = RuntimeError("device")
+    factories.AutoModel.from_pretrained.side_effect = [first, second]
+    monkeypatch.setitem(sys.modules, "transformers", factories)
+    monkeypatch.setitem(sys.modules, "torch", MagicMock())
+    embedder = sm.SemanticEmbedder(tmp_path)
+    with pytest.raises(RuntimeError, match="device"):
+        embedder._ensure_loaded()
+    assert not sm.is_model_loaded(embedder)
+    embedder._ensure_loaded()
+    assert sm.is_model_loaded(embedder) and embedder._model is second
+    second.eval.assert_called_once()

@@ -61,7 +61,9 @@ class SemanticEmbedder:
         self.model_dir = model_dir or _model_dir()
         self._tokenizer = None
         self._model = None
-        self._device = _pick_device()
+        self._device = None
+        # 获取单例和实际加载必须分锁，前台才能在预热期间立即走词法检索。
+        self._load_lock = threading.Lock()
 
     @classmethod
     def instance(cls, model_dir=None):
@@ -77,16 +79,19 @@ class SemanticEmbedder:
     def _ensure_loaded(self):
         if self._model is not None:
             return
-        with self._lock:
+        with self._load_lock:
             if self._model is not None:
                 return
-            import torch
             from transformers import AutoModel, AutoTokenizer
-            self._tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
-            self._model = AutoModel.from_pretrained(self.model_dir)
-            self._model.to(self._device)
-            self._model.eval()
-            torch.set_grad_enabled(False)
+            device = _pick_device()
+            tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
+            model = AutoModel.from_pretrained(self.model_dir)
+            model.to(device)
+            model.eval()
+            # is_model_loaded 以 _model 为就绪标志。失败可重试，不能暴露半初始化状态。
+            self._tokenizer = tokenizer
+            self._device = device
+            self._model = model
 
     def encode(self, texts):
         """→ np.float32 (n, 1024), L2 归一化(BGE-M3 dense = CLS 归一化)"""
@@ -102,10 +107,12 @@ class SemanticEmbedder:
             if self._device != "cpu":
                 enc = {k: (v.to(self._device) if hasattr(v, "to") else v)
                        for k, v in enc.items()}
-            out = self._model(**enc)
-            cls = out.last_hidden_state[:, 0]
-            cls = torch.nn.functional.normalize(cls, dim=-1)
-            chunks.append(cls.cpu().numpy().astype("float32"))
+            # 预热线程与使用线程不同，梯度开关要作用在本次推理上。
+            with torch.no_grad():
+                out = self._model(**enc)
+                cls = out.last_hidden_state[:, 0]
+                cls = torch.nn.functional.normalize(cls, dim=-1)
+                chunks.append(cls.cpu().numpy().astype("float32"))
         if not chunks:
             return np.zeros((0, _DIM), "float32")
         return np.concatenate(chunks, axis=0)
