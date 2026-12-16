@@ -195,6 +195,7 @@ class GraphCabinMixin:
 
     def _graph_on_persona(self, persona_name: str):
         self._refresh_ambient_qss()
+        self._refresh_status_strip()
         if getattr(self, "_memory_open", False):
             self._sync_memory_page()
 
@@ -275,6 +276,7 @@ class GraphCabinMixin:
             header_layout.addWidget(strip)
         else:
             strip.setParent(self._ambient_root)
+        self._strip_attached = True
         strip.show()
         self._refresh_status_strip()
 
@@ -323,7 +325,10 @@ class GraphCabinMixin:
         except Exception:
             vals["mood"].setText("—")
         try:
-            lp = getattr(cm._get_proactive(name), "_last_proactive", None)
+            # 状态条只读上次投递时间，不能为它启动完整主动系统和 OCR 依赖。
+            from ..services.proactive_system import ProactiveSystem
+            active = getattr(cm, "_proactive_systems", {}).get(name)
+            lp = (active or ProactiveSystem(name)).last_proactive_at()
             vals["proactive"].setText(
                 lp.strftime("%H:%M") if lp else "还没主动过")
             hot = lp is not None

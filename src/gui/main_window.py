@@ -95,7 +95,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         # 管理器
         self.config_manager = ConfigManager()
         self.persona_manager = PersonaManager()
-        self.api_client = APIClient(self.config_manager)
+        self.api_client = APIClient(self.config_manager, defer_clients=True)
         self.chat_manager = ChatManager(self.api_client, self.persona_manager, self.config_manager)
         self.notification_service = NotificationService(self.config_manager)
 
@@ -1268,8 +1268,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
         if key_path in ("voice.gpt_sovits_enabled", "voice.tts_enabled"):
             self._configure_gpt_runtime()
         if key_path.startswith("api."):
-            # 模型名 / 端点 / key 一改就得重建 SDK 客户端：它们是在
-            # APIClient.__init__ 里按当时的配置快照构造的，不重建则改了设置
+            # 模型名 / 端点 / key 一改就得重建 SDK 客户端，不重建则改了设置
             # 也要重启才生效（旧版只有 key 有 update_api_keys 一条窄路，
             # 模型名与 base_url 根本没有落地通道）。
             try:
@@ -1864,6 +1863,7 @@ class MainWindow(HistoryPanelMixin, BackgroundWiringMixin, QqPanelMixin, Persona
 
         def _check():
             try:
+                self.api_client._ensure_clients()
                 provider = self.api_client._resolve_provider()
                 available = self.api_client.is_available(provider)
                 if available:

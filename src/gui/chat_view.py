@@ -329,7 +329,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
         # ── 角色 Chibi 头像（桌宠组件）──
         # v3：它挤在输入框左边，把"写东西"这件事和"看小人"混在同一行。
         # 桌宠本身是独立浮层（pet_overlay），这里这个只是缩略装饰 —— 收起。
-        self.chibi_label = ChibiPet(size=48)
+        self.chibi_label = ChibiPet(parent=self, size=48)
         self.chibi_label.hide()
 
         # ── 输入框 ──
@@ -691,8 +691,7 @@ class ChatView(ChatComposerMixin, ChatHistoryMixin, QWidget):
                 continue
             btn.setVisible(vis)
         # ⚠️ v3: chibi 已从输入行撤出（桌宠本体是独立浮层 pet_overlay）。
-        # 这里**必须**保持它永远隐藏 —— 它没有 parent，一旦 setVisible(True)
-        # 就变成一个 48×48 的无边框游离顶层窗，浮在桌面中央（2026-11-02 实测）。
+        # 由本视图持有，防止切换时 show() 创建顶层窗；不占输入行布局。
         chibi = getattr(self, "chibi_label", None)
         if chibi is not None and not chibi.isHidden():
             chibi.hide()

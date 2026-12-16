@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+import threading
 import time
 from typing import List
 from enum import Enum
@@ -131,45 +132,58 @@ def _system_context(base_prompt, messages):
 class APIClient:
     """API 客户端"""
 
-    def __init__(self, config_manager):
+    def __init__(self, config_manager, *, defer_clients=False):
         self.config_manager = config_manager
         self.claude_client = None
         self.openai_client = None
         self.deepseek_client = None
         self._semaphore = asyncio.Semaphore(3)  # 最多 3 个并发请求
-        self._initialize_clients()
+        self._client_lock = threading.RLock()
+        self._clients_pending = True
+        if not defer_clients:
+            self._initialize_clients()
+
+    def _ensure_clients(self):
+        # 首条消息与后台健康检查可能来自不同的事件循环。
+        with self._client_lock:
+            if self._clients_pending:
+                self._initialize_clients()
 
     def _initialize_clients(self):
-        cfg = self.config_manager.config
-        claude_key = self.config_manager.get_api_key("claude")
-        if claude_key:
-            try:
-                import anthropic
-                kw = {"api_key": claude_key}
-                if cfg.claude_base_url:
-                    kw["base_url"] = cfg.claude_base_url
-                self.claude_client = anthropic.AsyncAnthropic(**kw)
-            except Exception as e:
-                logger.warning(f"初始化Claude客户端失败: {e}")
+        with self._client_lock:
+            self._clients_pending = True
+            self.claude_client = self.openai_client = self.deepseek_client = None
+            cfg = self.config_manager.config
+            claude_key = self.config_manager.get_api_key("claude")
+            if claude_key:
+                try:
+                    import anthropic
+                    kw = {"api_key": claude_key}
+                    if cfg.claude_base_url:
+                        kw["base_url"] = cfg.claude_base_url
+                    self.claude_client = anthropic.AsyncAnthropic(**kw)
+                except Exception as e:
+                    logger.warning(f"初始化Claude客户端失败: {e}")
 
-        openai_key = self.config_manager.get_api_key("openai")
-        if openai_key:
-            try:
-                import openai
-                kw = {
-                    "api_key": openai_key,
-                    "timeout": cfg.request_timeout,
-                    "max_retries": cfg.max_retries,
-                }
-                if cfg.openai_base_url:
-                    kw["base_url"] = cfg.openai_base_url
-                self.openai_client = openai.AsyncOpenAI(**kw)
-            except Exception as e:
-                logger.warning(f"初始化OpenAI客户端失败: {e}")
+            openai_key = self.config_manager.get_api_key("openai")
+            if openai_key:
+                try:
+                    import openai
+                    kw = {
+                        "api_key": openai_key,
+                        "timeout": cfg.request_timeout,
+                        "max_retries": cfg.max_retries,
+                    }
+                    if cfg.openai_base_url:
+                        kw["base_url"] = cfg.openai_base_url
+                    self.openai_client = openai.AsyncOpenAI(**kw)
+                except Exception as e:
+                    logger.warning(f"初始化OpenAI客户端失败: {e}")
 
-        deepseek_key = self.config_manager.get_api_key("deepseek")
-        if deepseek_key:
-            self._init_deepseek(deepseek_key)
+            deepseek_key = self.config_manager.get_api_key("deepseek")
+            if deepseek_key:
+                self._init_deepseek(deepseek_key)
+            self._clients_pending = False
 
     def _init_deepseek(self, api_key: str):
         """DeepSeek 走 OpenAI 兼容端点。
@@ -193,8 +207,13 @@ class APIClient:
         except Exception as e:
             logger.warning(f"初始化DeepSeek客户端失败: {e}")
 
-    async def initialize_async(self):
-        pass
+    async def initialize_async(self, provider=None):
+        if not getattr(self, "_clients_pending", False):
+            return
+        if provider == APIProvider.LOCAL or (
+                provider is None and self.config_manager.config.default_provider == "local"):
+            return
+        await asyncio.to_thread(self._ensure_clients)
 
     def is_available(self, provider: APIProvider) -> bool:
         if provider == APIProvider.CLAUDE:
@@ -234,6 +253,7 @@ class APIClient:
 
     async def chat_stream(self, messages, persona, provider=None,
                           is_game_mode=False, is_call_mode=False, scene=None):
+        await self.initialize_async(provider)
         if provider is None:
             provider = self._resolve_provider()
 
@@ -574,6 +594,7 @@ class APIClient:
             return await self._chat_inner(messages, persona, provider, is_game_mode, scene)
 
     async def _chat_inner(self, messages, persona, provider, is_game_mode, scene=None) -> str:
+        await self.initialize_async(provider)
         if provider is None:
             provider = self._resolve_provider()
         if scene is None:
@@ -627,6 +648,8 @@ class APIClient:
     def tool_calling_supported(self, provider=None) -> bool:
         """当前 provider 是否支持 `chat_tools`。后台任务用它做预检。"""
         if provider is None:
+            if getattr(self, "_clients_pending", False):
+                return self.config_manager.config.default_provider in ("deepseek", "openai")
             try:
                 provider = self._resolve_provider()
             except Exception:
@@ -646,6 +669,7 @@ class APIClient:
         工具表用 OpenAI 的 function calling 形状（`src.tools.ToolSpec.to_openai`
         产出的就是），DeepSeek / OpenAI / Ollama 都吃这一套。
         """
+        await self.initialize_async(provider)
         if provider is None:
             provider = self._resolve_provider()
 

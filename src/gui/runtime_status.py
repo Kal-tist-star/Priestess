@@ -5,6 +5,8 @@ def backend_status(api_client):
     from ..core.api_client import APIProvider
     provider = api_client.config_manager.config.default_provider
     if provider != "local":
+        if getattr(api_client, "_clients_pending", False) is True:
+            return "loading", f"云端服务：{provider} 正在准备"
         available = api_client.is_available(APIProvider(provider))
         return ("ready", f"云端服务：{provider} 已配置") if available else (
             "error", f"云端服务：{provider} 未配置")

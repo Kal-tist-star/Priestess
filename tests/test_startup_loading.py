@@ -319,3 +319,77 @@ def test_mainwindow_status_uses_selected_backend(monkeypatch):
     window.status_dot.set_status.assert_called_once_with("ready")
     assert "openai 已配置" in window.status_dot.setToolTip.call_args.args[0]
     window._graph_on_status_tick.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["chat", "stream", "tools"])
+def test_first_desktop_request_prepares_cloud_off_loop(monkeypatch, mode):
+    from test_request_context import make_api
+    from src.core.api_client import APIClient
+    from src.models.persona import Persona
+    from src.gui.runtime_status import backend_status
+
+    fake, calls, _ = make_api(monkeypatch)
+    fake.config_manager.config.default_provider = "openai"
+    threads = []
+
+    def factory(**kwargs):
+        threads.append(threading.get_ident())
+        return fake.openai_client
+
+    fake.config_manager.get_api_key = lambda name: "synthetic" if name == "openai" else ""
+    fake.config_manager.config.openai_base_url = ""
+    monkeypatch.setitem(sys.modules, "openai", NS(AsyncOpenAI=factory))
+    api = APIClient(fake.config_manager, defer_clients=True)
+    assert backend_status(api)[0] == "loading"
+    assert threads == []
+    persona = Persona(name="测试", description="测试", system_prompt="测试")
+
+    async def run():
+        if mode == "stream":
+            return "".join([t async for t in api.chat_stream([], persona, scene="extract")])
+        if mode == "tools":
+            return (await api.chat_tools([], persona, [])).text
+        return await api.chat([], persona, scene="extract")
+
+    assert asyncio.run(run()) == "收到。"
+    assert len(calls) == len(threads) == 1 and threads[0] != threading.get_ident()
+    assert backend_status(api)[0] == "ready"
+
+
+def test_desktop_initialization_survives_cancel_and_configuration_refresh(monkeypatch):
+    from src.core.api_client import APIClient, APIProvider
+
+    started, release = threading.Event(), threading.Event()
+    builds = []
+
+    def factory(**kwargs):
+        builds.append(kwargs["api_key"])
+        started.set()
+        assert release.wait(4)
+        return object()
+
+    monkeypatch.setitem(sys.modules, "openai", NS(AsyncOpenAI=factory))
+    cfg = NS(config=NS(default_provider="deepseek", deepseek_base_url="",
+                       request_timeout=2, max_retries=1),
+             get_api_key=lambda name: "synthetic" if name == "deepseek" else "")
+    api = APIClient(cfg, defer_clients=True)
+
+    async def run():
+        await api.initialize_async(APIProvider.LOCAL)
+        assert not builds
+        first = asyncio.create_task(api.initialize_async())
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            second = asyncio.create_task(api.initialize_async())
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        finally:
+            release.set()
+        await second
+
+    asyncio.run(run())
+    assert len(builds) == 1 and api.is_available(APIProvider.DEEPSEEK)
+    cfg.get_api_key = lambda _: ""
+    api._initialize_clients()
+    assert len(builds) == 1 and not api.is_available(APIProvider.DEEPSEEK)
