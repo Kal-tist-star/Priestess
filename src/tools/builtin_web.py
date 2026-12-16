@@ -310,6 +310,12 @@ async def _search(args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
     query = str(args.get("query") or "").strip()[:_MAX_QUERY_CHARS]
     if not query:
         return ToolResult.fail("query 是空的：告诉我搜什么关键词。")
+    # 对话内的主动搜索、工具和旧搜索指令共用一次机会。独立工具调用不受影响。
+    state = ctx.extras.get("reply_tool_state")
+    if state is not None:
+        if state.get("searched"):
+            return ToolResult.fail("这轮已经查过了，请根据已有信息回答，不确定时直接说明。")
+        state["searched"] = True
     hits, note = await search_web(query)
     if not hits:
         return ToolResult.fail(f"现在搜不了「{query}」（{note}）。"

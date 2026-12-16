@@ -129,6 +129,7 @@ async def reply_with_tools(cm, persona_copy, api_messages, *, generation=None, t
             extras={
                 "storage": getattr(cm, "storage", None),
                 "profile_sync": _profile_sync,
+                "reply_tool_state": tool_state,
                 # 只有桌面主窗会挂这个回调；QQ/core 没有，confirm 级任务
                 # 在那边创建会 fail closed。
                 "future_task_policy_confirm": getattr(

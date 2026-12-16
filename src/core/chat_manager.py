@@ -35,6 +35,24 @@ from .chat_parts.post_reply_fanout import PostReplyFanoutMixin
 logger = get_logger(__name__)
 
 
+SEARCH_TIMEOUT_SECONDS = 10
+
+
+async def _await_search(search, text: str, persona_name: str) -> str:
+    """线程只做只读查询。超时或取消后不再消费迟到结果。"""
+    check_reply_cancelled()
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(search, text, persona_name), timeout=SEARCH_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        logger.warning("搜索未完成，继续本轮回复 (%s)", type(error).__name__)
+        result = ""
+    check_reply_cancelled()
+    return result
+
+
 def _should_search(text: str) -> bool:
 
     """判断用户消息是否需要搜索——只在用户明确索取实时/事实信息时触发
@@ -795,7 +813,11 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
         # 主动搜索：检测用户是否在问需要实时信息的问题
 
-        search_context = _proactive_search(last_user_msg.content, persona.name)
+        search_triggered = _should_search(last_user_msg.content)
+        # 即使主动搜索超时，仍占用本轮唯一的查询机会，不能由模型再触发一次。
+        searched = search_triggered and len(_extract_search_query(last_user_msg.content)) >= 3
+        search_context = (await _await_search(_proactive_search, last_user_msg.content, persona.name)
+                          if searched else "")
 
         if search_context:
 
@@ -936,9 +958,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
         # 只在用户明确索取实时信息时提示AI可以搜索
 
-        search_triggered = _should_search(last_user_msg.content)
-
-        if search_triggered:
+        if search_triggered and not searched:
 
             api_messages[-1] = dict(api_messages[-1])
 
@@ -973,7 +993,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             # 局部 import 是刻意的 —— 工具层是可选的，装不上也要能聊天。
             from .tool_reply import reply_with_tools
 
-            tool_state = {}
+            tool_state = {"searched": True} if searched else {}
             response_text = await reply_with_tools(
                 self, persona_copy, api_messages, tool_state=tool_state,
                 **({"generation": _generation} if _generation is not None else {}))
@@ -994,7 +1014,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
             _search_match = _re.search(r'\[搜索[:：](.+?)\]', response_text)
 
-            if _search_match:
+            if _search_match and not tool_state.get("searched"):
 
                 query = _search_match.group(1).strip()
 
@@ -1002,7 +1022,7 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
                     from ..services.search_service import search_and_summarize
 
-                    search_result = search_and_summarize(query, persona.name)
+                    search_result = await _await_search(search_and_summarize, query, persona.name)
 
                     if search_result and "不可用" not in search_result:
 
@@ -1031,6 +1051,12 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                     logger.warning(f"搜索失败: {e}")
 
 
+
+            if _search_match:
+                # 无结果、补答重复标签时也不能把内部指令交给用户。
+                response_text = _re.sub(r"\[搜索[:：][^\]]*\]", "", response_text).strip()
+                if not response_text:
+                    response_text = "这次没查到能确认的结果。"
 
             # 人设风格检查：只记录，不重写（2026-10-27 去脚本化）。
             try:

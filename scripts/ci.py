@@ -342,6 +342,7 @@ FAST = (
 
 # ── 慢档: 建真窗口 / 跑动画 / 拍像素, 单文件 3~80s ─────────────────────────
 KNOWN_SLOW = (
+    "test_search_responsiveness.py",  # 真实线程、取消和 SQLite 跨会话检查
     "test_quality_report.py",  # 3G 离线报告，SQLite 快照及跨进程命令行检查
     "test_sticker_scene.py",  # 双端合成图、Qt 输入、SQLite 及模拟 QQ 投递
     "test_memory_feedback.py",
