@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import tempfile
+from functools import lru_cache
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -986,26 +987,28 @@ def _object_name_producers(sources):
     return out
 
 
+@lru_cache(maxsize=512)
+def _imported_names(src):
+    """按源码内容复用导入名，避免每查一个模块都重建整仓 AST。"""
+    names = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.ImportFrom):
+            names.add((node.module or "").split(".")[-1])
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.name.split(".")[-1] for alias in node.names)
+    return frozenset(names)
+
+
 def _importers_of(sources, module: str):
     """哪些文件 **import** 了这个模块(按模块基名匹配) —— 注释里提一句不算
 
     (inventory.py 的"零引用"启发式是纯字符串匹配, 所以它判不出 persona_view 这类
     "只在注释里被点名"的死文件; 这里按 Import/ImportFrom 节点判, 才算数。)
     """
-    import ast
     self_files = {rel for rel, _ in sources
                   if os.path.basename(rel) == module + ".py"}
-    hits = []
-    for rel, src in sources:
-        for node in ast.walk(ast.parse(src)):
-            mods = []
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                mods = [(node.module or "")] + [a.name for a in node.names]
-            if any(m.split(".")[-1] == module for m in mods):
-                hits.append(rel)
-    return sorted({h for h in hits if h not in self_files})
+    return sorted({rel for rel, src in sources
+                   if module in _imported_names(src) and rel not in self_files})
 
 
 def test_every_contract_has_a_reachable_producer():
