@@ -1,5 +1,6 @@
 """跨日跟进、桌面与 QQ 争用，以及真实 outbox 的投递确认。"""
 import asyncio
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Barrier
@@ -29,6 +30,20 @@ def state(tmp_path, monkeypatch):
         memory = episodic_memory.EpisodicMemory(PERSONA)
         return proactive_system.ProactiveSystem(PERSONA, episodic_memory=memory)
     return make
+
+
+def test_followup_refresh_after_atomic_replace_with_same_mtime(state):
+    desktop, qq = state(), state()
+    memory = desktop._episodic
+    now = datetime.now()
+    memory.observe_follow_up("我明天面试，最怕开场卡住", now)
+    path = memory._persistence_path
+    timestamp = int(now.timestamp())
+    os.utime(path, (timestamp, timestamp))
+    assert qq._check_follow_up(now + timedelta(days=3))
+    memory.observe_follow_up("又延期了", now + timedelta(hours=1))
+    os.utime(path, (timestamp, timestamp))
+    assert not qq._check_follow_up(now + timedelta(days=3))
 
 
 def test_reschedule_and_unknown_time_propagate_across_instances(state):

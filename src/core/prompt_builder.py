@@ -3,6 +3,7 @@
 只有进入提示词的 SQL 行才交给证据面板和使用计数。
 """
 
+import re
 from datetime import datetime
 from typing import Optional
 from ..utils.logger import get_logger
@@ -609,6 +610,8 @@ class PromptBuilder:
                     if row.get("category") == SLANG_CATEGORY:
                         trace["blocked"].append(
                             {"id": row.get("id"), "reason": "slang"})
+                    elif _expired_code(row, user_query, datetime.now()):
+                        trace["blocked"].append({"id": row.get("id"), "reason": "expired"})
                     elif (row.get("kind") == "fact"
                           and row.get("user_msg", "").strip().rstrip("。") in profile_facts):
                         trace["blocked"].append({"id": row.get("id"), "reason": "duplicate"})
@@ -799,6 +802,24 @@ class PromptBuilder:
             audit["style_tail"] = style_tail_applied
 
         return prompt
+
+
+def _expired_code(row, query, now):
+    """当天有效的旧码不能回答当前取码请求。历史回顾仍可查原话。"""
+    if not re.search(r"取件码|取餐码|提货码|取货码", query or ""):
+        return False
+    if re.search(r"之前|以前|上次|当时|昨天|那天|旧码|历史", query):
+        return False
+    text = row.get("user_msg") or ""
+    if not re.search(r"(取件码|取餐码|提货码|取货码).{0,24}(?:今晚失效|今天过期|当天有效|今天有效|仅限今天|今晚过期|今天失效)", text):
+        return False
+    try:
+        ts = datetime.fromisoformat(str(row.get("timestamp")))
+    except ValueError:
+        return True
+    if ts.tzinfo:
+        now = now.astimezone(ts.tzinfo)
+    return ts.date() < now.date()
 
 
 def _memory_age_days(ts: str, now: datetime) -> float:

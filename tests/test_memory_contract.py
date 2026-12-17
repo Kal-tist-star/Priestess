@@ -74,6 +74,28 @@ def test_old_low_significance_is_marked_uncertain():
     assert "这条没把握" in out
 
 
+def test_expired_code_cannot_answer_current_query(monkeypatch, memory_prompt_base):
+    from unittest.mock import Mock
+    from src.core.prompt_builder import PromptBuilder
+    from src.services.memory_retriever import HybridMemoryRetriever
+
+    old = _row(90, .9, id=7, user_msg="四号柜，取件码5271，今晚失效。", ai_msg="记住了5271")
+    fresh = _row(0, .5, id=8, user_msg="取件码7390，今天有效。", ai_msg="好",
+                 timestamp=datetime.now().isoformat())
+    monkeypatch.setattr(HybridMemoryRetriever, "retrieve_with_trace",
+                        lambda *a, **kw: dict(rows=[old, fresh], trace={"blocked": []}))
+    evidence = {}
+    def ask(q):
+        return PromptBuilder.build(memory_prompt_base, "银狼", user_query=q, storage=Mock(),
+                                   reply_evidence=evidence)
+
+    assert "5271" in ask("以前四号柜那次取件码是多少？")
+    out = ask("我今天的取件码是多少？")
+    assert "5271" not in out and "7390" in out
+    assert evidence["memory_ids"] == [8]
+    assert dict(id=7, reason="expired") in evidence["memory_trace"]["blocked"]
+
+
 def test_recent_or_important_is_not_marked_uncertain():
     out_new = format_related_memories([_row(1, 0.3)], now=NOW)
     out_hi = format_related_memories([_row(90, 0.9)], now=NOW)

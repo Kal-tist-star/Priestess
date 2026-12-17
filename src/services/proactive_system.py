@@ -23,7 +23,7 @@ import json
 import random
 import re
 from uuid import uuid4
-from ..utils.state_lock import locked_state
+from ..utils.state_lock import locked_state, state_signature
 from datetime import datetime, timedelta
 from typing import Optional
 from ..utils.path_utils import data_root
@@ -84,7 +84,7 @@ class ProactiveSystem:
         self._persistence_path = (
             data_root() / "memories" / f"{persona}_proactive.json"
         )
-        self._file_sig: Optional[int] = None
+        self._file_sig: Optional[tuple[int, int, int]] = None
         self._load()
 
     def _refresh(self) -> None:
@@ -94,7 +94,7 @@ class ProactiveSystem:
         进程内成立 —— 两边各发一条，她就会连着刷两次。文件比内存新就重读。
         """
         try:
-            sig = self._persistence_path.stat().st_mtime_ns
+            sig = state_signature(self._persistence_path)
         except OSError:
             return
         if sig != self._file_sig:
@@ -785,7 +785,7 @@ class ProactiveSystem:
             self._file_sig = None
             return
         try:
-            sig = self._persistence_path.stat().st_mtime_ns
+            sig = state_signature(self._persistence_path)
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._data = data if isinstance(data, dict) else {}
@@ -831,7 +831,7 @@ class ProactiveSystem:
             save_json_atomic(self._persistence_path, data)
             self._data = data
             try:
-                self._file_sig = self._persistence_path.stat().st_mtime_ns
+                self._file_sig = state_signature(self._persistence_path)
             except OSError:
                 self._file_sig = None
         except OSError:

@@ -289,19 +289,18 @@ class APIClient:
                 for sep in _SENTENCE_ENDS:
                     idx = buf.find(sep)
                     if idx != -1:
-                        sentence = buf[:idx + len(sep)].strip()
-                        buf = buf[idx + len(sep):]
-                        if sentence and len(sentence) > 1:
-                            yield sentence
+                        # 下游原样拼接，分隔符和单字也是正文。清理留给完整回复。
+                        end = idx + len(sep)
+                        sentence, buf = buf[:end], buf[end:]
+                        yield sentence
                         found = True
                         break
                 if not found:
                     break
-        remaining = buf.strip()
-        logger.debug(f"[API] Stream done: {total_chars} total chars, remaining='{remaining[:60]}'")
-        if remaining:
-            yield remaining
-        else:
+        logger.debug("[API] Stream done: %d total chars", total_chars)
+        if buf:
+            yield buf
+        if not total_chars:
             logger.warning("[API] No content in response!")
 
     async def _stream_raw(self, messages, persona, max_tokens, provider, scene="base"):

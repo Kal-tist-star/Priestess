@@ -361,6 +361,38 @@ def test_failed_plain_fallback_is_not_started_twice(tmp_path, monkeypatch, strea
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("second", ["纸船修理铺", ""])
+def test_empty_completion_retries_once_before_commit(tmp_path, monkeypatch, streaming, second):
+    cm = make_manager(tmp_path, monkeypatch)
+    monkeypatch.setattr("src.tools.spec.tools_enabled", lambda: False)
+    monkeypatch.setattr(cm, "_run_post_reply_fanout", MagicMock())
+    monkeypatch.setattr(cm, "_route_reply_outbound", MagicMock())
+    chat = AsyncMock(side_effect=[second] if streaming else ["", second])
+
+    async def stream(**kwargs):
+        yield "  "
+
+    cm.api_client = NS(chat=chat, chat_stream=stream)
+
+    async def run():
+        if streaming:
+            events = [event async for event in cm.get_ai_response_events(is_call_mode=False)]
+            return events[-1].message
+        return await cm.get_ai_response()
+
+    message = asyncio.run(run())
+    assert chat.await_count == (1 if streaming else 2)
+    assert cm._run_post_reply_fanout.call_count == int(bool(second))
+    assert cm._route_reply_outbound.call_count == int(bool(second))
+    if second:
+        assert message.content == second
+        assert message.metadata["postprocess_trace"]["retry_count"] == 1
+    else:
+        assert message.metadata["is_error"]
+    assert all(m.content != "[AI回复为空]" for m in cm.storage.load_session("a").messages)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
 def test_failed_save_prevents_success_fanout_and_outbound(tmp_path, monkeypatch, streaming):
     win = window(tmp_path, monkeypatch, stream=streaming)
     cm = win.chat_manager

@@ -945,6 +945,13 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
         if (policy.short and allow_style and intent_result["intent"] == "chat"
                 and not preference_hint and not affect.gentle):
             style_hint += "\n[这轮闲聊可以简短些，按对方需要说完整。]"
+        query = last_user_msg.content.rstrip()
+        if (evidence.get("memory_ids") and not search_triggered
+                and any(word in query for word in ("现在", "目前", "还记得"))
+                and any(word in query for word in ("谁", "什么", "哪", "多少", "几", "还记得"))
+                and intent_result["intent"] not in ("vent", "tease", "comfort")):
+            style_hint += ("\n[核对近况时，用自己的口气只答问到的那件事，按本人最后确认的说。"
+                           "不知道就直说。省去旧值、旁人的信息、无关细节和对他记性的评价，别猜他问过几次。]")
         api_messages[-1]["content"] += style_hint
 
 
@@ -984,7 +991,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
             # 生成口在 tool_reply 里：有工具走工具循环，任何异常退回纯文本。
             # 局部 import 是刻意的 —— 工具层是可选的，装不上也要能聊天。
-            from .tool_reply import reply_with_tools
+            from .tool_reply import reply_with_tools, plain_reply
+            from ..utils.text_cleaner import extract_pet_emotion
 
             tool_state = {"searched": True} if searched else {}
             response_text = await reply_with_tools(
@@ -996,6 +1004,19 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
             # 搜索补答会替换本轮正文和清理指标。只对最终生成结果做重复检查。
             post_trace = {"retry_count": 0}
+            # 提供商可能正常结束却没有正文。只补一次纯文本，不重复执行工具或已朗读的内容。
+            if not extract_pet_emotion(response_text or "")[0].strip():
+                if not tool_state and not (_generation and _generation.has_spoken):
+                    post_trace.update(retry_count=1, empty_retry=True)
+                    retry = copy.copy(persona_copy)
+                    retry.system_prompt += "\n上一条没有正文。直接回复对方最后一句，保留对方指定的格式。"
+                    if self._is_local:
+                        retry.local_system_prompt = retry.system_prompt
+                    context = self._fit_context(api_messages, retry.system_prompt, retry)
+                    response_text = await plain_reply(self, retry, context)
+                    check_reply_cancelled()
+                if not extract_pet_emotion(response_text or "")[0].strip():
+                    raise ValueError("模型没有返回正文")
 
             response_text = de_ai.process(response_text, persona=persona.name, mood=mood_engine.mood, trace=post_trace)
 
@@ -1031,7 +1052,6 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
 
                                 "content": f"[系统搜索结果]\n{search_result}\n\n如果搜索结果和对话有关就用它回复，无关就忽略它继续聊。"})
 
-                            from .tool_reply import plain_reply
                             response_text = await plain_reply(
                                 self, persona_copy, api_messages, generation=_generation)
 
@@ -1070,7 +1090,8 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
                     detector=detector, user=last_user_msg.content, processor=de_ai,
                     action_threshold=policy.action_threshold,
                     mood=mood_engine.mood, generation=_generation,
-                    restricted=bool(tool_state or _search_match or search_context or search_triggered
+                    restricted=bool(post_trace["retry_count"] or tool_state or _search_match
+                                    or search_context or search_triggered
                                     or intent_result["intent"] == "correct"))
             except Exception:
                 check_reply_cancelled()
@@ -1085,7 +1106,6 @@ class ChatManager(ReplyScopeMixin, ServiceGettersMixin, ContactViewMixin, GameMi
             # 全程干净, 情绪只活在 metadata 里, 微信一行都不用改。
 
             from ..services.sticker_service import limit_reply_stickers
-            from ..utils.text_cleaner import extract_pet_emotion
             limited = limit_reply_stickers(response_text, allow_stickers,
                                             offered=sticker_candidates, persona=persona.name)
             if limited != response_text and not extract_pet_emotion(limited)[0].strip():

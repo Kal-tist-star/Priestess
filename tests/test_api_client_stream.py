@@ -6,6 +6,24 @@ import pytest
 from src.core import api_client
 
 
+@pytest.mark.fast
+def test_stream_preserves_paragraphs_short_replies_and_spaces(monkeypatch):
+    ac = api_client.APIClient.__new__(api_client.APIClient)
+    raw = "嗯\n\n说没就没\n\n骂吧 我先听着。\nWait. OK! 好？"
+
+    async def run(chunks):
+        async def stream(*args):
+            for chunk in chunks:
+                yield chunk
+
+        monkeypatch.setattr(ac, "_stream_raw", stream)
+        return "".join([s async for s in ac._stream_sentences([], None, 100, None)])
+
+    for cut in range(len(raw) + 1):
+        assert asyncio.run(run([raw[:cut], raw[cut:]])) == raw
+    assert asyncio.run(run(raw)) == raw
+
+
 class _FakeChunk:
     def __init__(self, content):
         self.choices = [SimpleNamespace(delta=SimpleNamespace(content=content))]

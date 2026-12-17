@@ -20,7 +20,7 @@ from typing import List, Optional
 from ..models.emotion_state import EmotionState
 from ..utils.path_utils import data_root
 from ..utils.contact_ids import persona_scoped_path
-from ..utils.state_lock import locked_state
+from ..utils.state_lock import locked_state, state_signature
 
 logger = logging.getLogger(__name__)
 
@@ -705,7 +705,7 @@ class EpisodicMemory:
 
     def _refresh(self):
         try:
-            signature = self._persistence_path.stat().st_mtime_ns
+            signature = state_signature(self._persistence_path)
         except OSError:
             return
         if getattr(self, "_file_sig", None) != signature:
@@ -717,7 +717,7 @@ class EpisodicMemory:
         if not self._persistence_path.exists():
             return
         try:
-            self._file_sig = self._persistence_path.stat().st_mtime_ns
+            self._file_sig = state_signature(self._persistence_path)
             with open(self._persistence_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._episodes = [Episode.from_dict(ep) for ep in data.get("episodes", [])]
@@ -737,7 +737,7 @@ class EpisodicMemory:
             # 原子写：tmp + fsync + os.replace（见 utils/atomic_json.py）
             from ..utils.atomic_json import save_json_atomic
             save_json_atomic(self._persistence_path, data)
-            self._file_sig = self._persistence_path.stat().st_mtime_ns
+            self._file_sig = state_signature(self._persistence_path)
         except OSError:
             self._file_sig = None
             raise

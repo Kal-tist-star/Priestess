@@ -15,6 +15,12 @@ _locks = {}
 _held = threading.local()
 
 
+def state_signature(path: Path) -> tuple[int, int, int]:
+    """原子替换可能保留相同修改时间，同时比较文件标识和大小。"""
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
 @contextmanager
 def state_lock(path, timeout=10.0):
     raw = str(path)

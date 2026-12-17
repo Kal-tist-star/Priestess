@@ -65,6 +65,32 @@ def test_last_message_carries_current_conversation_intent(
     assert expected_hint in sent[0]
 
 
+@pytest.mark.parametrize(("query", "ids", "expected"), [
+    ("我的对接人现在是谁", [1], True),
+    ("还记得我家猫的名字吗？", [1], True),
+    ("我的对接人现在是谁？", [], False),
+    ("我现在下班了，今天好累。", [1], False),
+])
+def test_memory_question_hint_is_scoped(tmp_path, monkeypatch, query, ids, expected):
+    cm = make_manager(tmp_path, monkeypatch)
+    cm.add_user_message(query)
+    sent = []
+
+    def build(*args, reply_evidence, **kwargs):
+        reply_evidence["memory_ids"] = ids
+        return "提示"
+
+    async def capture(_, persona, messages, **kwargs):
+        sent.append(messages[-1]["content"])
+        return "收到。"
+
+    monkeypatch.setattr(cm, "_build_full_system_prompt", build)
+    monkeypatch.setattr(cm, "_run_post_reply_fanout", MagicMock())
+    monkeypatch.setattr("src.core.tool_reply.reply_with_tools", capture)
+    asyncio.run(cm.get_ai_response())
+    assert len(sent) == 1 and ("按本人最后确认" in sent[0]) is expected
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_reply_keeps_original_session_and_contact(tmp_path, monkeypatch, stream):
     cm = make_manager(tmp_path, monkeypatch)
