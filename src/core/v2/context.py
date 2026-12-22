@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from .domain import TurnContext, Appraisal
 from .speech_profiles import style_guidance
 from .memory_v21 import time_of
+from .cognition import GUIDANCE, META_GUIDANCE, continuity_guidance
 
 MAX_SYSTEM_CHARS = 4600
 MAX_HISTORY_CHARS = 10500
@@ -60,7 +61,7 @@ def _persona_style(turn: TurnContext, app: Appraisal) -> str:
         voice+="在用户已接受的称呼和玩笑范围内自然随意；熟悉不是控制权，不假装经历共同事件。"
     return voice
 
-def assemble(turn: TurnContext, app: Appraisal) -> Assembled:
+def assemble(turn: TurnContext, app: Appraisal, *, metadata=False) -> Assembled:
     if len(turn.current.text)>MAX_CURRENT_CHARS:
         raise ValueError("本条消息过长，请拆成几条；未截断最新消息")
     c=turn.card
@@ -72,6 +73,9 @@ def assemble(turn: TurnContext, app: Appraisal) -> Assembled:
            "角色模拟心境":_clip(turn.simulated_mood,80),"本轮判断":app.mood,
            "置信度":app.confidence,"意图":app.intent}
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
+    direction=GUIDANCE+continuity_guidance(turn,app)
+    if metadata:direction+=META_GUIDANCE
+    if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话协同：'+direction
     style=style_guidance(turn,app)
     if style and len(prefix)+len(style)+18<=MAX_SYSTEM_CHARS:
         prefix+="\n角色专属表达："+style

@@ -8,6 +8,7 @@ from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
 from .speech_profiles import active, demo_reply
 from .memory_v21 import STATUS_SHORT
+from .cognition import ReplyTail
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -96,12 +97,14 @@ class CompanionService:
                 def preview(chunk):
                     if cancel.is_set():raise Cancelled()
                     if on_preview:on_preview(chunk)
+                tail=ReplyTail(preview)
                 async def provider(messages,system):
                     if demo:
                         return _demo(current.text,a,card,evidence,state["relationship"])
                     if config is None:raise ProviderError("请先配置模型")
-                    return await asyncio.to_thread(OpenAICompatible(config).complete,messages,system,cancel=cancel,on_delta=preview)
-                r=asyncio.run(generate(turn,provider))
+                    return await asyncio.to_thread(OpenAICompatible(config).complete,messages,system,cancel=cancel,on_delta=tail.feed)
+                r=asyncio.run(generate(turn,provider,metadata=not demo))
+                if not demo:tail.finish()
             if cancel.is_set():raise Cancelled()
             if not self.w.finish(scope,tid,r):
                 raise Cancelled()

@@ -234,7 +234,10 @@ class SettingsDialog(QDialog):
         self.demo=QCheckBox("使用离线演示（固定回应，不调用模型）");self.demo.setChecked(parent.demo);ml.addWidget(self.demo)
         form=QFormLayout();form.setHorizontalSpacing(14);form.setVerticalSpacing(10);ml.addLayout(form)
         self.url=QLineEdit(str(self.w.option("endpoint","https://api.openai.com/v1")));form.addRow("兼容 API 地址",self.url)
-        self.model=QLineEdit(str(self.w.option("model","")));self.model.setPlaceholderText("输入模型名称");form.addRow("模型名称",self.model)
+        self.model=QLineEdit(str(self.w.option("model","")));self.model.setPlaceholderText("输入模型名称，如 deepseek-flash");form.addRow("模型名称",self.model)
+        def deepseek_preset():
+            self.url.setText("https://api.deepseek.com");self.model.setText("deepseek-flash");self.max_tok.setValue(350)
+        form.addRow("",button("DeepSeek 官方 · 轻量聊天",deepseek_preset))
         self.key=QLineEdit(parent.config.api_key if parent.config else "");self.key.setEchoMode(QLineEdit.EchoMode.Password);form.addRow("API 密钥",self.key)
         self.max_tok=QSpinBox();self.max_tok.setRange(32,2048);self.max_tok.setValue(int(self.w.option("max_tokens",600)));form.addRow("单轮输出 token 上限",self.max_tok)
         ml.addWidget(muted_label("密钥仅保留在本次运行。启用真实模型前会确认发送范围及可能产生的费用。",10));ml.addStretch()

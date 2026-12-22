@@ -7,6 +7,7 @@ from .domain import CharacterCard,Scope,Message,TurnContext
 from .store import ShadowStore,now
 from .memory_v21 import SCHEMA21, collect, submit_items, rank_v21, time_of, sensitive_text, sensitive_history
 from .appraisal import assess
+from .cognition import candidate
 from .speech_profiles import INTERNET_TSUNDERE, SHUANGLI_IDENTITY, SHUANGLI_TONE, SHUANGLI_TRAITS, SHUANGLI_BOUNDARIES
 SCHEMA2="""
 CREATE TABLE IF NOT EXISTS v2_conversations(
@@ -351,7 +352,7 @@ class Workspace(ShadowStore):
             db.execute("UPDATE v2_conversations SET updated_at=?,title=CASE WHEN title='新的聊天' THEN ? ELSE title END WHERE id=?",(t,text[:25],scope.conversation_id))
         return tid,Message("user",text,mid,created_at=t)
     def finish(self,scope,tid,result):
-        t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history},ensure_ascii=False)
+        t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,"memory_proposal":result.memory_proposal},ensure_ascii=False)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
             cur=db.execute("UPDATE v2_turns SET status='complete',appraisal=?,updated_at=? WHERE conversation_id=? AND turn_id=? AND character_id=? AND contact_id=? AND status='running'",
@@ -388,6 +389,10 @@ class Workspace(ShadowStore):
                 (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
             if not row or row["post_done"]:return
             candidates=collect(row["content"],row["created_at"])
+            try:proposal=json.loads(row["metadata"]).get("memory_proposal","")
+            except (ValueError,TypeError,AttributeError):proposal=""
+            suggestion=candidate(row["content"],proposal,candidates)
+            if suggestion and len(candidates)<3:candidates.append(suggestion)
             submit_items(self,db,scope,row["id"],row["created_at"],row["content"],candidates)
             # Count context inclusion, not a claim that the model used a memory.
             try:ids=json.loads(row["metadata"]).get("evidence_ids",[])[:5]
@@ -399,6 +404,12 @@ class Workspace(ShadowStore):
                     VALUES(?,?,?,?,1,?) ON CONFLICT(memory_id) DO UPDATE SET recall_count=recall_count+1,
                     last_recalled_at=CASE WHEN last_recalled_at>excluded.last_recalled_at THEN last_recalled_at ELSE excluded.last_recalled_at END""",
                     (mid,scope.character_id,scope.contact_id,m["created_at"],row["updated_at"]))
+            # Proposal is only a postprocessing handoff; remove after commit so
+            # it is not retained as a duplicate assistant-side memory.
+            try:
+                metadata=json.loads(row['metadata']);metadata.pop('memory_proposal',None)
+                db.execute("UPDATE v2_messages SET metadata=? WHERE conversation_id=? AND turn_id=? AND role='assistant'",(json.dumps(metadata,ensure_ascii=False),scope.conversation_id,tid))
+            except (ValueError,TypeError,AttributeError):pass
             db.execute("UPDATE v2_turns SET post_done=1 WHERE conversation_id=? AND turn_id=? AND status='complete'",(scope.conversation_id,tid))
         if candidates and getattr(self,"_embedding",None):self._embedding.clear()
     def recover_post(self):

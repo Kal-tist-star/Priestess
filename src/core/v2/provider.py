@@ -32,9 +32,15 @@ class OpenAICompatible:
         if not self.config.consent:raise ProviderError("尚未确认向该 API 发送聊天内容")
         cancel=cancel or threading.Event()
         if cancel.is_set():raise Cancelled()
-        body=json.dumps({"model":self.config.model,"messages":[{"role":"system","content":system},*messages],
+        payload={"model":self.config.model,"messages":[{"role":"system","content":system},*messages],
                          "max_tokens":self.config.max_tokens,"temperature":self.config.temperature,
-                         "stream":bool(stream)},ensure_ascii=False).encode("utf-8")
+                         "stream":bool(stream)}
+        # Official DeepSeek V4 defaults to thinking; interactive chat uses fast
+        # non-thinking for predictable token/latency bounds. Never send vendor
+        # options to third-party compatible services.
+        if urlsplit(self.endpoint).hostname=="api.deepseek.com" and self.config.model in ("deepseek-flash","deepseek-v4-pro","deepseek-v4-flash"):
+            payload["thinking"]={"type":"disabled"}
+        body=json.dumps(payload,ensure_ascii=False).encode("utf-8")
         headers={"Content-Type":"application/json","Accept":"text/event-stream, application/json"}
         if self.config.api_key:headers["Authorization"]="Bearer "+self.config.api_key
         request=urllib.request.Request(self.endpoint,data=body,headers=headers,method="POST")
