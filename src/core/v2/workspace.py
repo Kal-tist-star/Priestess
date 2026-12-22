@@ -6,8 +6,8 @@ from datetime import datetime
 from .domain import CharacterCard,Scope,Message,TurnContext
 from .store import ShadowStore,now
 from .memory_v21 import SCHEMA21, collect, submit_items, rank_v21, time_of, sensitive_text, sensitive_history
-from .appraisal import assess
-from .cognition import candidate
+from .appraisal import assess,followup_refused
+from .cognition import candidate,topic_cut
 from .speech_profiles import INTERNET_TSUNDERE, SHUANGLI_IDENTITY, SHUANGLI_TONE, SHUANGLI_TRAITS, SHUANGLI_BOUNDARIES
 SCHEMA2="""
 CREATE TABLE IF NOT EXISTS v2_conversations(
@@ -69,17 +69,19 @@ class Workspace(ShadowStore):
         at=at or datetime.now().astimezone()
         h=at.hour;slot="night" if h<8 or h>=23 else "morning" if h<12 else "afternoon" if h<18 else "evening"
         activity={"night":"休息","morning":"模拟：整理小屋","afternoon":"模拟：翻看星图","evening":"模拟：读书"}[slot]
+        baseline={"night":"困倦","morning":"平静","afternoon":"专注","evening":"悠闲"}[slot]
         key=at.date().isoformat()+":"+slot
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             prev=db.execute("SELECT activity,updated_at,mood FROM character_state WHERE character_id=?",(character_id,)).fetchone()
             if not prev:return False
-            try:recent=(at-datetime.fromisoformat(prev["updated_at"])).total_seconds()<1800
+            try:recent=0<=(at-datetime.fromisoformat(prev["updated_at"])).total_seconds()<1800
             except (ValueError,TypeError):recent=False
             if recent and prev["activity"]=="陪你聊天":return False
-            if prev["activity"]==activity:return False
+            target_mood=prev["mood"] if recent else baseline
+            if prev["activity"]==activity and prev["mood"]==target_mood:return False
             db.execute("INSERT OR IGNORE INTO v2_character_events VALUES(?,?,?,?)",(character_id,key,activity,at.isoformat()))
-            db.execute("UPDATE character_state SET activity=?,mood=?,updated_at=? WHERE character_id=?",(activity,prev["mood"] if recent else "平静",at.isoformat(),character_id))
+            db.execute("UPDATE character_state SET activity=?,mood=?,updated_at=? WHERE character_id=?",(activity,target_mood,at.isoformat(),character_id))
             return True
     def retrieve(self,scope,query,limit=5,*,at=None,history=()):
         from .retrieval import LocalEmbedding
@@ -122,13 +124,21 @@ class Workspace(ShadowStore):
         return replace(base, event_date=r.get("event_date") or "",event_state=r.get("event_state") or "",
                        valid_until=r.get("valid_until") or "",last_recalled_at=r.get("last_recalled_at") or "",
                        recall_count=r.get("recall_count") or 0)
-    def list_memories(self,scope,*,include_superseded=False):
+    def list_memories(self,scope,*,include_superseded=False,limit=None):
         with self.connect() as db:
             rows=db.execute("""SELECT m.*,e.event_date,e.event_state,e.valid_until,e.last_recalled_at,e.recall_count
               FROM memories m LEFT JOIN v21_memory_meta e ON e.memory_id=m.id AND e.character_id=m.character_id AND e.contact_id=m.contact_id
               WHERE m.character_id=? AND m.contact_id=? AND m.status IN ('confirmed','unverified'"""+
-              (",'superseded'" if include_superseded else "")+") ORDER BY m.updated_at DESC,m.id",(scope.character_id,scope.contact_id)).fetchall()
+              (",'superseded'" if include_superseded else "")+") ORDER BY m.updated_at DESC,m.id"+(" LIMIT ?" if limit is not None else ""),
+              (scope.character_id,scope.contact_id,*((max(1,min(1000,int(limit))),) if limit is not None else ()))).fetchall()
         return [self._ev21(r) for r in rows]
+    def memory_counts(self,scope):
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            row=db.execute("""SELECT COUNT(*),SUM(CASE WHEN status='confirmed' THEN 1 ELSE 0 END) FROM memories
+                WHERE character_id=? AND contact_id=? AND status IN ('confirmed','unverified','superseded')""",
+                (scope.character_id,scope.contact_id)).fetchone()
+            return int(row[0]),int(row[1] or 0)
     def event_memories(self,scope,at=None):
         """Local view for future P3 scheduling; no proactive scheduling occurs in P1."""
         at=at or datetime.now().astimezone()
@@ -318,7 +328,7 @@ class Workspace(ShadowStore):
         """IDs actually supplied as context, not proof of a model's hidden reasoning."""
         with self.connect() as db:
             self._must_scope(db,scope)
-            row=db.execute("SELECT metadata FROM v2_messages WHERE character_id=? AND contact_id=? AND conversation_id=? AND role='assistant' ORDER BY rowid DESC LIMIT 1",(scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
+            row=db.execute("SELECT metadata FROM v2_messages WHERE character_id=? AND contact_id=? AND conversation_id=? AND role='assistant' AND turn_id NOT LIKE 'proactive:%' ORDER BY rowid DESC LIMIT 1",(scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
         if not row:return ()
         try:
             values=json.loads(row[0]).get("evidence_ids",[])
@@ -394,6 +404,12 @@ class Workspace(ShadowStore):
             suggestion=candidate(row["content"],proposal,candidates)
             if suggestion and len(candidates)<3:candidates.append(suggestion)
             submit_items(self,db,scope,row["id"],row["created_at"],row["content"],candidates)
+            # Persist refusal atomically with completion; a crash cannot recreate
+            # a cancelled memory followup on the next startup.
+            if followup_refused(row["content"]) or topic_cut(row["content"])=="":
+                from .event_followups import cancel_open_db
+                from .memory_v21 import topics
+                cancel_open_db(db,scope,time_of(row["created_at"]) or datetime.now().astimezone(),topics(row["content"]))
             # Count context inclusion, not a claim that the model used a memory.
             try:ids=json.loads(row["metadata"]).get("evidence_ids",[])[:5]
             except (ValueError,TypeError,AttributeError):ids=[]
@@ -428,6 +444,15 @@ class Workspace(ShadowStore):
             db.execute("INSERT INTO v21_redaction_kind VALUES(?,?,?,?,?) ON CONFLICT(character_id,contact_id,source_id,phrase_hash) DO UPDATE SET reason=CASE WHEN reason='forgotten' THEN reason ELSE excluded.reason END",(scope.character_id,scope.contact_id,src,digest,reason))
     @staticmethod
     def _cancel_related(db,scope,id,sources):
+        # Exclude derived, delivered memory followups from future context and
+        # star projection after their source is corrected/forgotten. Raw chat
+        # remains visible under existing local history semantics.
+        derived=db.execute("""SELECT m.id FROM proactive_events p JOIN v2_messages m ON m.turn_id='proactive:'||p.id
+            AND m.conversation_id=p.conversation_id AND m.character_id=p.character_id AND m.contact_id=p.contact_id
+            WHERE p.character_id=? AND p.contact_id=? AND p.kind='memory_followup' AND p.source_id=?""",
+            (scope.character_id,scope.contact_id,id)).fetchall()
+        for r in derived:
+            db.execute("INSERT OR IGNORE INTO v2_redactions(character_id,contact_id,source_id,phrase_hash,phrase_len) VALUES(?,?,?,'',0)",(scope.character_id,scope.contact_id,r[0]))
         keys=[id,*sources]
         for key in keys:
             db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE character_id=? AND contact_id=? AND source_id=? AND state IN ('pending','queued')",
@@ -458,15 +483,25 @@ class Workspace(ShadowStore):
             db.execute("UPDATE v2_fact_index SET memory_id=? WHERE character_id=? AND contact_id=? AND memory_id=?",(new_id,scope.character_id,scope.contact_id,old_id))
             self._event(db,scope,old_id,"supersede");self._event(db,scope,new_id,"confirm_correction")
         if getattr(self,"_embedding",None):self._embedding.discard(scope,old_id)
-    def append_proactive(self,scope,event_id,text):
+    def append_proactive(self,scope,event_id,text,*,at=None):
         # Idempotent local chat message; never external send.
+        from .event_followups import KIND, valid_claim
+        at=at or datetime.now().astimezone();stamp=at.isoformat()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
             r=db.execute("SELECT * FROM proactive_events WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",
                          (event_id,scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
             if r is None:return False
-            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,now(),json.dumps({"proactive":True,"event_id":event_id})))
-            db.execute("UPDATE proactive_events SET state='delivered',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",(now(),event_id,scope.character_id,scope.contact_id,scope.conversation_id))
+            if at>=datetime.fromisoformat(r["expires_at"]):
+                db.execute("UPDATE proactive_events SET state='expired',updated_at=? WHERE id=?",(stamp,event_id));return False
+            if r["kind"]==KIND:
+                enabled=db.execute("SELECT value FROM v2_settings WHERE key='proactive'").fetchone()
+                if not valid_claim(db,scope,r,at):
+                    db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(stamp,event_id));return False
+                if not enabled or json.loads(enabled[0]) is not True:
+                    db.execute("UPDATE proactive_events SET state='pending',updated_at=? WHERE id=?",(stamp,event_id));return False
+            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,stamp,json.dumps({"proactive":True,"event_id":event_id,"memory_source_id":r["source_id"] if r["kind"]==KIND else ""})))
+            db.execute("UPDATE proactive_events SET state='delivered',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",(stamp,event_id,scope.character_id,scope.contact_id,scope.conversation_id))
             return cur.rowcount==1
     def backup(self,path):
         p=Path(path);p.parent.mkdir(parents=True,exist_ok=True)

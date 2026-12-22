@@ -16,7 +16,8 @@ from ..core.v2.runtime import CompanionService
 from ..core.v2.speech_profiles import GENERAL, INTERNET_TSUNDERE
 from ..core.v2.provider import ModelConfig,Cancelled,ProviderError
 from ..core.v2 import validator
-from .v2_galaxy import GalaxyCanvas,KIND_LABEL,STATUS_LABEL,group_kind
+from .v2_galaxy import GalaxyCanvas,KIND_LABEL,STATUS_LABEL,group_kind,memory_group
+from ..core.v2.event_followups import projection as followup_projection, cancel as cancel_memory_followup, reconcile_all as reconcile_followups
 DARK={"bg":"#15131f","panel":"#1c1929","sub":"#272238","text":"#f2eef9","muted":"#aaa3bc","line":"#373149","accent":"#c3adfc","accentbg":"#43365f","chat":"#242133","green":"#9bdac5","hero1":"#302747","hero2":"#201c30","soft":"#8270a8"}
 LIGHT={"bg":"#f3eff9","panel":"#fdfbff","sub":"#ede7f7","text":"#30263f","muted":"#6d637d","line":"#e1d8ee","accent":"#70529f","accentbg":"#e8def6","chat":"#fffdfd","green":"#367f66","hero1":"#e8dff9","hero2":"#faf5ff","soft":"#ae9bcf"}
 ROLE=Qt.ItemDataRole.UserRole
@@ -243,11 +244,12 @@ class SettingsDialog(QDialog):
         ml.addWidget(muted_label("密钥仅保留在本次运行。启用真实模型前会确认发送范围及可能产生的费用。",10));ml.addStretch()
         tabs.addTab(model,"模型")
         companion=QWidget();cl=QVBoxLayout(companion);cl.setContentsMargins(14,14,14,12);cl.setSpacing(10)
-        cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
+        cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候与事件回访");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
         cf=QFormLayout();cf.setVerticalSpacing(9);cl.addLayout(cf)
         self.quiet1=QSpinBox();self.quiet1.setRange(0,23);self.quiet1.setValue(int(self.w.option("quiet_start",23)));cf.addRow("勿扰开始（小时）",self.quiet1)
         self.quiet2=QSpinBox();self.quiet2.setRange(0,23);self.quiet2.setValue(int(self.w.option("quiet_end",8)));cf.addRow("勿扰结束（小时）",self.quiet2)
         self.cap=QSpinBox();self.cap.setRange(0,10);self.cap.setValue(int(self.w.option("daily_limit",2)));cf.addRow("每天最多非约定消息",self.cap)
+        cl.addWidget(muted_label("事件日期仅为用户所述计划；日期次日再尝试关心，不自动承诺提醒。主动陪伴开关可暂停普通回访。",10))
         self.pet=QCheckBox("启用独立桌宠");self.pet.setChecked(bool(self.w.option("pet",False)));cl.addWidget(self.pet)
         self.voice=QCheckBox("完成后朗读（系统语音，非克隆）");self.voice.setChecked(bool(self.w.option("voice",False)));cl.addWidget(self.voice)
         self.motion=QCheckBox("减少动态效果");self.motion.setChecked(bool(self.w.option("reduced_motion",False)));cl.addWidget(self.motion)
@@ -510,8 +512,8 @@ class V2Window(QMainWindow):
     def refresh_memory(self):
         g=self.w.graph(self.scope);self.graph_title.setText("记忆星图");self.graph_title.setToolTip(f"当前角色记忆版本 R{g['revision']}")
         self.graph.redraw(g,self.colors);selected=self.memories.currentItem();focused=selected.data(ROLE) if selected else None;self.memories.clear()
-        records=self.w.list_memories(self.scope,include_superseded=True);confirmed=sum(e.status=="confirmed" for e in records)
-        self.memory_count.setText(f"记忆记录  {len(records)} 条  ·  已确认 {confirmed} 条")
+        records=self.w.list_memories(self.scope,include_superseded=True,limit=100);total,confirmed=self.w.memory_counts(self.scope)
+        self.memory_count.setText(f"记忆记录  {total} 条  ·  已确认 {confirmed} 条"+(" · 星海查看全部" if total>100 else ""))
         for e in records:
             status={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}.get(e.status,e.status)
             symbol={"confirmed":"●","unverified":"◌","superseded":"○"}.get(e.status,"·")
@@ -540,7 +542,7 @@ class V2Window(QMainWindow):
         controls.addWidget(kinds)
         states=QComboBox();states.setObjectName("galaxyStatus");states.addItem("全部状态","all")
         for k,name in STATUS_LABEL.items():states.addItem(name,k)
-        for k,name in (("important","重要记忆"),("core","核心记忆"),("archive","普通原始记录"),("recalled","最近提供上下文")):states.addItem(name,k)
+        for k,name in (("important","重要记忆"),("core","核心记忆"),("archive","普通原始记录"),("recalled","最近提供上下文"),("followup_pending","待处理回访"),("followup_closed","已结束回访")):states.addItem(name,k)
         controls.addWidget(states);lay.addLayout(controls)
         split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);lay.addWidget(split,1)
         graph=GalaxyCanvas(getattr(self,"_chat_pix",QPixmap()),card.name);graph.setObjectName("memoryGalaxy");split.addWidget(graph)
@@ -552,16 +554,17 @@ class V2Window(QMainWindow):
         tiers=QComboBox();tiers.addItem("普通记忆","ordinary");tiers.addItem("重要记忆","important");tiers.addItem("核心记忆","core")
         edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");edit_tier.addWidget(apply_mark);rl.addLayout(edit_tier)
         source_btn=button("查看原始来源");source_btn.setEnabled(False);rl.addWidget(source_btn)
+        cancel_followup=button("不再回访这件事");cancel_followup.setObjectName("galaxyCancelFollowup");cancel_followup.setEnabled(False);rl.addWidget(cancel_followup)
         split.addWidget(right);split.setSizes([930,330]);split.setStretchFactor(0,1)
         timeline=QHBoxLayout();tl=muted_label("时间回放",10);timeline.addWidget(tl);slider=QSlider(Qt.Orientation.Horizontal);slider.setObjectName("galaxyTimeline");timeline.addWidget(slider,1)
         playback=button("时间回放");timeline.addWidget(playback);lay.addLayout(timeline)
         bottom=QHBoxLayout()
-        for text,color in (("● 原始记录","#daeaf8"),("● 重要","#9cf3df"),("● 核心","#f7d999"),("◉ 近期上下文","#c5aefb"),("◌ 未核实","#b6c6e0")):
+        for text,color in (("● 原始记录","#daeaf8"),("● 重要","#9cf3df"),("● 核心","#f7d999"),("◉ 近期上下文","#c5aefb"),("◌ 未核实","#b6c6e0"),("◌ 待回访","#8fbaff")):
             q=muted_label(text,9);q.setStyleSheet("color:"+ (color if self.colors is DARK else self.colors["muted"])+";font-size:12px;");bottom.addWidget(q)
         bottom.addStretch();rotate_btn=button("开始旋转");bottom.addWidget(rotate_btn);bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
-        state={"mems":[],"archive":[],"tiers":{},"recalled":set(),"revision":None,"signature":None,"last_row":None,"selected":None,"filtered":{},"raw_filtered":{},"timeline":[]}
+        state={"mems":[],"archive":[],"tiers":{},"recalled":set(),"revision":None,"signature":None,"last_row":None,"selected":None,"filtered":{},"raw_filtered":{},"timeline":[],"followups":{},"followup_enabled":False}
         def paint_details(mid):
-            state["selected"]=mid
+            state["selected"]=mid;cancel_followup.setEnabled(False)
             if mid in state["raw_filtered"]:
                 raw=state["raw_filtered"][mid];graph.select_archive(mid)
                 status.setText("普通原始记录 · "+("用户" if raw["role"]=="user" else "伙伴"))
@@ -575,13 +578,26 @@ class V2Window(QMainWindow):
             try:when=datetime.fromisoformat(when).astimezone().strftime("%Y-%m-%d %H:%M")
             except (ValueError,TypeError):pass
             tag=state["tiers"].get(mid,"ordinary")
-            info=STATUS_LABEL.get(m.status,m.status)+"  ·  "+{"ordinary":"普通","important":"重要","core":"核心"}[tag]+"  ·  "+KIND_LABEL.get(m.kind,"其他")
+            info=STATUS_LABEL.get(m.status,m.status)+"  ·  "+{"ordinary":"普通","important":"重要","core":"核心"}[tag]+"  ·  "+KIND_LABEL.get(memory_group(m),"其他")
             if m.sensitive:info+="  ·  敏感 / 不绘制"
             status.setText(info);context="最近一轮提供给对话上下文（并非模型一定使用）" if mid in state["recalled"] else "最近一轮未提供此记录"
             events={"open":"用户曾计划，结果未核实","resolved":"用户报告结果","cancelled":"用户表示取消","expired":"已过期"}
             meta=("\n事件状态："+events.get(m.event_state,"未核实")+"\n事件日期："+(m.event_date or "未核实")) if m.event_state else ""
-            if m.valid_until:meta+="\n有效至："+m.valid_until+"（到期不自动删除）"
+            if m.valid_until:
+                meta+="\n有效至："+m.valid_until+"（到期不自动删除）"
+                if m.valid_until<datetime.now().astimezone().date().isoformat() and m.event_state=="open":meta+="\n已过期，结果仍未核实"
             meta+="\n上下文引用次数："+str(m.recall_count)+"（不是实际使用次数）"
+            f=state["followups"].get(mid);fstate=f["state"] if f else ""
+            if m.event_state=="open" or f:
+                names={"pending":"待回访","queued":"待处理","delivered":"已回访","cancelled":"已撤销","expired":"已过期","unknown":"上次投递未核实（不会重发）"}
+                shown=names.get(fstate,"尚未安排")
+                if fstate in ("pending","queued") and not state["followup_enabled"]:shown="已暂停（关闭普通主动陪伴）"
+                status.setText(info+" · "+shown)
+                meta+="\n普通回访："+shown
+                if f and fstate in ("pending","queued"):
+                    try:meta+="\n最早尝试："+datetime.fromisoformat(f["due_at"]).astimezone().strftime("%Y-%m-%d %H:%M")+"（受勿扰与频控影响）"
+                    except (ValueError,TypeError):pass
+                cancel_followup.setEnabled(m.status=="confirmed" and not m.sensitive and m.event_state=="open" and (not f or fstate in ("pending","queued")))
             detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context+meta)
             source_btn.setEnabled(bool(m.source_ids));editable=m.status=="confirmed" and not m.sensitive
             tiers.setEnabled(editable);apply_mark.setEnabled(editable);tiers.setCurrentIndex(tiers.findData(tag))
@@ -595,6 +611,13 @@ class V2Window(QMainWindow):
             srcs=QDialog(d);srcs.setWindowTitle("原始来源");srcs.resize(580,410);sl=QVBoxLayout(srcs)
             sl.addWidget(label("原始用户消息",14,True));body=QTextEdit();body.setReadOnly(True);body.setPlainText("\n\n".join(x["created_at"]+"\n"+x["content"] for x in rows));sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec()
         source_btn.clicked.connect(show_sources)
+        def cancel_selected():
+            mid=state["selected"]
+            if not mid or mid not in state["filtered"]:return
+            if cancel_memory_followup(self.w,scope,mid):
+                refresh(True);self.refresh_memory()
+            else:note(d,"没有待撤销回访","这条记录当前没有可撤销的有效事件回访。")
+        cancel_followup.clicked.connect(cancel_selected)
         def mark():
             mid=state["selected"]
             if mid not in state["filtered"]:return
@@ -606,22 +629,30 @@ class V2Window(QMainWindow):
             allowed=set(state["timeline"][:slider.value()])
             def mem_match(m):
                 tag=state["tiers"].get(m.id,"ordinary")
-                return m.id in allowed and (not q or q in m.text.casefold()) and (kind=="all" or group_kind(m.kind)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode or mode==tag)
+                f=state["followups"].get(m.id,{}).get("state","")
+                return m.id in allowed and (not q or q in m.text.casefold()) and (kind=="all" or kind=="episode" and m.kind=="episode" or memory_group(m)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode or mode==tag or mode=="followup_pending" and f in ("pending","queued") or mode=="followup_closed" and f in ("delivered","cancelled","expired","unknown"))
             matches=[m for m in state["mems"] if mem_match(m)]
             raw=[m for m in state["archive"] if m["id"] in allowed and kind in ("all","archive") and mode in ("all","archive") and (not q or q in (m["text"]+" "+m["conversation"]).casefold())]
             state["filtered"]={m.id:m for m in matches};state["raw_filtered"]={m["id"]:m for m in raw}
             items.blockSignals(True);items.clear();idx=None
-            for m in matches:
+            # Search/filter all records, but cap list widgets on low-spec PCs.
+            visible=matches[:500]
+            if len(matches)>500 and old in state["filtered"] and all(x.id!=old for x in visible):visible=visible[:499]+[state["filtered"][old]]
+            for m in visible:
                 prefix=STATUS_LABEL.get(m.status,m.status);tag=state["tiers"].get(m.id,"ordinary")
+                f=state["followups"].get(m.id,{}).get("state")
+                if f in ("pending","queued"):prefix+=" · "+("待回访" if state["followup_enabled"] else "回访暂停")
                 item=QListWidgetItem({"core":"◆ ","important":"● ","ordinary":"◌ "}[tag]+prefix+" · "+m.text[:37]);item.setData(ROLE,m.id)
                 item.setForeground(QColor(self.colors["accent"] if tag=="core" else self.colors["green"] if tag=="important" else self.colors["muted"]));items.addItem(item)
                 if m.id==old:idx=items.count()-1
             if q or kind=="archive" or mode=="archive" or not matches:
-                for m in raw: 
+                room=max(0,500-items.count());shown=raw[:room]
+                if room and old in state["raw_filtered"] and all(x["id"]!=old for x in shown):shown=shown[:room-1]+[state["raw_filtered"][old]]
+                for m in shown:
                     item=QListWidgetItem("原始 · "+m["text"][:45].replace("\n"," "));item.setData(ROLE,m["id"]);items.addItem(item)
                     if m["id"]==old:idx=items.count()-1
-            graph.set_records(matches,recent,state["tiers"]);graph.set_archive(raw)
-            rec_count.setText(f"记忆 {len(matches)} 条  ·  原始星点 {len(raw)}")
+            graph.set_records(matches,recent,state["tiers"],[mid for mid,f in state["followups"].items() if f["state"] in ("pending","queued") and state["followup_enabled"]]);graph.set_archive(raw)
+            rec_count.setText(f"记忆 {len(matches)} 条  ·  原始星点 {len(raw)}"+(" · 列表最多500条，搜索完整范围" if len(matches)>500 or len(raw)>500 else ""))
             tl.setText(f"时间回放 {slider.value()}/{len(state['timeline'])}")
             if idx is None and items.count() and old not in state["raw_filtered"]:
                 idx=next((i for i in range(items.count()) if items.item(i).data(ROLE) in recent),0)
@@ -634,9 +665,10 @@ class V2Window(QMainWindow):
         def refresh(force=False):
             try:
                 rev=self.w.memory_revision(scope);context=tuple(self.w.latest_context_evidence(scope));last=self.w.observatory_last_row(scope)
-                if not force and rev==state["revision"] and context==state["signature"] and last==state["last_row"]:return
+                followups=followup_projection(self.w,scope);enabled=bool(self.w.option("proactive",False))
+                if not force and rev==state["revision"] and context==state["signature"] and last==state["last_row"] and followups==state["followups"] and enabled==state["followup_enabled"]:return
                 was_latest=slider.value()==slider.maximum()
-                state.update(mems=self.w.list_memories(scope,include_superseded=True),archive=self.w.observatory_archive(scope),tiers=self.w.memory_tiers(scope),revision=rev,signature=context,last_row=last)
+                state.update(mems=self.w.list_memories(scope,include_superseded=True),archive=self.w.observatory_archive(scope),tiers=self.w.memory_tiers(scope),revision=rev,signature=context,last_row=last,followups=followups,followup_enabled=enabled)
                 visible_ids={m.id for m in state["mems"] if not m.sensitive and m.status=="confirmed"};state["recalled"]=set(context)&visible_ids
                 timeline=sorted([(datekey(m.timestamp),m.id) for m in state["mems"]]+[(datekey(m["timestamp"]),m["id"]) for m in state["archive"]],key=lambda x:(x[0],x[1]))
                 state["timeline"]=[i for _,i in timeline]
@@ -834,6 +866,7 @@ class V2Window(QMainWindow):
         if not self.scope or self.worker:return
         if self.w.refresh_simulated_life(self.scope.character_id):self.refresh_all()
         self.service.daily_candidate(self.scope)
+        reconcile_followups(self.w,datetime.now().astimezone())
         # User appointments belong to their original conversation, even if currently viewing another role.
         with self.w.connect() as db:
             rows=db.execute("SELECT DISTINCT e.conversation_id FROM proactive_events e JOIN characters c ON c.id=e.character_id WHERE e.state='pending' AND c.enabled=1").fetchall()

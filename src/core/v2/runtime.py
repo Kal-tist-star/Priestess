@@ -10,6 +10,7 @@ from .proactive import Scheduler,Policy
 from .speech_profiles import active, demo_reply
 from .memory_v21 import STATUS_SHORT
 from .cognition import ReplyTail, topic_cut, boundary_reply
+from .event_followups import KIND, reconcile
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -130,6 +131,7 @@ class CompanionService:
         # No side effect for failed/cancelled turns. Explicit user-stated memory writes are local.
         try:
             self.w.complete_post(scope,tid)
+            reconcile(self.w,scope,at)
             if (self.w.option("proactive",False) and a.mode=="comfort" and a.confidence=="high"
                 and not followup_refused(current.text) and not re.search(r"不想说话|不太想说话|想一个人",current.text)):
                 due=at+timedelta(hours=3)
@@ -144,10 +146,14 @@ class CompanionService:
         p=Policy(enabled=bool(self.w.option("proactive",False)),
             quiet_start=int(self.w.option("quiet_start",23)),quiet_end=int(self.w.option("quiet_end",8)),
             maximum_daily=int(self.w.option("daily_limit",2)))
+        if p.enabled:reconcile(self.w,scope,at)
         e=self.scheduler.claim(scope,p,at,user_typing=user_typing)
         if not e:return None
         card=self.w.card(scope.character_id)
         if e["kind"]=="appointment":text=f"到你约好的时间啦，还记得这件事吗：{e['topic']}。"
+        elif e["kind"]==KIND:
+            # Only a known topic from a scoped, source-linked open event.
+            text=(f"之前你提过{e['topic']}，后来怎么样啦？\n不想聊就算了。" if active(card) else f"你之前提到{e['topic']}，后来怎么样了？不急着回答。")
         elif e["kind"]=="followup" and active(card):
             text="刚才那件事 后来怎么样了？\n不想说就不说"
         elif e["kind"]=="greeting" and active(card):
@@ -155,11 +161,12 @@ class CompanionService:
         elif e["kind"]=="followup":
             text=("喂，刚才那件事后来怎么样了？不想说也没关系。" if card.teasing>=50 else "刚才聊到的那件事，后来还好吗？不急着回答。")
         else:text=("哼，今天过得怎样？" if card.teasing>=50 else "今天过得怎么样？有空的话，想听你说说。")
-        return text if self.w.append_proactive(scope,e["id"],text) else None
+        return text if self.w.append_proactive(scope,e["id"],text,at=at) else None
     def daily_candidate(self,scope,at=None):
         if not self.w.option("proactive",False):return
         at=at or datetime.now().astimezone()
         if not self.w.messages(scope,limit=1):return
+        reconcile(self.w,scope,at)
         # One local greeting candidate per role/day, due later; does not cause a model call.
         due=at+timedelta(minutes=20)
         self.scheduler.schedule(scope,"greeting","今天的日常问候","local-day:"+at.date().isoformat(),

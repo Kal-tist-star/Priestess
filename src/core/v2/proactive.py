@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass
 import uuid
 from .store import now
+from .event_followups import KIND, valid_claim
 
 @dataclass(frozen=True)
 class Policy:
@@ -29,8 +30,9 @@ class Scheduler:
     def __init__(self,store):self.store=store
     def schedule(self,scope,kind,topic,source_id,due_at,expires_at,*,explicit=False):
         due,expiry=map(_aware,(due_at,expires_at))
-        if expiry<=due or not topic.strip() or not source_id or kind not in ("appointment","followup","greeting","virtual_share"):
+        if expiry<=due or not topic.strip() or not source_id or kind not in ("appointment","followup","greeting","virtual_share",KIND):
             raise ValueError("invalid event")
+        if kind==KIND and explicit:raise ValueError("memory followup is ordinary")
         if kind=="appointment" and not explicit:
             raise ValueError("appointment requires explicit instruction")
         id=str(uuid.uuid4())
@@ -47,9 +49,14 @@ class Scheduler:
         # Use Python comparisons for explicit offsets, not ISO string ordering across DST.
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            rows=db.execute("SELECT * FROM proactive_events WHERE character_id=? AND contact_id=? AND state IN ('pending','queued','delivered')",
+            rows=db.execute("SELECT * FROM proactive_events WHERE character_id=? AND contact_id=? AND state IN ('pending','queued')",
                             (scope.character_id,scope.contact_id)).fetchall()
-            delivered=[r for r in rows if r["state"]=="delivered" and not r["explicit"]]
+            # The settings describe a daily app-wide limit, not one quota for
+            # each role. Restrict recent delivered lookups to a conservative
+            # timezone-safe date window instead of scanning all history.
+            floor=(at.date()-timedelta(days=max(2,policy.cooldown_minutes//1440+2))).isoformat()
+            delivered=db.execute("SELECT updated_at FROM proactive_events WHERE state='delivered' AND explicit=0 AND updated_at>=?",(floor,)).fetchall()
+            ordinary_queued=db.execute("SELECT 1 FROM proactive_events WHERE state='queued' AND explicit=0 LIMIT 1").fetchone() is not None
             # Local day and cooldown: do not generate repeatedly or while user is typing.
             ordinary_today=sum(datetime.fromisoformat(r["updated_at"]).astimezone(at.tzinfo).date()==at.date() for r in delivered)
             cooled=not any(at-datetime.fromisoformat(r["updated_at"])<timedelta(minutes=policy.cooldown_minutes) for r in delivered)
@@ -59,12 +66,19 @@ class Scheduler:
                 if r["state"]!="pending" or r["conversation_id"]!=scope.conversation_id:continue
                 if at>=datetime.fromisoformat(r["expires_at"]):
                     db.execute("UPDATE proactive_events SET state='expired',updated_at=? WHERE id=?",(at.isoformat(),r["id"]));continue
+                if r["kind"]==KIND and not valid_claim(db,scope,r,at):
+                    db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(at.isoformat(),r["id"]));continue
                 if at<datetime.fromisoformat(r["due_at"]) or (user_typing and not r["explicit"]) or queued:continue
-                if not r["explicit"] and (not policy.enabled or _quiet(at.hour,policy) or not cooled or ordinary_today>=policy.maximum_daily):
+                if not r["explicit"] and (not policy.enabled or _quiet(at.hour,policy) or not cooled or ordinary_queued or ordinary_today>=policy.maximum_daily):
                     continue
                 candidates.append(r)
             if not candidates:return None
-            r=sorted(candidates,key=lambda x:(not x["explicit"],datetime.fromisoformat(x["due_at"]),x["id"]))[0]
+            r=sorted(candidates,key=lambda x:(not x["explicit"], x["kind"]!=KIND,datetime.fromisoformat(x["due_at"]),x["id"]))[0]
+            # In multi-conversation tick order, an eligible memory followup
+            # outranks a generic greeting in another conversation.
+            if r["kind"]=="greeting" and any(x["kind"]==KIND and x["state"]=="pending"
+                and datetime.fromisoformat(x["due_at"])<=at<datetime.fromisoformat(x["expires_at"])
+                and valid_claim(db,scope,x,at) for x in rows):return None
             db.execute("UPDATE proactive_events SET state='queued',updated_at=? WHERE id=?",(at.isoformat(),r["id"]))
             result=dict(r);result["state"]="queued";return result
     def settle(self,scope,id,state,at):

@@ -10,13 +10,16 @@ from PyQt6.QtCore import Qt, QPointF, QRectF, pyqtSignal
 from PyQt6.QtGui import QColor,QFont,QFontMetricsF,QPainter,QPen,QBrush,QRadialGradient,QLinearGradient,QPixmap,QPolygonF
 from PyQt6.QtWidgets import QWidget
 
-KIND_LABEL={"preference":"偏好","fact":"事实","episode":"经历"}
-KIND_COLORS={"preference":"#8edecb","fact":"#c5adff","episode":"#f6c28a","other":"#9abcfb"}
+KIND_LABEL={"preference":"偏好","fact":"事实","episode":"经历","plan":"计划"}
+KIND_COLORS={"preference":"#8edecb","fact":"#c5adff","episode":"#f6c28a","plan":"#95b7fa","other":"#9abcfb"}
 STATUS_LABEL={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}
 MAX_STARS=80
 MAX_ARCHIVE_STARS=1200
 def group_kind(kind):
     return kind if kind in KIND_LABEL else "other"
+
+def memory_group(m):
+    return "plan" if m.kind=="episode" and m.event_state=="open" and m.status!="superseded" and (not m.valid_until or m.valid_until>=datetime.now().astimezone().date().isoformat()) else group_kind(m.kind)
 
 def _safe_date(value):
     try:return datetime.fromisoformat(value).astimezone().strftime("%m.%d")
@@ -31,15 +34,15 @@ class GalaxyCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus);self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setAccessibleName("记忆星海，拖动旋转或滚轮缩放，点选真实记忆节点")
         self.portrait=portrait if portrait is not None else QPixmap();self.role_name=role_name
-        self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None;self.tiers={};self.archive=[];self.raw_points={};self.archive_selected=None;self._archive_hit=[];self._archive_layout=[]
+        self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None;self.tiers={};self.followups=set();self.archive=[];self.raw_points={};self.archive_selected=None;self._archive_hit=[];self._archive_layout=[]
         self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.points={};self._hit=[];self._label_hits=[];self._press=None;self._last=None;self._dragged=False
         rng=random.Random(4208)
         self.stars=[(rng.random(),rng.random(),rng.uniform(.55,1.55),rng.randint(38,155)) for _ in range(36)]
-    def set_records(self,records,recalled=(),tiers=None):
+    def set_records(self,records,recalled=(),tiers=None,followups=()):
         # Caller supplies only current scope; defense in depth excludes sensitive and forgotten records.
         self.records=[m for m in records if not m.sensitive and m.status in STATUS_LABEL]
-        self.recalled=set(recalled)&{m.id for m in self.records};self.tiers=dict(tiers or {})
-        self.displayed=sorted(self.records,key=lambda m: (m.id not in self.recalled,self.tier(m)!="core", self.tier(m)!="important"))[:MAX_STARS]
+        self.recalled=set(recalled)&{m.id for m in self.records};self.tiers=dict(tiers or {});self.followups=set(followups)&{m.id for m in self.records if m.status=="confirmed"}
+        self.displayed=sorted(self.records,key=lambda m: (m.id not in self.recalled,m.id not in self.followups,self.tier(m)!="core", self.tier(m)!="important"))[:MAX_STARS]
         if self.selected_id and self.selected_id not in {m.id for m in self.records}:self.selected_id=None
         self.update()
     def tier(self,m):
@@ -78,8 +81,8 @@ class GalaxyCanvas(QWidget):
         return QPointF(self.width()/2+xx*scale*perspective,self.height()/2+yy*scale*perspective),perspective,z2
     def _layout(self):
         groups=defaultdict(list)
-        for m in self.displayed:groups[group_kind(m.kind)].append(m)
-        base={"preference":(-235,-70,30),"fact":(218,-83,-30),"episode":(8,155,30),"other":(-40,-160,-70)}
+        for m in self.displayed:groups[memory_group(m)].append(m)
+        base={"preference":(-235,-70,30),"fact":(218,-83,-30),"episode":(8,155,30),"plan":(28,-155,45),"other":(-40,-160,-70)}
         anchors={k:base[k] for k in groups}
         nodes=[]
         for k,items in groups.items():
@@ -151,7 +154,7 @@ class GalaxyCanvas(QWidget):
         self._text(p,title,center.x()-fm.horizontalAdvance(title)/2,center.y()+core_r+21,"#e8ddff",10,True)
         occupied=[QRectF(center.x()-core_r-8,center.y()-core_r-8,2*core_r+16,2*core_r+37)]
         for k,pt in anchorpoints.items():
-            cnt=sum(group_kind(m.kind)==k for m in self.displayed)
+            cnt=sum(memory_group(m)==k for m in self.displayed)
             tint=KIND_COLORS[k];p.setPen(QPen(self._color(tint,150),1.2));p.setBrush(self._color(tint,70));p.drawEllipse(pt,5,5)
             text=KIND_LABEL.get(k,"其他")+"星群  "+str(cnt)
             f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold);fm=QFontMetricsF(f)
@@ -172,16 +175,20 @@ class GalaxyCanvas(QWidget):
                 sphere=QRadialGradient(QPointF(pt.x()-rad*.3,pt.y()-rad*.3),rad*1.5)
                 sphere.setColorAt(0,QColor("#f8f6ff"));sphere.setColorAt(.43,QColor(color));sphere.setColorAt(1,self._color(color,45))
                 p.setPen(QPen(self._color(color,210),.8));p.setBrush(QBrush(sphere));p.drawEllipse(pt,rad,rad)
+            if m.status=="superseded":
+                p.setPen(QPen(QColor("#9d9fb4"),1.4));p.drawLine(QPointF(pt.x()-rad,pt.y()+rad),QPointF(pt.x()+rad,pt.y()-rad))
+            if m.id in self.followups:
+                p.setPen(QPen(QColor("#8fbaff"),1.3,Qt.PenStyle.DashLine));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,rad+6,rad+6)
             if chosen or recall:
                 p.setPen(QPen(QColor("#e4d6ff" if chosen else "#c5aefb"),1.5));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,rad+4,rad+4)
             self._hit.append((m.id,pt,max(13,rad+5)))
         # Selected and recently supplied memory labels get priority. Large maps remain readable.
         for z,m,k,pt,depth in sorted(projected,key=lambda x:(x[1].id!=self.selected_id,x[1].id not in self.recalled,-x[0])):
             chosen=m.id==self.selected_id;recall=m.id in self.recalled
-            if (len(projected)>14 or self.archive) and not (chosen or recall or self.tier(m)=="core" and len(projected)<15):continue
+            if (len(projected)>14 or self.archive) and not (chosen or recall or m.id in self.followups or self.tier(m)=="core" and len(projected)<15):continue
             title=m.text.strip().replace("我喜欢","").replace("\n"," ");title=title[:11]+("…" if len(title)>11 else "")
-            date=_safe_date(m.timestamp);f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold if chosen else QFont.Weight.Normal);fm=QFontMetricsF(f)
-            label_text=title+(" · "+date if date and (chosen or recall) else "")
+            date=("计划 "+m.event_date[5:].replace("-",".") if memory_group(m)=="plan" and m.event_date else _safe_date(m.timestamp));f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold if chosen else QFont.Weight.Normal);fm=QFontMetricsF(f)
+            label_text=title+(" · "+date if date and (chosen or recall or memory_group(m)=="plan") else "")
             width=fm.horizontalAdvance(label_text)+12;hh=21
             choices=[QRectF(pt.x()-width/2,pt.y()+14,width,hh),QRectF(pt.x()-width/2,pt.y()-36,width,hh),QRectF(pt.x()+13,pt.y()-10,width,hh),QRectF(pt.x()-width-13,pt.y()-10,width,hh)]
             box=next((r for r in choices if 8<r.left() and r.right()<w-8 and 47<r.top() and r.bottom()<h-36 and not any(r.intersects(o) for o in occupied)),None)
@@ -195,7 +202,7 @@ class GalaxyCanvas(QWidget):
         self._text(p,"拖动旋转   ·   滚轮缩放   ·   点击记忆",18,h-17,"#a8b0c8",9)
         self._text(p,"连线表示类型归属与最近上下文",18,h-35,"#91a5bd",8)
         if not nodes and not self.archive:self._text(p,"还没有符合筛选的非敏感记忆",max(18,w/2-103),h/2+core_r+48,"#b4bad0",10)
-        elif len(self.records)>MAX_STARS:self._text(p,f"显示最近 {MAX_STARS} 条，搜索可定位其余记录",18,h-35,"#a8b0c8",9)
+        elif len(self.records)>MAX_STARS:self._text(p,f"绘制 {MAX_STARS} 条重点记忆，搜索可定位其余记录",18,h-35,"#a8b0c8",9)
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton:
             self._press=event.position();self._last=event.position();self._dragged=False;self.setCursor(Qt.CursorShape.ClosedHandCursor);event.accept()
