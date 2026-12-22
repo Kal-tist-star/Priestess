@@ -80,6 +80,10 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.w.messages(self.s)[-1]["content"],"今天发生什么了？")
             self.assertEqual(len(Fixture.received),1)
             self.assertIn("今天有点累",Fixture.received[0][1]["messages"][-1]["content"])
+            system=Fixture.received[0][1]["messages"][0]["content"]
+            self.assertIn("角色专属表达",system)
+            self.assertIn("禁止挖苦",system)
+            self.assertEqual(system.count("原创表达示意"),1)
     def test_memory_updates_and_separation(self):
         self.chat("我喜欢咖啡");m=self.w.list_memories(self.s);self.assertEqual(m[0].status,"confirmed")
         r=self.w.graph(self.s)["revision"];b=self.w.create_character("另一个角色");sb=self.w.new_conversation(b.character_id)

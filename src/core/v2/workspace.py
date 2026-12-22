@@ -7,6 +7,7 @@ from .domain import CharacterCard,Scope,Message,TurnContext
 from .store import ShadowStore,now
 from .memory_candidates import extract
 from .appraisal import assess
+from .speech_profiles import INTERNET_TSUNDERE, SHUANGLI_IDENTITY, SHUANGLI_TONE, SHUANGLI_TRAITS, SHUANGLI_BOUNDARIES
 SCHEMA2="""
 CREATE TABLE IF NOT EXISTS v2_conversations(
  id TEXT PRIMARY KEY,character_id TEXT NOT NULL REFERENCES characters(id),contact_id TEXT NOT NULL,
@@ -59,9 +60,9 @@ class Workspace(ShadowStore):
             db.execute("UPDATE v2_turns SET status='failed',updated_at=? WHERE status='running'",(now(),))
             db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE state='queued'",(now(),))
         if not self.characters():
-            self.create_character("普瑞赛斯",identity="奶灰白龙娘，喜欢研究新东西和整理记忆。虚拟桌面伙伴。",
-                tone="自然、稍傲娇、嘴硬心软；认真时耐心、简短地倾听。",
-                traits=("好奇","可靠","轻微傲娇"),warmth=80,teasing=35,initiative=25)
+            self.create_character("霜璃",identity=SHUANGLI_IDENTITY,tone=SHUANGLI_TONE,
+                traits=SHUANGLI_TRAITS,boundaries=SHUANGLI_BOUNDARIES,
+                warmth=85,teasing=85,initiative=45,speech_profile=INTERNET_TSUNDERE)
     def refresh_simulated_life(self,character_id,at=None):
         at=at or datetime.now().astimezone()
         h=at.hour;slot="night" if h<8 or h>=23 else "morning" if h<12 else "afternoon" if h<18 else "evening"

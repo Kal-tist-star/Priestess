@@ -6,6 +6,7 @@ from .orchestrator import generate,TurnResult
 from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
+from .speech_profiles import active, demo_reply
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -13,6 +14,11 @@ def _demo(text,a,card,memories,relationship="初识"):
     if a.mode=="support":
         return "先确认一下，你现在安全吗？如果你可能伤害自己，请联系身边可信的人或当地紧急支持。"
     if a.mode=="space":return "好，不追问了。"
+    # Memory recall/write and explicit requests must outrank style-only offline samples.
+    memory_intent = text.startswith(("记住","请记住")) or bool(memories and re.search(r"记得|还记得|之前(?:说|提|聊)|想起|我喜欢什么",text))
+    if not memory_intent or a.mode in {"listen","comfort","gentle_check","stay"}:
+        styled=demo_reply(text,a,card,relationship)
+        if styled is not None:return styled
     if a.mode=="listen":
         return "知道啦，先不讲道理。你慢慢说。" if teasing else "好，你慢慢说。我先听着。"
     if a.mode=="comfort":
@@ -125,6 +131,10 @@ class CompanionService:
         if not e:return None
         card=self.w.card(scope.character_id)
         if e["kind"]=="appointment":text=f"到你约好的时间啦，还记得这件事吗：{e['topic']}。"
+        elif e["kind"]=="followup" and active(card):
+            text="刚才那件事 后来怎么样了？\n不想说就不说"
+        elif e["kind"]=="greeting" and active(card):
+            text="喂 今天忙啥呢" if card.teasing>=60 else "今天过得怎么样"
         elif e["kind"]=="followup":
             text=("喂，刚才那件事后来怎么样了？不想说也没关系。" if card.teasing>=50 else "刚才聊到的那件事，后来还好吗？不急着回答。")
         else:text=("哼，今天过得怎样？" if card.teasing>=50 else "今天过得怎么样？有空的话，想听你说说。")

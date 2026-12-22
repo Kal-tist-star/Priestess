@@ -73,7 +73,10 @@ class NativeTests(unittest.TestCase):
         settings.reject()
         role=CardDialog(self.gui,self.w.card(self.gui.scope.character_id))
         self.assertEqual(role.findChild(QTabWidget).count(),2)
-        self.assertEqual(role.data(self.gui.scope.character_id).name,"普瑞赛斯")
+        self.assertEqual(role.data(self.gui.scope.character_id).name,"霜璃")
+        self.assertEqual(role.data(self.gui.scope.character_id).speech_profile,"internet_tsundere")
+        role.speech_profile.setCurrentIndex(0)
+        self.assertEqual(role.data(self.gui.scope.character_id).speech_profile,"general")
         role.reject()
     def test_native_switch_during_real_mock_stream(self):
         a=self.gui.scope

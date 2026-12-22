@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxL
     QFrame,QSystemTrayIcon,QMenu,QSizePolicy,QTabWidget,QComboBox,QSlider)
 from ..core.v2.domain import CharacterCard,Scope
 from ..core.v2.runtime import CompanionService
+from ..core.v2.speech_profiles import GENERAL, INTERNET_TSUNDERE
 from ..core.v2.provider import ModelConfig,Cancelled,ProviderError
 from ..core.v2 import validator
 from .v2_galaxy import GalaxyCanvas,KIND_LABEL,STATUS_LABEL,group_kind
@@ -197,12 +198,14 @@ class CardDialog(QDialog):
         form=QFormLayout();form.setVerticalSpacing(10);pv.addLayout(form)
         self.name=QLineEdit(card.name if card else "");self.name.setMaxLength(80);self.name.setPlaceholderText("给她一个名字");form.addRow("名字",self.name)
         self.identity=QPlainTextEdit(card.identity if card else "");self.identity.setPlaceholderText("角色的背景、身份、经历与世界观");self.identity.setMaximumHeight(90);form.addRow("角色设定",self.identity)
-        self.tone=QLineEdit(card.tone if card else "");self.tone.setPlaceholderText("例如：嘴硬心软，偶尔卖萌");form.addRow("说话风格",self.tone)
-        self.traits=QLineEdit("、".join(card.traits) if card else "");self.traits.setPlaceholderText("好奇、傲娇、可靠");form.addRow("性格（顿号分开）",self.traits)
+        self.tone=QLineEdit(card.tone if card else "");self.tone.setPlaceholderText("例如：嘴硬心软，偶尔卖萌");self.tone.setCursorPosition(0);form.addRow("说话风格",self.tone)
+        self.traits=QLineEdit("、".join(card.traits) if card else "");self.traits.setPlaceholderText("好奇、傲娇、可靠");self.traits.setCursorPosition(0);form.addRow("性格（顿号分开）",self.traits)
         self.avatar=QLineEdit(card.avatar_path if card else "");self.avatar.setReadOnly(True);self.avatar.setPlaceholderText("自定义图像（可选）")
         row=QHBoxLayout();row.addWidget(self.avatar);row.addWidget(button("选择图片",self.choose_image));form.addRow("头像",row);pv.addStretch();tabs.addTab(profile,"角色资料")
         voice=QWidget();vv=QVBoxLayout(voice);vv.setContentsMargins(14,14,14,12);vv.setSpacing(10)
         vf=QFormLayout();vf.setVerticalSpacing(10);vv.addLayout(vf)
+        self.speech_profile=QComboBox();self.speech_profile.addItem("通用 / 自定义",GENERAL);self.speech_profile.addItem("网络吐槽 · 嘴硬心软",INTERNET_TSUNDERE)
+        self.speech_profile.setCurrentIndex(max(0,self.speech_profile.findData(card.speech_profile if card else GENERAL)));vf.addRow("语言风格预设",self.speech_profile)
         self.examples=QPlainTextEdit("\n".join(card.examples) if card else "");self.examples.setPlaceholderText("写下你希望她如何说话的例句");self.examples.setMaximumHeight(90);vf.addRow("对话样例（每行一条）",self.examples)
         self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",self.warm)
         self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",self.tease)
@@ -218,7 +221,7 @@ class CardDialog(QDialog):
         return CharacterCard(id or str(uuid.uuid4()),self.name.text().strip(),self.identity.toPlainText()[:400],
           self.tone.text()[:200],tuple(x for x in self.traits.text().split("、") if x.strip())[:6],
           tuple(x for x in self.examples.toPlainText().splitlines() if x.strip())[:3],
-          self.card.boundaries if self.card else (),self.warm.value(),self.tease.value(),self.init.value(),self.avatar.text())
+          self.card.boundaries if self.card else (),self.warm.value(),self.tease.value(),self.init.value(),self.avatar.text(),self.speech_profile.currentData())
 
 class SettingsDialog(QDialog):
     def __init__(self,parent):
@@ -300,7 +303,7 @@ class V2Window(QMainWindow):
         chat_head=card_frame("chatHeader");ch=QHBoxLayout(chat_head);ch.setContentsMargins(22,15,20,13);ch.setSpacing(11)
         self.chat_avatar=QLabel();self.chat_avatar.setFixedSize(52,52);self.chat_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter);self.chat_avatar.setObjectName("smallAvatar");ch.addWidget(self.chat_avatar)
         titlecol=QVBoxLayout();titlecol.setSpacing(4)
-        self.title=label("普瑞赛斯",18,True);titlecol.addWidget(self.title)
+        self.title=label("霜璃",18,True);titlecol.addWidget(self.title)
         self.rel=muted_label("",10);titlecol.addWidget(self.rel);ch.addLayout(titlecol,1)
         private=label("独立记忆",10);private.setObjectName("tag");ch.addWidget(private);v.addWidget(chat_head)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -400,7 +403,7 @@ class V2Window(QMainWindow):
         self.roles.blockSignals(True);self.roles.clear();idx=0
         for i,c in enumerate(self.w.characters()):
             item=QListWidgetItem(c.name);item.setData(ROLE,c.character_id)
-            avatar=Path(c.avatar_path) if c.avatar_path else (self.assets/"pet.png" if c.name=="普瑞赛斯" else None)
+            avatar=Path(c.avatar_path) if c.avatar_path else (self.assets/"pet.png" if c.name in ("普瑞赛斯","霜璃") else None)
             if avatar and avatar.is_file():
                 ip=QPixmap(str(avatar));icon=QIcon();icon.addPixmap(ip,QIcon.Mode.Normal);icon.addPixmap(ip,QIcon.Mode.Selected);item.setIcon(icon)
             else:
@@ -428,7 +431,7 @@ class V2Window(QMainWindow):
         if not self.scope:return
         s=self.w.new_conversation(self.scope.character_id);self.load_convs(s.character_id,s.conversation_id)
     def show_role_avatar(self,card):
-        path=Path(card.avatar_path) if card.avatar_path else self.assets/"pet.png" if card.name=="普瑞赛斯" else None
+        path=Path(card.avatar_path) if card.avatar_path else self.assets/"pet.png" if card.name in ("普瑞赛斯","霜璃") else None
         pix=QPixmap(str(path)) if path else QPixmap();self._chat_pix=pix;self._chat_name=card.name
         if not pix.isNull():
             self.avatar.setPixmap(pix)
@@ -456,10 +459,13 @@ class V2Window(QMainWindow):
         if not msgs:
             empty=QWidget();el=QVBoxLayout(empty);el.setSpacing(12);el.setContentsMargins(16,16,16,16)
             icon=label("✦",30,True);icon.setAlignment(Qt.AlignmentFlag.AlignCenter);icon.setStyleSheet("color:"+self.colors["accent"]+";font-size:38px;");el.addWidget(icon)
-            welcome=label("今天，想从哪里聊起？",20,True);welcome.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(welcome)
-            desc=muted_label("随便聊聊，或记下一件想留住的小事。",12);desc.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(desc)
+            role=self.w.card(self.scope.character_id)
+            styled=role.speech_profile==INTERNET_TSUNDERE
+            welcome=label("我是"+role.name+"，有话直说" if styled else "今天，想从哪里聊起？",20,True);welcome.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(welcome)
+            desc=muted_label("别端着，随便聊两句就行。" if styled else "随便聊聊，或记下一件想留住的小事。",12);desc.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(desc)
             suggestions=QHBoxLayout();suggestions.addStretch()
-            for t,actual in (("打个招呼","你好"),("说说心情","今天有点累"),("记下喜好","记住：我喜欢")):
+            samples=(("打个招呼","你好"),("和她斗嘴","你又偷懒"),("说说心情","今天有点累")) if styled else (("打个招呼","你好"),("说说心情","今天有点累"),("记下喜好","记住：我喜欢"))
+            for t,actual in samples:
                 suggestions.addWidget(button(t,lambda _=False,a=actual:self._fill_prompt(a)))
             suggestions.addStretch();el.addLayout(suggestions)
             self.chat_layout.addStretch(1);self.chat_layout.addWidget(empty);self.chat_layout.addStretch(1)
@@ -747,7 +753,7 @@ class V2Window(QMainWindow):
             try:
                 if Path(p).stat().st_size>65536:raise ValueError("角色卡过大")
                 d=json.loads(Path(p).read_text(encoding="utf-8"))
-                allowed={"name","identity","tone","traits","examples","boundaries","warmth","teasing","initiative"}
+                allowed={"name","identity","tone","traits","examples","boundaries","warmth","teasing","initiative","speech_profile"}
                 d={k:v for k,v in d.items() if k in allowed}
                 for k in ("traits","examples","boundaries"):d[k]=tuple(str(x)[:100] for x in d.get(k,[])[:6])
                 c=CharacterCard(str(uuid.uuid4()),**d);self.w.put_character(c);self.reload_roles(c.character_id)

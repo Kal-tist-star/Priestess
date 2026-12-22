@@ -2,6 +2,7 @@
 import json
 from dataclasses import dataclass
 from .domain import TurnContext, Appraisal
+from .speech_profiles import style_guidance
 
 MAX_SYSTEM_CHARS = 4600
 MAX_HISTORY_CHARS = 10500
@@ -70,6 +71,9 @@ def assemble(turn: TurnContext, app: Appraisal) -> Assembled:
            "角色模拟心境":_clip(turn.simulated_mood,80),"本轮判断":app.mood,
            "置信度":app.confidence,"意图":app.intent}
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
+    style=style_guidance(turn,app)
+    if style and len(prefix)+len(style)+18<=MAX_SYSTEM_CHARS:
+        prefix+="\n角色专属表达："+style
     memories=[]; ids=[]
     for e in turn.memories:
         if len(ids)>=MAX_EVIDENCE:

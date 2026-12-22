@@ -5,7 +5,7 @@
 **会听你说话、记得你、拥有独立状态的轻量桌面 AI 伙伴。**
 
 > 2.0 云端候选分支 · 独立入口、独立数据库、保留旧版 main。  
-> 新版 UI 在 Linux/Qt 原生 offscreen 渲染与 71 项测试中验收；上一候选版本 Windows 原生启动与便携打包已验证。本次视觉更新的 Windows 实机、真实模型陪伴质量和外部组件联调仍 **未核实**。
+> 新版 UI 在 Linux/Qt 原生 offscreen 渲染与 80 项测试中验收；上一候选版本 Windows 原生启动与便携打包已验证。本次视觉更新的 Windows 实机、真实模型陪伴质量和外部组件联调仍 **未核实**。
 
 </div>
 
@@ -29,13 +29,18 @@
 
 ![角色编辑](docs/desktop-v2-role.png)
 
+![可切换语言预设](docs/desktop-v2-voice.png)
+
+![新会话欢迎页](docs/desktop-v2-empty.png)
+
 ![陪伴设置](docs/desktop-v2-settings.png)
 
 </details>
 
 ## 2.0 的重点
 
-- **角色独立**：首次只有一个默认普瑞赛斯；可创建、编辑、导入、导出、归档、恢复或明确删除角色。角色卡可调整性格、口吻、调侃、温柔、主动程度、示例及头像。
+- **角色独立**：软件名仍为普瑞赛斯，首次只有一个默认演示角色「霜璃」；可创建、编辑、导入、导出、归档、恢复或明确删除角色。角色卡可调整性格、口吻、调侃、温柔、主动程度、示例、语言预设及头像。霜璃的形象暂用现有桌宠占位，最终形象未核实。
+- **表达反差**：霜璃采用独立网络吐槽预设（原创短句、接梗、具体反驳、关心时收起挖苦）；按当前语境选择至多一个示例，常规角色不受影响，不引入训练、额外模型调用或外部语料。
 - **对话**：显式配置并授权 OpenAI 兼容接口，支持流式文字、停止、异常回退；模型失败不会生成假回复。先用离线固定回应体验 UI。
 - **情绪与关系**：本地保守识别倾诉、明确低落、玩笑、更正等，角色模拟心境独立；角色表达由模型和精简上下文决定，不宣称拥有真实意识。
 - **独立长期记忆**：仅从有来源的明确陈述提取，推断/敏感记忆未核实；可以确认、纠正、忘记。记忆隔离在数据库层完成。默认轻量词法排序，可选本地语义检索，不默认下载模型。
@@ -72,7 +77,7 @@ python -m venv .venv-v2
 ```
 run_v2.py                 # 新版原生入口
 src/core/v2/
-  domain.py, appraisal.py, context.py, orchestrator.py
+  domain.py, appraisal.py, context.py, speech_profiles.py, orchestrator.py
   provider.py, workspace.py, store.py, retrieval.py
   proactive.py, memory_candidates.py, migration.py, backup.py
 src/gui/v2_window.py      # 三栏 Qt 界面、记忆星图、动态桌宠
@@ -91,7 +96,7 @@ python -m unittest discover -s tests -p "test_v2_*.py" -v
 `PURESIS_V2_EMBED_MODEL` 配置为该**本地目录**。首次实际检索时才加载，禁止自动下载，失败回落词法。真实本地嵌入模型效果未核实。
 系统语音是 Qt TextToSpeech 提供的系统语音，不是旧版克隆音色；QQ、游戏观战、语音识别/克隆、联网工具与远程后台属于旧版或后续独立扩展，不在本次轻量核心发布范围。
 
-详细：[完整设计方案](docs/普瑞赛斯2.0-设计方案.md) · [云端验收与未核实项](docs/V2-VERIFICATION.md) · [Windows 验收](docs/V2-WINDOWS.md) · [陪伴体验优化](docs/V2-COMPANION.md) · [UI 验收](docs/V2-UI.md) · [记忆星海](docs/V2-GALAXY.md) · [密集发光星域](docs/V2-FIELD.md) · [旧版说明](docs/LEGACY-README.md)。
+详细：[完整设计方案](docs/普瑞赛斯2.0-设计方案.md) · [云端验收与未核实项](docs/V2-VERIFICATION.md) · [Windows 验收](docs/V2-WINDOWS.md) · [陪伴体验优化](docs/V2-COMPANION.md) · [霜璃语言预设](docs/V2-SHUANGLI.md) · [UI 验收](docs/V2-UI.md) · [记忆星海](docs/V2-GALAXY.md) · [密集发光星域](docs/V2-FIELD.md) · [旧版说明](docs/LEGACY-README.md)。
 
 ## 版权与使用范围
 

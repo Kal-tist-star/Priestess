@@ -26,11 +26,15 @@ class CharacterCard:
     teasing: int = 20
     initiative: int = 20
     avatar_path: str = ""
+    speech_profile: str = "general"
     def __post_init__(self):
         if not self.character_id.strip() or not self.name.strip():
             raise ValueError("missing character identity")
         if len(self.name) > 80:
             raise ValueError("character name too long")
+        from .speech_profiles import PROFILES
+        if not isinstance(self.speech_profile, str) or self.speech_profile not in PROFILES:
+            raise ValueError("unknown speech profile")
         for v in (self.warmth, self.teasing, self.initiative):
             if type(v) is not int or not 0 <= v <= 100:
                 raise ValueError("personality sliders must be integers in [0,100]")
