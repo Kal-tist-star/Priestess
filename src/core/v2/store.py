@@ -209,7 +209,7 @@ class ShadowStore:
             cur=db.execute("INSERT OR IGNORE INTO committed_turns VALUES(?,?,?,?,?)",(scope.character_id,scope.contact_id,scope.conversation_id,turn_id,t))
             if cur.rowcount==0:return False
             # Simulated mood reflects interaction, never punishes absence.
-            explicit={"celebrate":"开心","comfort":"关心","listen":"关心","support":"关心","banter":"俏皮"}
+            explicit={"celebrate":"开心","comfort":"关心","listen":"关心","support":"关心","stay":"关心","space":"平静","recovered":"平静","banter":"俏皮"}
             prev=db.execute("SELECT mood,updated_at FROM character_state WHERE character_id=?",(scope.character_id,)).fetchone()
             mood=explicit.get(appraisal.mode)
             if mood is None:

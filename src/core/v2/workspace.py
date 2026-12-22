@@ -169,11 +169,14 @@ class Workspace(ShadowStore):
     def context_history(self,scope,exclude_id=""):
         with self.connect() as db:
             ids,hashes=self._redactions(db,scope)
-            rows=db.execute("SELECT * FROM v2_messages WHERE conversation_id=? AND character_id=? AND contact_id=? ORDER BY rowid DESC LIMIT 100",
+            # Failed, cancelled and in-flight user turns remain visible in the UI,
+            # but cannot be mistaken for a completed conversation or affect cue.
+            # Imported and proactive entries have no v2_turn row; retain them.
+            rows=db.execute("SELECT m.* FROM v2_messages m LEFT JOIN v2_turns t ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id WHERE m.conversation_id=? AND m.character_id=? AND m.contact_id=? AND (t.status='complete' OR t.status IS NULL) ORDER BY m.rowid DESC LIMIT 100",
                 (scope.conversation_id,scope.character_id,scope.contact_id)).fetchall()
         # Remove the entire exchange for any forgotten source, not just assistant or user half.
         bad_turns={r["turn_id"] for r in rows if r["id"] in ids or self._contains_hash(r["content"],hashes)}
-        return tuple(Message(r["role"],r["content"],r["id"]) for r in reversed(rows)
+        return tuple(Message(r["role"],r["content"],r["id"],created_at=r["created_at"]) for r in reversed(rows)
                      if r["id"]!=exclude_id and r["turn_id"] not in bad_turns)
     def begin(self,scope,text,turn_id=None):
         text=str(text).strip()
@@ -188,7 +191,7 @@ class Workspace(ShadowStore):
             db.execute("INSERT INTO v2_turns VALUES(?,?,?,?,?,?,?,?)",(scope.conversation_id,tid,scope.character_id,scope.contact_id,"running",None,0,t))
             db.execute("INSERT INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(mid,scope.conversation_id,scope.character_id,scope.contact_id,tid,"user",text,t,"{}"))
             db.execute("UPDATE v2_conversations SET updated_at=?,title=CASE WHEN title='新的聊天' THEN ? ELSE title END WHERE id=?",(t,text[:25],scope.conversation_id))
-        return tid,Message("user",text,mid)
+        return tid,Message("user",text,mid,created_at=t)
     def finish(self,scope,tid,result):
         t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history},ensure_ascii=False)
         with self.connect() as db:

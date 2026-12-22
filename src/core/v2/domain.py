@@ -41,6 +41,7 @@ class Message:
     text: str
     source_id: str
     status: str = "complete"
+    created_at: str = ""
     def __post_init__(self):
         if self.role not in ("user","assistant") or not self.source_id:
             raise ValueError("invalid message")

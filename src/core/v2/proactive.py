@@ -78,6 +78,11 @@ class Scheduler:
             cur=db.execute("UPDATE proactive_events SET state=?,updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state IN "+allowed,
                            (state,at.isoformat(),id,scope.character_id,scope.contact_id,scope.conversation_id))
             return cur.rowcount==1
+    def cancel_followups(self,scope):
+        """Respect a user's topic boundary, without cancelling explicit reminders."""
+        with self.store.connect() as db:
+            return db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE character_id=? AND contact_id=? AND conversation_id=? AND kind='followup' AND explicit=0 AND state IN ('pending','queued')",
+                               (now(),scope.character_id,scope.contact_id,scope.conversation_id)).rowcount
     def recover(self,scope):
         # Crash during dispatch is unknown, not automatic repetition.
         with self.store.connect() as db:

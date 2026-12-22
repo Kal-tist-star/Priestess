@@ -3,24 +3,40 @@ import asyncio,re,threading
 from datetime import datetime,timedelta
 from .domain import TurnContext,Appraisal
 from .orchestrator import generate,TurnResult
-from .appraisal import assess
+from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
 
-def _demo(text,a,card,memories):
-    # Explicitly labelled demonstration, never marketed as a real model reply.
-    if a.mode=="support":return "先确认一下，你现在安全吗？如果你可能伤害自己，请联系身边可信的人或当地紧急支持，我愿意先听你说。"
-    if a.mode=="listen":return "好，我先听你说。你不用急着解决。"
-    if a.mode=="comfort":return "听起来今天真的不好过。愿意跟我讲讲发生什么了吗？"
-    if a.mode=="gentle_check":return "你今天话好像少了一点。是累了，还是只想安静待会儿？"
-    if a.mode=="acknowledge":return "嗯，听你的，以你刚说的为准。"
+def _demo(text,a,card,memories,relationship="初识"):
+    # Deliberately finite offline demonstration, never presented as LLM intelligence.
+    teasing=card.teasing>=55; warm=card.warmth>=70; familiar=relationship!="初识"
+    if a.mode=="support":
+        return "先确认一下，你现在安全吗？如果你可能伤害自己，请联系身边可信的人或当地紧急支持。"
+    if a.mode=="space":return "好，不追问了。"
+    if a.mode=="listen":
+        return "知道啦，先不讲道理。你慢慢说。" if teasing else "好，你慢慢说。我先听着。"
+    if a.mode=="comfort":
+        if a.intent=="help":return "我先接住你的难处。离线演示不能真的分析问题；连上模型后，我们可以一起看看下一步。"
+        if re.search(r"被退回|被骂了|又失败",text):
+            return "已经够不容易了，先缓一缓吧。" if teasing else "这一下确实不好受，先喘口气。"
+        if re.search(r"累|没劲|撑不住",text):
+            return "别逞强了，先歇会儿嘛。" if teasing else ("辛苦了，先歇一下也没关系。" if warm else "先休息一会儿吧。")
+        return "……先别勉强自己。" if teasing else "嗯，我听到了。慢慢来就好。"
+    if a.mode=="stay":return "嗯，不用急着说。" if warm else "好。"
+    if a.mode=="gentle_check":return "要不要先缓一缓？不想聊也可以。" if warm else "先歇会儿也行。"
+    if a.mode=="recovered":return "哼，那就好。" if teasing else "那就好呀。"
+    if a.mode=="acknowledge":return "嗯，以你刚说的为准。"
     if text.startswith(("记住","请记住")):return "好，我会整理这条记忆。你可以在记忆星图里核对或撤回。"
-    if memories:return "我找到了你之前确认过的记录："+memories[0].text
-    if a.mode=="celebrate":return "做到了！这次真的值得庆祝。"
-    if a.mode=="close":return "好，去忙吧。回头见。"
-    if a.mode=="banter" and card.teasing>=40:return "哼，你又来逗我。真拿你没办法。"
+    if memories and re.search(r"记得|还记得|之前(?:说|提|聊)|想起|我喜欢什么",text):
+        return "之前确认过的是："+memories[0].text
+    if a.mode=="celebrate":return "哼，干得不错嘛！" if teasing else "太好啦，值得开心一会儿。"
+    if a.mode=="close":return "好，回头见。"
+    if a.mode=="banter":return "哼，又来逗我。" if teasing else "哈哈，被你发现了。"
     if a.mode=="answer":return "这是离线演示回应。配置并授权模型 API 后，我才能真正帮你分析。"
-    return "我在听呢。"
+    if re.fullmatch(r"(?:hello|hi|嗨|你好|在吗|hey)[？?！!。. ]*",text.strip(),re.I):
+        return "在呢，找我呀？" if familiar and teasing else "嗨，在呢！"
+    if re.fullmatch(r"(?:嗯+|好|好吧|行吧|哦+|知道了)[。！! ]*",text.strip()):return "好。"
+    return "嗯，我在听。" if warm else "嗯。"
 
 _REMINDER = re.compile(r"(?:提醒我|记得(?:来)?问我|到(?:时|点)问我|过来问我)")
 def parse_reminder(text,at):
@@ -54,10 +70,12 @@ class CompanionService:
         turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"])
         a=assess(current,history)
         at=datetime.now().astimezone()
-        reminder,due=parse_reminder(current.text,at)
+        reminder,due=parse_reminder(current.text,at) if a.mode not in ("support","space","listen") else (None,None)
         event_id=None
         try:
             if cancel.is_set():raise Cancelled()
+            if (a.mode=="space" and followup_refused(current.text)) or a.mode=="recovered":
+                self.scheduler.cancel_followups(scope)
             if reminder=="clarify":
                 r=TurnResult("你想让我几点提醒你？说清楚日期和时间，我就能记下来。",a,(),0)
             elif reminder=="schedule":
@@ -71,7 +89,7 @@ class CompanionService:
                     if on_preview:on_preview(chunk)
                 async def provider(messages,system):
                     if demo:
-                        return _demo(current.text,a,card,evidence)
+                        return _demo(current.text,a,card,evidence,state["relationship"])
                     if config is None:raise ProviderError("请先配置模型")
                     return await asyncio.to_thread(OpenAICompatible(config).complete,messages,system,cancel=cancel,on_delta=preview)
                 r=asyncio.run(generate(turn,provider))
@@ -90,7 +108,7 @@ class CompanionService:
         try:
             self.w.complete_post(scope,tid)
             if (self.w.option("proactive",False) and a.mode=="comfort" and a.confidence=="high"
-                and not re.search(r"别再问|别问了|不想再提|到此为止",current.text)):
+                and not followup_refused(current.text) and not re.search(r"不想说话|不太想说话|想一个人",current.text)):
                 due=at+timedelta(hours=3)
                 # Generic, avoids persisting sensitive inferred emotion or replaying intimate text.
                 self.scheduler.schedule(scope,"followup","刚才你提到的事",current.source_id,due,due+timedelta(hours=16))
