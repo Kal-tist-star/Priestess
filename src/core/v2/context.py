@@ -5,6 +5,7 @@ from .domain import TurnContext, Appraisal
 from .speech_profiles import style_guidance
 from .memory_v21 import time_of
 from .cognition import GUIDANCE, META_GUIDANCE, continuity_guidance, topic_cut
+from .dialogue import decide, clock_data
 
 MAX_SYSTEM_CHARS = 4600
 MAX_HISTORY_CHARS = 10500
@@ -61,27 +62,32 @@ def _persona_style(turn: TurnContext, app: Appraisal) -> str:
         voice+="在用户已接受的称呼和玩笑范围内自然随意；熟悉不是控制权，不假装经历共同事件。"
     return voice
 
-def assemble(turn: TurnContext, app: Appraisal, *, metadata=False) -> Assembled:
+def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None) -> Assembled:
     if len(turn.current.text)>MAX_CURRENT_CHARS:
         raise ValueError("本条消息过长，请拆成几条；未截断最新消息")
+    decision=decision or decide(turn,app)
     c=turn.card
     identity={"名称":_clip(c.name,80),"定位":_clip(c.identity,400),"语气":_clip(c.tone,200),
               "特质":[_clip(x,60) for x in c.traits[:6]],"例句":[_clip(x,90) for x in c.examples[:3]],
               "分寸":[_clip(x,80) for x in c.boundaries[:5]],
               "温柔":c.warmth,"调侃":c.teasing,"主动":c.initiative}
-    state={"现在":_clip(turn.timestamp,60),"熟悉程度":_clip(turn.relationship,90),
+    state={"现在":_clip(clock_data(turn,decision),60),"熟悉程度":_clip(turn.relationship,90),
            "角色模拟心境":_clip(turn.simulated_mood,80),"本轮判断":app.mood,
            "置信度":app.confidence,"意图":app.intent}
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
-    direction=GUIDANCE+continuity_guidance(turn,app)
+    direction=decision.instruction
     if topic_cut(turn.current.text) is not None:direction+='用户明确切换话题，只接其新话题，不复述、联想或追问刚才的事。'
-    if metadata:direction+=META_GUIDANCE
-    if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话协同：'+direction
+    if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话决策：'+direction
+    legacy=GUIDANCE+continuity_guidance(turn,app)
+    if len(prefix)+len(legacy)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话协同：'+legacy
+    if metadata and len(prefix)+len(META_GUIDANCE)+10<=MAX_SYSTEM_CHARS:prefix+='\n可选候选：'+META_GUIDANCE
+    # Confirmed conversational preferences are independent of topical recall,
+    # but still scoped and counted within the same evidence budget.
     style=style_guidance(turn,app)
     if style and len(prefix)+len(style)+18<=MAX_SYSTEM_CHARS:
         prefix+="\n角色专属表达："+style
     memories=[]; ids=[]
-    for e in turn.memories:
+    for e in (*turn.dialogue_preferences[:2],*turn.memories):
         if len(ids)>=MAX_EVIDENCE:
             break
         if (e.character_id!=turn.scope.character_id or e.contact_id!=turn.scope.contact_id or

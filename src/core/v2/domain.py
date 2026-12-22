@@ -90,6 +90,7 @@ class TurnContext:
     relationship: str = "初识"
     simulated_mood: str = "平静"
     timestamp: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
+    dialogue_preferences: tuple[Evidence, ...] = ()
     def __post_init__(self):
         if self.card.character_id != self.scope.character_id or self.current.role != "user":
             raise ValueError("role/scope mismatch")

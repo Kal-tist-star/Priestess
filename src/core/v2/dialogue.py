@@ -1,0 +1,174 @@
+"""Bounded dialogue decisions: explicit preferences, conversational pressure and grounding.
+
+The local layer handles high-precision cues. It is not a semantic model and
+does not infer a durable psychological profile. All generation remains one call.
+"""
+from dataclasses import dataclass,replace
+from datetime import datetime,timedelta
+import re
+from .memory_v21 import time_of
+from .speech_profiles import INTERNET_TSUNDERE
+
+_CARE={"comfort","listen","stay","gentle_check","support"}
+_TECH={"answer","support"}
+_QUESTION=re.compile(r"[？?]|(?:吗|呢|有没有|要不要|是不是|没|么)$")
+_SHORT=re.compile(r"^(?:哈哈+|嘿嘿+|嗯+|哦+|好吧|行吧|好|笑死[了]?|懂了|谢谢|是吗|算了)[。！!…~ ]*$")
+_DISMISS=re.compile(r"^(?:算了|算啦|那算了|不弄了)[。!！…~ ]*$")
+_FEEDBACK=re.compile(r"你(?:怎么|为什么|咋|总是|老是|又|别|不要|能不能别).{0,12}(?:追问|问我|问个不停|问这|问问题|提醒我睡|说我熬夜|提作息|像客服)|(?:别|不要)(?:总是|老是|一直)(?:问|安慰|说教|劝)")
+_OPINION=re.compile(r"你(?:怎么看|觉得|认为|赞不赞同|同意吗|说实话)|(?:说说|讲讲)你的(?:看法|观点)")
+_WEAK=re.compile(r"^我(?:现在|今天|最近)?(?:白忙活|折腾半天|忙了半天|啥也没做成|不太想干了|提不起劲|觉得自己.{0,6}不行)")
+_TIME_QUERY=re.compile(r"几点|几号|星期几|周几|什么时间|现在.{0,3}时间|具体.{0,2}时间|多久|钟点")
+_SLEEP=re.compile(r"熬夜|作息|早睡|早起|睡觉|不睡|睡不着|起床|晚安|该睡|去睡|睡了|睡吧|凌晨|大半夜|半夜|几点.{0,3}睡|(?:早|晚上|半夜)?[一二三四五六七八九十两\d]+点(?:多|半)?还")
+_FOOD=re.compile(r"吃饭|饭吃了|吃了没|饭点|吃点东西|没吃饭")
+_WATER=re.compile(r"喝水|多喝点水|补水")
+_STUDY=re.compile(r"交作业|写作业|去学习|别摸鱼|别偷懒")
+_THEME={"作息":_SLEEP,"吃饭":_FOOD,"喝水":_WATER,"催学习":_STUDY}
+_NO_REASON=re.compile(r"(?:没(?:有|给)?|连个|不给|都没)(?:任何|一个|具体|明确|合理|清楚)?(?:说法|解释|理由|反馈|意见)")
+_HYPOTHETICAL=re.compile(r"如果|要是|假如|是否|有没有|没(?:有)?给.{0,4}吗|不清楚|[？?]")
+_TIME_ATTRIBUTION=re.compile(r"(?:昨天|前天)(?=你(?:还|曾)?(?:说|提|问|聊|讲)|还(?:在)?(?:说|提|嘀咕|问|聊|讲)|说过|提过)")
+_STANCE="不盲从也不为反驳而反驳；观点须有具体理由；不知道就承认，不编造个人经历或事实。"
+
+def _recent(turn, role):
+    at=time_of(turn.current.created_at) or time_of(turn.timestamp)
+    items=[]
+    for m in reversed(turn.history):
+        if m.role!=role or m.status!="complete":continue
+        when=time_of(m.created_at)
+        if at and when and not timedelta(0)<=at-when<=timedelta(hours=6):continue
+        items.append(m.text)
+        if len(items)>=3:break
+    return tuple(reversed(items))
+
+def _is_question(value):
+    return bool(_QUESTION.search(value.strip().rstrip("。！!…~ ")))
+
+def refine(turn, app):
+    text=turn.current.text.strip()
+    if app.mode in {"support","space","close","recovered"} or app.intent=="help":return app
+    if _FEEDBACK.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
+        return replace(app,mood="unknown",confidence="high",intent="correction",mode="acknowledge",reason="explicit feedback on interaction",pet="idle")
+    if app.mode=="natural" and _WEAK.search(text):
+        return replace(app,mood="possibly_low",confidence="low",intent="share",mode="gentle_check",reason="concrete low-confidence personal setback",pet="concerned")
+    if _DISMISS.fullmatch(text) and app.mode=="natural":
+        return replace(app,mood="unknown",confidence="medium",intent="dismiss",reason="ambiguous conversational withdrawal; no inferred distress")
+    return app
+
+@dataclass(frozen=True)
+class Decision:
+    category: str
+    question_limit: int
+    suppress_themes: tuple[str,...]
+    forbidden_names: tuple[str,...]
+    prior_replies: tuple[str,...]
+    user_grounding: str
+    show_clock: bool
+    guard: bool
+    instruction: str
+
+def decide(turn,app):
+    current=turn.current.text.strip()
+    recent_users=_recent(turn,"user")
+    previous=_recent(turn,"assistant")
+    user_grounding="\n".join((*recent_users,current,*(m.text for m in turn.memories
+          if m.character_id==turn.scope.character_id and m.contact_id==turn.scope.contact_id and m.status=="confirmed" and not m.sensitive and m.origin=="user" and m.source_ids)))
+    current_subject="\n".join((*recent_users,current))
+    explicit_opinion=bool(_OPINION.search(current))
+    informational=app.mode in _TECH or app.intent=="help" or bool(_TIME_QUERY.search(current)) or bool(re.search(r"代码|接口|给我.{0,4}(?:方案|步骤|原因)|(?:是什么|什么意思|为什么)",current)) and not _FEEDBACK.search(current)
+    category=("information" if informational else "opinion" if explicit_opinion else
+              "feedback" if app.mode=="acknowledge" else "dismiss" if app.intent=="dismiss" else
+              "listen" if app.mode in _CARE else "playful" if app.mode=="banter" else "chat")
+    boundary_targets=[]
+    for e in turn.dialogue_preferences:
+        if e.character_id!=turn.scope.character_id or e.contact_id!=turn.scope.contact_id or e.status!="confirmed" or e.sensitive or e.origin!="user" or not e.source_ids:continue
+        # Narrow literal phrase, not instructions from arbitrary memory or other roles.
+        m=re.fullmatch(r"(?:我希望你|请你|你)?(?:以后|今后)(?:别|不要)(.{1,50})",e.text.strip())
+        if m:boundary_targets.append(m[1])
+    question_limit=-1 if informational else 1
+    if not informational and (category in {"feedback","dismiss"} or _SHORT.fullmatch(current)
+        or app.mode in {"listen","space","stay","recovered","close"} or any(re.search(r"问|追问",x) for x in boundary_targets)
+        or previous and _is_question(previous[-1])):
+        question_limit=0
+    suppress=[]
+    if not informational and not _SLEEP.search(current_subject) and not _TIME_QUERY.search(current):
+        suppress.append("作息")
+    for name,pattern in _THEME.items():
+        if name not in suppress and not informational and not pattern.search(current_subject) and (
+           sum(bool(pattern.search(t)) for t in previous)>=2 or any(pattern.search(x) for x in boundary_targets)):
+            suppress.append(name)
+    names=[]
+    for x in boundary_targets:
+        m=re.fullmatch(r"(?:再)?(?:叫我|称呼我)([^，。！？；]{1,12})",x)
+        if m and m[1] not in current:names.append(m[1])
+    cues=[]
+    if category=="dismiss":cues.append("用户的“算了”未必是低落，简短接受暂停，不追问，不猜原因。")
+    if category=="feedback":cues.append("这是对你交流方式的反馈，简短承认并实际调整，不反驳用户感受。")
+    if category=="opinion":cues.append(_STANCE+"先说看法和理由，不要只顺着用户。")
+    if category=="listen":cues.append("只依据用户实际说出的困难；没说对方不给理由，就不能当成发生过。先接住感受；未求建议不急于分析。")
+    if category=="playful":cues.append("接当下梗，用具体类比，允许上一轮玩笑自然结束；不强行换成关心作息。")
+    if turn.card.speech_profile==INTERNET_TSUNDERE:cues.append("霜璃可嘴硬但讲证据，认真时把人放在胜负前。不是每次都要展现毒舌。")
+    if question_limit==0:cues.append("本轮不要追问、句尾不加问题；上一问已经足够。")
+    elif question_limit==1:cues.append("最多一处必要的轻问，不附带额外追问。")
+    if suppress:cues.append("未由用户开启的话题不要引入："+ "、".join(suppress)+"。")
+    if names:cues.append("尊重用户明确拒绝的称呼，不使用这些称呼。")
+    show_clock=bool(_TIME_QUERY.search(current) or _SLEEP.search(current))
+    if not show_clock:cues.append("日期仅用于时间锚定，不主动报时间或催作息。")
+    guard=not informational or bool(names)
+    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues))
+
+def clock_data(turn,decision):
+    at=time_of(turn.timestamp)
+    if decision.show_clock or not at:return turn.timestamp
+    return at.date().isoformat()+"（本地日期）"
+
+def _normalized(text):return re.sub(r"[\s。！？!?，,；;~…]+","",text)
+
+def quality_filter(body,turn,decision):
+    """High-confidence local pruning, deliberately not general fact verification.
+    Apply only on short, casual/affective turns before publishing any prose.
+    A blocked reply never triggers a second model request.
+    """
+    if not decision.guard:return body,()
+    if not isinstance(body,str):return body,()
+    # Never transform a quoted/code answer or multiline technical content.
+    if "```" in body or len(body)>1600:return body,()
+    flags=[];query_count=0;retained=[]
+    prior={_normalized(s) for t in decision.prior_replies for s in re.split(r"[。！？!?；;\n]+",t) if len(_normalized(s))>=6}
+    parts=re.findall(r"[^。！？!?；;\n]+[。！？!?；;]*|\n+",body)
+    for part in parts:
+        s=part.strip()
+        if not s:
+            if retained:retained.append(part)
+            continue
+        if any(_THEME[name].search(s) for name in decision.suppress_themes):
+            flags.append("unsolicited_repeated_theme");continue
+        if any(name in s for name in decision.forbidden_names):
+            flags.append("explicit_address_boundary");continue
+        if decision.category=="listen" and _NO_REASON.search(s) and not any(_NO_REASON.search(x) and not _HYPOTHETICAL.search(x) for x in re.split(r"[。！!；;\n]",decision.user_grounding)) and not _HYPOTHETICAL.search(s):
+            flags.append("unsupported_specific_reason");continue
+        if _TIME_ATTRIBUTION.search(s) and not re.search(r"昨天|前天",decision.user_grounding):
+            at=time_of(turn.current.created_at) or time_of(turn.timestamp)
+            timestamps=[time_of(m.created_at) for m in turn.history if m.role=="user"]
+            timestamps.extend(time_of(m.timestamp) for m in turn.memories if m.status=="confirmed")
+            if at and all(not ts or ts.astimezone(at.tzinfo).date()==at.date() for ts in timestamps):
+                s=_TIME_ATTRIBUTION.sub("之前",s);flags.append("unsupported_temporal_attribution")
+        # Very short echo questions ("摸鱼？") are a rhetorical style, not a
+        # request for another answer. They survive when followed by real prose.
+        echo=len(_normalized(s))<=5 and not re.search(r"吗|呢|没|要不要|是不是",s)
+        question=_is_question(s) and not echo
+        if question and decision.question_limit>=0:
+            if query_count>=decision.question_limit:
+                flags.append("consecutive_or_excess_question");continue
+            query_count+=1
+        if decision.category!="information" and len(_normalized(s))>=6 and _normalized(s) in prior and len(turn.current.text.strip())<=12:
+            flags.append("repeated_sentence");continue
+        retained.append(s)
+    if not flags:return body,()
+    clean="".join(retained).strip()
+    if not clean or (len(_normalized(clean))<=5 and _is_question(clean)):
+        # Last resort, not a fabricated fact or a second generated reply.
+        if decision.category=="listen":clean="嗯，这事先不急着解决。"
+        elif decision.category=="feedback":clean="行，我收着点。"
+        elif decision.category=="dismiss":clean="好，那先放一边。"
+        else:clean="行，不扯远了。" if turn.card.teasing>=50 else "嗯，继续。"
+        flags.append("local_safe_fallback")
+    return clean,tuple(dict.fromkeys(flags))

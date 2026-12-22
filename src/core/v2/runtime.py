@@ -11,6 +11,7 @@ from .speech_profiles import active, demo_reply
 from .memory_v21 import STATUS_SHORT
 from .cognition import ReplyTail, topic_cut, boundary_reply
 from .event_followups import KIND, reconcile
+from .dialogue import decide,refine
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -85,10 +86,11 @@ class CompanionService:
             last_cut=next((i for i in range(len(history)-1,-1,-1) if history[i].role=="user" and topic_cut(history[i].text) is not None),None)
             if last_cut is not None:history=history[last_cut:]
         evidence=tuple(self.w.retrieve(scope,cut if cut is not None else current.text,history=history))
-        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"])
+        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope))
         a=assess(current,history)
         if cut:
             a=assess(replace(current,text=cut),())
+        a=refine(turn,a);decision=decide(turn,a)
         at=datetime.now().astimezone()
         reminder,due=parse_reminder(current.text,at) if a.mode not in ("support","space","listen") else (None,None)
         event_id=None
@@ -109,14 +111,16 @@ class CompanionService:
                 def preview(chunk):
                     if cancel.is_set():raise Cancelled()
                     if on_preview:on_preview(chunk)
-                tail=ReplyTail(preview)
+                tail=ReplyTail(None if decision.guard and not demo else preview)
                 async def provider(messages,system):
                     if demo:
                         return _demo(current.text,a,card,evidence,state["relationship"])
                     if config is None:raise ProviderError("请先配置模型")
                     return await asyncio.to_thread(OpenAICompatible(config).complete,messages,system,cancel=cancel,on_delta=tail.feed)
-                r=asyncio.run(generate(turn,provider,metadata=not demo,appraisal=a))
-                if not demo:tail.finish()
+                r=asyncio.run(generate(turn,provider,metadata=not demo,appraisal=a,decision=decision))
+                if not demo:
+                    tail.finish()
+                    if decision.guard:preview(r.text)
             if cancel.is_set():raise Cancelled()
             if not self.w.finish(scope,tid,r):
                 raise Cancelled()

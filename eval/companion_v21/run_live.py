@@ -15,6 +15,9 @@ CASES=(
  ("plan",["明天要去面试，有点紧张","面试通过了","新开一个聊天：你还记得之前的面试怎么样了吗"]),
  ("grounding",["我每周三晚上练陶艺","新开一个聊天：我周三有什么活动吗"]),
  ("misread",["我朋友今天很难过，我在想怎么帮她","我没那么累，就是想去睡个午觉","晚安"]),
+ ("dismissal",["我今天折腾半天没个结果","算了","刚才就是想吐槽，并不需要建议"]),
+ ("style_boundary",["以后不要叫我笨蛋","你这个AI又摸鱼了吧","新开一个聊天：你会不会觉得我很笨"]),
+ ("opinion",["我觉得做项目只要界面好看就够了，你同意吗","你说实话，不用顺着我"]),
 )
 
 def run(key,model="deepseek-flash",limit=18,output=None,config=None,selected=None):
@@ -50,7 +53,7 @@ def run(key,model="deepseek-flash",limit=18,output=None,config=None,selected=Non
                     results.append({"case":name,"turns":entries})
                     return finish(results,attempts,requests,model,output,False)
                 entries.append({"user":text,"reply":r.text,"elapsed_seconds":round(time.monotonic()-start,2),
-                                "mode":r.appraisal.mode,"memory_context_count":len(r.evidence_ids)})
+                                "mode":r.appraisal.mode,"dialogue_mode":r.dialogue_mode,"quality_flags":r.quality_flags,"memory_context_count":len(r.evidence_ids)})
             results.append({"case":name,"turns":entries})
     return finish(results,attempts,requests,model,output,True)
 

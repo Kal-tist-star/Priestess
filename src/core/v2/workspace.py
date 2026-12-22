@@ -116,6 +116,19 @@ class Workspace(ShadowStore):
                 except (OSError,ValueError):self._embedding=None
             embedder=self._embedding
         return [self._ev21(r) for r in rank_v21(query,rows,at,limit,embedder,history)]
+    def dialogue_preferences(self,scope):
+        """Small, verified set of explicit dialogue preferences, independent of
+        topical memory relevance; no inferred psychological traits."""
+        import re
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            rows=db.execute("""SELECT m.* FROM v2_fact_index f JOIN memories m ON
+                  m.id=f.memory_id AND m.character_id=f.character_id AND m.contact_id=f.contact_id
+                  WHERE f.character_id=? AND f.contact_id=? AND (f.fact_key LIKE 'boundary:%' OR f.fact_key LIKE 'preference:%')
+                    AND m.status='confirmed' AND m.kind='preference' AND m.origin='user' AND m.sensitive=0
+                  ORDER BY m.updated_at DESC LIMIT 60""",(scope.character_id,scope.contact_id)).fetchall()
+        return tuple(self._ev21(r) for r in rows if not sensitive_text(r["text"]) and
+                     re.search(r"说话|称呼|叫我|吐槽|调侃|追问|问我|安慰|作息|熬夜|喝水|语气|玩笑|回访",r["text"]))[:6]
     @staticmethod
     def _ev21(row):
         from dataclasses import replace
@@ -362,7 +375,7 @@ class Workspace(ShadowStore):
             db.execute("UPDATE v2_conversations SET updated_at=?,title=CASE WHEN title='新的聊天' THEN ? ELSE title END WHERE id=?",(t,text[:25],scope.conversation_id))
         return tid,Message("user",text,mid,created_at=t)
     def finish(self,scope,tid,result):
-        t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,"memory_proposal":result.memory_proposal},ensure_ascii=False)
+        t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,"memory_proposal":result.memory_proposal,"dialogue_mode":result.dialogue_mode,"quality_flags":result.quality_flags},ensure_ascii=False)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
             cur=db.execute("UPDATE v2_turns SET status='complete',appraisal=?,updated_at=? WHERE conversation_id=? AND turn_id=? AND character_id=? AND contact_id=? AND status='running'",
