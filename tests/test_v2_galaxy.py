@@ -3,7 +3,7 @@ import json,os,tempfile,unittest
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 try:
- from PyQt6.QtWidgets import QApplication,QLineEdit,QComboBox,QListWidget
+ from PyQt6.QtWidgets import QApplication,QLineEdit,QComboBox,QListWidget,QSlider
  from PyQt6.QtCore import Qt,QPoint,QTimer
  from PyQt6.QtTest import QTest
  from src.gui.v2_galaxy import GalaxyCanvas,MAX_STARS
@@ -67,11 +67,42 @@ class GalaxyTests(unittest.TestCase):
        self.assertEqual(len(canvas.records),1);self.assertEqual(canvas.records[0].kind,"episode")
        kind.setCurrentIndex(0);states=dialog.findChild(QComboBox,"galaxyStatus");states.setCurrentIndex(states.findData("unverified"));self.app.processEvents()
        self.assertEqual(len(canvas.records),1);self.assertEqual(canvas.records[0].status,"unverified")
+       states.setCurrentIndex(0)
+       slider=dialog.findChild(QSlider,"galaxyTimeline")
+       slider.setValue(0);self.app.processEvents();self.assertFalse(canvas.records);self.assertFalse(canvas.archive)
+       slider.setValue(slider.maximum());self.app.processEvents();self.assertEqual(len(canvas.records),2);self.assertEqual(len(canvas.archive),4)
       except Exception as e:errors.append(e)
       finally:
        if dialog:dialog.reject()
     QTimer.singleShot(100,check);gui.expand_graph()
     if errors:raise errors[0]
+ def test_archive_actual_history_filters_and_core_flags(self):
+    self.say("我喜欢咖啡");e=self.w.list_memories(self.s)[0]
+    self.assertEqual(self.w.memory_tiers(self.s)[e.id],"important")
+    self.w.set_memory_tier(self.s,e.id,"core");self.assertEqual(self.w.memory_tiers(self.s)[e.id],"core")
+    self.assertEqual(Workspace(self.w.path).memory_tiers(self.s)[e.id],"core")
+    from src.core.v2.backup import export,restore
+    backup=Path(self.tmp.name)/"tier.p2backup";export(self.w,backup,"synthetic-password")
+    restored=restore(backup,Path(self.tmp.name)/"restored"/"companion.sqlite3","synthetic-password")
+    self.assertEqual(Workspace(restored).memory_tiers(self.s)[e.id],"core")
+    self.say("我明天准备面试");unverified=next(m for m in self.w.list_memories(self.s) if m.status=="unverified")
+    with self.assertRaises(ValueError):self.w.set_memory_tier(self.s,unverified.id,"core")
+    self.say("记住：我的密码是合成数据")
+    tid,m=self.w.begin(self.s,"不要显示失败轮内容");self.w.fail(self.s,tid,"failed")
+    other=self.w.create_character("隔离");other_scope=self.w.new_conversation(other.character_id);self.say("另外角色的聊天",other_scope)
+    self.assertEqual(len(self.w.observatory_archive(self.s)),4)
+    self.assertFalse(any("另外角色" in r["text"] or "密码" in r["text"] or "失败轮" in r["text"] for r in self.w.observatory_archive(self.s)))
+    self.w.forget(self.s,e.id);self.assertNotIn(e.id,self.w.memory_tiers(self.s));self.assertEqual(len(self.w.observatory_archive(self.s)),2)
+ def test_raw_stars_are_real_selectable_and_bounded(self):
+    for i in range(4):self.say(f"今天聊天第{i}条")
+    rows=self.w.observatory_archive(self.s)
+    self.assertEqual(len(rows),8)
+    g=GalaxyCanvas();g.resize(800,530);g.show();self.addCleanup(g.close);g.set_archive(rows);self.app.processEvents();g.grab()
+    self.assertEqual(set(g.raw_points),{r["id"] for r in rows})
+    result=[];g.archive_picked.connect(result.append)
+    mid=rows[0]["id"];x,y=g.raw_points[mid];QTest.mouseClick(g,Qt.MouseButton.LeftButton,pos=QPoint(round(x),round(y)))
+    self.assertEqual(result,[mid])
+    g.set_archive(rows[:3]);g.grab();self.assertEqual(len(g.raw_points),3)
  def test_bounded_overview_and_select_remaining(self):
     for i in range(MAX_STARS+3):self.w.propose(self.s,f"合成记录 {i}",(str(i),),kind="fact")
     records=self.w.list_memories(self.s)

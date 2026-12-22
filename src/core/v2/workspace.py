@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS v2_redactions(
  PRIMARY KEY(character_id,contact_id,source_id,phrase_hash));
 CREATE TABLE IF NOT EXISTS v2_character_events(character_id TEXT NOT NULL,day_slot TEXT NOT NULL,activity TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(character_id,day_slot));
 CREATE TABLE IF NOT EXISTS v2_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v2_memory_tiers(
+ memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+ character_id TEXT NOT NULL,contact_id TEXT NOT NULL,
+ tier TEXT NOT NULL CHECK(tier IN ('ordinary','important','core')));
 CREATE TABLE IF NOT EXISTS v2_imports(source_fingerprint TEXT PRIMARY KEY,created_at TEXT NOT NULL,summary TEXT NOT NULL);
 """
 def _normalized(s):return str(s).casefold().strip()
@@ -93,7 +97,7 @@ class Workspace(ShadowStore):
         raise KeyError("角色不存在")
     def set_option(self,key,value):
         # Strict allowlist. No API key and no provider consent persisted.
-        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice"}:
+        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice","room_visible"}:
             raise ValueError("setting not allowed")
         with self.connect() as db:
             db.execute("INSERT INTO v2_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,json.dumps(value,ensure_ascii=False)))
@@ -123,7 +127,7 @@ class Workspace(ShadowStore):
             if row is None:raise KeyError("角色不存在")
             count=db.execute("SELECT COUNT(*) FROM characters WHERE enabled=1").fetchone()[0]
             if row["enabled"] and count<=1:raise ValueError("至少保留一个角色")
-            for table in ("v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
+            for table in ("v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
                           "memory_events","memories","proactive_events","committed_turns","relationships","v2_character_events","character_state"):
                 db.execute("DELETE FROM "+table+" WHERE character_id=?",(id,))
             db.execute("DELETE FROM characters WHERE id=?",(id,))
@@ -178,11 +182,79 @@ class Workspace(ShadowStore):
         bad_turns={r["turn_id"] for r in rows if r["id"] in ids or self._contains_hash(r["content"],hashes)}
         return tuple(Message(r["role"],r["content"],r["id"],created_at=r["created_at"]) for r in reversed(rows)
                      if r["id"]!=exclude_id and r["turn_id"] not in bad_turns)
+    def memory_tiers(self,scope):
+        """Explicit user curation. Unconfirmed records cannot become important/core."""
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            rows=db.execute("SELECT m.id,m.status,m.sensitive,t.tier FROM memories m LEFT JOIN v2_memory_tiers t ON t.memory_id=m.id AND t.character_id=m.character_id AND t.contact_id=m.contact_id WHERE m.character_id=? AND m.contact_id=? AND m.status IN ('confirmed','unverified','superseded')",(scope.character_id,scope.contact_id)).fetchall()
+        return {r["id"]:(r["tier"] or "important") if r["status"]=="confirmed" and not r["sensitive"] else "ordinary" for r in rows}
+    def set_memory_tier(self,scope,memory_id,tier):
+        if tier not in ("ordinary","important","core"):raise ValueError("无效记忆层级")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope);r=self._row(db,scope,memory_id)
+            if r["status"]!="confirmed" or r["sensitive"]:raise ValueError("只能标记已确认的非敏感记忆")
+            db.execute("INSERT INTO v2_memory_tiers VALUES(?,?,?,?) ON CONFLICT(memory_id) DO UPDATE SET tier=excluded.tier",(memory_id,scope.character_id,scope.contact_id,tier))
+            self._event(db,scope,memory_id,"tier:"+tier)
+    def observatory_archive(self,scope,limit=1200):
+        """Bounded, local, visual-only archive. Not an LLM context or confirmed memory.
+        Exclude incomplete turns, redacted turns and linked/obvious sensitive text.
+        Raw rows are not sent to a model or automatically promoted to facts.
+        """
+        import re
+        from .memory_candidates import _SENSITIVE
+        sensitive=re.compile(r"(?:\bsk-[A-Za-z0-9_-]{8,}\b|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|(?<!\d)\d{11,}(?!\d)|Bearer\s+[A-Za-z0-9._-]{10,})",re.I)
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            redacted,hashes=self._redactions(db,scope)
+            linked=set()
+            for r in db.execute("SELECT source_ids FROM memories WHERE character_id=? AND contact_id=? AND sensitive=1",(scope.character_id,scope.contact_id)):
+                try:linked.update(json.loads(r[0]))
+                except (ValueError,TypeError):pass
+            # Take complete turns jointly. Limit the scanned window for old computers.
+            rows=db.execute("SELECT m.id,m.conversation_id,m.turn_id,m.role,m.content,m.created_at,c.title FROM v2_messages m JOIN v2_conversations c ON c.id=m.conversation_id AND c.character_id=m.character_id AND c.contact_id=m.contact_id LEFT JOIN v2_turns t ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id WHERE m.character_id=? AND m.contact_id=? AND (t.status='complete' OR t.status IS NULL) ORDER BY m.rowid DESC LIMIT 3000",(scope.character_id,scope.contact_id)).fetchall()
+            # Capture the turn of any forgotten/sensitive source, even beyond the visible window.
+            blocked=redacted|linked;bad=set()
+            for off in range(0,len(blocked),400):
+                ids=list(blocked)[off:off+400]
+                if ids:
+                    marks=",".join("?" for _ in ids)
+                    bad.update((r[0],r[1]) for r in db.execute("SELECT conversation_id,turn_id FROM v2_messages WHERE character_id=? AND contact_id=? AND id IN ("+marks+")",(scope.character_id,scope.contact_id,*ids)))
+        # Group remembered redaction hashes by length, avoid repeated work and
+        # fail closed if a very large redaction history exceeds this UI scan budget.
+        by_length={}
+        for digest,length in hashes:
+            if length>0:by_length.setdefault(length,set()).add(digest)
+        budget=600000
+        def redacted_text(text):
+            nonlocal budget
+            normalized=_normalized(text)
+            cost=sum(max(0,len(normalized)-n+1) for n in by_length)
+            if cost>budget:return True
+            budget-=cost
+            return any(_hash(normalized[i:i+n]) in digests for n,digests in by_length.items() if n<=len(normalized) for i in range(len(normalized)-n+1))
+        def private(r):
+            text=r["content"]
+            return r["id"] in blocked or len(text)>12000 or _SENSITIVE.search(text) or sensitive.search(text) or redacted_text(text)
+        for r in rows:
+            if private(r):bad.add((r["conversation_id"],r["turn_id"]))
+        # Earliest scanned turn could be split at the LIMIT boundary; conservatively omit it.
+        if len(rows)==3000:bad.add((rows[-1]["conversation_id"],rows[-1]["turn_id"]))
+        result=[]
+        for r in rows:
+            if (r["conversation_id"],r["turn_id"]) in bad:continue
+            title=r["title"] or "会话";title="会话（标题已隐藏）" if _SENSITIVE.search(title) or sensitive.search(title) or redacted_text(title) else title
+            result.append({"id":"archive:"+r["id"],"message_id":r["id"],"text":r["content"],"timestamp":r["created_at"],"role":r["role"],"conversation":title})
+            if len(result)>=max(1,min(1200,int(limit))):break
+        return result
     def memory_revision(self,scope):
         """Read a single scoped revision for the observatory refresh."""
         with self.connect() as db:
             self._must_scope(db,scope)
             return int(db.execute("SELECT COALESCE(MAX(revision),0) FROM memory_events WHERE character_id=? AND contact_id=?", (scope.character_id,scope.contact_id)).fetchone()[0])
+    def observatory_last_row(self,scope):
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            return int(db.execute("SELECT COALESCE(MAX(m.rowid),0) FROM v2_messages m LEFT JOIN v2_turns t ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id WHERE m.character_id=? AND m.contact_id=? AND (t.status='complete' OR t.status IS NULL)",(scope.character_id,scope.contact_id)).fetchone()[0])
     def latest_context_evidence(self,scope):
         """IDs actually supplied as context, not proof of a model's hidden reasoning."""
         with self.connect() as db:
@@ -293,6 +365,7 @@ class Workspace(ShadowStore):
             self._redact_row(db,scope,r)
             self._cancel_related(db,scope,id,json.loads(r["source_ids"]))
             db.execute("UPDATE memories SET status='forgotten',text='',source_ids='[]',supersedes=NULL,updated_at=? WHERE id=?",(now(),id))
+            db.execute("DELETE FROM v2_memory_tiers WHERE character_id=? AND contact_id=? AND memory_id=?",(scope.character_id,scope.contact_id,id))
             db.execute("DELETE FROM v2_fact_index WHERE character_id=? AND contact_id=? AND memory_id=?",(scope.character_id,scope.contact_id,id))
             self._event(db,scope,id,"forget")
     def correct(self,scope,old_id,new_id):

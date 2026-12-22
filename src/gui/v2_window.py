@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxL
     QFormLayout,QLabel,QPushButton,QListWidget,QListWidgetItem,QLineEdit,QPlainTextEdit,QTextEdit,
     QScrollArea,QSplitter,QDialog,QDialogButtonBox,QSpinBox,QCheckBox,QMessageBox,
     QFileDialog,QInputDialog,QGraphicsView,QGraphicsScene,QGraphicsEllipseItem,QGraphicsSimpleTextItem,
-    QFrame,QSystemTrayIcon,QMenu,QSizePolicy,QTabWidget,QComboBox)
+    QFrame,QSystemTrayIcon,QMenu,QSizePolicy,QTabWidget,QComboBox,QSlider)
 from ..core.v2.domain import CharacterCard,Scope
 from ..core.v2.runtime import CompanionService
 from ..core.v2.provider import ModelConfig,Cancelled,ProviderError
@@ -264,7 +264,7 @@ class V2Window(QMainWindow):
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
         self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
         self.setWindowTitle("普瑞赛斯 2.0 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
-        self._build();self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
+        self._build();self.room.setVisible(bool(self.w.option("room_visible",False)));self.room_toggle.setText("收起小屋" if not self.room.isHidden() else "小屋");self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(15000)
         self.tray=None
@@ -281,7 +281,7 @@ class V2Window(QMainWindow):
         brand=label("✦",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
         bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.0",8));h.addLayout(bv)
         h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
-        self.room_toggle=button("隐藏陪伴区",self.toggle_room);h.addWidget(self.room_toggle)
+        self.room_toggle=button("小屋",self.toggle_room);self.room_toggle.setToolTip("打开伙伴小屋，查看肖像、模拟状态与快捷记忆管理");h.addWidget(self.room_toggle);entry=button("记忆星海",self.expand_graph);entry.setToolTip("打开独立的记忆观测台");h.addWidget(entry)
         self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)
         split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);self.split=split;outer.addWidget(split,1)
         self.sidebar=card_frame("panel");self.sidebar.setMinimumWidth(172);l=QVBoxLayout(self.sidebar);l.setContentsMargins(14,16,14,14);l.setSpacing(8)
@@ -304,7 +304,11 @@ class V2Window(QMainWindow):
         self.rel=muted_label("",10);titlecol.addWidget(self.rel);ch.addLayout(titlecol,1)
         private=label("独立记忆",10);private.setObjectName("tag");ch.addWidget(private);v.addWidget(chat_head)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.chat_body=QWidget();self.chat_body.setObjectName("chatBody");self.chat_layout=QVBoxLayout(self.chat_body);self.chat_layout.setContentsMargins(22,16,22,12);self.chat_layout.setSpacing(15)
+        self.chat_body=QWidget();self.chat_body.setObjectName("chatBody")
+        body_row=QHBoxLayout(self.chat_body);body_row.setContentsMargins(0,0,0,0);body_row.setSpacing(0)
+        self.chat_content=QWidget();self.chat_content.setMaximumWidth(940)
+        self.chat_layout=QVBoxLayout(self.chat_content);self.chat_layout.setContentsMargins(22,16,22,12);self.chat_layout.setSpacing(15)
+        body_row.addStretch(0);body_row.addWidget(self.chat_content,1);body_row.addStretch(0)
         self.scroll.setWidget(self.chat_body);v.addWidget(self.scroll,1)
         footer=card_frame("composerPanel");fv=QVBoxLayout(footer);fv.setContentsMargins(20,11,20,16);fv.setSpacing(8)
         self.status=muted_label("准备好聊天了",10);fv.addWidget(self.status)
@@ -329,7 +333,7 @@ class V2Window(QMainWindow):
             le=label(text,9);le.setProperty("tone",name);legend.addWidget(le)
         legend.addStretch();r.addLayout(legend)
         self.memory_count=muted_label("记忆记录",10);r.addWidget(self.memory_count)
-        self.memories=QListWidget();self.memories.setObjectName("memoryList");self.memories.setMinimumHeight(108);self.memories.setMaximumHeight(120);self.memories.setToolTip("点击记忆可查看来源与状态");self.memories.itemDoubleClicked.connect(self.memory_detail);r.addWidget(self.memories,1)
+        self.memories=QListWidget();self.memories.setObjectName("memoryList");self.memories.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.memories.setTextElideMode(Qt.TextElideMode.ElideRight);self.memories.setMinimumHeight(108);self.memories.setMaximumHeight(120);self.memories.setToolTip("点击记忆可查看来源与状态");self.memories.itemDoubleClicked.connect(self.memory_detail);r.addWidget(self.memories,1)
         mr=QHBoxLayout();mr.setSpacing(5);mr.addWidget(button("确认",self.confirm_memory));mr.addWidget(button("纠正",self.correct_memory));mr.addWidget(button("忘记",self.forget_memory));r.addLayout(mr)
         r.addWidget(button("＋ 新增记忆",self.add_memory));r.addSpacing(3)
         controls=QHBoxLayout();self.proactive_btn=button("主动陪伴：已关闭",self.toggle_proactive);controls.addWidget(self.proactive_btn,1);self.pet_btn=button("桌宠",self.toggle_pet);controls.addWidget(self.pet_btn);r.addLayout(controls)
@@ -364,6 +368,7 @@ class V2Window(QMainWindow):
         QScrollArea {{background:{c["panel"]};border:0;}}
         QSplitter::handle {{background:transparent;}}
         QGraphicsView#constellation {{background:{c["hero2"]};border:1px solid {c["line"]};border-radius:12px;}}
+        QSlider::groove:horizontal {{height:4px;background:{c["line"]};border-radius:2px;}} QSlider::sub-page:horizontal {{background:{c["accent"]};border-radius:2px;}} QSlider::handle:horizontal {{width:12px;margin:-5px 0;background:{c["accent"]};border:1px solid {c["line"]};border-radius:6px;}}
         QScrollBar:vertical {{background:transparent;width:8px;margin:1px;}}
         QScrollBar::handle:vertical {{background:{c["soft"]};min-height:25px;border-radius:4px;}}
         QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
@@ -388,7 +393,8 @@ class V2Window(QMainWindow):
         self._resize_timer.start(140)
     def toggle_theme(self):self.apply_theme("dark" if self.colors is LIGHT else "light")
     def toggle_room(self):
-        self.room.setVisible(not self.room.isVisible());self.room_toggle.setText("显示陪伴区" if self.room.isHidden() else "隐藏陪伴区")
+        self.room.setVisible(self.room.isHidden());self.room_toggle.setText("小屋" if self.room.isHidden() else "收起小屋")
+        self.w.set_option("room_visible",not self.room.isHidden())
     def reload_roles(self,select=None):
         target=select or (self.scope.character_id if self.scope else None)
         self.roles.blockSignals(True);self.roles.clear();idx=0
@@ -484,7 +490,7 @@ class V2Window(QMainWindow):
         corner=("border-top-right-radius:5px;" if user else "border-top-left-radius:5px;")
         b.setStyleSheet(f"font-size:15px;font-weight:400;background:{fill};border:1px solid {colors['line']};border-radius:14px;{corner}padding:10px 13px;"+("color:"+colors["muted"]+";" if provisional else ""))
         fm=QFontMetrics(b.font());natural=max(fm.horizontalAdvance(line) for line in (text.splitlines() or [""]))
-        cap=max(150,int(max(self.scroll.viewport().width(),self.split.sizes()[1])*0.70)-35)
+        cap=max(150,int(min(940,max(self.chat_content.width(),self.scroll.viewport().width(),self.split.sizes()[1]))*.70)-35)
         width=min(cap,max(132,int(natural*1.24)+46));b.setFixedWidth(cap if provisional else width)
         b.setMinimumHeight(max(42,b.heightForWidth(b.width())+2));cl.addWidget(b,0,Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft)
         if user:
@@ -505,97 +511,154 @@ class V2Window(QMainWindow):
             self.memories.addItem(item)
             if e.id==focused:self.memories.setCurrentItem(item)
     def expand_graph(self):
-        # A native visual read-only lens. Capture the scoped role before opening the dialog.
+        # Modal local observatory. Selection, filtering and replay cannot change model context.
+        if not self.scope:return
         scope=self.scope;card=self.w.card(scope.character_id);d=QDialog(self)
-        d.setWindowTitle(card.name+" · 记忆星海");d.resize(1180,750);d.setMinimumSize(780,530)
-        lay=QVBoxLayout(d);lay.setContentsMargins(18,15,18,14);lay.setSpacing(10)
-        header=QHBoxLayout();hv=QVBoxLayout();hv.setSpacing(3);hv.addWidget(label("记忆星海",23,True));subtitle=muted_label("MEMORY OBSERVATORY  /  "+card.name+" · 独立记忆空间",10);subtitle.setWordWrap(False);hv.addWidget(subtitle);header.addLayout(hv);header.addStretch()
+        d.setWindowTitle(card.name+" · 记忆星海");d.resize(1320,820);d.setMinimumSize(850,580)
+        lay=QVBoxLayout(d);lay.setContentsMargins(16,14,16,13);lay.setSpacing(9)
+        header=QHBoxLayout();hv=QVBoxLayout();hv.setSpacing(3);hv.addWidget(label("普瑞赛斯 · 记忆星海",22,True))
+        subtitle=muted_label("PRIESTESS / MEMORY ATLAS  ·  "+card.name+" 的独立空间",10);subtitle.setWordWrap(False);hv.addWidget(subtitle);header.addLayout(hv);header.addStretch()
         live=label("● 离线演示 · 本地记录" if self.demo else "● 本地记录",10);live.setProperty("tone","confirmed");header.addWidget(live);lay.addLayout(header)
-        totals=QHBoxLayout();totals.setSpacing(9)
-        indicators=[]
-        for name in ("总记录","已确认","未核实","最近提供上下文"):
-            frame=card_frame("metricCard");fl=QVBoxLayout(frame);fl.setContentsMargins(12,8,12,9);fl.setSpacing(2)
-            fl.addWidget(muted_label(name,10));n=label("0",18,True);fl.addWidget(n);indicators.append(n);totals.addWidget(frame,1)
+        totals=QHBoxLayout();totals.setSpacing(9);indicators=[]
+        for name,tint in (("原始记录（近1200）",self.colors["text"]),("重要记忆",self.colors["green"]),("核心记忆","#f7d999" if self.colors is DARK else "#8a651e"),("最近提供上下文",self.colors["accent"])):
+            frame=card_frame("metricCard");fl=QVBoxLayout(frame);fl.setContentsMargins(12,7,12,8);fl.setSpacing(2)
+            fl.addWidget(muted_label(name,10));n=label("0",19,True);n.setStyleSheet("font-size:24px;font-weight:700;color:"+tint+";");fl.addWidget(n);indicators.append(n);totals.addWidget(frame,1)
         lay.addLayout(totals)
         controls=QHBoxLayout();controls.setSpacing(8)
-        search=QLineEdit();search.setPlaceholderText("搜索记忆、关键词…");search.setObjectName("galaxySearch");controls.addWidget(search,1)
+        search=QLineEdit();search.setPlaceholderText("搜索记忆或原始聊天记录…");search.setObjectName("galaxySearch");controls.addWidget(search,1)
         kinds=QComboBox();kinds.setObjectName("galaxyKind");kinds.addItem("全部类型","all")
-        for k,name in (*KIND_LABEL.items(),("other","其他")):kinds.addItem(name,k)
+        for k,name in (*KIND_LABEL.items(),("other","其他"),("archive","原始记录")):kinds.addItem(name,k)
         controls.addWidget(kinds)
         states=QComboBox();states.setObjectName("galaxyStatus");states.addItem("全部状态","all")
         for k,name in STATUS_LABEL.items():states.addItem(name,k)
-        states.addItem("最近提供上下文","recalled");controls.addWidget(states);lay.addLayout(controls)
+        for k,name in (("important","重要记忆"),("core","核心记忆"),("archive","普通原始记录"),("recalled","最近提供上下文")):states.addItem(name,k)
+        controls.addWidget(states);lay.addLayout(controls)
         split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);lay.addWidget(split,1)
         graph=GalaxyCanvas(getattr(self,"_chat_pix",QPixmap()),card.name);graph.setObjectName("memoryGalaxy");split.addWidget(graph)
-        right=card_frame("panel");right.setMinimumWidth(255);rl=QVBoxLayout(right);rl.setContentsMargins(13,11,13,11);rl.setSpacing(8)
-        rec_count=muted_label("当前记忆记录",11);rl.addWidget(rec_count)
-        items=QListWidget();items.setObjectName("galaxyRecords");items.setToolTip("包含所有匹配的当前角色记录；敏感记忆不绘入星海。");rl.addWidget(items,2)
-        rl.addWidget(label("记忆详情",13,True))
-        status=label("选择一颗星",10);status.setObjectName("statusPill");rl.addWidget(status,0,Qt.AlignmentFlag.AlignLeft)
+        right=card_frame("panel");right.setMinimumWidth(270);rl=QVBoxLayout(right);rl.setContentsMargins(13,10,13,10);rl.setSpacing(7)
+        rec_count=muted_label("当前记录",11);rl.addWidget(rec_count)
+        items=QListWidget();items.setObjectName("galaxyRecords");items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);items.setTextElideMode(Qt.TextElideMode.ElideRight);items.setToolTip("筛选、搜索或点星球定位；敏感记忆不会绘入星海。");rl.addWidget(items,2)
+        rl.addWidget(label("记忆详情",13,True));status=label("选择一颗星",10);status.setObjectName("statusPill");rl.addWidget(status,0,Qt.AlignmentFlag.AlignLeft)
         detail=QTextEdit();detail.setReadOnly(True);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
+        tiers=QComboBox();tiers.addItem("普通记忆","ordinary");tiers.addItem("重要记忆","important");tiers.addItem("核心记忆","core")
+        edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");edit_tier.addWidget(apply_mark);rl.addLayout(edit_tier)
         source_btn=button("查看原始来源");source_btn.setEnabled(False);rl.addWidget(source_btn)
-        split.addWidget(right);split.setSizes([780,310]);split.setStretchFactor(0,1)
-        bottom=QHBoxLayout();bottom.addWidget(muted_label("按记录类型分群 · 不是推断出的事实关系   |   虚线：未核实   灰色：被替代   金环：最近提供上下文",9),1)
-        bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
-        state={"mems":[],"recalled":set(),"revision":None,"signature":None,"selected":None,"filtered":{}}
-        def selected(item):
-            if not item:
-                state["selected"]=None;detail.clear();status.setText("选择一颗星");source_btn.setEnabled(False);graph.select(None);return
-            mid=item.data(ROLE);m=state["filtered"].get(mid)
-            if not m:return
-            state["selected"]=mid;graph.select(mid)
-            when=m.timestamp
+        split.addWidget(right);split.setSizes([930,330]);split.setStretchFactor(0,1)
+        timeline=QHBoxLayout();tl=muted_label("时间回放",10);timeline.addWidget(tl);slider=QSlider(Qt.Orientation.Horizontal);slider.setObjectName("galaxyTimeline");timeline.addWidget(slider,1)
+        playback=button("时间回放");timeline.addWidget(playback);lay.addLayout(timeline)
+        bottom=QHBoxLayout()
+        for text,color in (("● 原始记录","#daeaf8"),("● 重要","#9cf3df"),("● 核心","#f7d999"),("◉ 近期上下文","#c5aefb"),("◌ 未核实","#b6c6e0")):
+            q=muted_label(text,9);q.setStyleSheet("color:"+ (color if self.colors is DARK else self.colors["muted"])+";font-size:12px;");bottom.addWidget(q)
+        bottom.addStretch();rotate_btn=button("开始旋转");bottom.addWidget(rotate_btn);bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
+        state={"mems":[],"archive":[],"tiers":{},"recalled":set(),"revision":None,"signature":None,"last_row":None,"selected":None,"filtered":{},"raw_filtered":{},"timeline":[]}
+        def paint_details(mid):
+            state["selected"]=mid
+            if mid in state["raw_filtered"]:
+                raw=state["raw_filtered"][mid];graph.select_archive(mid)
+                status.setText("普通原始记录 · "+("用户" if raw["role"]=="user" else "伙伴"))
+                detail.setPlainText(raw["text"]+"\n\n会话："+raw["conversation"]+"\n时间："+raw["timestamp"]+"\n原始记录不等于已确认的长期事实。")
+                source_btn.setEnabled(False);tiers.setEnabled(False);apply_mark.setEnabled(False);return
+            m=state["filtered"].get(mid)
+            if not m:
+                state["selected"]=None;detail.clear();status.setText("选择一颗星")
+                source_btn.setEnabled(False);tiers.setEnabled(False);apply_mark.setEnabled(False);graph.select(None);return
+            graph.select(mid);when=m.timestamp
             try:when=datetime.fromisoformat(when).astimezone().strftime("%Y-%m-%d %H:%M")
             except (ValueError,TypeError):pass
-            info=STATUS_LABEL.get(m.status,m.status)+"  ·  "+KIND_LABEL.get(m.kind,"其他")
+            tag=state["tiers"].get(mid,"ordinary")
+            info=STATUS_LABEL.get(m.status,m.status)+"  ·  "+{"ordinary":"普通","important":"重要","core":"核心"}[tag]+"  ·  "+KIND_LABEL.get(m.kind,"其他")
             if m.sensitive:info+="  ·  敏感 / 不绘制"
-            status.setText(info)
-            context="最近一轮提供给对话上下文（并非模型一定使用）" if mid in state["recalled"] else "最近一轮未提供此记录"
+            status.setText(info);context="最近一轮提供给对话上下文（并非模型一定使用）" if mid in state["recalled"] else "最近一轮未提供此记录"
             detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context)
-            source_btn.setEnabled(bool(m.source_ids))
+            source_btn.setEnabled(bool(m.source_ids));editable=m.status=="confirmed" and not m.sensitive
+            tiers.setEnabled(editable);apply_mark.setEnabled(editable);tiers.setCurrentIndex(tiers.findData(tag))
+        def selected(item):paint_details(item.data(ROLE) if item else None)
         def show_sources():
             mid=state["selected"]
-            if not mid:return
+            if not mid or mid.startswith("archive:"):return
             try:rows=self.w.memory_source_messages(scope,mid)
             except KeyError:note(d,"记录已变化","请重新打开星海确认当前状态。");return
             if not rows:note(d,"来源说明","该记录可能来自手动添加或旧版导入，当前没有可解析的原始用户消息。");return
             srcs=QDialog(d);srcs.setWindowTitle("原始来源");srcs.resize(580,410);sl=QVBoxLayout(srcs)
-            sl.addWidget(label("原始用户消息",14,True));body=QTextEdit();body.setReadOnly(True)
-            body.setPlainText("\n\n".join(x["created_at"]+"\n"+x["content"] for x in rows));sl.addWidget(body)
-            sl.addWidget(button("关闭",srcs.accept));srcs.exec()
+            sl.addWidget(label("原始用户消息",14,True));body=QTextEdit();body.setReadOnly(True);body.setPlainText("\n\n".join(x["created_at"]+"\n"+x["content"] for x in rows));sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec()
         source_btn.clicked.connect(show_sources)
+        def mark():
+            mid=state["selected"]
+            if mid not in state["filtered"]:return
+            try:self.w.set_memory_tier(scope,mid,tiers.currentData());refresh(True);self.refresh_memory()
+            except (KeyError,ValueError) as e:note(d,"无法标记",str(e))
+        apply_mark.clicked.connect(mark)
         def populate(*_):
             q=search.text().strip().casefold();kind=kinds.currentData();mode=states.currentData();old=state["selected"];recent=state["recalled"]
-            matches=[m for m in state["mems"] if (not q or q in m.text.casefold()) and (kind=="all" or group_kind(m.kind)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode)]
-            state["filtered"]={m.id:m for m in matches};items.blockSignals(True);items.clear();index=None
-            for i,m in enumerate(matches):
-                prefix=STATUS_LABEL.get(m.status,m.status)
-                item=QListWidgetItem(prefix+" · "+m.text[:43]);item.setData(ROLE,m.id)
-                item.setForeground(QColor(self.colors["green"] if m.status=="confirmed" else self.colors["accent"] if m.status=="unverified" else self.colors["muted"]))
-                if m.id==old:index=i
-                items.addItem(item)
-            graph.set_records(matches,recent);rec_count.setText(f"匹配 {len(matches)} 条  ·  星海显示 {len(graph.displayed)} 颗")
-            if index is None and matches:
-                index=next((i for i,m in enumerate(matches) if m.id in recent),0)
-            items.setCurrentRow(index if index is not None else -1);items.blockSignals(False);selected(items.currentItem())
+            allowed=set(state["timeline"][:slider.value()])
+            def mem_match(m):
+                tag=state["tiers"].get(m.id,"ordinary")
+                return m.id in allowed and (not q or q in m.text.casefold()) and (kind=="all" or group_kind(m.kind)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode or mode==tag)
+            matches=[m for m in state["mems"] if mem_match(m)]
+            raw=[m for m in state["archive"] if m["id"] in allowed and kind in ("all","archive") and mode in ("all","archive") and (not q or q in (m["text"]+" "+m["conversation"]).casefold())]
+            state["filtered"]={m.id:m for m in matches};state["raw_filtered"]={m["id"]:m for m in raw}
+            items.blockSignals(True);items.clear();idx=None
+            for m in matches:
+                prefix=STATUS_LABEL.get(m.status,m.status);tag=state["tiers"].get(m.id,"ordinary")
+                item=QListWidgetItem({"core":"◆ ","important":"● ","ordinary":"◌ "}[tag]+prefix+" · "+m.text[:37]);item.setData(ROLE,m.id)
+                item.setForeground(QColor(self.colors["accent"] if tag=="core" else self.colors["green"] if tag=="important" else self.colors["muted"]));items.addItem(item)
+                if m.id==old:idx=items.count()-1
+            if q or kind=="archive" or mode=="archive" or not matches:
+                for m in raw: 
+                    item=QListWidgetItem("原始 · "+m["text"][:45].replace("\n"," "));item.setData(ROLE,m["id"]);items.addItem(item)
+                    if m["id"]==old:idx=items.count()-1
+            graph.set_records(matches,recent,state["tiers"]);graph.set_archive(raw)
+            rec_count.setText(f"记忆 {len(matches)} 条  ·  原始星点 {len(raw)}")
+            tl.setText(f"时间回放 {slider.value()}/{len(state['timeline'])}")
+            if idx is None and items.count() and old not in state["raw_filtered"]:
+                idx=next((i for i in range(items.count()) if items.item(i).data(ROLE) in recent),0)
+            items.setCurrentRow(idx if idx is not None else -1);items.blockSignals(False)
+            if old in state["raw_filtered"]:paint_details(old)
+            else:selected(items.currentItem())
+        def datekey(value):
+            try:return datetime.fromisoformat(value).timestamp()
+            except (ValueError,TypeError,OverflowError):return 0
         def refresh(force=False):
             try:
-                rev=self.w.memory_revision(scope);context=tuple(self.w.latest_context_evidence(scope))
-                if not force and rev==state["revision"] and context==state["signature"]:return
-                state.update(mems=self.w.list_memories(scope,include_superseded=True),revision=rev,signature=context)
-                visible_ids={m.id for m in state["mems"] if not m.sensitive and m.status=="confirmed"}
-                state["recalled"]=set(context)&visible_ids
-                counts=(len(state["mems"]),sum(m.status=="confirmed" for m in state["mems"]),sum(m.status=="unverified" for m in state["mems"]),len(state["recalled"]))
+                rev=self.w.memory_revision(scope);context=tuple(self.w.latest_context_evidence(scope));last=self.w.observatory_last_row(scope)
+                if not force and rev==state["revision"] and context==state["signature"] and last==state["last_row"]:return
+                was_latest=slider.value()==slider.maximum()
+                state.update(mems=self.w.list_memories(scope,include_superseded=True),archive=self.w.observatory_archive(scope),tiers=self.w.memory_tiers(scope),revision=rev,signature=context,last_row=last)
+                visible_ids={m.id for m in state["mems"] if not m.sensitive and m.status=="confirmed"};state["recalled"]=set(context)&visible_ids
+                timeline=sorted([(datekey(m.timestamp),m.id) for m in state["mems"]]+[(datekey(m["timestamp"]),m["id"]) for m in state["archive"]],key=lambda x:(x[0],x[1]))
+                state["timeline"]=[i for _,i in timeline]
+                slider.blockSignals(True);slider.setRange(0,len(timeline));slider.setValue(len(timeline) if was_latest or force else min(slider.value(),len(timeline)));slider.blockSignals(False)
+                counts=(len(state["archive"]),sum(v=="important" for v in state["tiers"].values()),sum(v=="core" for v in state["tiers"].values()),len(state["recalled"]))
                 for w,n in zip(indicators,counts):w.setText(str(n))
                 populate()
             except (KeyError,ValueError):return
         def pick(mid):
             for n in range(items.count()):
-                if items.item(n).data(ROLE)==mid:items.setCurrentRow(n);break
-        search.textChanged.connect(populate);kinds.currentIndexChanged.connect(populate);states.currentIndexChanged.connect(populate)
-        items.currentItemChanged.connect(lambda i,o:selected(i));graph.picked.connect(pick)
+                if items.item(n).data(ROLE)==mid:items.setCurrentRow(n);return
+            paint_details(mid)
+        search.textChanged.connect(populate);kinds.currentIndexChanged.connect(populate);states.currentIndexChanged.connect(populate);slider.valueChanged.connect(populate)
+        items.currentItemChanged.connect(lambda i,o:selected(i));graph.picked.connect(pick);graph.archive_picked.connect(pick)
+        playback_timer=QTimer(d);playback_timer.setInterval(90)
+        def step():
+            if slider.value()>=slider.maximum():playback_timer.stop();playback.setText("时间回放");return
+            slider.setValue(min(slider.maximum(),slider.value()+max(1,slider.maximum()//100)))
+        playback_timer.timeout.connect(step)
+        def play():
+            if playback_timer.isActive():playback_timer.stop();playback.setText("继续回放");return
+            if slider.value()>=slider.maximum():slider.setValue(0)
+            playback_timer.start();playback.setText("暂停回放")
+        playback.clicked.connect(play)
+        orbit=QTimer(d);orbit.setInterval(70)
+        def spin():
+            if graph._press is None:graph.yaw+=.009;graph.update()
+            else:orbit.stop();rotate_btn.setText("开始旋转")
+        orbit.timeout.connect(spin)
+        def toggle_orbit():
+            if orbit.isActive():orbit.stop();rotate_btn.setText("开始旋转")
+            else:orbit.start();rotate_btn.setText("暂停旋转")
+        rotate_btn.clicked.connect(toggle_orbit)
         timer=QTimer(d);timer.timeout.connect(refresh);timer.start(1600);refresh(True)
-        d.exec();timer.stop()
+        d.exec();timer.stop();playback_timer.stop();orbit.stop()
     def pick_memory(self,id):
         for i in range(self.memories.count()):
             if self.memories.item(i).data(ROLE)==id:self.memories.setCurrentRow(i);break

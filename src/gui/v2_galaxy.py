@@ -3,17 +3,18 @@ The points are actual scoped records; type clusters are visual grouping only.
 No WebGL, background simulation, model call, or memory mutation.
 """
 from __future__ import annotations
-import math, random
+import math, random, hashlib
 from collections import defaultdict
 from datetime import datetime
 from PyQt6.QtCore import Qt, QPointF, QRectF, pyqtSignal
-from PyQt6.QtGui import QColor,QFont,QFontMetricsF,QPainter,QPen,QBrush,QRadialGradient,QLinearGradient,QPixmap
+from PyQt6.QtGui import QColor,QFont,QFontMetricsF,QPainter,QPen,QBrush,QRadialGradient,QLinearGradient,QPixmap,QPolygonF
 from PyQt6.QtWidgets import QWidget
 
 KIND_LABEL={"preference":"偏好","fact":"事实","episode":"经历"}
 KIND_COLORS={"preference":"#8edecb","fact":"#c5adff","episode":"#f6c28a","other":"#9abcfb"}
 STATUS_LABEL={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}
 MAX_STARS=80
+MAX_ARCHIVE_STARS=1200
 def group_kind(kind):
     return kind if kind in KIND_LABEL else "other"
 
@@ -23,28 +24,45 @@ def _safe_date(value):
 
 class GalaxyCanvas(QWidget):
     picked=pyqtSignal(str)
+    archive_picked=pyqtSignal(str)
     def __init__(self,portrait=None,role_name="伙伴",parent=None):
         super().__init__(parent)
         self.setMinimumSize(440,340);self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus);self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setAccessibleName("记忆星海，拖动旋转或滚轮缩放，点选真实记忆节点")
         self.portrait=portrait if portrait is not None else QPixmap();self.role_name=role_name
-        self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None
+        self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None;self.tiers={};self.archive=[];self.raw_points={};self.archive_selected=None;self._archive_hit=[];self._archive_layout=[]
         self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.points={};self._hit=[];self._label_hits=[];self._press=None;self._last=None;self._dragged=False
         rng=random.Random(4208)
-        self.stars=[(rng.random(),rng.random(),rng.uniform(.55,1.55),rng.randint(38,155)) for _ in range(160)]
-    def set_records(self,records,recalled=()):
+        self.stars=[(rng.random(),rng.random(),rng.uniform(.55,1.55),rng.randint(38,155)) for _ in range(36)]
+    def set_records(self,records,recalled=(),tiers=None):
         # Caller supplies only current scope; defense in depth excludes sensitive and forgotten records.
         self.records=[m for m in records if not m.sensitive and m.status in STATUS_LABEL]
-        self.recalled=set(recalled)&{m.id for m in self.records}
-        self.displayed=self.records[:MAX_STARS]
+        self.recalled=set(recalled)&{m.id for m in self.records};self.tiers=dict(tiers or {})
+        self.displayed=sorted(self.records,key=lambda m: (m.id not in self.recalled,self.tier(m)!="core", self.tier(m)!="important"))[:MAX_STARS]
         if self.selected_id and self.selected_id not in {m.id for m in self.records}:self.selected_id=None
         self.update()
+    def tier(self,m):
+        return self.tiers.get(m.id,"important") if m.status=="confirmed" and not m.sensitive else "ordinary"
+    def set_archive(self,records):
+        self.archive=list(records[:MAX_ARCHIVE_STARS]);self._archive_layout=[]
+        for row in self.archive:
+            rng=random.Random(int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8],"big"))
+            while True:
+                x,y,z=[rng.uniform(-1,1) for _ in range(3)]
+                if .013<x*x+y*y+z*z<1:break
+            self._archive_layout.append((row["id"],(x*438,y*285,z*145),rng.uniform(.7,1.55)))
+        if self.archive_selected not in {r["id"] for r in self.archive}:self.archive_selected=None
+        self.update()
+    def select_archive(self,mid):
+        self.archive_selected=mid if mid in {r["id"] for r in self.archive} else None
+        self.selected_id=None;self.update()
     def select(self,mid):
+        self.archive_selected=None
         self.selected_id=mid if mid in {m.id for m in self.records} else None
         if self.selected_id and self.selected_id not in {m.id for m in self.displayed}:
             x=next(m for m in self.records if m.id==self.selected_id)
-            self.displayed=self.records[:MAX_STARS-1]+[x]
+            self.displayed=self.displayed[:MAX_STARS-1]+[x]
         self.update()
     def reset_view(self):
         self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.update()
@@ -69,8 +87,10 @@ class GalaxyCanvas(QWidget):
             for i,m in enumerate(items):
                 # Deterministic ring ordering, different depths from visual layout only.
                 theta=i*2.399963+(.23 if k=="episode" else .7)
-                radius=54+min(58,math.sqrt(i)*19)
-                xyz=(bx+math.cos(theta)*radius,by+math.sin(theta)*radius*.66,bz+math.sin(theta*1.7)*65)
+                radius=82+min(65,math.sqrt(i)*24)
+                if self.tier(m)=="core":
+                    ta=(i+len(nodes))*.92;xyz=(145*math.cos(ta),115*math.sin(ta),bz+math.sin(ta)*40)
+                else:xyz=(bx*.74+math.cos(theta)*radius,by*.72+math.sin(theta)*radius*.82,bz+math.sin(theta*1.7)*82)
                 nodes.append((m,k,xyz))
         return anchors,nodes
     @staticmethod
@@ -84,11 +104,23 @@ class GalaxyCanvas(QWidget):
         p.setPen(QColor(color));p.drawText(QPointF(x,y),text)
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);rect=QRectF(self.rect());w,h=self.width(),self.height()
-        grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor("#111428"));grad.setColorAt(.55,QColor("#0a0e20"));grad.setColorAt(1,QColor("#17132b"));p.fillRect(rect,QBrush(grad))
-        for x,y,r,c,a in ((.26,.42,.44,"#7352ac",54),(.72,.36,.46,"#345baf",48),(.58,.83,.3,"#744789",34)):
+        grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor("#101a28"));grad.setColorAt(.55,QColor("#091421"));grad.setColorAt(1,QColor("#13182a"));p.fillRect(rect,QBrush(grad))
+        for x,y,r,c,a in ((.26,.42,.44,"#335d76",78),(.72,.36,.46,"#43528d",48),(.58,.83,.3,"#654789",28)):
             self._glow(p,QPointF(w*x,h*y),max(w,h)*r,c,a)
         for sx,sy,r,alpha in self.stars:
             pos=QPointF(sx*w,sy*h);p.setBrush(self._color("#c8d9ff",alpha));p.setPen(Qt.PenStyle.NoPen);p.drawEllipse(pos,r,r)
+        # Each bright white point corresponds to one actual archived message.
+        # Batch ordinary stars into a few depth buckets, not 1200 expensive glow gradients.
+        batches=[QPolygonF() for _ in range(4)];self.raw_points={};self._archive_hit=[]
+        for mid,xyz,radius in self._archive_layout:
+            pt,depth,z=self._project(xyz);self.raw_points[mid]=(pt.x(),pt.y())
+            bucket=max(0,min(3,int((depth-.55)*4)))
+            batches[bucket].append(pt)
+            self._archive_hit.append((mid,pt,5))
+        for i,batch in enumerate(batches):
+            pen=QPen(self._color("#dceeff",90+i*45),1.1+i*.45);pen.setCapStyle(Qt.PenCapStyle.RoundCap);p.setPen(pen);p.drawPoints(batch)
+        if self.archive_selected in self.raw_points:
+            x,y=self.raw_points[self.archive_selected];pt=QPointF(x,y);self._glow(p,pt,17,"#c6b2ff",115);p.setPen(QPen(QColor("#d7c7ff"),1.2));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,8,8)
         center,_,_=self._project((0,0,0))
         orbit_color=self._color("#a9a7e1",38);p.setPen(QPen(orbit_color,1));p.setBrush(Qt.BrushStyle.NoBrush)
         size=min(w/820,h/590)*self.zoom
@@ -104,8 +136,10 @@ class GalaxyCanvas(QWidget):
             c=KIND_COLORS[k];pen=QPen(self._color(c,80),1.25,Qt.PenStyle.DashLine);p.setPen(pen);p.drawLine(center,pt)
             self._glow(p,pt,50*size,c,22)
         for _,m,k,pt,depth in projected:
-            c=KIND_COLORS[k];opacity=75 if m.status!="superseded" else 26
-            p.setPen(QPen(self._color(c,opacity),1));p.drawLine(anchorpoints[k],pt)
+            c="#f7d999" if self.tier(m)=="core" else "#9cefdc" if self.tier(m)=="important" else "#acbad3"
+            opacity=120 if m.id in self.recalled or m.id==self.selected_id else 34 if m.status!="superseded" else 15
+            p.setPen(QPen(self._color(c,opacity),1.2 if opacity>100 else .8))
+            p.drawLine(center if m.id in self.recalled or self.tier(m)=="core" else anchorpoints[k],pt)
         # Core, with the existing original portrait rather than a borrowed fish asset.
         core_r=max(29,57*size);self._glow(p,center,core_r*2.6,"#ab91ff",74)
         p.setBrush(self._color("#1e2446",220));p.setPen(QPen(self._color("#c9b6ff",180),1.5));p.drawEllipse(center,core_r,core_r)
@@ -128,9 +162,10 @@ class GalaxyCanvas(QWidget):
         self._hit=[];self._label_hits=[]
         for z,m,k,pt,depth in sorted(projected,key=lambda x:x[0]):
             chosen=m.id==self.selected_id;recall=m.id in self.recalled
-            color="#81849b" if m.status=="superseded" else KIND_COLORS[k]
-            rad=max(5.5,min(15,8*depth*(1.3 if chosen or recall else 1)))
-            self._glow(p,pt,rad*3,color,80 if chosen or recall else 39)
+            tier=self.tier(m)
+            color="#81849b" if m.status=="superseded" else "#f7d999" if tier=="core" else "#9cf3df" if tier=="important" else "#b6c6e0"
+            rad=max(3.2,min(9,5.6*depth*(1.3 if chosen or recall else 1.12 if tier=="core" else 1)))
+            self._glow(p,pt,rad*(4.8 if tier!="ordinary" else 2.4),color,175 if chosen or recall else 107 if tier!="ordinary" else 24)
             if m.status=="unverified":
                 p.setPen(QPen(QColor(color),1.8,Qt.PenStyle.DashLine));p.setBrush(QColor("#111329"));p.drawEllipse(pt,rad,rad)
             else:
@@ -138,12 +173,12 @@ class GalaxyCanvas(QWidget):
                 sphere.setColorAt(0,QColor("#f8f6ff"));sphere.setColorAt(.43,QColor(color));sphere.setColorAt(1,self._color(color,45))
                 p.setPen(QPen(self._color(color,210),.8));p.setBrush(QBrush(sphere));p.drawEllipse(pt,rad,rad)
             if chosen or recall:
-                p.setPen(QPen(QColor("#f2e6ff" if chosen else "#ffe8ad"),1.5));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,rad+4,rad+4)
+                p.setPen(QPen(QColor("#e4d6ff" if chosen else "#c5aefb"),1.5));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,rad+4,rad+4)
             self._hit.append((m.id,pt,max(13,rad+5)))
         # Selected and recently supplied memory labels get priority. Large maps remain readable.
         for z,m,k,pt,depth in sorted(projected,key=lambda x:(x[1].id!=self.selected_id,x[1].id not in self.recalled,-x[0])):
             chosen=m.id==self.selected_id;recall=m.id in self.recalled
-            if len(projected)>27 and not (chosen or recall):continue
+            if (len(projected)>14 or self.archive) and not (chosen or recall or self.tier(m)=="core" and len(projected)<15):continue
             title=m.text.strip().replace("我喜欢","").replace("\n"," ");title=title[:11]+("…" if len(title)>11 else "")
             date=_safe_date(m.timestamp);f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold if chosen else QFont.Weight.Normal);fm=QFontMetricsF(f)
             label_text=title+(" · "+date if date and (chosen or recall) else "")
@@ -156,9 +191,10 @@ class GalaxyCanvas(QWidget):
             occupied.append(box);self._label_hits.append((m.id,box));p.setPen(QPen(self._color(KIND_COLORS[k],115),.8) if chosen else Qt.PenStyle.NoPen);p.setBrush(self._color("#0d1225",225));p.drawRoundedRect(box,6,6)
             self._text(p,label_text,box.x()+6,box.y()+14,"#f0e9ff" if chosen else "#d5d7e9",9,chosen)
         self._text(p,"MEMORY OBSERVATORY",19,26,"#a9b4d4",10,True)
-        self._text(p,"本地记忆星海  /  "+str(len(self.displayed))+" 颗星",19,43,"#dcd4fa",9)
+        self._text(p,"原始记录 "+str(len(self.archive))+"  ·  记忆 "+str(len(self.displayed)),19,43,"#dcd4fa",9)
         self._text(p,"拖动旋转   ·   滚轮缩放   ·   点击记忆",18,h-17,"#a8b0c8",9)
-        if not nodes:self._text(p,"还没有符合筛选的非敏感记忆",max(18,w/2-103),h/2+core_r+48,"#b4bad0",10)
+        self._text(p,"连线表示类型归属与最近上下文",18,h-35,"#91a5bd",8)
+        if not nodes and not self.archive:self._text(p,"还没有符合筛选的非敏感记忆",max(18,w/2-103),h/2+core_r+48,"#b4bad0",10)
         elif len(self.records)>MAX_STARS:self._text(p,f"显示最近 {MAX_STARS} 条，搜索可定位其余记录",18,h-35,"#a8b0c8",9)
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton:
@@ -183,6 +219,10 @@ class GalaxyCanvas(QWidget):
             mid=next((i for i,pt,rad in reversed(self._hit) if math.hypot(pos.x()-pt.x(),pos.y()-pt.y())<=rad),None)
             if mid is None:mid=next((i for i,box in self._label_hits if box.contains(pos)),None)
             if mid:self.select(mid);self.picked.emit(mid)
+            else:
+                nearest=min(self._archive_hit,key=lambda tup:math.hypot(pos.x()-tup[1].x(),pos.y()-tup[1].y()),default=None)
+                if nearest and math.hypot(pos.x()-nearest[1].x(),pos.y()-nearest[1].y())<=7:
+                    self.select_archive(nearest[0]);self.archive_picked.emit(nearest[0])
         self._press=None;self._last=None;event.accept()
     def wheelEvent(self,event):
         self.zoom_by(1.14**(event.angleDelta().y()/120));event.accept()
