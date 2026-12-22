@@ -96,7 +96,7 @@ class PortraitCard(QLabel):
             scaled=pix.scaled(int(min(rect.width()-18,162)),int(rect.height()-13),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
             p.drawPixmap(QPointF(cx-scaled.width()/2,cy-scaled.height()/2),scaled)
         else:
-            p.setPen(QColor(c["text"]));p.setFont(QFont("Noto Sans CJK SC",15,QFont.Weight.DemiBold));p.drawText(rect,Qt.AlignmentFlag.AlignCenter,self.text() or "✦")
+            p.setPen(QColor(c["text"]));p.setFont(QFont("Noto Sans CJK SC",15,QFont.Weight.DemiBold));p.drawText(rect,Qt.AlignmentFlag.AlignCenter,self.text() or "◆")
         p.setClipping(False);p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(QColor(c["line"]),1));p.drawPath(path)
 
 class MemoryGraph(QGraphicsView):
@@ -132,7 +132,7 @@ class MemoryGraph(QGraphicsView):
         halo=QColor(colors["accent"]);halo.setAlpha(32)
         s.addEllipse(cx-24,cy-24,48,48,QPen(Qt.PenStyle.NoPen),halo)
         s.addEllipse(cx-16,cy-16,32,32,QPen(QColor(colors["accent"]),1),QColor(colors["accentbg"]))
-        t=s.addSimpleText("✦",QFont("Noto Sans CJK SC",15));t.setBrush(QColor(colors["accent"]));t.setPos(cx-t.boundingRect().width()/2,cy-t.boundingRect().height()/2)
+        t=s.addSimpleText("◆",QFont("Noto Sans CJK SC",15));t.setBrush(QColor(colors["accent"]));t.setPos(cx-t.boundingRect().width()/2,cy-t.boundingRect().height()/2)
         t=s.addSimpleText("角色核心",QFont("Noto Sans CJK SC",8));t.setBrush(QColor(colors["muted"]));t.setPos(cx-t.boundingRect().width()/2,cy+20)
         if not visible:
             t=s.addSimpleText("等待第一颗记忆星星",QFont("Noto Sans CJK SC",8));t.setBrush(QColor(colors["muted"]));t.setPos(160-t.boundingRect().width()/2,160)
@@ -286,7 +286,7 @@ class V2Window(QMainWindow):
     def _build(self):
         root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(12,10,12,12);outer.setSpacing(10)
         hdr=card_frame("topbar");h=QHBoxLayout(hdr);h.setContentsMargins(16,9,14,9);h.setSpacing(10)
-        brand=label("✦",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
+        brand=label("◆",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
         bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1",8));h.addLayout(bv)
         h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
         self.room_toggle=button("小屋",self.toggle_room);self.room_toggle.setToolTip("打开伙伴小屋，查看肖像、模拟状态与快捷记忆管理");h.addWidget(self.room_toggle);entry=button("记忆星海",self.expand_graph);entry.setToolTip("打开独立的记忆观测台");h.addWidget(entry)
@@ -350,7 +350,7 @@ class V2Window(QMainWindow):
         self.colors=LIGHT if theme=="light" else DARK
         c=self.colors
         self.setStyleSheet(f"""
-        QWidget {{background:{c["bg"]};color:{c["text"]};font-family:'Microsoft YaHei','Noto Sans CJK SC';font-size:14px;}}
+        QWidget {{background:{c["bg"]};color:{c["text"]};font-family:'Noto Sans CJK SC','Microsoft YaHei','Segoe UI';font-size:14px;}}
         QFrame#panel,QFrame#chatPanel,QFrame#topbar,QFrame#metricCard {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:15px;}}
         QFrame#chatHeader {{background:{c["panel"]};border:0;border-bottom:1px solid {c["line"]};border-top-left-radius:15px;border-top-right-radius:15px;}}
         QFrame#composerPanel {{background:{c["panel"]};border:0;border-top:1px solid {c["line"]};border-bottom-left-radius:15px;border-bottom-right-radius:15px;}}
@@ -442,7 +442,7 @@ class V2Window(QMainWindow):
             self.avatar.setPixmap(pix)
             self.chat_avatar.setPixmap(pix.scaled(47,47,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
         else:
-            self.avatar.setPixmap(QPixmap());self.avatar.setText("✦ "+card.name)
+            self.avatar.setPixmap(QPixmap());self.avatar.setText("◆ "+card.name)
             self.chat_avatar.setPixmap(QPixmap());self.chat_avatar.setText(card.name[:1])
         self.avatar.update()
     def refresh_all(self):
@@ -463,7 +463,7 @@ class V2Window(QMainWindow):
         msgs=self.w.messages(self.scope,limit=150)
         if not msgs:
             empty=QWidget();el=QVBoxLayout(empty);el.setSpacing(12);el.setContentsMargins(16,16,16,16)
-            icon=label("✦",30,True);icon.setAlignment(Qt.AlignmentFlag.AlignCenter);icon.setStyleSheet("color:"+self.colors["accent"]+";font-size:38px;");el.addWidget(icon)
+            icon=label("◆",30,True);icon.setAlignment(Qt.AlignmentFlag.AlignCenter);icon.setStyleSheet("color:"+self.colors["accent"]+";font-size:38px;");el.addWidget(icon)
             role=self.w.card(self.scope.character_id)
             styled=role.speech_profile==INTERNET_TSUNDERE
             welcome=label("我是"+role.name+"，有话直说" if styled else "今天，想从哪里聊起？",20,True);welcome.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(welcome)
@@ -487,7 +487,7 @@ class V2Window(QMainWindow):
     def add_bubble(self,role,text,provisional=False,timestamp=""):
         row=QWidget();lay=QHBoxLayout(row);lay.setContentsMargins(0,0,0,0);lay.setSpacing(9)
         user=(role=="user");colors=self.colors
-        av=QLabel("我" if user else self._chat_name[:1] if hasattr(self,"_chat_name") else "✦")
+        av=QLabel("我" if user else self._chat_name[:1] if hasattr(self,"_chat_name") else "◆")
         av.setFixedSize(34,34);av.setAlignment(Qt.AlignmentFlag.AlignCenter)
         av.setStyleSheet(f"background:{colors['accentbg'] if user else colors['sub']};color:{colors['accent']};border-radius:12px;font-size:13px;")
         pix=getattr(self,"_chat_pix",QPixmap())

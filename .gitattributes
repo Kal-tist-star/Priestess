@@ -8,3 +8,6 @@
 *.py        text
 *.md        text
 *.json      text
+
+# Keep the frozen scenario checksum platform-independent.
+/eval/companion_v21/scenarios.json text eol=lf
