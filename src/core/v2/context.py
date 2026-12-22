@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from .domain import TurnContext, Appraisal
 from .speech_profiles import style_guidance
 from .memory_v21 import time_of
-from .cognition import GUIDANCE, META_GUIDANCE, continuity_guidance
+from .cognition import GUIDANCE, META_GUIDANCE, continuity_guidance, topic_cut
 
 MAX_SYSTEM_CHARS = 4600
 MAX_HISTORY_CHARS = 10500
@@ -74,6 +74,7 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False) -> Assembled:
            "置信度":app.confidence,"意图":app.intent}
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
     direction=GUIDANCE+continuity_guidance(turn,app)
+    if topic_cut(turn.current.text) is not None:direction+='用户明确切换话题，只接其新话题，不复述、联想或追问刚才的事。'
     if metadata:direction+=META_GUIDANCE
     if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话协同：'+direction
     style=style_guidance(turn,app)

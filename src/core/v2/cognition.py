@@ -6,7 +6,7 @@ MARKER="\n<PRIESTESS_META>"
 MAX_META=800
 GUIDANCE=("优先理解对方话里的具体对象、隐含意思和前文指代，不能只按本轮情绪标签回复。"
           "标签是本地弱线索，若和原话不一致以原话为准。反驳观点要有理由，不要每轮骂人或硬套傲娇。"
-          "刚安慰过就别重复类似安慰；对方说没事、换话题或结束时自然跟上。"
+          "刚安慰过就别重复类似安慰；对方说没事、换话题或结束时自然跟上。默认用陈述句收尾，不连续问问题，不把分享变成问卷；用户没求建议时少讲道理。不要编造昨天、上周等时间。"
           "不假装拥有真实感官、意识或线下经历；说话像角色，不是在扮演心理咨询客服。")
 META_GUIDANCE=("正文照常输出；仅在最新用户明确陈述值得长期记住的新事实、习惯或计划时，"
                "可在正文后另起一行写 <PRIESTESS_META> 再接一个 JSON 对象 "
@@ -72,8 +72,23 @@ def continuity_guidance(turn, appraisal):
     """No inferred private facts, no extra provider call."""
     modes={"comfort","listen","stay","gentle_check","support"}
     recent=[m.text for m in turn.history if m.role=="assistant" and m.status=="complete"][-2:]
+    if recent and re.search(r'[？?]|(?:吗|没|呢|吧)$',recent[-1].strip().rstrip('。！？!')) and appraisal.intent not in {'help','safety'}:
+        return '上轮已经追问过；本轮优先陈述式接话，不要再用问句收尾，也不要罗列选项。'
     if appraisal.mode in modes and recent:
         return "如果前面已回应过同一件事，这轮接新的信息；不要重复同一个安慰句式。"
     if appraisal.mode in {"natural","banter","celebrate"}:
         return "当前可以轻松交流，认真接当下的话；不要把上轮情绪当成现在的事实。"
     return ""
+
+# Explicit topic boundary, distinct from casual "对了" transitions. The
+# optional material following the punctuation begins a new thread.
+_TOPIC_CUT=re.compile(r"^(?:先)?(?:不聊这个(?:了)?|不聊这件事(?:了)?|不想(?:再)?聊这个|换个话题|不提这个(?:了)?|说点别的)[，,。！!；;：:\s]*(.*)$",re.S)
+def topic_cut(text):
+    m=_TOPIC_CUT.match(text.strip())
+    return m[1].strip() if m else None
+
+def boundary_reply(text, card):
+    """Explicit request to stop talking/comforting is enforced locally."""
+    if re.search(r"陪我(?:说|聊)(?:两句|会儿|一会儿|聊天)?",text):
+        return "行 不劝了，随便聊两句。" if card.teasing>=50 else "好，我们随便聊聊。"
+    return "行，不提了。" if card.teasing>=50 else "好，不再提了。"

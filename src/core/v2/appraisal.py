@@ -7,7 +7,7 @@ import re
 from datetime import datetime
 from .domain import Appraisal, Message
 
-_DISTRESS = re.compile(r"心情(?:很|有点|特别)?(?:不好|低落)|不开心|开心不起来|(?:好|很|有点|太|今天|最近|现在|我)难过|很烦|好烦|有点烦|心累|好累|很累|有点累|太累了|撑不住|被退回|被骂了|失眠|压力(?:好|很|太)?大|想哭|不想说话|很失落|感觉好糟|有点丧|烦死|崩溃|没什么劲|提不起劲|什么都不想(?:做|干)|不太想说话|心里堵得慌|好委屈|很委屈|心里难受|没人理解我|感觉很孤单")
+_DISTRESS = re.compile(r"心情(?:很|有点|特别)?(?:不好|低落)|不开心|开心不起来|(?:好|很|有点|太|今天|最近|现在|我)难过|很烦|好烦|有点烦|心累|好累|很累|有点累|太累了|撑不住|被退回|被骂了|失眠|压力(?:好|很|太)?大|想哭|不想说话|很失落|感觉好糟|有点丧|烦死|崩溃|没什么劲|提不起劲|什么都不想(?:做|干)|不太想说话|心里堵得慌|有点紧张|很紧张|好委屈|很委屈|心里难受|没人理解我|感觉很孤单")
 _SUBTLE = re.compile(r"又没(?:过|成|做好)|又失败了|白忙(?:了|活)|搞不动了|没什么好说的|突然不想说了|其实也没什么|也许我不行吧|感觉自己(?:今天|最近)?(?:好|很|有点)?(?:废|没用)|我(?:真|好|很)没用|我是不是(?:很|好)?没用|算了[。…\. ]*$|唉[。…\. ]*$|随便吧[。…\. ]*$")
 _LISTEN = re.compile(r"只想(?:吐槽|说说|聊聊|发泄)|让我(?:说完|吐槽)|别(?:给我|帮我)?(?:想办法|出主意|分析|讲道理)|不用(?:给|想|解决)|先听我说|陪我(?:聊聊|说说|难过)|不要(?:再)?(?:讲道理|分析|给(?:我)?建议)")
 _SPACE = re.compile(r"(?:别(?:再)?|不要(?:再)?|不用(?:再)?)(?:追问|问我|问了|提这件事|提了|安慰我|继续问)|(?:别再问|不想再提|不想聊这个|到此为止|让我(?:一个人|自己)(?:静静|待会|待一会)|想一个人(?:静静|待会))")
@@ -99,7 +99,7 @@ def assess(current: Message, history=()) -> Appraisal:
     # '嗯/好/谢谢' after long messages are commonly ordinary acknowledgement.
     if _SHORT.fullmatch(t):
         return Appraisal("unknown","low","chat","natural",ids,"ordinary brief acknowledgement")
-    if personal and _POS.search(t) and not _DISTRESS.search(t):
+    if personal and _POS.search(t) and not _DISTRESS.search(t) and not re.fullmatch(r"哈哈+|笑死[了啊]?[！!。 ]*",t):
         return Appraisal("positive","medium","share","celebrate",ids,"positive lexical evidence","celebrate")
     if personal and _TEASE.search(t):
         return Appraisal("playful","medium","tease","banter",ids,"possible playful context","idle")

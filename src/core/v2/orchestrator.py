@@ -15,8 +15,8 @@ class TurnResult:
     dropped_history: int
     memory_proposal: str = ''
 
-async def generate(turn: TurnContext, provider, *, metadata=False) -> TurnResult:
-    appraisal=assess(turn.current,turn.history)
+async def generate(turn: TurnContext, provider, *, metadata=False, appraisal=None) -> TurnResult:
+    appraisal=appraisal or assess(turn.current,turn.history)
     context=assemble(turn,appraisal,metadata=metadata)
     raw=await provider(context.messages,context.system)
     task=asyncio.current_task()

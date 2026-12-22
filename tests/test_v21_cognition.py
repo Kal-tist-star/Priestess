@@ -25,11 +25,11 @@ class Cognition(unittest.TestCase):
             w=Workspace(Path(tmp)/"v.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)
             svc=CompanionService(w);calls=[];preview=[]
             def complete(*args,**kwargs):
-                calls.append(args);raw="行啊，陶艺还挺有意思"+MARKER+'{"memory":"我每周三练陶艺"}'
+                calls.append(args);raw="行啊，陶艺还挺有意思"+MARKER+'{"memory":"我在社区学陶艺"}'
                 for char in raw:kwargs["on_delta"](char)
                 return raw
             with patch("src.core.v2.runtime.OpenAICompatible.complete",complete):
-                tid,msg=w.begin(s,"我每周三练陶艺")
+                tid,msg=w.begin(s,"我在社区学陶艺")
                 r=svc.respond(s,tid,msg,config=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True),demo=False,on_preview=preview.append)
             self.assertEqual(len(calls),1)
             self.assertEqual(r.text,"行啊，陶艺还挺有意思")
@@ -42,3 +42,33 @@ class Cognition(unittest.TestCase):
     def test_non_metadata_keeps_normal_text(self):
         parts=[];p=ReplyTail(parts.append);p.feed("你好\n");p.finish()
         self.assertEqual("".join(parts),"你好\n")
+    def test_explicit_boundary_and_new_topic_drops_old_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"v.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)
+            svc=CompanionService(w);calls=[]
+            def complete(_self,messages,system,**kwargs):
+                calls.append((messages,system))
+                return "下雨了，记得带伞。"
+            cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",complete):
+                for text in ["我今天方案被退回","别安慰我了，陪我说两句就好","先不聊这个了，今天下雨了","雨还挺大的"]:
+                    tid,msg=w.begin(s,text);svc.respond(s,tid,msg,config=cfg,demo=False)
+            self.assertEqual(len(calls),3)
+            for messages,system in calls[1:]:
+                self.assertNotIn("退回",str(messages))
+                self.assertNotIn("退回",system)
+            self.assertIn("不劝了",w.messages(s)[3]["content"])
+    def test_literal_weekly_routine_recalled_across_conversations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"v.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)
+            svc=CompanionService(w)
+            tid,msg=w.begin(s,"我每周三晚上练陶艺");svc.respond(s,tid,msg,demo=True)
+            s2=w.new_conversation(c.character_id)
+            self.assertEqual([m.text for m in w.retrieve(s2,"我周三有什么活动吗")],["我每周三晚上练陶艺"])
+
+    def test_routine_correction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"v.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id);svc=CompanionService(w)
+            for text in ["我每周三晚上练陶艺","我现在每周三晚上不练陶艺了"]:
+                tid,msg=w.begin(s,text);svc.respond(s,tid,msg,demo=True)
+            self.assertEqual([m.text for m in w.retrieve(s,"我周三练陶艺吗")],["我现在每周三晚上不练陶艺了"])

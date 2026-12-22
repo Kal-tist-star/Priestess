@@ -129,6 +129,14 @@ def collect(text,at_iso):
             target=re.sub(r"了$","",cs2.group(2)).strip()
             if target:out.append(Item(clause,'preference','confirmed','preference:'+target.casefold()))
             continue
+        # Literal, recurring routines are user-reported facts. Never infer
+        # a calendar commitment or schedule an action from a routine.
+        habit=re.fullmatch(r"我(?:现在|以后)?(每周[一二三四五六日天]|每星期[一二三四五六日天]|每天|每晚|每月[0-9一二三四五六七八九十]{1,3}日)(早上|上午|中午|下午|晚上|夜里)?(不再|不)?([^。！？；，,]{2,35})",clause)
+        if habit:
+            day=habit[1].replace("每星期","每周");period=habit[2] or "";activity=habit[4].removesuffix("了")
+            if not re.search(r"朋友|同学|同事|家人|他|她|取消|没|不|可能|想要|打算",activity):
+                out.append(Item(clause,'fact','confirmed','routine:'+day+period+":"+activity))
+                continue
         # Immediate or permanent explicit conversational boundary.
         bound=re.fullmatch(r"(?:我希望你|请你|你)?(?:以后|今后)(?:别|不要)(.{1,50})",clause)
         if bound:

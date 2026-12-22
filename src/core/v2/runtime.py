@@ -1,5 +1,6 @@
 """Application service used by the real desktop entry point. No Qt dependency."""
 import asyncio,re,threading
+from dataclasses import replace
 from datetime import datetime,timedelta
 from .domain import TurnContext,Appraisal
 from .orchestrator import generate,TurnResult
@@ -8,7 +9,7 @@ from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
 from .speech_profiles import active, demo_reply
 from .memory_v21 import STATUS_SHORT
-from .cognition import ReplyTail
+from .cognition import ReplyTail, topic_cut, boundary_reply
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -76,17 +77,27 @@ class CompanionService:
         cancel=cancel or threading.Event()
         card=self.w.card(scope.character_id);state=self.w.state(scope)
         history=self.w.context_history(scope,current.source_id)
-        evidence=tuple(self.w.retrieve(scope,current.text,history=history))
+        cut=topic_cut(current.text)
+        if cut is not None:history=()
+        else:
+            # Keep the explicitly abandoned topic out of future contextual turns.
+            last_cut=next((i for i in range(len(history)-1,-1,-1) if history[i].role=="user" and topic_cut(history[i].text) is not None),None)
+            if last_cut is not None:history=history[last_cut:]
+        evidence=tuple(self.w.retrieve(scope,cut if cut is not None else current.text,history=history))
         turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"])
         a=assess(current,history)
+        if cut:
+            a=assess(replace(current,text=cut),())
         at=datetime.now().astimezone()
         reminder,due=parse_reminder(current.text,at) if a.mode not in ("support","space","listen") else (None,None)
         event_id=None
         try:
             if cancel.is_set():raise Cancelled()
-            if (a.mode=="space" and followup_refused(current.text)) or a.mode=="recovered":
+            if cut is not None or a.mode in {"space","recovered"}:
                 self.scheduler.cancel_followups(scope)
-            if reminder=="clarify":
+            if (a.mode=="space" or cut=="") and not demo:
+                r=TurnResult(boundary_reply(current.text,card),a,(),0)
+            elif reminder=="clarify":
                 r=TurnResult("你想让我几点提醒你？说清楚日期和时间，我就能记下来。",a,(),0)
             elif reminder=="schedule":
                 topic=re.split(r"提醒我|记得(?:来)?问我|到(?:时|点)问我|过来问我",current.text,maxsplit=1)[-1].strip(" ，。！？")
@@ -103,7 +114,7 @@ class CompanionService:
                         return _demo(current.text,a,card,evidence,state["relationship"])
                     if config is None:raise ProviderError("请先配置模型")
                     return await asyncio.to_thread(OpenAICompatible(config).complete,messages,system,cancel=cancel,on_delta=tail.feed)
-                r=asyncio.run(generate(turn,provider,metadata=not demo))
+                r=asyncio.run(generate(turn,provider,metadata=not demo,appraisal=a))
                 if not demo:tail.finish()
             if cancel.is_set():raise Cancelled()
             if not self.w.finish(scope,tid,r):
