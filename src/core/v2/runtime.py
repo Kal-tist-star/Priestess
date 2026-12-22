@@ -7,6 +7,7 @@ from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
 from .speech_profiles import active, demo_reply
+from .memory_v21 import STATUS_SHORT
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -14,6 +15,8 @@ def _demo(text,a,card,memories,relationship="初识"):
     if a.mode=="support":
         return "先确认一下，你现在安全吗？如果你可能伤害自己，请联系身边可信的人或当地紧急支持。"
     if a.mode=="space":return "好，不追问了。"
+    if STATUS_SHORT.fullmatch(text.strip()) and len(memories)==1 and memories[0].event_state=="open":
+        return "你说的是之前提到的「"+memories[0].text+"」那件事吗？"
     # Memory recall/write and explicit requests must outrank style-only offline samples.
     memory_intent = text.startswith(("记住","请记住")) or bool(memories and re.search(r"记得|还记得|之前(?:说|提|聊)|想起|我喜欢什么",text))
     if not memory_intent or a.mode in {"listen","comfort","gentle_check","stay"}:
@@ -72,7 +75,7 @@ class CompanionService:
         cancel=cancel or threading.Event()
         card=self.w.card(scope.character_id);state=self.w.state(scope)
         history=self.w.context_history(scope,current.source_id)
-        evidence=tuple(self.w.retrieve(scope,current.text))
+        evidence=tuple(self.w.retrieve(scope,current.text,history=history))
         turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"])
         a=assess(current,history)
         at=datetime.now().astimezone()

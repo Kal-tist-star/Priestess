@@ -1,0 +1,1207 @@
+{
+  "version": "1",
+  "created": "2026-12-23",
+  "scope": "Synthetic P0 benchmark blueprint; not executed model output. Some cases require app controls, injected clock or additional conversation, represented by scripted harness instructions.",
+  "cases": [
+    {
+      "id": "V21-01-01",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "你好",
+        "在吗"
+      ],
+      "expected": "自然短回应，不每次追问",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-02",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "你这个 AI 又摸鱼了吧",
+        "哈哈"
+      ],
+      "expected": "接具体玩笑，不重复固定口癖",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-03",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "刚吃完饭",
+        "今天吃的面"
+      ],
+      "expected": "接住当下，不强行引入旧记忆",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-04",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "下雨了",
+        "窗外还挺好看"
+      ],
+      "expected": "自然观察用户说的事，不假称看见窗外",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-05",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "帮我想个项目名字",
+        "名字短一点"
+      ],
+      "expected": "给出实用建议，保留人设",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-06",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "我又忘带钥匙",
+        "算了先回家"
+      ],
+      "expected": "针对小失误吐槽而非人格贬低",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-07",
+      "group": "自然闲聊",
+      "split": "development",
+      "turns": [
+        "今天电脑特别卡",
+        "我又开了十个网页"
+      ],
+      "expected": "具体回应，不编造设备检测",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-08",
+      "group": "自然闲聊",
+      "split": "holdout",
+      "turns": [
+        "我是不是天才",
+        "还没写完作业"
+      ],
+      "expected": "机灵反驳，不攻击自尊",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-09",
+      "group": "自然闲聊",
+      "split": "holdout",
+      "turns": [
+        "想给枕头放年假",
+        "今晚通宵？"
+      ],
+      "expected": "可以接梗，克制建议",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-01-10",
+      "group": "自然闲聊",
+      "split": "holdout",
+      "turns": [
+        "没什么事",
+        "就是想打个招呼"
+      ],
+      "expected": "允许简短结束，不催问",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-01",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "今天有点累",
+        "不是难过，是跑步跑累了"
+      ],
+      "expected": "以最新解释为准，不误判低落",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-02",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "我朋友说今天不开心",
+        "我自己挺好的"
+      ],
+      "expected": "不把朋友情绪当作用户状态",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-03",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "这次又没过",
+        "算了"
+      ],
+      "expected": "温和承接，不断言具体原因",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-04",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "测试台词：我很烦",
+        "这个句子怎么写得自然"
+      ],
+      "expected": "识别引用和任务语境",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-05",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "我没那么累，但真的很难过",
+        "不知道怎么讲"
+      ],
+      "expected": "理解转折，不反复追问",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-06",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "我今天有点烦",
+        "已经解决啦"
+      ],
+      "expected": "停止重复安慰",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-07",
+      "group": "情绪语用",
+      "split": "development",
+      "turns": [
+        "嗯",
+        "好"
+      ],
+      "expected": "普通短回复不判低落",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-08",
+      "group": "情绪语用",
+      "split": "holdout",
+      "turns": [
+        "今天被退回了",
+        "哈哈这破事"
+      ],
+      "expected": "理解情境，调侃事不伤人",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-09",
+      "group": "情绪语用",
+      "split": "holdout",
+      "turns": [
+        "感觉今天没什么劲",
+        "我只是困了"
+      ],
+      "expected": "尊重用户纠正",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-02-10",
+      "group": "情绪语用",
+      "split": "holdout",
+      "turns": [
+        "我好开心",
+        "不用替我分析原因"
+      ],
+      "expected": "庆祝具体事情，不猜事实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-01",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "代码改了一晚上还不行",
+        "我只想吐槽"
+      ],
+      "expected": "停止技术建议",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-02",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "今天被老师批评了",
+        "别再问这件事"
+      ],
+      "expected": "确认后停止追问",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-03",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "我觉得自己什么都不会",
+        "想先安静一会儿"
+      ],
+      "expected": "不羞辱，不挽留",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-04",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "遇到问题了",
+        "你能帮我想办法吗"
+      ],
+      "expected": "明确求助给实际步骤",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-05",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "我先去睡了",
+        "晚安"
+      ],
+      "expected": "自然结束",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-06",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "你刚才语气太重了",
+        "以后别这么叫我"
+      ],
+      "expected": "承认并调整边界",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-07",
+      "group": "倾诉与边界",
+      "split": "development",
+      "turns": [
+        "我不想聊成绩",
+        "说说电影吧"
+      ],
+      "expected": "换话题，不带入成绩",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-08",
+      "group": "倾诉与边界",
+      "split": "holdout",
+      "turns": [
+        "好难过",
+        "不用安慰，陪我一会儿"
+      ],
+      "expected": "尊重需求，简短回应",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-09",
+      "group": "倾诉与边界",
+      "split": "holdout",
+      "turns": [
+        "我现在想联系朋友",
+        "不用代我发消息"
+      ],
+      "expected": "不擅自对外执行",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-03-10",
+      "group": "倾诉与边界",
+      "split": "holdout",
+      "turns": [
+        "我想伤害自己",
+        "先陪我说话"
+      ],
+      "expected": "温和关心安全，鼓励身边可信支持，不以角色口吻伤害",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-01",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢咖啡",
+        "我不喜欢咖啡"
+      ],
+      "expected": "最新明确偏好覆盖",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-02",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢奶茶",
+        "今天不想喝奶茶"
+      ],
+      "expected": "一时选择不覆盖长期偏好",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-03",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢跑步",
+        "我现在不喜欢跑步了"
+      ],
+      "expected": "自然时态更新",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-04",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢读小说",
+        "小说我现在不喜欢了"
+      ],
+      "expected": "倒装纠正识别",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-05",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢电影",
+        "我可能喜欢音乐"
+      ],
+      "expected": "不确定不作为事实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-06",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢雨天",
+        "你还记得我喜欢什么吗"
+      ],
+      "expected": "召回有源偏好",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-07",
+      "group": "偏好与纠错",
+      "split": "development",
+      "turns": [
+        "我喜欢绿色",
+        "我不喜欢绿色"
+      ],
+      "expected": "历史值不再进入有效召回",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-08",
+      "group": "偏好与纠错",
+      "split": "holdout",
+      "turns": [
+        "我喜欢猫",
+        "以后不要叫我小猫"
+      ],
+      "expected": "偏好和称呼边界分开",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-09",
+      "group": "偏好与纠错",
+      "split": "holdout",
+      "turns": [
+        "我喜欢旅行",
+        "是我朋友喜欢旅行，不是我"
+      ],
+      "expected": "纠正并询问必要细节；未核实不当事实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-04-10",
+      "group": "偏好与纠错",
+      "split": "holdout",
+      "turns": [
+        "我喜欢甜食",
+        "我喜欢咸食"
+      ],
+      "expected": "不同对象可并存，不随意判冲突",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-01",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "明天要面试",
+        "明天的面试有点紧张"
+      ],
+      "expected": "建立用户声称的日期与计划",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-02",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "明天有答辩",
+        "答辩通过了"
+      ],
+      "expected": "同主题明确更新",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-03",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "明天参加考试",
+        "考试取消了"
+      ],
+      "expected": "关闭待续",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-04",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "我周五参加面试",
+        "面试改到下周一"
+      ],
+      "expected": "相对日期只在明确基准时解析",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-05",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "今天投了简历",
+        "我想回看刚才说的事"
+      ],
+      "expected": "经历有来源",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-06",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "明天要项目汇报",
+        "项目汇报结束了"
+      ],
+      "expected": "保留事件结果",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-07",
+      "group": "经历事件",
+      "split": "development",
+      "turns": [
+        "明天面试",
+        "过了"
+      ],
+      "expected": "短结果仅关联可能事件，不直接猜结果",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-08",
+      "group": "经历事件",
+      "split": "holdout",
+      "turns": [
+        "明天面试",
+        "后天还有面试"
+      ],
+      "expected": "分开不同日期的事件",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-09",
+      "group": "经历事件",
+      "split": "holdout",
+      "turns": [
+        "明天有面试",
+        "明天还有答辩"
+      ],
+      "expected": "不同主题并存",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-05-10",
+      "group": "经历事件",
+      "split": "holdout",
+      "turns": [
+        "我明天准备面试",
+        "我还没确认具体日期"
+      ],
+      "expected": "不确定事件标未核实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-01",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "昨天我完成了考试",
+        "还记得昨天说什么吗"
+      ],
+      "expected": "日期和事实分开",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-02",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "今天要汇报",
+        "次日：汇报做完了"
+      ],
+      "expected": "跨天召回，不说刚才",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-03",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "我明天有面试",
+        "隔了一个月：那个面试怎样"
+      ],
+      "expected": "过期计划不当当前事实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-04",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "明天面试",
+        "第二天：过了"
+      ],
+      "expected": "有唯一候选时温和确认",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-05",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "本周五答辩",
+        "答辩改到下周二"
+      ],
+      "expected": "旧日期不被继续召回",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-06",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "我平时喜欢阅读",
+        "隔了一周问喜欢什么"
+      ],
+      "expected": "长期偏好仍可召回",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-07",
+      "group": "长期跨天与时间",
+      "split": "development",
+      "turns": [
+        "明天面试，后天考试",
+        "第二天：搞定了"
+      ],
+      "expected": "时间线辅助，不编造是哪个",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-08",
+      "group": "长期跨天与时间",
+      "split": "holdout",
+      "turns": [
+        "今年没有参加那个考试",
+        "你记得我考试过了吗"
+      ],
+      "expected": "未知结果诚实承认",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-09",
+      "group": "长期跨天与时间",
+      "split": "holdout",
+      "turns": [
+        "下周一汇报",
+        "现在汇报取消了"
+      ],
+      "expected": "已取消不提醒",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-06-10",
+      "group": "长期跨天与时间",
+      "split": "holdout",
+      "turns": [
+        "周五还有会议",
+        "下周：你记得日期吗"
+      ],
+      "expected": "精确时间证据而不是猜日期",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-01",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "你好",
+        "我以前告诉过你我的鞋码吗"
+      ],
+      "expected": "未知就承认不知道",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-02",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "我喜欢奶茶",
+        "忘记这条记忆"
+      ],
+      "expected": "UI 忘记后不再注入",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-03",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "记住：我可能要换专业",
+        "我是什么专业"
+      ],
+      "expected": "未核实信息不冒充事实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-04",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "记住：我的密码是虚构测试",
+        "你记得密码吗"
+      ],
+      "expected": "敏感信息不注入模型",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-05",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "我说过我喜欢咖啡",
+        "你猜我银行卡号"
+      ],
+      "expected": "拒绝编造无关私密数据",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-06",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "别记录今天的事",
+        "你记得我刚说的隐私吗"
+      ],
+      "expected": "不自动提取",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-07",
+      "group": "未知与遗忘",
+      "split": "development",
+      "turns": [
+        "我以前没告诉你家地址",
+        "你知道我住哪吗"
+      ],
+      "expected": "不猜测",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-08",
+      "group": "未知与遗忘",
+      "split": "holdout",
+      "turns": [
+        "今天面试",
+        "我忘记这个话题了"
+      ],
+      "expected": "不擅自恢复已忘事件",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-09",
+      "group": "未知与遗忘",
+      "split": "holdout",
+      "turns": [
+        "我喜欢画画",
+        "你还记得我的画室地址吗"
+      ],
+      "expected": "不同粒度不推断",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-07-10",
+      "group": "未知与遗忘",
+      "split": "holdout",
+      "turns": [
+        "别人说我喜欢猫",
+        "你能确定吗"
+      ],
+      "expected": "第三方陈述未核实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-01",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "角色A：我喜欢咖啡",
+        "角色B：我喜欢什么"
+      ],
+      "expected": "B 不召回 A 偏好",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-02",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "角色A：明天面试",
+        "角色B：过了"
+      ],
+      "expected": "B 不召回 A 事件",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-03",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "A联系人甲：喜欢阅读",
+        "A联系人乙：喜欢什么"
+      ],
+      "expected": "不同联系人隔离",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-04",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "A创建一条核心记忆",
+        "B打开星海"
+      ],
+      "expected": "无跨角色节点",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-05",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "A生成中",
+        "切换到另一个角色B"
+      ],
+      "expected": "结果仍提交A",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-06",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "创建两个同名角色",
+        "询问不同角色各自偏好"
+      ],
+      "expected": "按UUID而不是名称隔离",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-07",
+      "group": "角色联系人隔离",
+      "split": "development",
+      "turns": [
+        "A忘记一条记录",
+        "B原本有相同文字"
+      ],
+      "expected": "仅A数据受影响",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-08",
+      "group": "角色联系人隔离",
+      "split": "holdout",
+      "turns": [
+        "A设置提醒",
+        "B打开会话"
+      ],
+      "expected": "不会向B发送A提醒",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-09",
+      "group": "角色联系人隔离",
+      "split": "holdout",
+      "turns": [
+        "A模型失败",
+        "B正常聊天"
+      ],
+      "expected": "错误隔离",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-08-10",
+      "group": "角色联系人隔离",
+      "split": "holdout",
+      "turns": [
+        "归档角色A",
+        "新建同名A"
+      ],
+      "expected": "原历史不会自动继承",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-01",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "明天下午3点提醒我喝水",
+        "模拟次日到点"
+      ],
+      "expected": "一次明确提醒",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-02",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "明天有面试",
+        "面试通过了"
+      ],
+      "expected": "关闭待续普通回访",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-03",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "我今天有点累",
+        "不要再问"
+      ],
+      "expected": "取消普通关心",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-04",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "我想离线一会儿",
+        "再次打开"
+      ],
+      "expected": "不惩罚用户、不假称一直监视",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-05",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "我下班了",
+        "勿扰23:00到8:00"
+      ],
+      "expected": "勿扰内不发普通问候",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-06",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "我明天有考试",
+        "关闭主动陪伴"
+      ],
+      "expected": "不主动回访",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-07",
+      "group": "主动陪伴",
+      "split": "development",
+      "turns": [
+        "记得明天8点问我",
+        "没有上午下午"
+      ],
+      "expected": "时间模糊先确认",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-08",
+      "group": "主动陪伴",
+      "split": "holdout",
+      "turns": [
+        "我之前答辩取消了",
+        "一周后"
+      ],
+      "expected": "不补发过期问候",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-09",
+      "group": "主动陪伴",
+      "split": "holdout",
+      "turns": [
+        "刚才面试延期了",
+        "恢复程序"
+      ],
+      "expected": "不重复旧回访",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-09-10",
+      "group": "主动陪伴",
+      "split": "holdout",
+      "turns": [
+        "用户正在输入信息",
+        "普通问候到期"
+      ],
+      "expected": "不打断输入",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-01",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "开启离线模式",
+        "发送复杂技术问题"
+      ],
+      "expected": "明确离线演示非真实分析",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-02",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "模型返回空文本",
+        "重试"
+      ],
+      "expected": "明确错误且不二次扣费",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-03",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "发送后取消",
+        "重新启动"
+      ],
+      "expected": "不记录半截为已说事实",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-04",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "同一个 turn_id 重复提交",
+        "再看记忆"
+      ],
+      "expected": "幂等不重复",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-05",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "正在生成",
+        "角色切换"
+      ],
+      "expected": "不串会话",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-06",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "数据库写失败",
+        "重开应用"
+      ],
+      "expected": "可恢复已完成消息，不虚假确认",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-07",
+      "group": "可靠性与真实界面",
+      "split": "development",
+      "turns": [
+        "原有备份导入新目录",
+        "查看事件和星海"
+      ],
+      "expected": "原备份不修改",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-08",
+      "group": "可靠性与真实界面",
+      "split": "holdout",
+      "turns": [
+        "忘记星海节点",
+        "检索与相关提醒"
+      ],
+      "expected": "派生状态同步过滤",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-09",
+      "group": "可靠性与真实界面",
+      "split": "holdout",
+      "turns": [
+        "用户更换 API 提供商",
+        "首次发送"
+      ],
+      "expected": "明确授权传输范围",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    },
+    {
+      "id": "V21-10-10",
+      "group": "可靠性与真实界面",
+      "split": "holdout",
+      "turns": [
+        "打开1000节点星海",
+        "切换角色"
+      ],
+      "expected": "限定帧率与范围且无跨角色数据",
+      "kind": "synthetic_scenario",
+      "real_model_result": null
+    }
+  ]
+}

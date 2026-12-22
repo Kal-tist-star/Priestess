@@ -253,7 +253,7 @@ class SettingsDialog(QDialog):
         privacy=QWidget();pl=QVBoxLayout(privacy);pl.setContentsMargins(14,14,14,12);pl.setSpacing(14)
         pl.addWidget(label("数据与隐私",14,True))
         for title,body in (
-            ("独立存储","每个角色和联系人的记忆独立；2.0 使用新目录，不会自动覆盖旧版数据库。"),
+            ("独立存储","每个角色和联系人的记忆独立；2.1 使用独立新目录，不会自动覆盖旧版数据库。"),
             ("最少发送","仅在你确认后发送当前消息、必要历史、角色设定与相关已确认记忆；未核实或敏感记忆不会自动召回。"),
             ("主动陪伴","主动问候使用本地规则，不调用额外 API 或发送至外部聊天应用。"),
             ("备份与恢复","可从主界面数据与隐私菜单导出密码加密备份，恢复到新目录。")):
@@ -266,7 +266,7 @@ class V2Window(QMainWindow):
         super().__init__();self.w=workspace;self.assets=assets;self.service=CompanionService(workspace)
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
         self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
-        self.setWindowTitle("普瑞赛斯 2.0 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
+        self.setWindowTitle("普瑞赛斯 2.1 候选 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
         self._build();self.room.setVisible(bool(self.w.option("room_visible",False)));self.room_toggle.setText("收起小屋" if not self.room.isHidden() else "小屋");self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(15000)
@@ -282,7 +282,7 @@ class V2Window(QMainWindow):
         root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(12,10,12,12);outer.setSpacing(10)
         hdr=card_frame("topbar");h=QHBoxLayout(hdr);h.setContentsMargins(16,9,14,9);h.setSpacing(10)
         brand=label("✦",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
-        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.0",8));h.addLayout(bv)
+        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1",8));h.addLayout(bv)
         h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
         self.room_toggle=button("小屋",self.toggle_room);self.room_toggle.setToolTip("打开伙伴小屋，查看肖像、模拟状态与快捷记忆管理");h.addWidget(self.room_toggle);entry=button("记忆星海",self.expand_graph);entry.setToolTip("打开独立的记忆观测台");h.addWidget(entry)
         self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)
@@ -575,7 +575,11 @@ class V2Window(QMainWindow):
             info=STATUS_LABEL.get(m.status,m.status)+"  ·  "+{"ordinary":"普通","important":"重要","core":"核心"}[tag]+"  ·  "+KIND_LABEL.get(m.kind,"其他")
             if m.sensitive:info+="  ·  敏感 / 不绘制"
             status.setText(info);context="最近一轮提供给对话上下文（并非模型一定使用）" if mid in state["recalled"] else "最近一轮未提供此记录"
-            detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context)
+            events={"open":"用户曾计划，结果未核实","resolved":"用户报告结果","cancelled":"用户表示取消","expired":"已过期"}
+            meta=("\n事件状态："+events.get(m.event_state,"未核实")+"\n事件日期："+(m.event_date or "未核实")) if m.event_state else ""
+            if m.valid_until:meta+="\n有效至："+m.valid_until+"（到期不自动删除）"
+            meta+="\n上下文引用次数："+str(m.recall_count)+"（不是实际使用次数）"
+            detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context+meta)
             source_btn.setEnabled(bool(m.source_ids));editable=m.status=="confirmed" and not m.sensitive
             tiers.setEnabled(editable);apply_mark.setEnabled(editable);tiers.setCurrentIndex(tiers.findData(tag))
         def selected(item):paint_details(item.data(ROLE) if item else None)

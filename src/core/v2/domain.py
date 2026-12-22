@@ -63,6 +63,11 @@ class Evidence:
     timestamp: str = ""
     # Facts must be grounded in user speech. Virtual-life memories are labelled separately.
     origin: str = "user"
+    event_date: str = ""
+    event_state: str = ""
+    valid_until: str = ""
+    last_recalled_at: str = ""
+    recall_count: int = 0
 
 @dataclass(frozen=True)
 class Appraisal:

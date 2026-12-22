@@ -3,6 +3,7 @@ import json
 from dataclasses import dataclass
 from .domain import TurnContext, Appraisal
 from .speech_profiles import style_guidance
+from .memory_v21 import time_of
 
 MAX_SYSTEM_CHARS = 4600
 MAX_HISTORY_CHARS = 10500
@@ -83,6 +84,9 @@ def assemble(turn: TurnContext, app: Appraisal) -> Assembled:
             not e.text.strip() or e.id in ids):
             continue
         record={"记忆":_clip(e.text,220),"时间":_clip(e.timestamp,40),"来源":"用户曾说；不是客观事实保证"}
+        if e.event_state:
+            record["事件状态"]={"open":"用户曾计划，结果未核实","resolved":"用户曾报告结果","cancelled":"用户表示取消"}.get(e.event_state,"未核实")
+            if e.event_date:record["事件当地日期"]=_clip(e.event_date,10)
         candidate=memories+[record]
         suffix="\n相关记忆（仅参考，如与最新消息冲突忽略）："+json.dumps(candidate,ensure_ascii=False,separators=(",",":"))
         if len(prefix+suffix)<=MAX_SYSTEM_CHARS:
@@ -94,11 +98,22 @@ def assemble(turn: TurnContext, app: Appraisal) -> Assembled:
     good=[m for m in turn.history if m.status=="complete" and m.source_id!=turn.current.source_id and m.text.strip()]
     remaining=max(0,MAX_HISTORY_CHARS-len(turn.current.text))
     selected=[]
+    current_at=time_of(turn.current.created_at) or time_of(turn.timestamp)
+    def rendered(m):
+        timestamp=time_of(m.created_at)
+        if timestamp and current_at:
+            local=timestamp.astimezone(current_at.tzinfo)
+            if local.date()!=current_at.date():
+                # Anchor relative dates from prior days without changing the stored
+                # original text or current user message.
+                return "〔历史消息 "+local.isoformat(timespec="minutes")+"〕 "+m.text
+        return m.text
     for m in reversed(good[-MAX_RECENT:]):
-        if len(m.text)>remaining: break
-        selected.append(m);remaining-=len(m.text)
+        used=len(rendered(m))
+        if used>remaining: break
+        selected.append(m);remaining-=used
     selected.reverse()
     # Never start with a detached assistant answer.
     while selected and selected[0].role=="assistant": selected.pop(0)
-    messages=tuple({"role":m.role,"content":m.text} for m in selected)+({"role":"user","content":turn.current.text},)
+    messages=tuple({"role":m.role,"content":rendered(m)} for m in selected)+({"role":"user","content":turn.current.text},)
     return Assembled(system,messages,tuple(ids),len(good)-len(selected))

@@ -12,6 +12,12 @@ class LocalEmbedding:
     def __init__(self,path):
         self.path=Path(path);self.model=None;self.cache={};self.lock=threading.Lock()
         if not self.path.is_dir():raise ValueError("本地嵌入模型目录不存在")
+    def clear(self):
+        with self.lock:self.cache.clear()
+    def discard(self,scope,id):
+        with self.lock:
+            for k in tuple(self.cache):
+                if k[:3]==(scope.character_id,scope.contact_id,id):self.cache.pop(k,None)
     def rank(self,query,rows):
         with self.lock:
             if self.model is None:

@@ -1,17 +1,18 @@
 <div align="center">
 
-# 普瑞赛斯 · Priestess 2.0
+# 普瑞赛斯 · Priestess 2.1 候选（P0/P1）
 
 **会听你说话、记得你、拥有独立状态的轻量桌面 AI 伙伴。**
 
-> 2.0 云端候选分支 · 独立入口、独立数据库、保留旧版 main。  
-> 新版 UI 在 Linux/Qt 原生 offscreen 渲染与 80 项测试中验收；上一候选版本 Windows 原生启动与便携打包已验证。本次视觉更新的 Windows 实机、真实模型陪伴质量和外部组件联调仍 **未核实**。
+> 2.1 P0/P1 独立候选分支 · 保留 2.0 和旧版 main，默认独立 PriestessV21 数据目录。
+> [可信记忆引擎说明与验收](docs/V21-MEMORY-P1.md)：时间锚定、显式事件、纠错、衰减、作用域和回放；100 个合成场景待真实模型验证。
+> 2.0 UI 已在 Linux/Qt 原生 offscreen 环境验收，2.1 候选最新 111 项自动化测试通过；上一候选版本 Windows 原生启动与便携打包已验证。本次视觉更新的 Windows 实机、真实模型陪伴质量和外部组件联调仍 **未核实**。
 
 </div>
 
 ![实际原生 Qt 深色界面（合成离线演示）](docs/desktop-v2-dark.png)
 
-*真实 PyQt6 窗体截图，使用虚构演示记录、角色与默认离线回应；聊天页默认隐藏小屋，不是网页概念图或真实用户聊天。*
+*2.0 历史原生 PyQt6 窗体截图，使用虚构演示记录、角色与默认离线回应；聊天页默认隐藏小屋，不是网页概念图或真实用户聊天。*
 
 <details>
 <summary>浅色主题</summary>
@@ -37,7 +38,7 @@
 
 </details>
 
-## 2.0 的重点
+## 保留的 2.0 核心功能与 2.1 记忆升级
 
 - **角色独立**：软件名仍为普瑞赛斯，首次只有一个默认演示角色「霜璃」；可创建、编辑、导入、导出、归档、恢复或明确删除角色。角色卡可调整性格、口吻、调侃、温柔、主动程度、示例、语言预设及头像。霜璃的形象暂用现有桌宠占位，最终形象未核实。
 - **表达反差**：霜璃采用独立网络吐槽预设（原创短句、接梗、具体反驳、关心时收起挖苦）；按当前语境选择至多一个示例，常规角色不受影响，不引入训练、额外模型调用或外部语料。
@@ -70,7 +71,7 @@ python -m venv .venv-v2
 
 需要实际模型时在设置取消离线演示，输入你自己的 OpenAI 兼容 API Base URL（通常以 /v1 结尾）、模型及密钥，阅读并确认数据发送和可能收费提示，再开始聊天。支持 HTTPS 或显式本机 HTTP。密钥不存盘，重启需重新授权，**不会自动调用真实 API**。
 
-默认数据目录为 Windows `%LOCALAPPDATA%\PriestessV2`（非旧版目录）。可用 `python run_v2.py --data-dir <专用新目录>` 创建隔离实例。生产数据不要提交仓库。原 `main.py` 与原始依赖仍可运行旧版，互不覆盖；不自动迁移用户旧数据。旧数据库导入务必先制作独立、完整的备份副本。
+默认数据目录为 Windows `%LOCALAPPDATA%\PriestessV21`（独立于 PriestessV2 及旧版目录）。请先备份，若要验证旧 2.0 数据请恢复到单独的候选目录，不直接打开原库。可用 `python run_v2.py --data-dir <专用新目录>` 创建隔离实例。生产数据不要提交仓库。原 `main.py` 与原始依赖仍可运行旧版，互不覆盖；不自动迁移用户旧数据。旧数据库导入务必先制作独立、完整的备份副本。
 
 ## 工程与验证
 
@@ -79,17 +80,17 @@ run_v2.py                 # 新版原生入口
 src/core/v2/
   domain.py, appraisal.py, context.py, speech_profiles.py, orchestrator.py
   provider.py, workspace.py, store.py, retrieval.py
-  proactive.py, memory_candidates.py, migration.py, backup.py
+  proactive.py, memory_candidates.py, memory_v21.py, migration.py, backup.py
 src/gui/v2_window.py      # 三栏 Qt 界面、记忆星图、动态桌宠
 assets/v2/                # 用户此前选择的龙娘资产（原角色素材权利需单独核实）
-tests/test_v2_*.py        # 隔离功能、真实本机 mock HTTP、原生 Qt offscreen
+tests/test_v2*.py         # 隔离功能、真实本机 mock HTTP、原生 Qt offscreen
 ```
 
 运行新版测试（不跑旧版重依赖套件）：
 
 ```powershell
 $env:QT_QPA_PLATFORM="offscreen"
-python -m unittest discover -s tests -p "test_v2_*.py" -v
+python -m unittest discover -s tests -p "test_v2*.py" -v
 ```
 
 可选语义检索：用户已有本地 sentence-transformers 兼容嵌入模型且自行安装相应依赖时，将

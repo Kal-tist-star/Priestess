@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime
 from .domain import CharacterCard,Scope,Message,TurnContext
 from .store import ShadowStore,now
-from .memory_candidates import extract
+from .memory_v21 import SCHEMA21, collect, submit_items, rank_v21, time_of, sensitive_text, sensitive_history
 from .appraisal import assess
 from .speech_profiles import INTERNET_TSUNDERE, SHUANGLI_IDENTITY, SHUANGLI_TONE, SHUANGLI_TRAITS, SHUANGLI_BOUNDARIES
 SCHEMA2="""
@@ -56,6 +56,7 @@ class Workspace(ShadowStore):
         super().__init__(path)
         with self.connect() as db:
             db.executescript(SCHEMA2)
+            db.executescript(SCHEMA21)
             # In-flight work after a crash remains failed, never resends itself.
             db.execute("UPDATE v2_turns SET status='failed',updated_at=? WHERE status='running'",(now(),))
             db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE state='queued'",(now(),))
@@ -79,11 +80,31 @@ class Workspace(ShadowStore):
             db.execute("INSERT OR IGNORE INTO v2_character_events VALUES(?,?,?,?)",(character_id,key,activity,at.isoformat()))
             db.execute("UPDATE character_state SET activity=?,mood=?,updated_at=? WHERE character_id=?",(activity,prev["mood"] if recent else "平静",at.isoformat(),character_id))
             return True
-    def retrieve(self,scope,query,limit=5):
-        from .retrieval import rank,LocalEmbedding
+    def retrieve(self,scope,query,limit=5,*,at=None,history=()):
+        from .retrieval import LocalEmbedding
+        from .store import _terms
+        from .memory_v21 import GENERIC,topics
         if not query.strip():return []
+        at=at or datetime.now().astimezone()
+        if at.tzinfo is None:raise ValueError("timezone required")
+        # Scope restrictions are applied in SQL, never after ranking or embedding.
+        sql="""SELECT m.*,e.topic,e.event_state,e.event_date,e.valid_until,e.source_at,
+          e.importance,e.recall_count,e.last_recalled_at,t.tier FROM memories m
+          LEFT JOIN v21_memory_meta e ON e.memory_id=m.id AND e.character_id=m.character_id AND e.contact_id=m.contact_id
+          LEFT JOIN v2_memory_tiers t ON t.memory_id=m.id AND t.character_id=m.character_id AND t.contact_id=m.contact_id
+          WHERE m.character_id=? AND m.contact_id=? AND m.status='confirmed' AND m.sensitive=0 AND m.origin='user'"""
         with self.connect() as db:
-            rows=db.execute("SELECT * FROM memories WHERE character_id=? AND contact_id=? AND status='confirmed' AND sensitive=0 AND origin='user' ORDER BY updated_at DESC,id LIMIT 2500",(scope.character_id,scope.contact_id)).fetchall()
+            self._must_scope(db,scope)
+            args=(scope.character_id,scope.contact_id)
+            rows=db.execute(sql+" ORDER BY CASE WHEN t.tier='core' THEN 0 ELSE 1 END,m.updated_at DESC,m.id LIMIT 2500",args).fetchall()
+            # Scoped exact-term lookup allows older relevant records outside the recent window.
+            terms=sorted(_terms(query)-GENERIC,key=lambda x:(-len(x),x))[:8]
+            topics_=sorted(topics(query))
+            clauses=["instr(m.text,?)>0"]*len(terms)+["e.topic=?"]*len(topics_)
+            if clauses:
+                extra=db.execute(sql+" AND ("+" OR ".join(clauses)+") ORDER BY m.updated_at DESC,m.id LIMIT 500",(*args,*terms,*topics_)).fetchall()
+                rows=list({r["id"]:r for r in [*rows,*extra]}.values())
+        rows=[r for r in rows if not sensitive_text(r["text"])]
         path=os.getenv("PURESIS_V2_EMBED_MODEL","")
         embedder=None
         if path:
@@ -91,7 +112,37 @@ class Workspace(ShadowStore):
                 try:self._embedding=LocalEmbedding(path)
                 except (OSError,ValueError):self._embedding=None
             embedder=self._embedding
-        return [self._ev(r) for r in rank(query,rows,limit,embedder)]
+        return [self._ev21(r) for r in rank_v21(query,rows,at,limit,embedder,history)]
+    @staticmethod
+    def _ev21(row):
+        from dataclasses import replace
+        base=ShadowStore._ev(row)
+        r=dict(row)
+        return replace(base, event_date=r.get("event_date") or "",event_state=r.get("event_state") or "",
+                       valid_until=r.get("valid_until") or "",last_recalled_at=r.get("last_recalled_at") or "",
+                       recall_count=r.get("recall_count") or 0)
+    def list_memories(self,scope,*,include_superseded=False):
+        with self.connect() as db:
+            rows=db.execute("""SELECT m.*,e.event_date,e.event_state,e.valid_until,e.last_recalled_at,e.recall_count
+              FROM memories m LEFT JOIN v21_memory_meta e ON e.memory_id=m.id AND e.character_id=m.character_id AND e.contact_id=m.contact_id
+              WHERE m.character_id=? AND m.contact_id=? AND m.status IN ('confirmed','unverified'"""+
+              (",'superseded'" if include_superseded else "")+") ORDER BY m.updated_at DESC,m.id",(scope.character_id,scope.contact_id)).fetchall()
+        return [self._ev21(r) for r in rows]
+    def event_memories(self,scope,at=None):
+        """Local view for future P3 scheduling; no proactive scheduling occurs in P1."""
+        at=at or datetime.now().astimezone()
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            return [dict(r) for r in db.execute("""SELECT e.*,m.text,m.status FROM v21_memory_meta e JOIN memories m ON
+              m.id=e.memory_id AND m.character_id=e.character_id AND m.contact_id=e.contact_id
+              WHERE e.character_id=? AND e.contact_id=? AND e.topic<>'' AND m.status='confirmed' AND m.sensitive=0
+              AND (e.valid_until='' OR e.valid_until>=?) ORDER BY e.event_date,m.id""",(scope.character_id,scope.contact_id,at.date().isoformat()))
+                    if not sensitive_text(r["text"])]
+    def propose(self,scope,text,source_ids,*,kind="fact",origin="user",sensitive=False):
+        # Manual memory creation must also recognise obvious secrets before
+        # a user confirms the candidate; never implicitly put them in star view.
+        return super().propose(scope,text,source_ids,kind=kind,origin=origin,
+                               sensitive=bool(sensitive or sensitive_text(str(text))))
     def card(self,id):
         for c in self.characters():
             if c.character_id==id:return c
@@ -128,10 +179,11 @@ class Workspace(ShadowStore):
             if row is None:raise KeyError("角色不存在")
             count=db.execute("SELECT COUNT(*) FROM characters WHERE enabled=1").fetchone()[0]
             if row["enabled"] and count<=1:raise ValueError("至少保留一个角色")
-            for table in ("v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
+            for table in ("v21_memory_meta","v21_redaction_kind","v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
                           "memory_events","memories","proactive_events","committed_turns","relationships","v2_character_events","character_state"):
                 db.execute("DELETE FROM "+table+" WHERE character_id=?",(id,))
             db.execute("DELETE FROM characters WHERE id=?",(id,))
+        if getattr(self,"_embedding",None):self._embedding.clear()
         avatar=json.loads(row["card_json"]).get("avatar_path","")
         owned=self.path.parent/"avatars"/(id+".png")
         if avatar and Path(avatar).resolve()==owned.resolve() and owned.is_file():owned.unlink()
@@ -174,13 +226,18 @@ class Workspace(ShadowStore):
     def context_history(self,scope,exclude_id=""):
         with self.connect() as db:
             ids,hashes=self._redactions(db,scope)
+            # Explicitly identified sensitive source IDs must not be reintroduced
+            # via recent history. Keep ordinary non-secret API discussion intact.
+            for linked in db.execute("SELECT source_ids FROM memories WHERE character_id=? AND contact_id=? AND sensitive=1",(scope.character_id,scope.contact_id)):
+                try:ids.update(json.loads(linked[0]))
+                except (ValueError,TypeError):pass
             # Failed, cancelled and in-flight user turns remain visible in the UI,
             # but cannot be mistaken for a completed conversation or affect cue.
             # Imported and proactive entries have no v2_turn row; retain them.
             rows=db.execute("SELECT m.* FROM v2_messages m LEFT JOIN v2_turns t ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id WHERE m.conversation_id=? AND m.character_id=? AND m.contact_id=? AND (t.status='complete' OR t.status IS NULL) ORDER BY m.rowid DESC LIMIT 100",
                 (scope.conversation_id,scope.character_id,scope.contact_id)).fetchall()
         # Remove the entire exchange for any forgotten source, not just assistant or user half.
-        bad_turns={r["turn_id"] for r in rows if r["id"] in ids or self._contains_hash(r["content"],hashes)}
+        bad_turns={r["turn_id"] for r in rows if r["id"] in ids or sensitive_history(r["content"]) or self._contains_hash(r["content"],hashes)}
         return tuple(Message(r["role"],r["content"],r["id"],created_at=r["created_at"]) for r in reversed(rows)
                      if r["id"]!=exclude_id and r["turn_id"] not in bad_turns)
     def memory_tiers(self,scope):
@@ -320,25 +377,30 @@ class Workspace(ShadowStore):
         if not r:return
         a=json.loads(r["appraisal"]);a["evidence_ids"]=tuple(a.get("evidence_ids",()))
         self.record_committed_turn(scope,tid,Appraisal(**a))
-        for c in extract(r["content"]):
-            mid=self.propose(scope,c.text,(r["id"],),kind=c.kind,sensitive=c.sensitive)
-            # A forgotten digest stays forgotten. Explicit manual restoration is a separate action.
-            with self.connect() as db:
-                row=self._row(db,scope,mid);prior=None
-                if c.fact_key:
-                    prior=db.execute("SELECT memory_id FROM v2_fact_index WHERE character_id=? AND contact_id=? AND fact_key=?",(scope.character_id,scope.contact_id,c.fact_key)).fetchone()
-            if row["status"] in ("forgotten","superseded"):continue
-            if c.status=="confirmed":
-                if prior and prior[0]!=mid:
-                    with self.connect() as db:old=self._row(db,scope,prior[0])
-                    if old["status"]=="confirmed":self.correct(scope,prior[0],mid)
-                    else:self.confirm(scope,mid)
-                else:self.confirm(scope,mid)
-                if c.fact_key:
-                    with self.connect() as db:
-                        db.execute("INSERT INTO v2_fact_index VALUES(?,?,?,?) ON CONFLICT(character_id,contact_id,fact_key) DO UPDATE SET memory_id=excluded.memory_id",(scope.character_id,scope.contact_id,c.fact_key,mid))
+        # Atomic memory/event/source accounting with post_done, retry safe even
+        # if the previous process crashed between reply and postprocessing.
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
+            row=db.execute("""SELECT t.post_done,t.updated_at,m.id,m.content,m.created_at,a.metadata
+                FROM v2_turns t JOIN v2_messages m ON m.conversation_id=t.conversation_id AND m.turn_id=t.turn_id AND m.role='user'
+                JOIN v2_messages a ON a.conversation_id=t.conversation_id AND a.turn_id=t.turn_id AND a.role='assistant'
+                WHERE t.conversation_id=? AND t.turn_id=? AND t.character_id=? AND t.contact_id=? AND t.status='complete'""",
+                (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
+            if not row or row["post_done"]:return
+            candidates=collect(row["content"],row["created_at"])
+            submit_items(self,db,scope,row["id"],row["created_at"],row["content"],candidates)
+            # Count context inclusion, not a claim that the model used a memory.
+            try:ids=json.loads(row["metadata"]).get("evidence_ids",[])[:5]
+            except (ValueError,TypeError,AttributeError):ids=[]
+            for mid in dict.fromkeys(x for x in ids if isinstance(x,str)):
+                m=db.execute("SELECT * FROM memories WHERE id=? AND character_id=? AND contact_id=? AND status='confirmed' AND sensitive=0 AND origin='user'",(mid,scope.character_id,scope.contact_id)).fetchone()
+                if not m or sensitive_text(m["text"]):continue
+                db.execute("""INSERT INTO v21_memory_meta(memory_id,character_id,contact_id,source_at,recall_count,last_recalled_at)
+                    VALUES(?,?,?,?,1,?) ON CONFLICT(memory_id) DO UPDATE SET recall_count=recall_count+1,
+                    last_recalled_at=CASE WHEN last_recalled_at>excluded.last_recalled_at THEN last_recalled_at ELSE excluded.last_recalled_at END""",
+                    (mid,scope.character_id,scope.contact_id,m["created_at"],row["updated_at"]))
             db.execute("UPDATE v2_turns SET post_done=1 WHERE conversation_id=? AND turn_id=? AND status='complete'",(scope.conversation_id,tid))
+        if candidates and getattr(self,"_embedding",None):self._embedding.clear()
     def recover_post(self):
         with self.connect() as db:
             rows=db.execute("SELECT * FROM v2_turns WHERE status='complete' AND post_done=0").fetchall()
@@ -346,12 +408,13 @@ class Workspace(ShadowStore):
             try:self.complete_post(Scope(r["character_id"],r["contact_id"],r["conversation_id"]),r["turn_id"])
             except Exception:pass # retry at next startup; Never resend a model request.
     @staticmethod
-    def _redact_row(db,scope,r):
+    def _redact_row(db,scope,r,reason="superseded"):
         phrase=_normalized(r["text"]);digest=_hash(phrase) if phrase else ""
         sources=json.loads(r["source_ids"])
         for src in sources or ["memory:"+r["id"]]:
             db.execute("INSERT OR IGNORE INTO v2_redactions VALUES(?,?,?,?,?)",
                (scope.character_id,scope.contact_id,src,digest,len(phrase)))
+            db.execute("INSERT INTO v21_redaction_kind VALUES(?,?,?,?,?) ON CONFLICT(character_id,contact_id,source_id,phrase_hash) DO UPDATE SET reason=CASE WHEN reason='forgotten' THEN reason ELSE excluded.reason END",(scope.character_id,scope.contact_id,src,digest,reason))
     @staticmethod
     def _cancel_related(db,scope,id,sources):
         keys=[id,*sources]
@@ -363,12 +426,15 @@ class Workspace(ShadowStore):
             db.execute("BEGIN IMMEDIATE")
             r=self._row(db,scope,id)
             if r["status"]=="forgotten":return
-            self._redact_row(db,scope,r)
+            self._redact_row(db,scope,r,"forgotten")
             self._cancel_related(db,scope,id,json.loads(r["source_ids"]))
             db.execute("UPDATE memories SET status='forgotten',text='',source_ids='[]',supersedes=NULL,updated_at=? WHERE id=?",(now(),id))
+            db.execute("DELETE FROM v21_memory_meta WHERE character_id=? AND contact_id=? AND memory_id=?",(scope.character_id,scope.contact_id,id))
             db.execute("DELETE FROM v2_memory_tiers WHERE character_id=? AND contact_id=? AND memory_id=?",(scope.character_id,scope.contact_id,id))
             db.execute("DELETE FROM v2_fact_index WHERE character_id=? AND contact_id=? AND memory_id=?",(scope.character_id,scope.contact_id,id))
             self._event(db,scope,id,"forget")
+        if getattr(self,"_embedding",None):
+            self._embedding.discard(scope,id)
     def correct(self,scope,old_id,new_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -380,6 +446,7 @@ class Workspace(ShadowStore):
             db.execute("UPDATE memories SET status='confirmed',supersedes=?,updated_at=? WHERE id=?",(old_id,now(),new_id))
             db.execute("UPDATE v2_fact_index SET memory_id=? WHERE character_id=? AND contact_id=? AND memory_id=?",(new_id,scope.character_id,scope.contact_id,old_id))
             self._event(db,scope,old_id,"supersede");self._event(db,scope,new_id,"confirm_correction")
+        if getattr(self,"_embedding",None):self._embedding.discard(scope,old_id)
     def append_proactive(self,scope,event_id,text):
         # Idempotent local chat message; never external send.
         with self.connect() as db:
