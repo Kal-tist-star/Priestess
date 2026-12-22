@@ -4,19 +4,19 @@ import json, math, re, threading, shutil, uuid
 from pathlib import Path
 from datetime import datetime
 from dataclasses import asdict, replace
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPixmap, QPainter, QPen, QCursor, QIcon
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint, QPointF, QRectF, QSize
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPixmap, QPainter, QPen, QCursor, QIcon, QLinearGradient, QRadialGradient, QPainterPath, QBrush
 from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,
     QFormLayout,QLabel,QPushButton,QListWidget,QListWidgetItem,QLineEdit,QPlainTextEdit,QTextEdit,
     QScrollArea,QSplitter,QDialog,QDialogButtonBox,QSpinBox,QCheckBox,QMessageBox,
     QFileDialog,QInputDialog,QGraphicsView,QGraphicsScene,QGraphicsEllipseItem,QGraphicsSimpleTextItem,
-    QFrame,QSystemTrayIcon,QMenu)
+    QFrame,QSystemTrayIcon,QMenu,QSizePolicy,QTabWidget)
 from ..core.v2.domain import CharacterCard,Scope
 from ..core.v2.runtime import CompanionService
 from ..core.v2.provider import ModelConfig,Cancelled,ProviderError
 from ..core.v2 import validator
-DARK={"bg":"#17161c","panel":"#201e27","sub":"#2b2834","text":"#f1edf6","muted":"#b4aabf","line":"#373241","accent":"#b9a3e2","accentbg":"#413655","chat":"#2b2834","green":"#7bc9aa"}
-LIGHT={"bg":"#f4f2f7","panel":"#ffffff","sub":"#efe9f5","text":"#30283d","muted":"#766983","line":"#e2daec","accent":"#7956b0","accentbg":"#e9ddfc","chat":"#ffffff","green":"#448b6f"}
+DARK={"bg":"#15131f","panel":"#1c1929","sub":"#272238","text":"#f2eef9","muted":"#aaa3bc","line":"#373149","accent":"#c3adfc","accentbg":"#43365f","chat":"#242133","green":"#9bdac5","hero1":"#302747","hero2":"#201c30","soft":"#8270a8"}
+LIGHT={"bg":"#f3eff9","panel":"#fdfbff","sub":"#ede7f7","text":"#30263f","muted":"#6d637d","line":"#e1d8ee","accent":"#70529f","accentbg":"#e8def6","chat":"#fffdfd","green":"#367f66","hero1":"#e8dff9","hero2":"#faf5ff","soft":"#ae9bcf"}
 ROLE=Qt.ItemDataRole.UserRole
 PLAIN=Qt.TextFormat.PlainText
 def label(t="",size=None,bold=False):
@@ -25,7 +25,7 @@ def label(t="",size=None,bold=False):
         f=w.font()
         if size:f.setPointSize(size)
         f.setBold(bold);w.setFont(f)
-        w.setStyleSheet("font-size:"+str(int((size or 11)*1.32))+"px; font-weight:"+("700" if bold else "400")+";")
+        w.setStyleSheet("font-size:"+str(int((size or 11)*1.26))+"px; font-weight:"+("700" if bold else "400")+";")
     return w
 def button(t,handler=None):
     b=QPushButton(t)
@@ -34,7 +34,7 @@ def button(t,handler=None):
 def note(parent,title,message):QMessageBox.information(parent,title,message)
 def confirm(parent,title,message):return QMessageBox.question(parent,title,message,QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes
 def dialog_buttons(d,l):
-    b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);b.accepted.connect(d.accept);b.rejected.connect(d.reject);l.addWidget(b)
+    b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);b.button(QDialogButtonBox.StandardButton.Ok).setText("保存");b.button(QDialogButtonBox.StandardButton.Cancel).setText("取消");b.accepted.connect(d.accept);b.rejected.connect(d.reject);l.addWidget(b)
 
 class Composer(QPlainTextEdit):
     submit=pyqtSignal()
@@ -62,28 +62,79 @@ class ProviderWorker(QThread):
         except (ProviderError,ValueError) as e:self.error.emit(str(e))
         except Exception:self.error.emit("本轮未完成，聊天记录未写入模型假回复。请检查本地数据库或模型设置。")
 
+def muted_label(text="",size=10):
+    w=label(text,size);w.setProperty("tone","muted");return w
+
+def card_frame(name="card"):
+    frame=QFrame();frame.setObjectName(name);return frame
+
+class PortraitCard(QLabel):
+    """A small, inexpensive native portrait scene, using the user's existing pet art."""
+    def __init__(self,colors):
+        super().__init__();self.colors=colors;self.setFixedHeight(158)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAccessibleName("角色肖像")
+    def set_colors(self,colors):
+        self.colors=colors;self.update()
+    def paintEvent(self,event):
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect=QRectF(self.rect()).adjusted(.6,.6,-.6,-.6);path=QPainterPath();path.addRoundedRect(rect,16,16);p.setClipPath(path)
+        c=self.colors;grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor(c["hero1"]));grad.setColorAt(1,QColor(c["hero2"]));p.fillRect(rect,QBrush(grad))
+        cx=rect.center().x();cy=rect.center().y()+4
+        aura=QRadialGradient(QPointF(cx,cy),84);glow=QColor(c["accent"]);glow.setAlpha(50);clear=QColor(glow);clear.setAlpha(0)
+        aura.setColorAt(0,glow);aura.setColorAt(1,clear);p.fillRect(rect,QBrush(aura))
+        line=QColor(c["soft"]);line.setAlpha(92);pen=QPen(line);pen.setWidthF(.8);p.setPen(pen);p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx,cy),67,67);p.drawEllipse(QPointF(cx,cy),74,74)
+        for x,y,r in ((.12,.22,2),(.23,.73,1.2),(.83,.28,2),(.76,.85,1.2),(.38,.12,1),(.92,.62,1.4)):
+            xx=rect.left()+rect.width()*x;yy=rect.top()+rect.height()*y
+            star=QColor(c["accent"]);star.setAlpha(155);p.setPen(QPen(star,1.1));p.drawLine(QPointF(xx-r*2,yy),QPointF(xx+r*2,yy));p.drawLine(QPointF(xx,yy-r*2),QPointF(xx,yy+r*2))
+        pix=self.pixmap()
+        if pix is not None and not pix.isNull():
+            scaled=pix.scaled(int(min(rect.width()-18,162)),int(rect.height()-13),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(QPointF(cx-scaled.width()/2,cy-scaled.height()/2),scaled)
+        else:
+            p.setPen(QColor(c["text"]));p.setFont(QFont("Noto Sans CJK SC",15,QFont.Weight.DemiBold));p.drawText(rect,Qt.AlignmentFlag.AlignCenter,self.text() or "✦")
+        p.setClipping(False);p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(QColor(c["line"]),1));p.drawPath(path)
+
 class MemoryGraph(QGraphicsView):
     picked=pyqtSignal(str)
     def __init__(self,colors):
-        super().__init__();self.colors=colors;self.setMinimumHeight(180);self.setMaximumHeight(220)
+        super().__init__();self.colors=colors;self.setMinimumHeight(160);self.setMaximumHeight(176)
+        self.setObjectName("constellation");self.setFrameShape(QFrame.Shape.NoFrame)
         self.setScene(QGraphicsScene(self));self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setToolTip("实线：已确认 / 虚线环：未核实 / 灰色：被替代。点击节点查看详情。")
+        self.setToolTip("实心：已确认 / 虚线环：未核实 / 灰色：被替代。点击节点查看详情。")
     def redraw(self,g,colors):
-        self.colors=colors;s=self.scene();s.clear();s.setSceneRect(0,0,280,190);s.setBackgroundBrush(QColor(colors["sub"]))
-        nodes=g.get("nodes",[])[1:];visible=nodes[:10];cx,cy=140,90
+        self.colors=colors;s=self.scene();s.clear();s.setSceneRect(0,0,320,190);s.setBackgroundBrush(QColor(colors["hero2"]))
+        nodes=g.get("nodes",[])[1:];visible=nodes[:10];cx,cy=160,93
+        muted=QColor(colors["soft"]);muted.setAlpha(80)
+        for i in range(22):
+            # Deterministic tiny stars are decorative, never data nodes.
+            x=12+(i*79+23)%296;y=10+(i*43+17)%164
+            s.addEllipse(x,y,1.8,1.8,QPen(Qt.PenStyle.NoPen),muted)
+        orbit=QColor(colors["soft"]);orbit.setAlpha(60)
+        s.addEllipse(cx-107,cy-62,214,124,QPen(orbit,.7),QBrush(Qt.BrushStyle.NoBrush))
         for i,n in enumerate(visible):
-            a=-math.pi/2+i*2*math.pi/max(len(visible),1);x=cx+105*math.cos(a);y=cy+63*math.sin(a)
-            pen=QPen(QColor(colors["accent"]));pen.setWidthF(.8);s.addLine(cx,cy,x,y,pen)
-            pen=QPen(QColor(colors["accent"]));pen.setWidthF(1.5)
+            a=-math.pi/2+i*2*math.pi/max(len(visible),1);x=cx+104*math.cos(a);y=cy+57*math.sin(a)
+            tint=QColor(colors["green"] if n["status"]=="confirmed" else colors["muted"] if n["status"]=="superseded" else colors["accent"])
+            line=QColor(tint);line.setAlpha(105);pen=QPen(line);pen.setWidthF(1);s.addLine(cx,cy,x,y,pen)
+            pen=QPen(tint,1.7)
             if n["status"]=="unverified":pen.setStyle(Qt.PenStyle.DashLine)
-            dot=s.addEllipse(x-6,y-6,12,12,pen,QColor(colors["sub"] if n["status"]=="unverified" else colors["muted"] if n["status"]=="superseded" else colors["accent"]))
-            dot.setData(0,n["id"].split(":",1)[-1]);dot.setToolTip(n["label"]+" · "+n["status"])
-            t=s.addSimpleText(n["label"][:7],QFont("",8));t.setBrush(QColor(colors["text"]));t.setPos(x-t.boundingRect().width()/2,y+7);t.setData(0,dot.data(0))
-        s.addEllipse(cx-12,cy-12,24,24,QPen(Qt.PenStyle.NoPen),QColor(colors["accent"]))
-        t=s.addSimpleText("角色核心",QFont("",9));t.setBrush(QColor(colors["text"]));t.setPos(cx-t.boundingRect().width()/2,cy+14)
-        if len(nodes)>len(visible):
-            t=s.addSimpleText("更多记忆请查看列表",QFont("",8));t.setBrush(QColor(colors["muted"]));t.setPos(10,168)
+            dot=s.addEllipse(x-6,y-6,12,12,pen,QColor(colors["hero2"]) if n["status"]=="unverified" else tint)
+            dot.setData(0,n["id"].split(":",1)[-1]);dot.setToolTip(n["label"]+" · "+{"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}.get(n["status"],n["status"]))
+            if len(visible)<=7:
+                text=n["label"].replace("我喜欢","").replace("记住：","")
+                t=s.addSimpleText(text[:7]+("…" if len(text)>7 else ""),QFont("Noto Sans CJK SC",8));t.setBrush(QColor(colors["text"]))
+                t.setPos(max(3,min(317-t.boundingRect().width(),x-t.boundingRect().width()/2)),y+8 if y>=cy else y-t.boundingRect().height()-8);t.setData(0,dot.data(0))
+        halo=QColor(colors["accent"]);halo.setAlpha(32)
+        s.addEllipse(cx-24,cy-24,48,48,QPen(Qt.PenStyle.NoPen),halo)
+        s.addEllipse(cx-16,cy-16,32,32,QPen(QColor(colors["accent"]),1),QColor(colors["accentbg"]))
+        t=s.addSimpleText("✦",QFont("Noto Sans CJK SC",15));t.setBrush(QColor(colors["accent"]));t.setPos(cx-t.boundingRect().width()/2,cy-t.boundingRect().height()/2)
+        t=s.addSimpleText("角色核心",QFont("Noto Sans CJK SC",8));t.setBrush(QColor(colors["muted"]));t.setPos(cx-t.boundingRect().width()/2,cy+20)
+        if not visible:
+            t=s.addSimpleText("等待第一颗记忆星星",QFont("Noto Sans CJK SC",8));t.setBrush(QColor(colors["muted"]));t.setPos(160-t.boundingRect().width()/2,160)
+        elif len(nodes)>len(visible):
+            t=s.addSimpleText("更多记忆见列表",QFont("Noto Sans CJK SC",8));t.setBrush(QColor(colors["muted"]));t.setPos(8,171)
         self.fitInView(s.sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
     def resizeEvent(self,e):
         super().resizeEvent(e);self.fitInView(self.scene().sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
@@ -136,19 +187,26 @@ class PetWidget(QLabel):
 
 class CardDialog(QDialog):
     def __init__(self,parent,card=None):
-        super().__init__(parent);self.setWindowTitle("编辑角色" if card else "创建角色");self.resize(460,480)
-        self.card=card;l=QVBoxLayout(self);form=QFormLayout();l.addLayout(form)
-        self.name=QLineEdit(card.name if card else "");self.name.setMaxLength(80);form.addRow("名字",self.name)
-        self.identity=QPlainTextEdit(card.identity if card else "");self.identity.setPlaceholderText("角色背景与设定");self.identity.setMaximumHeight(90);form.addRow("角色设定",self.identity)
-        self.tone=QLineEdit(card.tone if card else "");form.addRow("说话风格",self.tone)
-        self.traits=QLineEdit("、".join(card.traits) if card else "");form.addRow("性格（顿号分开）",self.traits)
-        self.examples=QPlainTextEdit("\n".join(card.examples) if card else "");self.examples.setMaximumHeight(72);form.addRow("对话样例（每行一条）",self.examples)
-        self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);form.addRow("温柔",self.warm)
-        self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);form.addRow("调侃 / 毒舌",self.tease)
-        self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);form.addRow("主动程度",self.init)
-        self.avatar=QLineEdit(card.avatar_path if card else "");self.avatar.setReadOnly(True)
-        row=QHBoxLayout();row.addWidget(self.avatar);row.addWidget(button("选择图片",self.choose_image));form.addRow("头像",row)
-        l.addWidget(label("角色的调侃程度不会覆盖用户的明确低落或表达边界。",10))
+        super().__init__(parent);self.setWindowTitle("编辑角色" if card else "创建角色");self.resize(545,510)
+        self.card=card;l=QVBoxLayout(self);l.setContentsMargins(20,18,20,16);l.setSpacing(12)
+        l.addWidget(label("编辑你的伙伴" if card else "认识一位新伙伴",19,True))
+        l.addWidget(muted_label("每个角色都有独立的身份、对话和记忆，不会共享其他角色的记录。",10))
+        tabs=QTabWidget();l.addWidget(tabs,1)
+        profile=QWidget();pv=QVBoxLayout(profile);pv.setContentsMargins(14,14,14,12);pv.setSpacing(10)
+        form=QFormLayout();form.setVerticalSpacing(10);pv.addLayout(form)
+        self.name=QLineEdit(card.name if card else "");self.name.setMaxLength(80);self.name.setPlaceholderText("给她一个名字");form.addRow("名字",self.name)
+        self.identity=QPlainTextEdit(card.identity if card else "");self.identity.setPlaceholderText("角色的背景、身份、经历与世界观");self.identity.setMaximumHeight(90);form.addRow("角色设定",self.identity)
+        self.tone=QLineEdit(card.tone if card else "");self.tone.setPlaceholderText("例如：嘴硬心软，偶尔卖萌");form.addRow("说话风格",self.tone)
+        self.traits=QLineEdit("、".join(card.traits) if card else "");self.traits.setPlaceholderText("好奇、傲娇、可靠");form.addRow("性格（顿号分开）",self.traits)
+        self.avatar=QLineEdit(card.avatar_path if card else "");self.avatar.setReadOnly(True);self.avatar.setPlaceholderText("自定义图像（可选）")
+        row=QHBoxLayout();row.addWidget(self.avatar);row.addWidget(button("选择图片",self.choose_image));form.addRow("头像",row);pv.addStretch();tabs.addTab(profile,"角色资料")
+        voice=QWidget();vv=QVBoxLayout(voice);vv.setContentsMargins(14,14,14,12);vv.setSpacing(10)
+        vf=QFormLayout();vf.setVerticalSpacing(10);vv.addLayout(vf)
+        self.examples=QPlainTextEdit("\n".join(card.examples) if card else "");self.examples.setPlaceholderText("写下你希望她如何说话的例句");self.examples.setMaximumHeight(90);vf.addRow("对话样例（每行一条）",self.examples)
+        self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",self.warm)
+        self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",self.tease)
+        self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);vf.addRow("主动程度",self.init)
+        vv.addWidget(muted_label("角色的调侃程度不会覆盖用户的明确低落或表达边界。",10));vv.addStretch();tabs.addTab(voice,"表达风格")
         dialog_buttons(self,l)
     def choose_image(self):
         path,_=QFileDialog.getOpenFileName(self,"选择角色头像","","图片 (*.png *.jpg *.jpeg *.webp)")
@@ -163,30 +221,48 @@ class CardDialog(QDialog):
 
 class SettingsDialog(QDialog):
     def __init__(self,parent):
-        super().__init__(parent);self.w=parent.w;self.setWindowTitle("模型、主动陪伴与隐私");self.resize(460,540)
-        l=QVBoxLayout(self);form=QFormLayout();l.addLayout(form)
-        self.demo=QCheckBox("使用离线演示（固定回应，不调用模型）");self.demo.setChecked(parent.demo);l.addWidget(self.demo)
+        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置");self.resize(560,505)
+        l=QVBoxLayout(self);l.setContentsMargins(20,18,20,16);l.setSpacing(12)
+        l.addWidget(label("陪伴设置",19,True));l.addWidget(muted_label("选择你喜欢的交流方式，掌控模型和本地数据。",10))
+        tabs=QTabWidget();l.addWidget(tabs,1)
+        model=QWidget();ml=QVBoxLayout(model);ml.setContentsMargins(14,14,14,12);ml.setSpacing(10)
+        ml.addWidget(label("模型连接",14,True))
+        self.demo=QCheckBox("使用离线演示（固定回应，不调用模型）");self.demo.setChecked(parent.demo);ml.addWidget(self.demo)
+        form=QFormLayout();form.setHorizontalSpacing(14);form.setVerticalSpacing(10);ml.addLayout(form)
         self.url=QLineEdit(str(self.w.option("endpoint","https://api.openai.com/v1")));form.addRow("兼容 API 地址",self.url)
-        self.model=QLineEdit(str(self.w.option("model","")));form.addRow("模型名称",self.model)
-        self.key=QLineEdit(parent.config.api_key if parent.config else "");self.key.setEchoMode(QLineEdit.EchoMode.Password);form.addRow("API 密钥（仅本次运行）",self.key)
+        self.model=QLineEdit(str(self.w.option("model","")));self.model.setPlaceholderText("输入模型名称");form.addRow("模型名称",self.model)
+        self.key=QLineEdit(parent.config.api_key if parent.config else "");self.key.setEchoMode(QLineEdit.EchoMode.Password);form.addRow("API 密钥",self.key)
         self.max_tok=QSpinBox();self.max_tok.setRange(32,2048);self.max_tok.setValue(int(self.w.option("max_tokens",600)));form.addRow("单轮输出 token 上限",self.max_tok)
-        self.proactive=QCheckBox("允许非约定的主动问候");self.proactive.setChecked(bool(self.w.option("proactive",False)));l.addWidget(self.proactive)
-        self.quiet1=QSpinBox();self.quiet1.setRange(0,23);self.quiet1.setValue(int(self.w.option("quiet_start",23)));form.addRow("勿扰开始（小时）",self.quiet1)
-        self.quiet2=QSpinBox();self.quiet2.setRange(0,23);self.quiet2.setValue(int(self.w.option("quiet_end",8)));form.addRow("勿扰结束（小时）",self.quiet2)
-        self.cap=QSpinBox();self.cap.setRange(0,10);self.cap.setValue(int(self.w.option("daily_limit",2)));form.addRow("每天最多非约定消息",self.cap)
-        self.pet=QCheckBox("启用独立桌宠");self.pet.setChecked(bool(self.w.option("pet",False)));l.addWidget(self.pet)
-        self.voice=QCheckBox("完成后朗读（系统语音，非克隆）");self.voice.setChecked(bool(self.w.option("voice",False)));l.addWidget(self.voice)
-        self.motion=QCheckBox("减少动态效果");self.motion.setChecked(bool(self.w.option("reduced_motion",False)));l.addWidget(self.motion)
-        self.tray=QCheckBox("关闭窗口后在系统托盘继续（如支持）");self.tray.setChecked(bool(self.w.option("tray",False)));l.addWidget(self.tray)
-        l.addWidget(label("仅在你确认后，将当前消息、必要历史、角色设定及相关已确认记忆发送给所选模型，可能产生费用。密钥不写入本地；数据存储在独立 2.0 SQLite。主动问候使用本地规则，不调用 API。",10))
+        ml.addWidget(muted_label("密钥仅保留在本次运行。启用真实模型前会确认发送范围及可能产生的费用。",10));ml.addStretch()
+        tabs.addTab(model,"模型")
+        companion=QWidget();cl=QVBoxLayout(companion);cl.setContentsMargins(14,14,14,12);cl.setSpacing(10)
+        cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
+        cf=QFormLayout();cf.setVerticalSpacing(9);cl.addLayout(cf)
+        self.quiet1=QSpinBox();self.quiet1.setRange(0,23);self.quiet1.setValue(int(self.w.option("quiet_start",23)));cf.addRow("勿扰开始（小时）",self.quiet1)
+        self.quiet2=QSpinBox();self.quiet2.setRange(0,23);self.quiet2.setValue(int(self.w.option("quiet_end",8)));cf.addRow("勿扰结束（小时）",self.quiet2)
+        self.cap=QSpinBox();self.cap.setRange(0,10);self.cap.setValue(int(self.w.option("daily_limit",2)));cf.addRow("每天最多非约定消息",self.cap)
+        self.pet=QCheckBox("启用独立桌宠");self.pet.setChecked(bool(self.w.option("pet",False)));cl.addWidget(self.pet)
+        self.voice=QCheckBox("完成后朗读（系统语音，非克隆）");self.voice.setChecked(bool(self.w.option("voice",False)));cl.addWidget(self.voice)
+        self.motion=QCheckBox("减少动态效果");self.motion.setChecked(bool(self.w.option("reduced_motion",False)));cl.addWidget(self.motion)
+        self.tray=QCheckBox("关闭窗口后在系统托盘继续（如支持）");self.tray.setChecked(bool(self.w.option("tray",False)));cl.addWidget(self.tray)
+        cl.addStretch();tabs.addTab(companion,"陪伴")
+        privacy=QWidget();pl=QVBoxLayout(privacy);pl.setContentsMargins(14,14,14,12);pl.setSpacing(14)
+        pl.addWidget(label("数据与隐私",14,True))
+        for title,body in (
+            ("独立存储","每个角色和联系人的记忆独立；2.0 使用新目录，不会自动覆盖旧版数据库。"),
+            ("最少发送","仅在你确认后发送当前消息、必要历史、角色设定与相关已确认记忆；未核实或敏感记忆不会自动召回。"),
+            ("主动陪伴","主动问候使用本地规则，不调用额外 API 或发送至外部聊天应用。"),
+            ("备份与恢复","可从主界面数据与隐私菜单导出密码加密备份，恢复到新目录。")):
+            pl.addWidget(label(title,11,True));pl.addWidget(muted_label(body,10))
+        pl.addStretch();tabs.addTab(privacy,"隐私")
         dialog_buttons(self,l)
 
 class V2Window(QMainWindow):
     def __init__(self,workspace,assets):
         super().__init__();self.w=workspace;self.assets=assets;self.service=CompanionService(workspace)
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
-        self.scope=None;self.colors=DARK;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
-        self.setWindowTitle("普瑞赛斯 2.0 · 桌面伙伴");self.resize(1360,840);self.setMinimumSize(760,560)
+        self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
+        self.setWindowTitle("普瑞赛斯 2.0 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
         self._build();self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(15000)
@@ -195,66 +271,119 @@ class V2Window(QMainWindow):
             self.tray=QSystemTrayIcon(QIcon(str(assets/"pet.png")),self);menu=QMenu()
             menu.addAction("打开普瑞赛斯",self.showNormal);menu.addAction("退出",self.quit_explicit);self.tray.setContextMenu(menu);self.tray.activated.connect(lambda reason:self.showNormal())
             self.tray.show()
-        if self.w.option("pet",False):self.pet.show()
+        if self.w.option("pet",False):self.pet.show();self.pet_btn.setText("桌宠 · 开启")
         # Startup never auto-enables remote model even if a previous endpoint was saved.
         self.update_status()
     def _build(self):
-        root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
-        hdr=QFrame();hdr.setObjectName("panel");h=QHBoxLayout(hdr);h.setContentsMargins(18,12,18,12)
-        h.addWidget(label("◆  PRIESTESS 2.0",15,True));self.model_status=label("离线演示",10);h.addWidget(self.model_status);h.addStretch()
-        self.room_toggle=button("隐藏陪伴区",self.toggle_room);h.addWidget(self.room_toggle);self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)
-        split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);self.split=split;outer.addWidget(split,1)
-        self.sidebar=QFrame();self.sidebar.setObjectName("panel");l=QVBoxLayout(self.sidebar);l.setContentsMargins(15,15,15,15)
-        l.addWidget(label("我的伙伴",14,True));l.addWidget(label("各角色记忆独立",10))
-        self.roles=QListWidget();self.roles.setMaximumHeight(125);self.roles.currentItemChanged.connect(self.role_changed);l.addWidget(self.roles)
+        root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(12,10,12,12);outer.setSpacing(10)
+        hdr=card_frame("topbar");h=QHBoxLayout(hdr);h.setContentsMargins(16,9,14,9);h.setSpacing(10)
+        brand=label("✦",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
+        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.0",8));h.addLayout(bv)
+        h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
+        self.room_toggle=button("隐藏陪伴区",self.toggle_room);h.addWidget(self.room_toggle)
+        self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)
+        split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);self.split=split;outer.addWidget(split,1)
+        self.sidebar=card_frame("panel");self.sidebar.setMinimumWidth(172);l=QVBoxLayout(self.sidebar);l.setContentsMargins(14,16,14,14);l.setSpacing(8)
+        l.addWidget(label("伙伴空间",15,True));l.addWidget(muted_label("每个角色，独立的记忆",10))
+        self.roles=QListWidget();self.roles.setObjectName("roleList");self.roles.setIconSize(QSize(34,34));self.roles.setMaximumHeight(190);self.roles.currentItemChanged.connect(self.role_changed);l.addWidget(self.roles)
         l.addWidget(button("＋ 创建角色",self.new_role))
         role_menu=button("角色管理");rm=QMenu(role_menu)
         rm.addAction("编辑当前角色",self.edit_role);rm.addAction("导入角色卡",self.import_role);rm.addAction("导出角色卡",self.export_role);rm.addSeparator();rm.addAction("归档当前角色",self.archive_role);rm.addAction("恢复归档角色",self.restore_role);rm.addAction("删除角色及其数据",self.delete_role)
-        role_menu.setMenu(rm);l.addWidget(role_menu)
-        l.addWidget(label("会话",12,True));self.convs=QListWidget();self.convs.currentItemChanged.connect(self.conv_changed);l.addWidget(self.convs,1);l.addWidget(button("＋ 新会话",self.new_conv))
+        role_menu.setMenu(rm);l.addWidget(role_menu);l.addSpacing(10)
+        cv=QHBoxLayout();cv.addWidget(label("会话",13,True));cv.addStretch();new_chat=button("＋",self.new_conv);new_chat.setToolTip("新会话");new_chat.setAccessibleName("新会话");new_chat.setFixedWidth(36);cv.addWidget(new_chat);l.addLayout(cv)
+        self.convs=QListWidget();self.convs.setObjectName("conversationList");self.convs.currentItemChanged.connect(self.conv_changed);l.addWidget(self.convs,1)
+        l.addWidget(muted_label("本地存储 · 角色隔离",10))
         data_menu=button("数据与隐私");dm=QMenu(data_menu);dm.addAction("加密备份",self.backup);dm.addAction("恢复到新目录",self.restore);dm.addAction("导入旧版数据副本",self.import_legacy)
-        data_menu.setMenu(dm);l.addWidget(data_menu)
-        split.addWidget(self.sidebar)
-        main=QFrame();v=QVBoxLayout(main);v.setContentsMargins(22,15,22,18);v.setSpacing(10)
-        self.title=label("普瑞赛斯",18,True);v.addWidget(self.title);self.rel=label("",11);v.addWidget(self.rel)
+        data_menu.setMenu(dm);l.addWidget(data_menu);split.addWidget(self.sidebar)
+        main=card_frame("chatPanel");main.setMinimumWidth(360);v=QVBoxLayout(main);v.setContentsMargins(0,0,0,0);v.setSpacing(0)
+        chat_head=card_frame("chatHeader");ch=QHBoxLayout(chat_head);ch.setContentsMargins(22,15,20,13);ch.setSpacing(11)
+        self.chat_avatar=QLabel();self.chat_avatar.setFixedSize(52,52);self.chat_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter);self.chat_avatar.setObjectName("smallAvatar");ch.addWidget(self.chat_avatar)
+        titlecol=QVBoxLayout();titlecol.setSpacing(4)
+        self.title=label("普瑞赛斯",18,True);titlecol.addWidget(self.title)
+        self.rel=muted_label("",10);titlecol.addWidget(self.rel);ch.addLayout(titlecol,1)
+        private=label("独立记忆",10);private.setObjectName("tag");ch.addWidget(private);v.addWidget(chat_head)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.chat_body=QWidget();self.chat_layout=QVBoxLayout(self.chat_body);self.chat_layout.setContentsMargins(10,12,10,12);self.chat_layout.setSpacing(12)
+        self.chat_body=QWidget();self.chat_body.setObjectName("chatBody");self.chat_layout=QVBoxLayout(self.chat_body);self.chat_layout.setContentsMargins(22,16,22,12);self.chat_layout.setSpacing(15)
         self.scroll.setWidget(self.chat_body);v.addWidget(self.scroll,1)
-        self.status=label("",10);v.addWidget(self.status)
-        composer=QHBoxLayout();self.input=Composer();self.input.submit.connect(self.send);self.input.setPlaceholderText("跟她说说今天的事……");self.input.setMaximumHeight(100);composer.addWidget(self.input,1)
-        col=QVBoxLayout();self.send_btn=button("发送 ↑",self.send);self.send_btn.setObjectName("accent");col.addWidget(self.send_btn);self.stop_btn=button("停止",self.stop);self.stop_btn.setEnabled(False);col.addWidget(self.stop_btn);composer.addLayout(col);v.addLayout(composer)
+        footer=card_frame("composerPanel");fv=QVBoxLayout(footer);fv.setContentsMargins(20,11,20,16);fv.setSpacing(8)
+        self.status=muted_label("准备好聊天了",10);fv.addWidget(self.status)
+        compose=card_frame("inputCard");cc=QVBoxLayout(compose);cc.setContentsMargins(10,7,10,8);cc.setSpacing(5)
+        self.input=Composer();self.input.setObjectName("composer");self.input.submit.connect(self.send);self.input.setPlaceholderText("跟她说说今天的事……");self.input.setFixedHeight(64);cc.addWidget(self.input)
+        tools=QHBoxLayout();tools.addWidget(muted_label("Enter 发送  ·  Shift + Enter 换行",9));tools.addStretch()
+        self.stop_btn=button("停止",self.stop);self.stop_btn.setEnabled(False);tools.addWidget(self.stop_btn)
+        self.send_btn=button("发送  ↗",self.send);self.send_btn.setObjectName("accent");self.send_btn.setMinimumWidth(94);tools.addWidget(self.send_btn);cc.addLayout(tools);fv.addWidget(compose);v.addWidget(footer)
         split.addWidget(main)
-        self.room=QFrame();self.room.setObjectName("panel");r=QVBoxLayout(self.room);r.setContentsMargins(16,16,16,16)
-        r.addWidget(label("她的小屋",14,True));self.avatar=QLabel();self.avatar.setAlignment(Qt.AlignmentFlag.AlignCenter);self.avatar.setFixedHeight(168);self.avatar.setStyleSheet("border-radius:17px;");r.addWidget(self.avatar)
-        self.mood=label("",12,True);self.mood.setAlignment(Qt.AlignmentFlag.AlignCenter);r.addWidget(self.mood)
-        self.life=label("",10);self.life.setAlignment(Qt.AlignmentFlag.AlignCenter);r.addWidget(self.life)
-        self.graph_title=label("记忆星图",14,True);gh=QHBoxLayout();gh.addWidget(self.graph_title);gh.addStretch();gh.addWidget(button("展开",self.expand_graph));r.addLayout(gh);self.graph=MemoryGraph(self.colors);self.graph.picked.connect(self.pick_memory);r.addWidget(self.graph)
-        r.addWidget(label("● 已确认   ◌ 未核实   ○ 被替代",10))
-        self.memories=QListWidget();self.memories.setToolTip("点击记忆可查看来源与状态");self.memories.itemDoubleClicked.connect(self.memory_detail);r.addWidget(self.memories,1)
-        mr=QHBoxLayout();mr.addWidget(button("确认",self.confirm_memory));mr.addWidget(button("纠正",self.correct_memory));mr.addWidget(button("忘记",self.forget_memory));r.addLayout(mr)
-        r.addWidget(button("＋ 新增记忆",self.add_memory))
-        self.proactive_btn=button("主动陪伴：已关闭",self.toggle_proactive);r.addWidget(self.proactive_btn)
-        r.addWidget(button("桌宠",self.toggle_pet))
-        split.addWidget(self.room);split.setSizes([220,760,320]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
+        self.room=card_frame("panel");self.room.setMinimumWidth(245)
+        rl=QVBoxLayout(self.room);rl.setSpacing(0);rl.setContentsMargins(2,2,2,2)
+        roomscroll=QScrollArea();roomscroll.setObjectName("roomScroll");roomscroll.setWidgetResizable(True);roomscroll.setFrameShape(QFrame.Shape.NoFrame);roomscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        roomcontents=QWidget();roomcontents.setObjectName("roomBody");r=QVBoxLayout(roomcontents);r.setContentsMargins(14,13,14,12);r.setSpacing(6);roomscroll.setWidget(roomcontents);rl.addWidget(roomscroll)
+        rh=QHBoxLayout();rh.addWidget(label("她的小屋",15,True));rh.addStretch();rh.addWidget(muted_label("模拟状态",9));r.addLayout(rh)
+        self.avatar=PortraitCard(self.colors);r.addWidget(self.avatar)
+        statebar=QHBoxLayout();self.mood=label("",11,True);self.mood.setObjectName("moodPill");statebar.addWidget(self.mood);statebar.addStretch();self.life=muted_label("",9);self.life.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter);statebar.addWidget(self.life);r.addLayout(statebar)
+        r.addSpacing(4)
+        self.graph_title=label("记忆星图",14,True);gh=QHBoxLayout();gh.addWidget(self.graph_title);gh.addStretch();gh.addWidget(button("展开 ↗",self.expand_graph));r.addLayout(gh)
+        self.graph=MemoryGraph(self.colors);self.graph.picked.connect(self.pick_memory);r.addWidget(self.graph)
+        legend=QHBoxLayout()
+        for text,name in (("● 已确认","confirmed"),("◌ 未核实","pending"),("○ 被替代","muted")):
+            le=label(text,9);le.setProperty("tone",name);legend.addWidget(le)
+        legend.addStretch();r.addLayout(legend)
+        self.memory_count=muted_label("记忆记录",10);r.addWidget(self.memory_count)
+        self.memories=QListWidget();self.memories.setObjectName("memoryList");self.memories.setMinimumHeight(108);self.memories.setMaximumHeight(120);self.memories.setToolTip("点击记忆可查看来源与状态");self.memories.itemDoubleClicked.connect(self.memory_detail);r.addWidget(self.memories,1)
+        mr=QHBoxLayout();mr.setSpacing(5);mr.addWidget(button("确认",self.confirm_memory));mr.addWidget(button("纠正",self.correct_memory));mr.addWidget(button("忘记",self.forget_memory));r.addLayout(mr)
+        r.addWidget(button("＋ 新增记忆",self.add_memory));r.addSpacing(3)
+        controls=QHBoxLayout();self.proactive_btn=button("主动陪伴：已关闭",self.toggle_proactive);controls.addWidget(self.proactive_btn,1);self.pet_btn=button("桌宠",self.toggle_pet);controls.addWidget(self.pet_btn);r.addLayout(controls)
+        r.addStretch(1);split.addWidget(self.room);split.setSizes([216,740,328]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
     def apply_theme(self,theme,save=True):
         self.colors=LIGHT if theme=="light" else DARK
         c=self.colors
         self.setStyleSheet(f"""
         QWidget {{background:{c["bg"]};color:{c["text"]};font-family:'Microsoft YaHei','Noto Sans CJK SC';font-size:14px;}}
-        QFrame#panel {{background:{c["panel"]};border:1px solid {c["line"]};}}
+        QFrame#panel,QFrame#chatPanel,QFrame#topbar {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:15px;}}
+        QFrame#chatHeader {{background:{c["panel"]};border:0;border-bottom:1px solid {c["line"]};border-top-left-radius:15px;border-top-right-radius:15px;}}
+        QFrame#composerPanel {{background:{c["panel"]};border:0;border-top:1px solid {c["line"]};border-bottom-left-radius:15px;border-bottom-right-radius:15px;}}
+        QFrame#inputCard {{background:{c["sub"]};border:1px solid {c["line"]};border-radius:14px;}}
+        QWidget#roomBody {{background:{c["panel"]};}} QScrollArea#roomScroll {{background:{c["panel"]};border:0;}}
         QLabel {{background:transparent;}}
-        QPushButton {{background:{c["sub"]};border:1px solid {c["line"]};border-radius:9px;padding:8px 10px;}}
-        QPushButton:hover,QPushButton:focus {{border:1px solid {c["accent"]};}}
-        QPushButton:disabled {{color:{c["muted"]};}}
-        QPushButton#accent {{background:{c["accent"]};color:{c["bg"]};font-weight:700;}}
+        QLabel[tone="muted"] {{color:{c["muted"]};}} QLabel[tone="confirmed"] {{color:{c["green"]};}} QLabel[tone="pending"] {{color:{c["accent"]};}}
+        QLabel#brandMark {{color:{c["accent"]};padding:0 6px;}}
+        QLabel#statusPill,QLabel#tag,QLabel#moodPill {{padding:6px 10px;border-radius:12px;background:{c["accentbg"]};color:{c["accent"]};}}
+        QLabel#smallAvatar {{background:{c["sub"]};border:1px solid {c["line"]};border-radius:19px;}}
+        QPushButton {{background:{c["sub"]};border:1px solid {c["line"]};border-radius:9px;padding:7px 10px;}}
+        QPushButton:hover,QPushButton:focus {{border:1px solid {c["accent"]};background:{c["accentbg"]};}}
+        QPushButton:disabled {{color:{c["muted"]};background:transparent;border:1px solid {c["line"]};}}
+        QPushButton#accent {{background:{c["accent"]};color:{c["bg"] if theme=="dark" else "#ffffff"};font-weight:700;border:0;padding:9px 14px;}}
+        QPushButton#accent:hover {{background:{c["soft"]};}}
         QListWidget,QLineEdit,QPlainTextEdit,QTextEdit,QSpinBox {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:10px;padding:7px;selection-background-color:{c["accentbg"]};selection-color:{c["text"]};}}
-        QListWidget::item {{padding:9px;border-radius:7px;}} QListWidget::item:selected {{background:{c["accentbg"]};color:{c["text"]};}}
-        QScrollArea {{background:{c["bg"]};}} QSplitter::handle {{background:{c["line"]};}}
+        QListWidget#roleList,QListWidget#conversationList {{background:{c["panel"]};border:0;padding:1px;}}
+        QListWidget::item {{padding:7px;border-radius:8px;margin:2px;}}
+        QListWidget#roleList::item {{min-height:35px;padding:7px;}} QListWidget#memoryList::item {{min-height:22px;padding:4px 7px;margin:1px;}}
+        QListWidget::item:selected {{background:{c["accentbg"]};color:{c["text"]};}}
+        QListWidget::item:hover:!selected {{background:{c["sub"]};}}
+        QPlainTextEdit#composer {{background:{c["sub"]};border:0;padding:3px;color:{c["text"]};}}
+        QScrollArea {{background:{c["panel"]};border:0;}}
+        QSplitter::handle {{background:transparent;}}
+        QGraphicsView#constellation {{background:{c["hero2"]};border:1px solid {c["line"]};border-radius:12px;}}
+        QScrollBar:vertical {{background:transparent;width:8px;margin:1px;}}
+        QScrollBar::handle:vertical {{background:{c["soft"]};min-height:25px;border-radius:4px;}}
+        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
+        QTabWidget::pane {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:10px;}}
+        QTabBar::tab {{background:{c["sub"]};color:{c["muted"]};padding:10px 22px;margin-right:4px;border-top-left-radius:8px;border-top-right-radius:8px;}}
+        QTabBar::tab:selected {{background:{c["accentbg"]};color:{c["text"]};}}
+        QMenu {{background:{c["panel"]};border:1px solid {c["line"]};padding:5px;}}
+        QMenu::item {{padding:8px 25px;border-radius:5px;}} QMenu::item:selected {{background:{c["accentbg"]};}}
         QToolTip {{background:{c["panel"]};color:{c["text"]};border:1px solid {c["accent"]};}}
         """)
+        self.avatar.set_colors(c)
         self.theme_btn.setText("深色" if theme=="light" else "浅色")
         if save:self.w.set_option("theme",theme)
         if self.scope:self.refresh_all()
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if not hasattr(self,"scroll") or not self.scope:return
+        if self._resize_timer is None:
+            self._resize_timer=QTimer(self);self._resize_timer.setSingleShot(True)
+            self._resize_timer.timeout.connect(lambda:self.refresh_chat() if self.scope and not self.worker else None)
+        self._resize_timer.start(140)
     def toggle_theme(self):self.apply_theme("dark" if self.colors is LIGHT else "light")
     def toggle_room(self):
         self.room.setVisible(not self.room.isVisible());self.room_toggle.setText("显示陪伴区" if self.room.isHidden() else "隐藏陪伴区")
@@ -264,10 +393,13 @@ class V2Window(QMainWindow):
         for i,c in enumerate(self.w.characters()):
             item=QListWidgetItem(c.name);item.setData(ROLE,c.character_id)
             avatar=Path(c.avatar_path) if c.avatar_path else (self.assets/"pet.png" if c.name=="普瑞赛斯" else None)
-            if avatar and avatar.is_file():item.setIcon(QIcon(str(avatar)))
+            if avatar and avatar.is_file():
+                ip=QPixmap(str(avatar));icon=QIcon();icon.addPixmap(ip,QIcon.Mode.Normal);icon.addPixmap(ip,QIcon.Mode.Selected);item.setIcon(icon)
+            else:
+                ip=QPixmap(36,36);ip.fill(Qt.GlobalColor.transparent);pp=QPainter(ip);pp.setRenderHint(QPainter.RenderHint.Antialiasing);pp.setPen(Qt.PenStyle.NoPen);pp.setBrush(QColor(self.colors["accentbg"]));pp.drawRoundedRect(0,0,36,36,11,11);pp.setPen(QColor(self.colors["accent"]));pp.setFont(QFont("Noto Sans CJK SC",13,QFont.Weight.Bold));pp.drawText(ip.rect(),Qt.AlignmentFlag.AlignCenter,c.name[:1]);pp.end();icon=QIcon();icon.addPixmap(ip,QIcon.Mode.Normal);icon.addPixmap(ip,QIcon.Mode.Selected);item.setIcon(icon)
             self.roles.addItem(item)
             if c.character_id==target:idx=i
-        self.roles.setCurrentRow(idx);self.roles.setMaximumHeight(min(190,max(64,self.roles.count()*44+12)));self.roles.blockSignals(False)
+        self.roles.setCurrentRow(idx);self.roles.setMaximumHeight(min(190,max(64,self.roles.count()*54+8)));self.roles.blockSignals(False)
         if self.roles.currentItem():self.role_changed(self.roles.currentItem(),None)
     def role_changed(self,item,_old):
         if not item:return
@@ -289,71 +421,109 @@ class V2Window(QMainWindow):
         s=self.w.new_conversation(self.scope.character_id);self.load_convs(s.character_id,s.conversation_id)
     def show_role_avatar(self,card):
         path=Path(card.avatar_path) if card.avatar_path else self.assets/"pet.png" if card.name=="普瑞赛斯" else None
-        pix=QPixmap(str(path)) if path else QPixmap()
-        if not pix.isNull():self.avatar.setPixmap(pix.scaled(145,160,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));self.avatar.setText("")
-        else:self.avatar.setPixmap(QPixmap());self.avatar.setText("✦ "+card.name)
+        pix=QPixmap(str(path)) if path else QPixmap();self._chat_pix=pix;self._chat_name=card.name
+        if not pix.isNull():
+            self.avatar.setPixmap(pix)
+            self.chat_avatar.setPixmap(pix.scaled(47,47,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+        else:
+            self.avatar.setPixmap(QPixmap());self.avatar.setText("✦ "+card.name)
+            self.chat_avatar.setPixmap(QPixmap());self.chat_avatar.setText(card.name[:1])
+        self.avatar.update()
     def refresh_all(self):
         if not self.scope:return
         c=self.w.card(self.scope.character_id);state=self.w.state(self.scope)
-        self.title.setText(c.name);self.rel.setText("● 本地陪伴 · "+state["relationship"])
-        self.mood.setText("心情："+state["mood"]);self.life.setText("模拟活动："+state["activity"]+" · "+state["relationship"])
-        self.show_role_avatar(c);self.avatar.setStyleSheet(f"background:{self.colors['sub']};border:1px solid {self.colors['line']};border-radius:17px;");self.refresh_chat();self.refresh_memory()
-        self.proactive_btn.setText("主动陪伴：已开启" if self.w.option("proactive",False) else "主动陪伴：已关闭")
+        self.title.setText(c.name);self.rel.setText("虚拟桌面伙伴  ·  "+state["relationship"])
+        self.mood.setText("心情 · "+state["mood"]);self.life.setText("模拟 · "+state["activity"].removeprefix("模拟："))
+        self.show_role_avatar(c);self.refresh_chat();self.refresh_memory()
+        self.proactive_btn.setText("主动陪伴 · 开启" if self.w.option("proactive",False) else "主动陪伴 · 关闭")
+        self.pet_btn.setText("桌宠 · 开启" if self.pet.isVisible() else "桌宠")
         self.update_status()
+    def _fill_prompt(self,text):
+        self.input.setPlainText(text);self.input.setFocus()
     def refresh_chat(self):
         while self.chat_layout.count():
             item=self.chat_layout.takeAt(0);w=item.widget()
             if w:w.hide();w.setParent(None);w.deleteLater()
         msgs=self.w.messages(self.scope,limit=150)
         if not msgs:
-            em=label("今天，想从哪件事聊起？\n\n试试跟她说：今天有点累。",14);em.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.chat_layout.addStretch(1);self.chat_layout.addWidget(em);self.chat_layout.addStretch(1)
-        for m in msgs:self.add_bubble(m["role"],m["content"])
+            empty=QWidget();el=QVBoxLayout(empty);el.setSpacing(12);el.setContentsMargins(16,16,16,16)
+            icon=label("✦",30,True);icon.setAlignment(Qt.AlignmentFlag.AlignCenter);icon.setStyleSheet("color:"+self.colors["accent"]+";font-size:38px;");el.addWidget(icon)
+            welcome=label("今天，想从哪里聊起？",20,True);welcome.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(welcome)
+            desc=muted_label("随便聊聊，或记下一件想留住的小事。",12);desc.setAlignment(Qt.AlignmentFlag.AlignCenter);el.addWidget(desc)
+            suggestions=QHBoxLayout();suggestions.addStretch()
+            for t,actual in (("打个招呼","你好"),("说说心情","今天有点累"),("记下喜好","记住：我喜欢")):
+                suggestions.addWidget(button(t,lambda _=False,a=actual:self._fill_prompt(a)))
+            suggestions.addStretch();el.addLayout(suggestions)
+            self.chat_layout.addStretch(1);self.chat_layout.addWidget(empty);self.chat_layout.addStretch(1)
+        for m in msgs:self.add_bubble(m["role"],m["content"],timestamp=m.get("created_at",""))
         self.temporary=None
         if self.worker and self.worker_scope==self.scope:
             self.temporary=self.add_bubble("assistant",self.preview_text or "正在想……",provisional=True)
         self.chat_layout.addStretch(1)
         QTimer.singleShot(0,lambda:self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum()))
-    def add_bubble(self,role,text,provisional=False):
-        row=QWidget();lay=QHBoxLayout(row);lay.setContentsMargins(0,0,0,0)
+    @staticmethod
+    def _clock(value):
+        try:return datetime.fromisoformat(value).astimezone().strftime("%H:%M")
+        except (ValueError,TypeError):return ""
+    def add_bubble(self,role,text,provisional=False,timestamp=""):
+        row=QWidget();lay=QHBoxLayout(row);lay.setContentsMargins(0,0,0,0);lay.setSpacing(9)
+        user=(role=="user");colors=self.colors
+        av=QLabel("我" if user else self._chat_name[:1] if hasattr(self,"_chat_name") else "✦")
+        av.setFixedSize(34,34);av.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        av.setStyleSheet(f"background:{colors['accentbg'] if user else colors['sub']};color:{colors['accent']};border-radius:12px;font-size:13px;")
+        pix=getattr(self,"_chat_pix",QPixmap())
+        if not user and not pix.isNull():av.setPixmap(pix.scaled(31,31,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+        column=QWidget();cl=QVBoxLayout(column);cl.setContentsMargins(0,0,0,0);cl.setSpacing(5)
+        stamp=self._clock(timestamp);name="我" if user else getattr(self,"_chat_name","伙伴")
+        meta=muted_label(name+(" · "+stamp if stamp else "")+(" · 正在回复" if provisional else ""),9)
+        meta.setAlignment(Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft);cl.addWidget(meta)
         b=label(text,11);b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        fill=self.colors["accentbg"] if role=="user" else self.colors["chat"]
-        b.setStyleSheet(f"font-size:16px;background:{fill};border:1px solid {self.colors['line']};border-radius:14px;padding:12px 15px;"+("color:"+self.colors["muted"]+";" if provisional else ""))
+        fill=colors["accentbg"] if user else colors["chat"]
+        corner=("border-top-right-radius:5px;" if user else "border-top-left-radius:5px;")
+        b.setStyleSheet(f"font-size:15px;font-weight:400;background:{fill};border:1px solid {colors['line']};border-radius:14px;{corner}padding:10px 13px;"+("color:"+colors["muted"]+";" if provisional else ""))
         fm=QFontMetrics(b.font());natural=max(fm.horizontalAdvance(line) for line in (text.splitlines() or [""]))
-        cap=max(220,int(self.scroll.viewport().width()*.74))
-        width=min(cap,max(140,int(natural*1.3)+55));b.setFixedWidth(width)
-        b.setMinimumHeight(max(46,b.heightForWidth(width)+2))
-        if provisional:b.setFixedWidth(cap)
-        if role=="user":lay.addStretch();lay.addWidget(b)
-        else:lay.addWidget(b);lay.addStretch()
+        cap=max(150,int(max(self.scroll.viewport().width(),self.split.sizes()[1])*0.70)-35)
+        width=min(cap,max(132,int(natural*1.24)+46));b.setFixedWidth(cap if provisional else width)
+        b.setMinimumHeight(max(42,b.heightForWidth(b.width())+2));cl.addWidget(b,0,Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft)
+        if user:
+            lay.addStretch();lay.addWidget(column,0,Qt.AlignmentFlag.AlignTop);lay.addWidget(av,0,Qt.AlignmentFlag.AlignTop)
+        else:
+            lay.addWidget(av,0,Qt.AlignmentFlag.AlignTop);lay.addWidget(column,0,Qt.AlignmentFlag.AlignTop);lay.addStretch()
         self.chat_layout.addWidget(row);return b
     def refresh_memory(self):
-        g=self.w.graph(self.scope);self.graph_title.setText(f"记忆星图 · R{g['revision']}")
-        self.graph.redraw(g,self.colors);self.memories.clear()
-        for e in self.w.list_memories(self.scope,include_superseded=True):
+        g=self.w.graph(self.scope);self.graph_title.setText("记忆星图");self.graph_title.setToolTip(f"当前角色记忆版本 R{g['revision']}")
+        self.graph.redraw(g,self.colors);selected=self.memories.currentItem();focused=selected.data(ROLE) if selected else None;self.memories.clear()
+        records=self.w.list_memories(self.scope,include_superseded=True);confirmed=sum(e.status=="confirmed" for e in records)
+        self.memory_count.setText(f"记忆记录  {len(records)} 条  ·  已确认 {confirmed} 条")
+        for e in records:
             status={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}.get(e.status,e.status)
-            item=QListWidgetItem(f"{status} · {e.text[:30]}");item.setToolTip(e.text);item.setData(ROLE,e.id);self.memories.addItem(item)
+            symbol={"confirmed":"●","unverified":"◌","superseded":"○"}.get(e.status,"·")
+            item=QListWidgetItem(f"{symbol} {status} · {e.text[:23]}");item.setToolTip(status+" · "+e.text);item.setData(ROLE,e.id)
+            item.setForeground(QColor(self.colors["green"] if e.status=="confirmed" else self.colors["accent"] if e.status=="unverified" else self.colors["muted"]))
+            self.memories.addItem(item)
+            if e.id==focused:self.memories.setCurrentItem(item)
     def expand_graph(self):
         # Modal view with original scoped records and current revision. No global shared graph.
         d=QDialog(self);d.setWindowTitle(self.w.card(self.scope.character_id).name+"的记忆星图");d.resize(820,580)
-        lay=QVBoxLayout(d);lay.addWidget(label("记忆星图 · 数据源为当前角色/联系人 SQLite 记录",14,True))
+        lay=QVBoxLayout(d);lay.setContentsMargins(18,16,18,14);lay.setSpacing(10);lay.addWidget(label("记忆星图",19,True));lay.addWidget(muted_label(self.w.card(self.scope.character_id).name+"  ·  当前角色与联系人的本地记忆",10))
         search=QLineEdit();search.setPlaceholderText("搜索当前角色的记忆");lay.addWidget(search)
         split=QSplitter(Qt.Orientation.Horizontal);lay.addWidget(split,1)
         graph=MemoryGraph(self.colors);graph.setMaximumHeight(16777215);split.addWidget(graph)
-        right=QWidget();rl=QVBoxLayout(right);items=QListWidget();rl.addWidget(items,2);detail=label("点击节点或列表查看来源");detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);rl.addWidget(detail,1);split.addWidget(right);split.setSizes([470,300])
+        right=QWidget();rl=QVBoxLayout(right);rl.setContentsMargins(8,0,0,0);rl.addWidget(label("记忆记录",12,True));items=QListWidget();rl.addWidget(items,2);rl.addWidget(label("来源详情",11,True));detail=label("点击节点或列表查看来源");detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);rl.addWidget(detail,1);split.addWidget(right);split.setSizes([470,300])
         mems=self.w.list_memories(self.scope,include_superseded=True)
         def populate():
             q=search.text().strip().casefold();items.clear()
             for m in mems:
                 if q and q not in m.text.casefold():continue
                 status={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}.get(m.status,m.status)
-                item=QListWidgetItem(status+" · "+m.text[:50]);item.setData(ROLE,m.id);items.addItem(item)
+                item=QListWidgetItem(status+" · "+m.text[:50]);item.setData(ROLE,m.id);item.setForeground(QColor(self.colors["green"] if m.status=="confirmed" else self.colors["accent"] if m.status=="unverified" else self.colors["muted"]));items.addItem(item)
             g=self.w.graph(self.scope)
             if q:
                 ids={i.data(ROLE) for i in [items.item(n) for n in range(items.count())]}
                 g["nodes"]=[n for n in g["nodes"] if n["type"]=="character" or n["id"].split(":",1)[-1] in ids]
                 visible={n["id"] for n in g["nodes"]};g["edges"]=[e for e in g["edges"] if e["from"] in visible and e["to"] in visible]
             graph.redraw(g,self.colors)
+            if items.count():items.setCurrentRow(0)
         def choose(item):
             if not item:return
             m=next((m for m in mems if m.id==item.data(ROLE)),None)
@@ -363,7 +533,7 @@ class V2Window(QMainWindow):
                 if items.item(n).data(ROLE)==id:items.setCurrentRow(n);break
         search.textChanged.connect(populate);items.currentItemChanged.connect(lambda i,o:choose(i));graph.picked.connect(pick);populate()
         lay.addWidget(label("列表显示全部当前范围内的记录。图形为最多 10 个节点的概览，可使用搜索定位；关系边来自归属记录。",10))
-        dialog_buttons(d,lay);d.exec()
+        row=QHBoxLayout();row.addStretch();row.addWidget(button("关闭",d.accept));lay.addLayout(row);d.exec()
     def pick_memory(self,id):
         for i in range(self.memories.count()):
             if self.memories.item(i).data(ROLE)==id:self.memories.setCurrentRow(i);break
@@ -476,7 +646,7 @@ class V2Window(QMainWindow):
             self.pet.low_motion=d.motion.isChecked();self.pet.setVisible(d.pet.isChecked());self.refresh_all()
         except Exception as e:note(self,"配置无效",str(e))
     def toggle_pet(self):
-        self.pet.setVisible(not self.pet.isVisible());self.w.set_option("pet",self.pet.isVisible())
+        self.pet.setVisible(not self.pet.isVisible());self.w.set_option("pet",self.pet.isVisible());self.pet_btn.setText("桌宠 · 开启" if self.pet.isVisible() else "桌宠")
     def toggle_proactive(self):
         new=not self.w.option("proactive",False)
         if new and not confirm(self,"主动陪伴","仅在本地窗口中，根据已确认事件或日常问候低频发消息；不调用 API，不发送到 QQ。是否开启？"):return

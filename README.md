@@ -5,16 +5,29 @@
 **会听你说话、记得你、拥有独立状态的轻量桌面 AI 伙伴。**
 
 > 2.0 云端候选分支 · 独立入口、独立数据库、保留旧版 main。  
-> 原生窗口已在 Linux/Qt offscreen 测试，Windows 真机、真实付费 LLM 的陪伴质量、外部组件联调仍 **未核实**。
+> 新版 UI 在 Linux/Qt 原生 offscreen 渲染与 65 项测试中验收；上一候选版本 Windows 原生启动与便携打包已验证。本次视觉更新的 Windows 实机、真实模型陪伴质量和外部组件联调仍 **未核实**。
 
 </div>
 
-![实际原生 Qt 深色界面（离线示例）](docs/desktop-v2-dark.png)
+![实际原生 Qt 深色界面（合成离线演示）](docs/desktop-v2-dark.png)
+
+*真实 PyQt6 窗体截图，使用虚构演示记录、角色与默认离线回应，不是网页概念图或真实用户聊天。*
 
 <details>
 <summary>浅色主题</summary>
 
 ![实际原生 Qt 浅色界面（离线示例）](docs/desktop-v2-light.png)
+
+</details>
+
+<details>
+<summary>角色管理、记忆星图与设置</summary>
+
+![真实记忆星图展开](docs/desktop-v2-memory.png)
+
+![角色编辑](docs/desktop-v2-role.png)
+
+![陪伴设置](docs/desktop-v2-settings.png)
 
 </details>
 
@@ -76,7 +89,7 @@ python -m unittest discover -s tests -p "test_v2_*.py" -v
 `PURESIS_V2_EMBED_MODEL` 配置为该**本地目录**。首次实际检索时才加载，禁止自动下载，失败回落词法。真实本地嵌入模型效果未核实。
 系统语音是 Qt TextToSpeech 提供的系统语音，不是旧版克隆音色；QQ、游戏观战、语音识别/克隆、联网工具与远程后台属于旧版或后续独立扩展，不在本次轻量核心发布范围。
 
-详细：[完整设计方案](docs/普瑞赛斯2.0-设计方案.md) · [云端验收与未核实项](docs/V2-VERIFICATION.md) · [旧版说明](docs/LEGACY-README.md)。
+详细：[完整设计方案](docs/普瑞赛斯2.0-设计方案.md) · [云端验收与未核实项](docs/V2-VERIFICATION.md) · [Windows 验收](docs/V2-WINDOWS.md) · [陪伴体验优化](docs/V2-COMPANION.md) · [UI 验收](docs/V2-UI.md) · [旧版说明](docs/LEGACY-README.md)。
 
 ## 版权与使用范围
 

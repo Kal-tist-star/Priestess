@@ -4,10 +4,10 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 try:
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication,QTabWidget
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
-    from src.gui.v2_window import V2Window
+    from src.gui.v2_window import V2Window,SettingsDialog,CardDialog
 except ImportError:QApplication=None
 from src.core.v2.workspace import Workspace
 from src.core.v2.provider import ModelConfig
@@ -59,6 +59,21 @@ class NativeTests(unittest.TestCase):
             p=Path(os.environ["PURESIS_TEST_SCREENSHOT_DIR"]);p.mkdir(parents=True,exist_ok=True)
             self.gui.apply_theme("dark");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-dark.png"))
             self.gui.apply_theme("light");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-light.png"))
+    def test_native_compact_layout_and_dialog_tabs(self):
+        self.gui.resize(920,650);self.app.processEvents();QTest.qWait(200)
+        self.send("我喜欢喝茶")
+        self.assertIn("已确认",self.gui.memories.item(0).text())
+        self.assertEqual(self.gui.scroll.horizontalScrollBar().maximum(),0)
+        self.gui.apply_theme("light");self.app.processEvents()
+        self.assertIn("已确认 1 条",self.gui.memory_count.text())
+        settings=SettingsDialog(self.gui)
+        tabs=settings.findChild(QTabWidget);self.assertEqual(tabs.count(),3)
+        self.assertTrue(settings.demo.isChecked());self.assertFalse(settings.proactive.isChecked())
+        settings.reject()
+        role=CardDialog(self.gui,self.w.card(self.gui.scope.character_id))
+        self.assertEqual(role.findChild(QTabWidget).count(),2)
+        self.assertEqual(role.data(self.gui.scope.character_id).name,"普瑞赛斯")
+        role.reject()
     def test_native_switch_during_real_mock_stream(self):
         a=self.gui.scope
         b=self.w.create_character("傲娇测试角色");self.gui.reload_roles(a.character_id)
