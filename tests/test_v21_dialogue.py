@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 from src.core.v2.domain import CharacterCard,Scope,Message,TurnContext,Evidence
 from src.core.v2.appraisal import assess
-from src.core.v2.dialogue import decide,refine,quality_filter,clock_data
+from src.core.v2.dialogue import decide,refine,quality_filter,clock_data,explicit_address_ack
 from src.core.v2.workspace import Workspace
 from src.core.v2.runtime import CompanionService
 from src.core.v2.provider import ModelConfig
@@ -114,6 +114,16 @@ class DialogueTests(unittest.TestCase):
         self.assertEqual((a.mode,d.question_limit),("listen",0))
         body,flags=quality_filter("行，我不多嘴。你怎么想呢，是不是很烦",t,d)
         self.assertEqual(body,"行，我不多嘴。");self.assertIn("consecutive_or_excess_question",flags)
+    def test_naming_boundary_does_not_invoke_model_or_fake_history(self):
+        self.assertIsNone(explicit_address_ack(turn("以后不要叫我笨蛋但你怎么看")))
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"n.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id);svc=CompanionService(w)
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",side_effect=AssertionError("no paid request")):
+                tid,msg=w.begin(s,"以后不要叫我笨蛋")
+                r=svc.respond(s,tid,msg,config=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True),demo=False)
+            self.assertEqual(r.text,"行，以后不这么叫你。")
+            self.assertEqual(r.dialogue_mode,"explicit_address_boundary")
+            self.assertEqual([e.text for e in w.dialogue_preferences(w.new_conversation(c.character_id))],["以后不要叫我笨蛋"])
     def test_help_streaming_and_no_hidden_rewrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             w=Workspace(Path(tmp)/"t.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)

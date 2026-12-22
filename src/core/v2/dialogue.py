@@ -6,7 +6,7 @@ does not infer a durable psychological profile. All generation remains one call.
 from dataclasses import dataclass,replace
 from datetime import datetime,timedelta
 import re
-from .memory_v21 import time_of
+from .memory_v21 import time_of,collect
 from .speech_profiles import INTERNET_TSUNDERE
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
@@ -103,7 +103,9 @@ def decide(turn,app):
     names=[]
     for x in boundary_targets:
         m=re.fullmatch(r"(?:再)?(?:叫我|称呼我)([^，。！？；]{1,12})",x)
-        if m and m[1] not in current:names.append(m[1])
+        if m:
+            name=m[1].removesuffix("了")
+            if name and name not in current:names.append(name)
     cues=[]
     if category=="dismiss":cues.append("用户的“算了”未必是低落，简短接受暂停，不追问，不猜原因。")
     if category=="feedback":cues.append("这是对你交流方式的反馈，简短承认并实际调整，不反驳用户感受。")
@@ -182,3 +184,13 @@ def quality_filter(body,turn,decision):
         else:clean="行，不扯远了。" if turn.card.teasing>=50 else "嗯，继续。"
         flags.append("local_safe_fallback")
     return clean,tuple(dict.fromkeys(flags))
+
+def explicit_address_ack(turn):
+    """A literal naming refusal needs no model guess or invented apology.
+    Other content, questions, quotes and multi-clause requests stay in normal chat.
+    """
+    text=turn.current.text.strip().rstrip("。！! ")
+    match=re.fullmatch(r"(?:请你|我希望你|你)?(?:以后|今后)(?:不要|别)(?:再)?(?:叫我|称呼我)([^，。！？？?；;、：:\n「」『』“”]{1,12})",text)
+    if not match or re.search(r"但|不过|然后|同时|并且|吗|呢|觉得|怎么",match[1]):return None
+    if not any(x.status=="confirmed" and x.fact_key.startswith("boundary:") for x in collect(text,turn.current.created_at)):return None
+    return "行，以后不这么叫你。" if turn.card.teasing>=50 else "好，以后不这么称呼你。"

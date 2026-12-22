@@ -11,7 +11,7 @@ from .speech_profiles import active, demo_reply
 from .memory_v21 import STATUS_SHORT
 from .cognition import ReplyTail, topic_cut, boundary_reply
 from .event_followups import KIND, reconcile
-from .dialogue import decide,refine
+from .dialogue import decide,refine,explicit_address_ack
 
 def _demo(text,a,card,memories,relationship="初识"):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
@@ -98,7 +98,10 @@ class CompanionService:
             if cancel.is_set():raise Cancelled()
             if cut is not None or a.mode in {"space","recovered"}:
                 self.scheduler.cancel_followups(scope)
-            if (a.mode=="space" or cut=="") and not demo:
+            address_ack=explicit_address_ack(turn) if a.mode!="support" else None
+            if address_ack:
+                r=TurnResult(address_ack,a,(),0,dialogue_mode="explicit_address_boundary")
+            elif (a.mode=="space" or cut=="") and not demo:
                 r=TurnResult(boundary_reply(current.text,card),a,(),0,dialogue_mode="explicit_boundary")
             elif reminder=="clarify":
                 r=TurnResult("你想让我几点提醒你？说清楚日期和时间，我就能记下来。",a,(),0)
