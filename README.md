@@ -1,299 +1,129 @@
-# 普瑞赛斯
+<div align="center">
 
-一个桌面 AI 伙伴：支持 Claude / OpenAI / DeepSeek API，具备自定义人设、双引擎语音克隆、长期记忆、桌宠与游戏陪玩模式。
+# ✦ 普瑞赛斯 · Priestess 2.0
 
-> **版权声明**：本项目仅用于**个人学习与技术研究，非商用**。项目内置的人设（普瑞赛斯、凯尔希、银狼、流萤）及其名称、语音与世界观设定，版权归原厂商（米哈游 / 鹰角网络等）所有。请勿用于任何商业用途或公开传播。
+**不止于对话，一个拥有独立记忆与角色状态的桌面 AI 伙伴。**
 
-## 效果预览
+A lightweight desktop AI companion with customizable personas, contextual conversation, and an interactive memory galaxy.
 
-![主界面 · 深色 · 普瑞塞斯](docs/screenshots/main-puresis-dark.png)
+[查看 2.0 源码](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2-cloud) · [下载 HTML 交互预览](docs/preview-v2.html) · [快速运行](#快速运行) · [旧版保留入口](#版本与说明)
 
-![主界面 · 浅色 · 普瑞塞斯](docs/screenshots/main-puresis-light.png)
+`Python 3.12+` · `PyQt6` · `SQLite` · `OpenAI-compatible API`
 
-![主界面 · 深色 · 银狼](docs/screenshots/main-silverwolf-dark.png)
+</div>
 
-> 演示图由 `python scripts/preview_readme.py` 在离线沙箱生成（不连网 / 不写真实数据），界面改版后可重跑覆盖。
+> **当前状态：2.0 重建候选版。** 最新代码在 `rebuild/v2-cloud` 分支；`main` 保留旧版代码，本页作为项目展示入口。图片来自真实原生 Qt 窗体，均为合成数据、离线演示。真实模型陪伴体验及本轮 Windows 实机效果仍待核实。
 
-## 功能特性
+![记忆星海 · 原生 Qt 实际运行 · 760 个虚构记录](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-memory.png)
 
-### 🎯 核心功能
-- **实时自然聊天**：与AI进行流畅自然的对话
-- **多API支持**：Claude / OpenAI / DeepSeek
-- **人设系统**：内置 4 位角色（普瑞塞斯 / 凯尔希 / 银狼 / 流萤）+ 自定义人设
-- **长期记忆**：本地记忆系统，见下一节
+<p align="center"><sub>760 个演示数据节点 · 732 条原始记录 / 17 条重要记忆 / 11 条手动核心记忆</sub></p>
 
-### 🧠 长期记忆（本地）
-- **语义检索**：BGE-M3 向量 + 词法双路混合（RRF 融合）——换种说法也翻得到（本地评估集 24/24 命中，MRR 0.951）
-- **事实抽取**：每轮对话后台蒸馏 0-3 条原子事实入库，跨重启去重
-- **记忆维护**：矛盾事实自动仲裁（LLM 判定 supersede 后软退役）、sleep-time 整理、**生活模拟**（离线时她也在"自己过日子"，事件回流成记忆）
-- **记忆管理界面**：可视化查看与管理她记住的一切
+## 它是什么？
 
-### 🔊 语音克隆（双引擎）
-- 银狼=GPT-SoVITS few-shot（729 条语音微调，音色+情感），其他角色=CosyVoice 零样本；服务未启动自动回退系统语音
-- 首音延迟优化（4-15s → 1.5-8s）、朗读可随时中止、TTS 显存与游戏模式自动联动（游戏让显存，聊天用 GPU）
+普瑞赛斯是一个桌面陪伴应用。它不是单一角色的名字，而是一个允许用户创建、管理不同 AI 伙伴的空间。初始演示伙伴「霜璃」有自己的性格和独立记忆：平常敢接梗、爱吐槽，遇到认真倾诉时会收起调侃。用户可以自定义角色、调整喜爱的语言风格，并决定是否允许主动陪伴。
 
-> 语音克隆需要单独启动本地语音服务（见下文「语音服务」一节），且参考音频均为个人研究用。
+项目关注的不是给聊天窗口套一层皮肤，而是**角色一致性、记忆可信度、用户控制权与轻量化体验**。
 
-### 🐾 桌面宠物
-- 逐帧动画（24fps）+ 五个动作 + 闲置状态机，随回复切换情绪
-- 可拖拽精灵；多套外观换装（如凯尔希的「时遗」「思衡托」）
+## 核心体验
 
-### 🎮 游戏模式（陪玩）
-- **热键切换**：Ctrl+G 快速开关，游戏时自动切换简洁回复
-- **观战**：本地 VLM 事件触发式视觉理解 + OCR 摘要注入，她真的看得见画面
-- **队友语音**：识别队友语音内容进入上下文
-- **游戏列表配置化**：换游戏不再错绑
+| 模块 | 设计与实现 |
+| --- | --- |
+| 角色系统 | 创建、编辑、导入导出、归档角色；可自定义形象、人格、语言预设与表达强度，角色和会话按独立 ID 隔离 |
+| 情境对话 | 保守识别倾诉、情绪线索、玩笑与纠正；按当前情境动态组织提示词与原创表达示例 |
+| 长期记忆 | 本地 SQLite 持久化、相关记忆召回、来源与确认状态；用户可纠正、忘记，不将推断冒充事实 |
+| 记忆星海 | 原生 2.5D 交互可视化，重要记忆发光、核心记忆手动标记，支持缩放、旋转、搜索、筛选、时间回放 |
+| 主动陪伴 | 可选本地问候、明确时间提醒、勿扰时段与频率控制；默认关闭非约定问候 |
+| 桌宠与 UI | 可关闭的 9 状态动画桌宠、16 方向视线，深浅主题，聊天页面默认隐藏辅助面板 |
+| 隐私 | 独立数据目录、密码加密备份、角色隔离；真实模型需明确配置和授权，API 密钥仅留在本次运行 |
 
-### 🎨 界面
-- **设计令牌层 + 玻璃语言**：颜色/圆角/字号统一走令牌；四位角色四套专属配色
-- **深色 / 浅色主题**：Ctrl+T 快速切换
-- **消息气泡**：markdown 渲染（标题/列表/引用/代码块/链接）、贴纸、连续消息分组
-- **打字机效果**、全界面字号自适应（10-24px，px 口径）
+![霜璃独立会话 · 深色主题](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-dark.png)
 
-### ⚙️ 配置管理
-- **API密钥管理**：Windows DPAPI 加密存储（绑定当前用户，无明文密钥文件）
-- **人设编辑器**：可视化创建和编辑人设
-- **参数调整**：温度、token 数等参数调节
-- **设置持久化**：自动保存所有配置
+<details>
+<summary>查看更多原生界面：浅色主题 / 角色小屋 / 角色创建与表达设置</summary>
 
-### 🛠 稳定性与运维
-- 启动健康自检；启动 Toast 摘要上次异常
-- 崩溃摘要：`crash.log` 自动轮转（只保留一份 `.1`）、按仓内帧聚合、每日简报「昨日异常」段
-- 依赖锁定 `requirements.lock`（2026-09-21 冻结，2026-10-19 随 SDK/Qt6 两批更新）可精确复现环境
+### 浅色主题
+![浅色主题](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-light.png)
 
-### QQ 扫码与角色见闻
+### 按需打开小屋
+![伙伴小屋](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-room.png)
 
-- 首次接入前准备 QQ 与 NapCat Shell。在角色卡点「＋QQ」，填写机器人 QQ 号和主人 QQ 号，选择包含 `napcat.mjs` 或 `config/webui.json` 的本机实例目录。选择本机目录时可留空 Token，程序会生成它，并在所选账号的 OneBot 配置中写入回环连接。
-- 保存后在程序内扫码。大肥鱼可探测程序旁的 `NapCat` 目录、当前用户的 `Programs/NapCat` 安装目录以及原有实例。其他角色从各自的登录窗选择实例。同一电脑上的外部托管实例也可填写现有端口和 Token。切换已运行的实例配置后，如桥未上线，重开对应 NapCat 后点「重试连接」。「获取新二维码」需要该实例的本机 WebUI 可用。
-- QQ 语音使用本机 Whisper。视频使用 FFmpeg、FFprobe 抽帧并分离音轨，图像描述沿用现有视觉模型。公开 B 站视频工具按分集读取可匿名访问的视频流。
-- 「角色见闻」可以在程序内阅读网页并保存正文摘录，也可以绑定 ADB 设备阅读 B 站和抖音前台文字。大肥鱼的小小房间展示当前心情、活动和作品。跨日笔记默认关闭，可在「跨日作品书架」开启。
-- 房间移植自 [大肥鱼 AstrBot](https://github.com/whyever77/dafeiyu-astrbot)，画面和交互已为桌面端调整。角色参考作者为 [YunYueSama](https://github.com/YunYueSama/codex-deepseek-pet)，随附原署名和许可文件。
+### 语言风格编辑
+![语言风格预设与调节](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-voice.png)
 
-### 心境与后台常驻
+### 新会话
+![新会话欢迎界面](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-empty.png)
 
-- 共情判断在本机使用当前一轮情绪、对话意图和未结牵挂。主人私聊的新忧虑可跨天保留，已预约的回访优先于后台写作，未约定时间的忧虑留在当前会话的表达判断中。相应记录在「小小房间」可见。
-- 「设置 → 外观设置 → 后台运行」可打开 Windows 登录后自启。Core 会从异常退出中恢复，并尝试启动配置为启用、具备启动器的 NapCat。QQ 登录凭据失效时，从角色卡重新扫码。
-- 重启后继续处理待送队列。若 Core 恰在外发时退出，已开始发送但未收到确认的 QQ 消息和空间说说会标为状态未知，核对渠道结果后可人工处理。
+</details>
 
-## 安装指南
+## 架构与工程实践
 
-### 系统要求
-- Python **3.12 或更高版本**（代码使用 PEP 585 泛型与 PEP 604 联合类型；
-  anthropic 1.x / openai 3.x 亦要求 >=3.10）
-- Windows 10/11（当前仅支持 Windows）
-- PyQt6 >= 6.11
-
-### 安装步骤
-
-1. **克隆或下载项目**
-   ```bash
-   git clone https://gitee.com/Kal__tsit/princess.git
-   cd ai_chat_companion
-   ```
-
-2. **安装依赖**
-   ```bash
-   pip install -r requirements.txt
-   ```
-   > **推荐**：用 `requirements.lock` 精确复现已验证环境（2026-09-21 冻结）：
-   > ```bash
-   > pip install -r requirements.lock
-   > ```
-   > ⚠️ **GPU 版本铁律**：`torch==2.5.1` 必须配 `torchvision==0.20.1+cpu`
-   > （cu128 版 torchvision 与 torch 2.5.1 二进制失配，import 即炸）；
-   > `transformers>=5` 只认 safetensors 格式权重。详见 lock 文件头注释。
-
-3. **配置API密钥**
-   - 打开应用程序
-   - 进入"设置" -> "API设置"
-   - 输入Claude API密钥和/或OpenAI API密钥
-   - 点击"保存设置"
-
-4. **运行应用程序**
-   ```bash
-   python main.py
-   ```
-   或双击 `启动普瑞赛斯.bat`（有打包版直接用打包版，否则自动用 Python 启动）。
-
-### 语音服务（可选，启用语音克隆时需要）
-
-语音合成由两个独立的本地 HTTP 服务提供，按需启动：
-
-| 服务 | 端口 | 适用角色 | 启动方式 |
-|---|---|---|---|
-| GPT-SoVITS few-shot | 9881 | 银狼（专属微调音色） | `启动语音-GPT-SoVITS.bat` |
-| CosyVoice 零样本 | 9885 | 流萤 / 凯尔希 / 普瑞赛斯 | `启动语音-CosyVoice.bat` |
-
-- 两个服务**不要同时长时间开着**（各占数 GB 内存，8GB 内存机器会吃紧）
-- 服务未启动时 App 自动回退系统语音（edge-tts），并弹提示
-- GPT-SoVITS 服务位于 `D:\普瑞塞斯\GPT-SoVITS-1007-cu124\`（外部目录，启动器会自动定位；路径不同请修改 `启动语音-GPT-SoVITS.bat` 里的 `GPT_DIR`）
-
-## 使用说明
-
-### 首次使用
-1. 启动应用程序后，会自动创建一个新对话
-2. 在右侧"人设管理"中选择喜欢的AI人设
-3. 在下方输入框输入消息，按Ctrl+Enter发送
-4. AI会以选定的人设风格回复
-
-### 人设系统
-应用程序内置 4 个默认人设：
-
-1. **普瑞赛斯** - 文明终末守护者，沉静悲悯、宿命感
-2. **凯尔希** - 医疗专家，沉稳锐利、逻辑严密
-3. **银狼** - 黑客少女，慵懒散漫、毒舌调侃（语音为 few-shot 微调音色）
-4. **流萤** - 治愈艺术家，温柔恬静、细腻共情
-
-您也可以创建自定义人设：
-- 点击"新建"创建新人设
-- 编辑名称、描述、系统提示词
-- 调整温度、token数等参数
-- 点击"保存人设"
-
-### 游戏模式
-- **启用/禁用**：点击聊天界面右下角的"游戏模式"按钮
-- **热键切换**：Ctrl+G快速切换
-- **效果**：游戏模式下AI回复会更简洁（1-2句话）
-
-### 设置说明
-
-#### API设置
-- **Claude API**：需要Anthropic API密钥
-- **OpenAI API**：需要OpenAI API密钥
-- **默认提供商**：选择优先使用的API
-
-#### 聊天设置
-- **最大历史消息**：控制上下文长度
-- **默认人设**：设置新建对话的默认人设
-- **显示选项**：时间戳、打字机效果、自动滚动
-
-#### 界面设置
-- **主题**：深色/浅色主题切换
-- **字体大小**：调整界面字体大小
-- **窗口尺寸**：自定义窗口大小
-
-## 项目结构
-
-```
-ai_chat_companion/
-├── main.py                    # 应用入口
-├── requirements.txt           # 依赖列表
-├── README.md                  # 说明文档
-├── docs/                      # 设计文档 / 规格与计划 / 演示图(docs/screenshots/)
-├── scripts/                   # 预览与探针脚本（含 README 演示图生成）
-├── config/                    # 配置文件
-│   ├── settings.json         # 应用配置（含加密后的API密钥）
-│   ├── default_personas.py   # 默认人设
-│   └── persona_language_skills.py  # 人设语言技能库
-├── data/                      # 数据文件
-│   ├── chats.db             # 聊天记录数据库
-│   ├── personas.json        # 用户自定义人设
-│   └── reference_audio/     # 各角色语音克隆参考音频
-├── src/                      # 源代码
-│   ├── core/                # 核心业务逻辑
-│   ├── models/              # 数据模型
-│   ├── gui/                 # 界面组件
-│   ├── utils/               # 工具函数
-│   └── services/            # 服务层
-└── assets/                  # 资源文件
+```mermaid
+flowchart LR
+    U[Qt 桌面对话与角色 UI] --> T[会话服务]
+    T --> A[情境判断与表达策略]
+    T --> R[角色范围内的记忆检索]
+    R <--> D[(本地 SQLite)]
+    A --> C[受限上下文组装]
+    R --> C
+    C --> P[授权的兼容模型 API]
+    P --> V[结果校验与提交]
+    V --> D
+    D --> G[记忆星海]
+    D --> S[本地提醒调度]
+    V --> U
 ```
 
-## 开发指南
+- **一次请求、明确提交**：正常对话只发起一次模型请求；流式回复、取消和失败分开处理，避免写入虚假成功。
+- **记忆有据可查**：只召回当前角色和联系人范围内已确认、非敏感的有来源记忆。星海原始记录是可视化档案，不等同于模型上下文。
+- **轻量表达**：使用角色卡、保守情境判断与少量相关样例；无需训练模型，不默认下载本地大模型。
+- **可控与可移植**：独立 SQLite 数据目录，可加密备份与恢复至新目录。旧数据仅在用户明确选择备份副本后保守导入。
 
-### 代码结构
-- **MVC架构**：采用模型-视图-控制器模式
-- **异步处理**：使用asyncio和qasync处理API调用
-- **模块化设计**：各功能模块独立，便于维护扩展
+## 验证与复现
 
-### 演示图与设计文档
-- README 演示图一键重生成：`python scripts/preview_readme.py`（离线沙箱，先出到 `.superpowers/preview/`，覆盖 `docs/screenshots/` 对应文件即可）
-- UI 设计规格与阶段计划见 `docs/superpowers/`；界面预览工具：`scripts/preview_main.py`（整窗）/ `preview_chat.py`（聊天区）/ `preview_pet.py`（桌宠）
+| 验证项 | 已确认结果 |
+| --- | --- |
+| 自动回归 | **80 项通过**（包含 Qt 交互、角色隔离、记忆管理、模拟 HTTP、备份与取消） |
+| 星海数据 | **760 个节点**，由临时合成会话和记忆在实际 SQLite 与 Qt 渲染流程中生成 |
+| Windows 运行 | 较早 2.0 候选版完成 Windows 11 原生启动及便携打包测试；本轮界面未重新实机验证 |
+| 真实 AI | 真实模型输出质量、长期陪伴体验与最新 Windows 兼容性仍待实测 |
 
-### 添加新功能
-1. **新API提供商**
-   - 在`src/core/api_client.py`中添加新提供商
-   - 更新设置界面添加配置选项
+详细记录：[霜璃表达风格](https://github.com/Kal-tist-star/Priestess/blob/rebuild/v2-cloud/docs/V2-SHUANGLI.md) · [密集记忆星域](https://github.com/Kal-tist-star/Priestess/blob/rebuild/v2-cloud/docs/V2-FIELD.md) · [Windows 验证](https://github.com/Kal-tist-star/Priestess/blob/rebuild/v2-cloud/docs/V2-WINDOWS.md) · [完整 2.0 文档与源码](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2-cloud)。
 
-2. **新人设类型**
-   - 在`config/default_personas.py`中添加新人设
-   - 或通过界面创建自定义人设
+## 快速运行
 
-3. **新界面功能**
-   - 在`src/gui/`中添加新组件
-   - 在主窗口中集成
+### 方式 A：无需安装，体验交互界面
 
-### 打包发布
+1. 打开 [HTML 交互预览](docs/preview-v2.html)，点击 GitHub 的下载原始文件按钮，保存为 `preview-v2.html`。
+2. 双击文件，用浏览器打开。试着与霜璃聊天、切换主题、创建角色或探索星海。
+3. 此预览使用固定回复与虚构数据；不联网、不读写个人聊天、不调用模型，刷新即重置。它不是原生程序安装包。
 
-公开包预置大肥鱼、她的头像和桌宠，以及 CatBar 语音运行时。QQ 和模型凭据由接收者自行配置。构建完成后分发整个 `dist/Puresis` 目录。
+### 方式 B：运行 2.0 原生应用
+
+Windows 上准备 Python 3.12 或更高版本，打开 PowerShell：
 
 ```powershell
-python scripts/build.py --skip-models
+git clone --branch rebuild/v2-cloud --single-branch https://github.com/Kal-tist-star/Priestess.git
+cd Priestess
+python -m venv .venv-v2
+.\.venv-v2\Scripts\python.exe -m pip install -r requirements-v2.txt
+.\.venv-v2\Scripts\python.exe run_v2.py
 ```
 
-构建脚本默认读取项目旁的 `GPT-SoVITS-1007-cu124`。语音安装在别处时，用 `--voice-runtime` 指定其目录。
+首次运行默认离线演示。若要使用真实模型，在设置中填写兼容接口地址、模型与密钥，明确阅读并接受发送范围和可能的 API 费用。安装与配置详见 [2.0 分支说明](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2-cloud)。
 
-## 常见问题
+运行自动测试：
 
-### Q: API密钥安全吗？
-A: API密钥使用 Windows DPAPI 加密（绑定当前用户账户，无明文密钥文件），也可通过环境变量 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` 提供。
+```powershell
+.\.venv-v2\Scripts\python.exe -m unittest discover -s tests -p "test_v2_*.py" -v
+```
 
-### Q: 支持哪些Claude模型？
-A: 支持所有Claude 3系列模型，包括：
-- claude-3-5-sonnet-20241022
-- claude-3-opus-20240229
-- claude-3-sonnet-20240229
-- claude-3-haiku-20240307
+## 版本与说明
 
-### Q: 聊天记录存储在哪里？
-A: 聊天记录存储在SQLite数据库`data/chats.db`中。
-
-### Q: 如何导出聊天记录？
-A: 功能开发中，后续版本会添加导出功能。
-
-### Q: 支持多语言吗？
-A: 目前支持简体中文和英文，可在设置中切换。
-
-### Q: 开了语音合成但没声音 / 音色不对？
-A: 检查左上角是否弹过「语音服务未启动」提示。启动对应服务后重试：
-- 银狼的声音由 GPT-SoVITS 提供 → 运行 `启动语音-GPT-SoVITS.bat`
-- 其他角色由 CosyVoice 提供 → 运行 `启动语音-CosyVoice.bat`
-- 两个服务都没开时会回退成系统语音（音色与角色无关）
-
-### Q: 朗读中间想停下怎么办？
-A: 点击聊天区下方的「朗读中 · 点击停止」即可立即中止。
-
-## 更新日志
-
-### v1.2.0 (2026-10-03)
-- **长期记忆系统**：BGE-M3 语义检索（词法+语义混合 RRF）· 每轮 LLM 事实抽取 · 矛盾仲裁 · 自编辑长期记忆 · 生活模拟层 · 记忆管理界面
-- **游戏陪玩扩展**：观战 + 本地 VLM 视觉理解 + 队友语音识别 + OCR 摘要注入 + 游戏列表配置化
-- **语音链路优化**：首音延迟 4-15s → 1.5-8s；TTS 显存与游戏模式自动联动
-- **界面重设计**：设计令牌层 + 玻璃语言 + 双主题 + 字号体系；桌宠逐帧动画与换装
-- **稳定性**：启动健康自检 · 崩溃摘要（crash.log 轮转 + 启动 Toast + 每日简报）· 依赖锁定 requirements.lock
-
-### v1.1.0 (2026-09-10)
-- **双引擎语音克隆**：银狼接入 GPT-SoVITS few-shot（729 条语音微调），其他角色 CosyVoice 零样本
-- 语音链路可靠性重构：管线化合成降延迟、朗读中止、状态显示、缓存自动清理、超时与回退保护
-- 桌面宠物渲染报错修复（禁用逐帧物理动画）
-- 设置页清理失效的模型下载功能
-- 打包配置现代化（spec 相对路径，任意机器可构建）
-- 文档全面同步（模块清单脚本化、README 更新）
-
-### v1.0.0 (2026-04-22)
-- 初始版本发布
-- 支持Claude和OpenAI API
-- 完整的人设系统
-- 游戏模式功能
-- 现代化GUI界面
-
-## 许可证
-
-本项目采用MIT许可证。详见LICENSE文件。
-
-## 仓库说明
-
-本项目为个人私有仓库（Gitee），暂不接收外部贡献。代码仅供个人学习与技术研究使用。
+- **2.0（候选版）**：[独立重建分支](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2-cloud)。当前使用的默认角色为霜璃，角色形象暂用已有素材占位。
+- **1.x（历史版本）**：保留于 `main` 的原有代码。[历史 README](https://github.com/Kal-tist-star/Priestess/blob/4037a3d7e6dc13c2e369bf45bd3dfa21c4d2d4df/README.md) 记录旧版语音克隆、游戏陪玩与 QQ 组件，这些功能不能视为已迁移至 2.0。
+- **开发方式**：个人项目，进行产品设计、交互原型、工程迭代与功能验证，开发中使用 AI 编程工具辅助。
+- **版权与素材**：代码许可见 [LICENSE](LICENSE)。原游戏角色及其名称、世界观、语音和第三方素材权利归各自权利人；原有素材署名和许可保留。作品仅作个人学习和技术展示，不表示取得第三方素材商业使用或再分发授权，相关素材权利尚待核实。
 
 ---
 
-**注意**: 使用AI API需要相应的API密钥，请确保遵守相关服务条款和使用政策。
+<div align="center"><sub>把陪伴做得自然，把记忆做得可信。</sub></div>
