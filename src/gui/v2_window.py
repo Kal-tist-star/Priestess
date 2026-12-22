@@ -10,11 +10,12 @@ from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxL
     QFormLayout,QLabel,QPushButton,QListWidget,QListWidgetItem,QLineEdit,QPlainTextEdit,QTextEdit,
     QScrollArea,QSplitter,QDialog,QDialogButtonBox,QSpinBox,QCheckBox,QMessageBox,
     QFileDialog,QInputDialog,QGraphicsView,QGraphicsScene,QGraphicsEllipseItem,QGraphicsSimpleTextItem,
-    QFrame,QSystemTrayIcon,QMenu,QSizePolicy,QTabWidget)
+    QFrame,QSystemTrayIcon,QMenu,QSizePolicy,QTabWidget,QComboBox)
 from ..core.v2.domain import CharacterCard,Scope
 from ..core.v2.runtime import CompanionService
 from ..core.v2.provider import ModelConfig,Cancelled,ProviderError
 from ..core.v2 import validator
+from .v2_galaxy import GalaxyCanvas,KIND_LABEL,STATUS_LABEL,group_kind
 DARK={"bg":"#15131f","panel":"#1c1929","sub":"#272238","text":"#f2eef9","muted":"#aaa3bc","line":"#373149","accent":"#c3adfc","accentbg":"#43365f","chat":"#242133","green":"#9bdac5","hero1":"#302747","hero2":"#201c30","soft":"#8270a8"}
 LIGHT={"bg":"#f3eff9","panel":"#fdfbff","sub":"#ede7f7","text":"#30263f","muted":"#6d637d","line":"#e1d8ee","accent":"#70529f","accentbg":"#e8def6","chat":"#fffdfd","green":"#367f66","hero1":"#e8dff9","hero2":"#faf5ff","soft":"#ae9bcf"}
 ROLE=Qt.ItemDataRole.UserRole
@@ -321,7 +322,7 @@ class V2Window(QMainWindow):
         self.avatar=PortraitCard(self.colors);r.addWidget(self.avatar)
         statebar=QHBoxLayout();self.mood=label("",11,True);self.mood.setObjectName("moodPill");statebar.addWidget(self.mood);statebar.addStretch();self.life=muted_label("",9);self.life.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter);statebar.addWidget(self.life);r.addLayout(statebar)
         r.addSpacing(4)
-        self.graph_title=label("记忆星图",14,True);gh=QHBoxLayout();gh.addWidget(self.graph_title);gh.addStretch();gh.addWidget(button("展开 ↗",self.expand_graph));r.addLayout(gh)
+        self.graph_title=label("记忆星图",14,True);gh=QHBoxLayout();gh.addWidget(self.graph_title);gh.addStretch();gh.addWidget(button("星海 ↗",self.expand_graph));r.addLayout(gh)
         self.graph=MemoryGraph(self.colors);self.graph.picked.connect(self.pick_memory);r.addWidget(self.graph)
         legend=QHBoxLayout()
         for text,name in (("● 已确认","confirmed"),("◌ 未核实","pending"),("○ 被替代","muted")):
@@ -338,7 +339,7 @@ class V2Window(QMainWindow):
         c=self.colors
         self.setStyleSheet(f"""
         QWidget {{background:{c["bg"]};color:{c["text"]};font-family:'Microsoft YaHei','Noto Sans CJK SC';font-size:14px;}}
-        QFrame#panel,QFrame#chatPanel,QFrame#topbar {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:15px;}}
+        QFrame#panel,QFrame#chatPanel,QFrame#topbar,QFrame#metricCard {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:15px;}}
         QFrame#chatHeader {{background:{c["panel"]};border:0;border-bottom:1px solid {c["line"]};border-top-left-radius:15px;border-top-right-radius:15px;}}
         QFrame#composerPanel {{background:{c["panel"]};border:0;border-top:1px solid {c["line"]};border-bottom-left-radius:15px;border-bottom-right-radius:15px;}}
         QFrame#inputCard {{background:{c["sub"]};border:1px solid {c["line"]};border-radius:14px;}}
@@ -353,7 +354,7 @@ class V2Window(QMainWindow):
         QPushButton:disabled {{color:{c["muted"]};background:transparent;border:1px solid {c["line"]};}}
         QPushButton#accent {{background:{c["accent"]};color:{c["bg"] if theme=="dark" else "#ffffff"};font-weight:700;border:0;padding:9px 14px;}}
         QPushButton#accent:hover {{background:{c["soft"]};}}
-        QListWidget,QLineEdit,QPlainTextEdit,QTextEdit,QSpinBox {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:10px;padding:7px;selection-background-color:{c["accentbg"]};selection-color:{c["text"]};}}
+        QListWidget,QLineEdit,QPlainTextEdit,QTextEdit,QSpinBox,QComboBox {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:10px;padding:7px;selection-background-color:{c["accentbg"]};selection-color:{c["text"]};}}
         QListWidget#roleList,QListWidget#conversationList {{background:{c["panel"]};border:0;padding:1px;}}
         QListWidget::item {{padding:7px;border-radius:8px;margin:2px;}}
         QListWidget#roleList::item {{min-height:35px;padding:7px;}} QListWidget#memoryList::item {{min-height:22px;padding:4px 7px;margin:1px;}}
@@ -366,6 +367,7 @@ class V2Window(QMainWindow):
         QScrollBar:vertical {{background:transparent;width:8px;margin:1px;}}
         QScrollBar::handle:vertical {{background:{c["soft"]};min-height:25px;border-radius:4px;}}
         QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
+        QComboBox QAbstractItemView {{background:{c["panel"]};color:{c["text"]};selection-background-color:{c["accentbg"]};border:1px solid {c["line"]};}}
         QTabWidget::pane {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:10px;}}
         QTabBar::tab {{background:{c["sub"]};color:{c["muted"]};padding:10px 22px;margin-right:4px;border-top-left-radius:8px;border-top-right-radius:8px;}}
         QTabBar::tab:selected {{background:{c["accentbg"]};color:{c["text"]};}}
@@ -503,37 +505,97 @@ class V2Window(QMainWindow):
             self.memories.addItem(item)
             if e.id==focused:self.memories.setCurrentItem(item)
     def expand_graph(self):
-        # Modal view with original scoped records and current revision. No global shared graph.
-        d=QDialog(self);d.setWindowTitle(self.w.card(self.scope.character_id).name+"的记忆星图");d.resize(820,580)
-        lay=QVBoxLayout(d);lay.setContentsMargins(18,16,18,14);lay.setSpacing(10);lay.addWidget(label("记忆星图",19,True));lay.addWidget(muted_label(self.w.card(self.scope.character_id).name+"  ·  当前角色与联系人的本地记忆",10))
-        search=QLineEdit();search.setPlaceholderText("搜索当前角色的记忆");lay.addWidget(search)
-        split=QSplitter(Qt.Orientation.Horizontal);lay.addWidget(split,1)
-        graph=MemoryGraph(self.colors);graph.setMaximumHeight(16777215);split.addWidget(graph)
-        right=QWidget();rl=QVBoxLayout(right);rl.setContentsMargins(8,0,0,0);rl.addWidget(label("记忆记录",12,True));items=QListWidget();rl.addWidget(items,2);rl.addWidget(label("来源详情",11,True));detail=label("点击节点或列表查看来源");detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);rl.addWidget(detail,1);split.addWidget(right);split.setSizes([470,300])
-        mems=self.w.list_memories(self.scope,include_superseded=True)
-        def populate():
-            q=search.text().strip().casefold();items.clear()
-            for m in mems:
-                if q and q not in m.text.casefold():continue
-                status={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}.get(m.status,m.status)
-                item=QListWidgetItem(status+" · "+m.text[:50]);item.setData(ROLE,m.id);item.setForeground(QColor(self.colors["green"] if m.status=="confirmed" else self.colors["accent"] if m.status=="unverified" else self.colors["muted"]));items.addItem(item)
-            g=self.w.graph(self.scope)
-            if q:
-                ids={i.data(ROLE) for i in [items.item(n) for n in range(items.count())]}
-                g["nodes"]=[n for n in g["nodes"] if n["type"]=="character" or n["id"].split(":",1)[-1] in ids]
-                visible={n["id"] for n in g["nodes"]};g["edges"]=[e for e in g["edges"] if e["from"] in visible and e["to"] in visible]
-            graph.redraw(g,self.colors)
-            if items.count():items.setCurrentRow(0)
-        def choose(item):
-            if not item:return
-            m=next((m for m in mems if m.id==item.data(ROLE)),None)
-            if m:detail.setText(m.text+"\n\n来源："+", ".join(m.source_ids)+"\n时间："+m.timestamp+"\n状态："+({"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}.get(m.status,m.status)))
-        def pick(id):
+        # A native visual read-only lens. Capture the scoped role before opening the dialog.
+        scope=self.scope;card=self.w.card(scope.character_id);d=QDialog(self)
+        d.setWindowTitle(card.name+" · 记忆星海");d.resize(1180,750);d.setMinimumSize(780,530)
+        lay=QVBoxLayout(d);lay.setContentsMargins(18,15,18,14);lay.setSpacing(10)
+        header=QHBoxLayout();hv=QVBoxLayout();hv.setSpacing(3);hv.addWidget(label("记忆星海",23,True));subtitle=muted_label("MEMORY OBSERVATORY  /  "+card.name+" · 独立记忆空间",10);subtitle.setWordWrap(False);hv.addWidget(subtitle);header.addLayout(hv);header.addStretch()
+        live=label("● 离线演示 · 本地记录" if self.demo else "● 本地记录",10);live.setProperty("tone","confirmed");header.addWidget(live);lay.addLayout(header)
+        totals=QHBoxLayout();totals.setSpacing(9)
+        indicators=[]
+        for name in ("总记录","已确认","未核实","最近提供上下文"):
+            frame=card_frame("metricCard");fl=QVBoxLayout(frame);fl.setContentsMargins(12,8,12,9);fl.setSpacing(2)
+            fl.addWidget(muted_label(name,10));n=label("0",18,True);fl.addWidget(n);indicators.append(n);totals.addWidget(frame,1)
+        lay.addLayout(totals)
+        controls=QHBoxLayout();controls.setSpacing(8)
+        search=QLineEdit();search.setPlaceholderText("搜索记忆、关键词…");search.setObjectName("galaxySearch");controls.addWidget(search,1)
+        kinds=QComboBox();kinds.setObjectName("galaxyKind");kinds.addItem("全部类型","all")
+        for k,name in (*KIND_LABEL.items(),("other","其他")):kinds.addItem(name,k)
+        controls.addWidget(kinds)
+        states=QComboBox();states.setObjectName("galaxyStatus");states.addItem("全部状态","all")
+        for k,name in STATUS_LABEL.items():states.addItem(name,k)
+        states.addItem("最近提供上下文","recalled");controls.addWidget(states);lay.addLayout(controls)
+        split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);lay.addWidget(split,1)
+        graph=GalaxyCanvas(getattr(self,"_chat_pix",QPixmap()),card.name);graph.setObjectName("memoryGalaxy");split.addWidget(graph)
+        right=card_frame("panel");right.setMinimumWidth(255);rl=QVBoxLayout(right);rl.setContentsMargins(13,11,13,11);rl.setSpacing(8)
+        rec_count=muted_label("当前记忆记录",11);rl.addWidget(rec_count)
+        items=QListWidget();items.setObjectName("galaxyRecords");items.setToolTip("包含所有匹配的当前角色记录；敏感记忆不绘入星海。");rl.addWidget(items,2)
+        rl.addWidget(label("记忆详情",13,True))
+        status=label("选择一颗星",10);status.setObjectName("statusPill");rl.addWidget(status,0,Qt.AlignmentFlag.AlignLeft)
+        detail=QTextEdit();detail.setReadOnly(True);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
+        source_btn=button("查看原始来源");source_btn.setEnabled(False);rl.addWidget(source_btn)
+        split.addWidget(right);split.setSizes([780,310]);split.setStretchFactor(0,1)
+        bottom=QHBoxLayout();bottom.addWidget(muted_label("按记录类型分群 · 不是推断出的事实关系   |   虚线：未核实   灰色：被替代   金环：最近提供上下文",9),1)
+        bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
+        state={"mems":[],"recalled":set(),"revision":None,"signature":None,"selected":None,"filtered":{}}
+        def selected(item):
+            if not item:
+                state["selected"]=None;detail.clear();status.setText("选择一颗星");source_btn.setEnabled(False);graph.select(None);return
+            mid=item.data(ROLE);m=state["filtered"].get(mid)
+            if not m:return
+            state["selected"]=mid;graph.select(mid)
+            when=m.timestamp
+            try:when=datetime.fromisoformat(when).astimezone().strftime("%Y-%m-%d %H:%M")
+            except (ValueError,TypeError):pass
+            info=STATUS_LABEL.get(m.status,m.status)+"  ·  "+KIND_LABEL.get(m.kind,"其他")
+            if m.sensitive:info+="  ·  敏感 / 不绘制"
+            status.setText(info)
+            context="最近一轮提供给对话上下文（并非模型一定使用）" if mid in state["recalled"] else "最近一轮未提供此记录"
+            detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context)
+            source_btn.setEnabled(bool(m.source_ids))
+        def show_sources():
+            mid=state["selected"]
+            if not mid:return
+            try:rows=self.w.memory_source_messages(scope,mid)
+            except KeyError:note(d,"记录已变化","请重新打开星海确认当前状态。");return
+            if not rows:note(d,"来源说明","该记录可能来自手动添加或旧版导入，当前没有可解析的原始用户消息。");return
+            srcs=QDialog(d);srcs.setWindowTitle("原始来源");srcs.resize(580,410);sl=QVBoxLayout(srcs)
+            sl.addWidget(label("原始用户消息",14,True));body=QTextEdit();body.setReadOnly(True)
+            body.setPlainText("\n\n".join(x["created_at"]+"\n"+x["content"] for x in rows));sl.addWidget(body)
+            sl.addWidget(button("关闭",srcs.accept));srcs.exec()
+        source_btn.clicked.connect(show_sources)
+        def populate(*_):
+            q=search.text().strip().casefold();kind=kinds.currentData();mode=states.currentData();old=state["selected"];recent=state["recalled"]
+            matches=[m for m in state["mems"] if (not q or q in m.text.casefold()) and (kind=="all" or group_kind(m.kind)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode)]
+            state["filtered"]={m.id:m for m in matches};items.blockSignals(True);items.clear();index=None
+            for i,m in enumerate(matches):
+                prefix=STATUS_LABEL.get(m.status,m.status)
+                item=QListWidgetItem(prefix+" · "+m.text[:43]);item.setData(ROLE,m.id)
+                item.setForeground(QColor(self.colors["green"] if m.status=="confirmed" else self.colors["accent"] if m.status=="unverified" else self.colors["muted"]))
+                if m.id==old:index=i
+                items.addItem(item)
+            graph.set_records(matches,recent);rec_count.setText(f"匹配 {len(matches)} 条  ·  星海显示 {len(graph.displayed)} 颗")
+            if index is None and matches:
+                index=next((i for i,m in enumerate(matches) if m.id in recent),0)
+            items.setCurrentRow(index if index is not None else -1);items.blockSignals(False);selected(items.currentItem())
+        def refresh(force=False):
+            try:
+                rev=self.w.memory_revision(scope);context=tuple(self.w.latest_context_evidence(scope))
+                if not force and rev==state["revision"] and context==state["signature"]:return
+                state.update(mems=self.w.list_memories(scope,include_superseded=True),revision=rev,signature=context)
+                visible_ids={m.id for m in state["mems"] if not m.sensitive and m.status=="confirmed"}
+                state["recalled"]=set(context)&visible_ids
+                counts=(len(state["mems"]),sum(m.status=="confirmed" for m in state["mems"]),sum(m.status=="unverified" for m in state["mems"]),len(state["recalled"]))
+                for w,n in zip(indicators,counts):w.setText(str(n))
+                populate()
+            except (KeyError,ValueError):return
+        def pick(mid):
             for n in range(items.count()):
-                if items.item(n).data(ROLE)==id:items.setCurrentRow(n);break
-        search.textChanged.connect(populate);items.currentItemChanged.connect(lambda i,o:choose(i));graph.picked.connect(pick);populate()
-        lay.addWidget(label("列表显示全部当前范围内的记录。图形为最多 10 个节点的概览，可使用搜索定位；关系边来自归属记录。",10))
-        row=QHBoxLayout();row.addStretch();row.addWidget(button("关闭",d.accept));lay.addLayout(row);d.exec()
+                if items.item(n).data(ROLE)==mid:items.setCurrentRow(n);break
+        search.textChanged.connect(populate);kinds.currentIndexChanged.connect(populate);states.currentIndexChanged.connect(populate)
+        items.currentItemChanged.connect(lambda i,o:selected(i));graph.picked.connect(pick)
+        timer=QTimer(d);timer.timeout.connect(refresh);timer.start(1600);refresh(True)
+        d.exec();timer.stop()
     def pick_memory(self,id):
         for i in range(self.memories.count()):
             if self.memories.item(i).data(ROLE)==id:self.memories.setCurrentRow(i);break

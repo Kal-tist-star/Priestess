@@ -1,0 +1,196 @@
+"""Lightweight, on-demand memory galaxy: native Qt 2.5D projection.
+The points are actual scoped records; type clusters are visual grouping only.
+No WebGL, background simulation, model call, or memory mutation.
+"""
+from __future__ import annotations
+import math, random
+from collections import defaultdict
+from datetime import datetime
+from PyQt6.QtCore import Qt, QPointF, QRectF, pyqtSignal
+from PyQt6.QtGui import QColor,QFont,QFontMetricsF,QPainter,QPen,QBrush,QRadialGradient,QLinearGradient,QPixmap
+from PyQt6.QtWidgets import QWidget
+
+KIND_LABEL={"preference":"偏好","fact":"事实","episode":"经历"}
+KIND_COLORS={"preference":"#8edecb","fact":"#c5adff","episode":"#f6c28a","other":"#9abcfb"}
+STATUS_LABEL={"confirmed":"已确认","unverified":"未核实","superseded":"被替代"}
+MAX_STARS=80
+def group_kind(kind):
+    return kind if kind in KIND_LABEL else "other"
+
+def _safe_date(value):
+    try:return datetime.fromisoformat(value).astimezone().strftime("%m.%d")
+    except (ValueError,TypeError):return ""
+
+class GalaxyCanvas(QWidget):
+    picked=pyqtSignal(str)
+    def __init__(self,portrait=None,role_name="伙伴",parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(440,340);self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus);self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setAccessibleName("记忆星海，拖动旋转或滚轮缩放，点选真实记忆节点")
+        self.portrait=portrait if portrait is not None else QPixmap();self.role_name=role_name
+        self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None
+        self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.points={};self._hit=[];self._label_hits=[];self._press=None;self._last=None;self._dragged=False
+        rng=random.Random(4208)
+        self.stars=[(rng.random(),rng.random(),rng.uniform(.55,1.55),rng.randint(38,155)) for _ in range(160)]
+    def set_records(self,records,recalled=()):
+        # Caller supplies only current scope; defense in depth excludes sensitive and forgotten records.
+        self.records=[m for m in records if not m.sensitive and m.status in STATUS_LABEL]
+        self.recalled=set(recalled)&{m.id for m in self.records}
+        self.displayed=self.records[:MAX_STARS]
+        if self.selected_id and self.selected_id not in {m.id for m in self.records}:self.selected_id=None
+        self.update()
+    def select(self,mid):
+        self.selected_id=mid if mid in {m.id for m in self.records} else None
+        if self.selected_id and self.selected_id not in {m.id for m in self.displayed}:
+            x=next(m for m in self.records if m.id==self.selected_id)
+            self.displayed=self.records[:MAX_STARS-1]+[x]
+        self.update()
+    def reset_view(self):
+        self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.update()
+    def zoom_by(self,factor):
+        self.zoom=max(.65,min(2.8,self.zoom*factor));self.update()
+    def _project(self,xyz):
+        x,y,z=xyz;ca,sa=math.cos(self.yaw),math.sin(self.yaw)
+        xx=x*ca+z*sa;zz=-x*sa+z*ca
+        cp,sp=math.cos(self.pitch),math.sin(self.pitch)
+        yy=y*cp-zz*sp;z2=y*sp+zz*cp
+        perspective=max(.56,min(1.7,1+z2/550))
+        scale=min(self.width()/820,self.height()/590)*self.zoom
+        return QPointF(self.width()/2+xx*scale*perspective,self.height()/2+yy*scale*perspective),perspective,z2
+    def _layout(self):
+        groups=defaultdict(list)
+        for m in self.displayed:groups[group_kind(m.kind)].append(m)
+        base={"preference":(-235,-70,30),"fact":(218,-83,-30),"episode":(8,155,30),"other":(-40,-160,-70)}
+        anchors={k:base[k] for k in groups}
+        nodes=[]
+        for k,items in groups.items():
+            bx,by,bz=anchors[k]
+            for i,m in enumerate(items):
+                # Deterministic ring ordering, different depths from visual layout only.
+                theta=i*2.399963+(.23 if k=="episode" else .7)
+                radius=54+min(58,math.sqrt(i)*19)
+                xyz=(bx+math.cos(theta)*radius,by+math.sin(theta)*radius*.66,bz+math.sin(theta*1.7)*65)
+                nodes.append((m,k,xyz))
+        return anchors,nodes
+    @staticmethod
+    def _color(hexcode,alpha=255):
+        c=QColor(hexcode);c.setAlpha(alpha);return c
+    def _glow(self,p,point,radius,color,alpha=45):
+        grad=QRadialGradient(point,max(1,radius));grad.setColorAt(0,self._color(color,alpha));grad.setColorAt(1,self._color(color,0))
+        p.setPen(Qt.PenStyle.NoPen);p.setBrush(QBrush(grad));p.drawEllipse(point,radius,radius)
+    def _text(self,p,text,x,y,color="#d9d9f4",size=10,bold=False):
+        p.setFont(QFont("Noto Sans CJK SC",size,QFont.Weight.DemiBold if bold else QFont.Weight.Normal))
+        p.setPen(QColor(color));p.drawText(QPointF(x,y),text)
+    def paintEvent(self,event):
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);rect=QRectF(self.rect());w,h=self.width(),self.height()
+        grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor("#111428"));grad.setColorAt(.55,QColor("#0a0e20"));grad.setColorAt(1,QColor("#17132b"));p.fillRect(rect,QBrush(grad))
+        for x,y,r,c,a in ((.26,.42,.44,"#7352ac",54),(.72,.36,.46,"#345baf",48),(.58,.83,.3,"#744789",34)):
+            self._glow(p,QPointF(w*x,h*y),max(w,h)*r,c,a)
+        for sx,sy,r,alpha in self.stars:
+            pos=QPointF(sx*w,sy*h);p.setBrush(self._color("#c8d9ff",alpha));p.setPen(Qt.PenStyle.NoPen);p.drawEllipse(pos,r,r)
+        center,_,_=self._project((0,0,0))
+        orbit_color=self._color("#a9a7e1",38);p.setPen(QPen(orbit_color,1));p.setBrush(Qt.BrushStyle.NoBrush)
+        size=min(w/820,h/590)*self.zoom
+        for rr in (88,160,260):
+            p.drawEllipse(center,rr*size,rr*.56*size)
+        anchors,nodes=self._layout();anchorpoints={k:self._project(x)[0] for k,x in anchors.items()}
+        projected=[]
+        self.points={}
+        for m,k,xyz in nodes:
+            pt,depth,z=self._project(xyz);projected.append((z,m,k,pt,depth));self.points[m.id]=(pt.x(),pt.y())
+        # Actual membership edges only: role -> kind cluster -> record.
+        for k,pt in anchorpoints.items():
+            c=KIND_COLORS[k];pen=QPen(self._color(c,80),1.25,Qt.PenStyle.DashLine);p.setPen(pen);p.drawLine(center,pt)
+            self._glow(p,pt,50*size,c,22)
+        for _,m,k,pt,depth in projected:
+            c=KIND_COLORS[k];opacity=75 if m.status!="superseded" else 26
+            p.setPen(QPen(self._color(c,opacity),1));p.drawLine(anchorpoints[k],pt)
+        # Core, with the existing original portrait rather than a borrowed fish asset.
+        core_r=max(29,57*size);self._glow(p,center,core_r*2.6,"#ab91ff",74)
+        p.setBrush(self._color("#1e2446",220));p.setPen(QPen(self._color("#c9b6ff",180),1.5));p.drawEllipse(center,core_r,core_r)
+        p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(self._color("#c4b2ff",100),1));p.drawEllipse(center,core_r+7,core_r+7)
+        if not self.portrait.isNull():
+            q=self.portrait.scaled(int(core_r*1.48),int(core_r*1.66),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation);p.drawPixmap(QPointF(center.x()-q.width()/2,center.y()-q.height()/2),q)
+        else:self._text(p,"✦",center.x()-9,center.y()+7,"#ddceff",16,True)
+        corefont=QFont("Noto Sans CJK SC",10,QFont.Weight.DemiBold);p.setFont(corefont);fm=QFontMetricsF(corefont);title=self.role_name[:14]
+        self._text(p,title,center.x()-fm.horizontalAdvance(title)/2,center.y()+core_r+21,"#e8ddff",10,True)
+        occupied=[QRectF(center.x()-core_r-8,center.y()-core_r-8,2*core_r+16,2*core_r+37)]
+        for k,pt in anchorpoints.items():
+            cnt=sum(group_kind(m.kind)==k for m in self.displayed)
+            tint=KIND_COLORS[k];p.setPen(QPen(self._color(tint,150),1.2));p.setBrush(self._color(tint,70));p.drawEllipse(pt,5,5)
+            text=KIND_LABEL.get(k,"其他")+"星群  "+str(cnt)
+            f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold);fm=QFontMetricsF(f)
+            box=QRectF(pt.x()-fm.horizontalAdvance(text)/2-5,pt.y()-28,fm.horizontalAdvance(text)+10,19)
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(self._color("#11172c",210));p.drawRoundedRect(box,5,5)
+            self._text(p,text,box.x()+5,box.y()+13,tint,9,True);occupied.append(box)
+        # Far nodes first, nearer nodes on top. Label placement avoids most collisions.
+        self._hit=[];self._label_hits=[]
+        for z,m,k,pt,depth in sorted(projected,key=lambda x:x[0]):
+            chosen=m.id==self.selected_id;recall=m.id in self.recalled
+            color="#81849b" if m.status=="superseded" else KIND_COLORS[k]
+            rad=max(5.5,min(15,8*depth*(1.3 if chosen or recall else 1)))
+            self._glow(p,pt,rad*3,color,80 if chosen or recall else 39)
+            if m.status=="unverified":
+                p.setPen(QPen(QColor(color),1.8,Qt.PenStyle.DashLine));p.setBrush(QColor("#111329"));p.drawEllipse(pt,rad,rad)
+            else:
+                sphere=QRadialGradient(QPointF(pt.x()-rad*.3,pt.y()-rad*.3),rad*1.5)
+                sphere.setColorAt(0,QColor("#f8f6ff"));sphere.setColorAt(.43,QColor(color));sphere.setColorAt(1,self._color(color,45))
+                p.setPen(QPen(self._color(color,210),.8));p.setBrush(QBrush(sphere));p.drawEllipse(pt,rad,rad)
+            if chosen or recall:
+                p.setPen(QPen(QColor("#f2e6ff" if chosen else "#ffe8ad"),1.5));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,rad+4,rad+4)
+            self._hit.append((m.id,pt,max(13,rad+5)))
+        # Selected and recently supplied memory labels get priority. Large maps remain readable.
+        for z,m,k,pt,depth in sorted(projected,key=lambda x:(x[1].id!=self.selected_id,x[1].id not in self.recalled,-x[0])):
+            chosen=m.id==self.selected_id;recall=m.id in self.recalled
+            if len(projected)>27 and not (chosen or recall):continue
+            title=m.text.strip().replace("我喜欢","").replace("\n"," ");title=title[:11]+("…" if len(title)>11 else "")
+            date=_safe_date(m.timestamp);f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold if chosen else QFont.Weight.Normal);fm=QFontMetricsF(f)
+            label_text=title+(" · "+date if date and (chosen or recall) else "")
+            width=fm.horizontalAdvance(label_text)+12;hh=21
+            choices=[QRectF(pt.x()-width/2,pt.y()+14,width,hh),QRectF(pt.x()-width/2,pt.y()-36,width,hh),QRectF(pt.x()+13,pt.y()-10,width,hh),QRectF(pt.x()-width-13,pt.y()-10,width,hh)]
+            box=next((r for r in choices if 8<r.left() and r.right()<w-8 and 47<r.top() and r.bottom()<h-36 and not any(r.intersects(o) for o in occupied)),None)
+            if box is None:
+                if not chosen:continue
+                box=QRectF(max(8,min(w-width-8,pt.x()-width/2)),max(48,min(h-40,pt.y()+14)),width,hh)
+            occupied.append(box);self._label_hits.append((m.id,box));p.setPen(QPen(self._color(KIND_COLORS[k],115),.8) if chosen else Qt.PenStyle.NoPen);p.setBrush(self._color("#0d1225",225));p.drawRoundedRect(box,6,6)
+            self._text(p,label_text,box.x()+6,box.y()+14,"#f0e9ff" if chosen else "#d5d7e9",9,chosen)
+        self._text(p,"MEMORY OBSERVATORY",19,26,"#a9b4d4",10,True)
+        self._text(p,"本地记忆星海  /  "+str(len(self.displayed))+" 颗星",19,43,"#dcd4fa",9)
+        self._text(p,"拖动旋转   ·   滚轮缩放   ·   点击记忆",18,h-17,"#a8b0c8",9)
+        if not nodes:self._text(p,"还没有符合筛选的非敏感记忆",max(18,w/2-103),h/2+core_r+48,"#b4bad0",10)
+        elif len(self.records)>MAX_STARS:self._text(p,f"显示最近 {MAX_STARS} 条，搜索可定位其余记录",18,h-35,"#a8b0c8",9)
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton:
+            self._press=event.position();self._last=event.position();self._dragged=False;self.setCursor(Qt.CursorShape.ClosedHandCursor);event.accept()
+        else:super().mousePressEvent(event)
+    def mouseMoveEvent(self,event):
+        if self._press is None:
+            pt=event.position();mid=next((i for i,q,r in reversed(self._hit) if math.hypot(pt.x()-q.x(),pt.y()-q.y())<=r),None)
+            if mid is None:mid=next((i for i,b in self._label_hits if b.contains(pt)),None)
+            record=next((m for m in self.displayed if m.id==mid),None)
+            self.setToolTip((STATUS_LABEL.get(record.status,record.status)+" · "+record.text) if record else "拖动旋转；滚轮或 +/- 缩放；0 重置；选择星球查看来源")
+            return
+        d=event.position()-self._last
+        if (event.position()-self._press).manhattanLength()>4:self._dragged=True
+        if self._dragged:self.yaw+=d.x()*.007;self.pitch=max(-1.1,min(1.1,self.pitch+d.y()*.006));self.update()
+        self._last=event.position();event.accept()
+    def mouseReleaseEvent(self,event):
+        if event.button()!=Qt.MouseButton.LeftButton or self._press is None:return
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        if not self._dragged:
+            pos=event.position()
+            mid=next((i for i,pt,rad in reversed(self._hit) if math.hypot(pos.x()-pt.x(),pos.y()-pt.y())<=rad),None)
+            if mid is None:mid=next((i for i,box in self._label_hits if box.contains(pos)),None)
+            if mid:self.select(mid);self.picked.emit(mid)
+        self._press=None;self._last=None;event.accept()
+    def wheelEvent(self,event):
+        self.zoom_by(1.14**(event.angleDelta().y()/120));event.accept()
+    def keyPressEvent(self,event):
+        if event.key() in (Qt.Key.Key_Plus,Qt.Key.Key_Equal):self.zoom_by(1.14)
+        elif event.key()==Qt.Key.Key_Minus:self.zoom_by(1/1.14)
+        elif event.key()==Qt.Key.Key_0:self.reset_view()
+        elif event.key() in (Qt.Key.Key_Left,Qt.Key.Key_Right):self.yaw+=-.15 if event.key()==Qt.Key.Key_Left else .15;self.update()
+        elif event.key() in (Qt.Key.Key_Up,Qt.Key.Key_Down):self.pitch=max(-1.1,min(1.1,self.pitch+(-.12 if event.key()==Qt.Key.Key_Up else .12)));self.update()
+        else:super().keyPressEvent(event);return
+        event.accept()

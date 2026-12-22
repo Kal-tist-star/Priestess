@@ -31,7 +31,7 @@ def capture():
         history=w.new_conversation(default.character_id,title="记忆小记")
         def say(scope,text):
             tid,m=w.begin(scope,text);return srv.respond(scope,tid,m,demo=True)
-        for t in ("我喜欢喝咖啡","我喜欢周末读书","我喜欢看科幻小说","我明天准备面试"):
+        for t in ("我喜欢喝咖啡","我喜欢周末读书","我喜欢看科幻小说","我喜欢听轻音乐","记住：我的演示项目叫星海","记住：周五晚上通常有空","记住：我习惯先画原型再开发","记住：我正在学习鸿蒙开发","我明天准备面试","我今天完成项目答辩","我后天准备去图书馆","我昨天提交课程报告"):
             say(history,t)
         w.create_character("月见",identity="演示自定义角色",tone="安静、理性",warmth=50,teasing=10)
         current=w.new_conversation(default.character_id,title="今天，聊些小事")
@@ -45,7 +45,7 @@ def capture():
             if win.worker:raise RuntimeError("demo turn timed out")
         for t in ("你好","今天有点累","记得我喜欢什么吗"):ui_say(t)
         assert w.graph(current)["revision"]>0
-        assert win.memories.count()==4
+        assert win.memories.count()==12
         def grab(widget,name):
             app.processEvents();QTest.qWait(200);app.processEvents()
             if not widget.grab().save(str(out/name)):raise RuntimeError("capture failed: "+name)

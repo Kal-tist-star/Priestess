@@ -178,6 +178,34 @@ class Workspace(ShadowStore):
         bad_turns={r["turn_id"] for r in rows if r["id"] in ids or self._contains_hash(r["content"],hashes)}
         return tuple(Message(r["role"],r["content"],r["id"],created_at=r["created_at"]) for r in reversed(rows)
                      if r["id"]!=exclude_id and r["turn_id"] not in bad_turns)
+    def memory_revision(self,scope):
+        """Read a single scoped revision for the observatory refresh."""
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            return int(db.execute("SELECT COALESCE(MAX(revision),0) FROM memory_events WHERE character_id=? AND contact_id=?", (scope.character_id,scope.contact_id)).fetchone()[0])
+    def latest_context_evidence(self,scope):
+        """IDs actually supplied as context, not proof of a model's hidden reasoning."""
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            row=db.execute("SELECT metadata FROM v2_messages WHERE character_id=? AND contact_id=? AND conversation_id=? AND role='assistant' ORDER BY rowid DESC LIMIT 1",(scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
+        if not row:return ()
+        try:
+            values=json.loads(row[0]).get("evidence_ids",[])
+            return tuple(x for x in values[:5] if isinstance(x,str)) if isinstance(values,list) else ()
+        except (ValueError,AttributeError,TypeError):return ()
+    def memory_source_messages(self,scope,memory_id):
+        """Local provenance view: look up a scoped record, then its actual user messages.
+        Manual/legacy records may not resolve. Never accept arbitrary message IDs from UI.
+        """
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            row=self._row(db,scope,memory_id)
+            if row["status"]=="forgotten":return []
+            ids=json.loads(row["source_ids"])[:20]
+            if not ids:return []
+            marks=",".join("?" for _ in ids)
+            rows=db.execute("SELECT id,content,created_at FROM v2_messages WHERE character_id=? AND contact_id=? AND role='user' AND id IN ("+marks+") ORDER BY created_at,id",(scope.character_id,scope.contact_id,*ids)).fetchall()
+            return [dict(r) for r in rows]
     def begin(self,scope,text,turn_id=None):
         text=str(text).strip()
         if not text or len(text)>12000:raise ValueError("消息不能为空或超过 12000 字")
