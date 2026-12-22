@@ -43,7 +43,7 @@ def _persona_style(turn: TurnContext, app: Appraisal) -> str:
     card=turn.card
     careful=app.mode in {"support","listen","comfort","stay","gentle_check","space","recovered","acknowledge"}
     if spicy_allowed(turn,app):
-        voice="用户已选择高强度网络吐槽预设，这轮是轻松互怼，可以很尖锐地反击、爆少量粗口、用具体逻辑和类比挤兑。别像客服，不强行讲道理或侮辱真正脆弱处。"
+        voice="用户已选择高强度网络吐槽预设，这轮是轻松高火力互怼，首句直接回击，默认一处自然粗口或尖锐损友式互损，不要软化为礼貌网友。短促，咬住对方具体漏洞或举动，用反讽压回去，不攻击真实脆弱处。"
     elif card.teasing>=60:
         voice="平常可有鲜明反差、轻微傲娇或机灵吐槽；不要强套大小姐称呼或每句用语气词。"
     elif card.teasing>=30:

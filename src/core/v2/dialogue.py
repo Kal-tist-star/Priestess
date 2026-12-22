@@ -7,7 +7,7 @@ from dataclasses import dataclass,replace
 from datetime import datetime,timedelta
 import re
 from .memory_v21 import time_of,collect
-from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,style_refused,current_optout
+from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,style_refused,current_optout,explicit_roast_request
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
@@ -53,6 +53,8 @@ def refine(turn, app):
         return replace(app,mood="unknown",confidence="high",intent="correction",mode="acknowledge",reason="explicit teasing opt-out")
     if app.mode not in _CARE and vulnerable_self(text) and re.search(r"我(?:今天|现在|最近|真|真的|是不是|就是|感觉自己|觉得自己).{0,12}(?:废物|傻逼|很笨|好笨|没用|废|难过|想哭|撑不住)",text):
         return replace(app,mood="possibly_low",confidence="low",intent="share",mode="gentle_check",reason="vulnerable self-appraisal is not reciprocal banter",pet="concerned")
+    if app.mode not in _CARE and explicit_roast_request(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|^[比如假设如果]|[「『“]",text):
+        return replace(app,mood="playful",confidence="high",intent="tease",mode="banter",reason="explicit reciprocal roast request")
     if _LISTEN_EXPLICIT.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
         return replace(app,mood="unknown",confidence="high",intent="listen",mode="listen",reason="explicitly requests listening without advice")
     if _FEEDBACK.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):

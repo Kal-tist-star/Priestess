@@ -52,6 +52,15 @@ class Spicy(unittest.TestCase):
         self.assertIn("explicit_profanity_boundary",quality_filter("我他妈这叫待机。行吧。",t,decide(t,a))[1])
         t,a=sample("你又摸鱼了吧",preferences=(replace(e,contact_id="another"),))
         self.assertTrue(spicy_allowed(t,a))
+    def test_explicit_roast_after_laughter_overrides_celebration(self):
+        t,a=sample("哈哈，继续互怼，嘴臭点")
+        self.assertEqual(a.mode,"banter")
+        self.assertTrue(spicy_allowed(t,a))
+        system=assemble(t,a,metadata=True).system
+        self.assertIn("默认在激活的强互怼回合用一处自然粗口",system)
+        self.assertIn("草，上一句",system)
+        t,a=sample("哈哈，继续互怼，但我今天答辩没过，挺难过的")
+        self.assertFalse(spicy_allowed(t,a))
     def test_actual_service_one_request_and_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             w=Workspace(Path(tmp)/"s.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)
