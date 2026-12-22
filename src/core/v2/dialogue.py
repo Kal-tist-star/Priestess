@@ -7,14 +7,14 @@ from dataclasses import dataclass,replace
 from datetime import datetime,timedelta
 import re
 from .memory_v21 import time_of,collect
-from .speech_profiles import INTERNET_TSUNDERE
+from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,style_refused,current_optout
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
 _QUESTION=re.compile(r"[？?]|(?:吗|么)(?:[，,。！!；;\s]|$)|(?:呢|有没有|要不要|是不是|没|是吧)$|有没有|要不要|是不是")
 _SHORT=re.compile(r"^(?:哈哈+|嘿嘿+|嗯+|哦+|好吧|行吧|好|笑死[了]?|懂了|谢谢|是吗|算了)[。！!…~ ]*$")
 _DISMISS=re.compile(r"^(?:算了|算啦|那算了|不弄了)[。!！…~ ]*$")
-_FEEDBACK=re.compile(r"你(?:怎么|为什么|咋|总是|老是|又|别|不要|能不能别).{0,12}(?:追问|问我|问个不停|问这|问问题|提醒我睡|说我熬夜|提作息|像客服)|(?:别|不要)(?:总是|老是|一直)(?:问|安慰|说教|劝)")
+_FEEDBACK=re.compile(r"你(?:怎么|为什么|咋|总是|老是|又|别|不要|能不能别).{0,12}(?:追问|问我|问个不停|问这|问问题|提醒我睡|说我熬夜|提作息|像客服|骂我|挖苦我|嘴臭)|(?:别|不要)(?:总是|老是|一直)(?:问|安慰|说教|劝)")
 _LISTEN_EXPLICIT=re.compile(r"(?:就是想|只是想|只想)(?:吐槽|聊聊|说两句)|(?:并不需要|不需要|不想听|不用)(?:你|给我)?(?:给)?建议")
 _FALSE_SHARED=re.compile(r"刚才(?:是)?我(?:嘴欠|多嘴|说错|叫错|不该|没注意|误会|说多了|问多了)")
 _USER_SHARED=re.compile(r"刚才|上次|之前|你(?:说|叫|喊|提|骂)|你刚")
@@ -29,6 +29,7 @@ _THEME={"作息":_SLEEP,"吃饭":_FOOD,"喝水":_WATER,"催学习":_STUDY}
 _NO_REASON=re.compile(r"(?:没(?:有|给)?|连个|不给|都没)(?:任何|一个|具体|明确|合理|清楚)?(?:说法|解释|理由|反馈|意见)")
 _HYPOTHETICAL=re.compile(r"如果|要是|假如|是否|有没有|没(?:有)?给.{0,4}吗|不清楚|[？?]")
 _TIME_ATTRIBUTION=re.compile(r"(?:昨天|前天)(?=你(?:还|曾)?(?:说|提|问|聊|讲)|还(?:在)?(?:说|提|嘀咕|问|聊|讲)|说过|提过)")
+_TARGETED_ABUSE=re.compile(r"你(?:他妈(?:的)?|真是|就是|是个|个|这个|简直是)+.{0,5}(?:废物|傻逼|脑残|垃圾|蠢货|菜逼|没用的东西)|活该你|你(?:就是)?活该")
 _STANCE="不盲从也不为反驳而反驳；观点须有具体理由；不知道就承认，不编造个人经历或事实。"
 
 def _recent(turn, role):
@@ -48,6 +49,10 @@ def _is_question(value):
 def refine(turn, app):
     text=turn.current.text.strip()
     if app.mode in {"support","space","close","recovered"} or app.intent=="help":return app
+    if current_optout(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|^[比如假设如果]|[「『“]",text):
+        return replace(app,mood="unknown",confidence="high",intent="correction",mode="acknowledge",reason="explicit teasing opt-out")
+    if app.mode not in _CARE and vulnerable_self(text) and re.search(r"我(?:今天|现在|最近|真|真的|是不是|就是|感觉自己|觉得自己).{0,12}(?:废物|傻逼|很笨|好笨|没用|废|难过|想哭|撑不住)",text):
+        return replace(app,mood="possibly_low",confidence="low",intent="share",mode="gentle_check",reason="vulnerable self-appraisal is not reciprocal banter",pet="concerned")
     if _LISTEN_EXPLICIT.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
         return replace(app,mood="unknown",confidence="high",intent="listen",mode="listen",reason="explicitly requests listening without advice")
     if _FEEDBACK.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
@@ -69,6 +74,8 @@ class Decision:
     show_clock: bool
     guard: bool
     instruction: str
+    spicy: bool = False
+    no_profanity: bool = False
 
 def decide(turn,app):
     current=turn.current.text.strip()
@@ -112,7 +119,9 @@ def decide(turn,app):
     if category=="opinion":cues.append(_STANCE+"先说看法和理由，不要只顺着用户。")
     if category=="listen":cues.append("只依据用户实际说出的困难；没说对方不给理由，就不能当成发生过。先接住感受；未求建议不急于分析。")
     if category=="playful":cues.append("接当下梗，用具体类比，允许上一轮玩笑自然结束；不强行换成关心作息。")
-    if turn.card.speech_profile==INTERNET_TSUNDERE:cues.append("霜璃可嘴硬但讲证据，认真时把人放在胜负前。不是每次都要展现毒舌。")
+    spicy=spicy_allowed(turn,app)
+    if spicy:cues.append("这轮是高强度互怼，直接反击，嘴臭但不把用户的真实困难当笑话。别退回客套话。")
+    elif turn.card.speech_profile==INTERNET_TSUNDERE:cues.append("霜璃可嘴硬但讲证据，认真时把人放在胜负前。不是每次都要展现毒舌。")
     if question_limit==0:cues.append("本轮不要追问、句尾不加问题；上一问已经足够。")
     elif question_limit==1:cues.append("最多一处必要的轻问，不附带额外追问。")
     if suppress:cues.append("未由用户开启的话题不要引入："+ "、".join(suppress)+"。")
@@ -121,8 +130,8 @@ def decide(turn,app):
     if not show_clock:cues.append("日期仅用于时间锚定，不主动报时间或催作息。")
     if not previous and not _USER_SHARED.search(current):cues.append("当前会话没有之前的伙伴回复；不为不存在的刚才话语道歉，不假造共同经历。")
     if not informational:cues.append("无需主动解释自己看不见窗外或没有感官，除非用户真的问了相关能力；也不要假装看见。")
-    guard=not informational or bool(names)
-    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues))
+    guard=not informational or bool(names) or style_refused(turn)
+    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn))
 
 def clock_data(turn,decision):
     at=time_of(turn.timestamp)
@@ -148,6 +157,10 @@ def quality_filter(body,turn,decision):
         if not s:
             if retained:retained.append(part)
             continue
+        if decision.no_profanity and re.search(r"他妈|妈的|傻逼|草[，！!。 ]|卧槽|菜逼|操你|去你妈",s):
+            flags.append("explicit_profanity_boundary");continue
+        if not decision.spicy and _TARGETED_ABUSE.search(s) and not re.search(r"不是|并非|不算|别说自己|别把自己|你说自己",s):
+            flags.append("hostile_attack_outside_banter");continue
         if any(_THEME[name].search(s) for name in decision.suppress_themes):
             flags.append("unsolicited_repeated_theme");continue
         if any(name in s for name in decision.forbidden_names):

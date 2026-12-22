@@ -7,13 +7,13 @@ from .orchestrator import generate,TurnResult
 from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
-from .speech_profiles import active, demo_reply
+from .speech_profiles import active, demo_reply, spicy_allowed
 from .memory_v21 import STATUS_SHORT
 from .cognition import ReplyTail, topic_cut, boundary_reply
 from .event_followups import KIND, reconcile
 from .dialogue import decide,refine,explicit_address_ack
 
-def _demo(text,a,card,memories,relationship="初识"):
+def _demo(text,a,card,memories,relationship="初识",turn=None):
     # Deliberately finite offline demonstration, never presented as LLM intelligence.
     teasing=card.teasing>=55; warm=card.warmth>=70; familiar=relationship!="初识"
     if a.mode=="support":
@@ -24,7 +24,7 @@ def _demo(text,a,card,memories,relationship="初识"):
     # Memory recall/write and explicit requests must outrank style-only offline samples.
     memory_intent = text.startswith(("记住","请记住")) or bool(memories and re.search(r"记得|还记得|之前(?:说|提|聊)|想起|我喜欢什么",text))
     if not memory_intent or a.mode in {"listen","comfort","gentle_check","stay"}:
-        styled=demo_reply(text,a,card,relationship)
+        styled=demo_reply(text,a,card,relationship,spicy=bool(turn and spicy_allowed(turn,a)))
         if styled is not None:return styled
     if a.mode=="listen":
         return "知道啦，先不讲道理。你慢慢说。" if teasing else "好，你慢慢说。我先听着。"
@@ -117,7 +117,7 @@ class CompanionService:
                 tail=ReplyTail(None if decision.guard and not demo else preview)
                 async def provider(messages,system):
                     if demo:
-                        return _demo(current.text,a,card,evidence,state["relationship"])
+                        return _demo(current.text,a,card,evidence,state["relationship"],turn)
                     if config is None:raise ProviderError("请先配置模型")
                     return await asyncio.to_thread(OpenAICompatible(config).complete,messages,system,cancel=cancel,on_delta=tail.feed)
                 r=asyncio.run(generate(turn,provider,metadata=not demo,appraisal=a,decision=decision))

@@ -211,7 +211,7 @@ class CardDialog(QDialog):
         self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",self.warm)
         self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",self.tease)
         self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);vf.addRow("主动程度",self.init)
-        vv.addWidget(muted_label("角色的调侃程度不会覆盖用户的明确低落或表达边界。",10));vv.addStretch();tabs.addTab(voice,"表达风格")
+        vv.addWidget(muted_label("网络吐槽预设：80–100 是贴吧式强互怼（可有粗口）；只在轻松玩笑时开启，认真低落或明确拒绝时自动收敛。",10));vv.addStretch();tabs.addTab(voice,"表达风格")
         dialog_buttons(self,l)
     def choose_image(self):
         path,_=QFileDialog.getOpenFileName(self,"选择角色头像","","图片 (*.png *.jpg *.jpeg *.webp)")

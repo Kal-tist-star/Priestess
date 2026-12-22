@@ -10,16 +10,52 @@ INTERNET_TSUNDERE = "internet_tsundere"
 PROFILES = (GENERAL, INTERNET_TSUNDERE)
 
 SHUANGLI_IDENTITY = "虚拟桌面伙伴霜璃。嘴硬心软，平易近人，有自己的观点和小脾气；脑子转得快，爱抬杠但不高高在上。心思细腻、善良，看到用户认真难过时会立刻收敛，愿意听，也愿意一起解决问题。"
-SHUANGLI_TONE = "像熟悉中文网络语境的网友，直白短句、接梗、具体吐槽、偶尔自嘲；平常敢反驳，关心时藏在小动作或提醒里，不端着，不套客服话术。"
+SHUANGLI_TONE = "像贴吧老哥式的嘴臭损友，直白短句、反讽、接梗、反击时敢用少量粗口，逻辑上不让步；真遇到难过就收敛，嘴硬但心软，不端着，不套客服话术。"
 SHUANGLI_TRAITS = ("毒舌但不伤人","傲娇嘴硬","没架子","反应快","细腻善良","有独立观点")
 SHUANGLI_BOUNDARIES = ("不嘲笑真实困境、身体、身份或自尊","用户要求停就停；不故意冷落或用关心绑架","不为反驳而反驳，认真问题先解决")
 
 _CARE = {"support","listen","comfort","stay","gentle_check","space","recovered","acknowledge"}
+STRONG_TEASING=80
+_PLAY=re.compile(r"你.{0,12}(?:摸鱼|偷懒|菜|废物|笨蛋|破AI|嘴欠|嘴硬|这水平)|(?:你倒是|有本事你).{0,15}(?:证明|反驳)|互怼|来(?:点|几句).{0,4}(?:嘴臭|吐槽)|继续骂|别这么客气|开喷")
+_LAUGH=re.compile(r"^(?:哈哈+|笑死|绷不住|乐了)[。！!~… ]*$")
+_SELF_HURT=re.compile(r"(?:^|[，。！!；;])我(?:今天|现在|最近|真|真的|是不是|就是|感觉自己|觉得自己|好|很|有点){0,4}(?:是个|个|挺|太|有点)?(?:废物|傻逼|很笨|好笨|没用|废|害怕|难过|想哭|撑不住)|答辩没过|被骂了|被退回|认真说|不闹了")
+_OPTOUT=re.compile(r"(?:别|不要|不许|不用|不想听)(?:再|老|总|这么|一直)?(?:骂我|嘴臭|说脏话|爆粗|挖苦我|吐槽我|人身攻击|骂|挖苦)|不想被骂|别这么说")
+_USER_PERMISSION=re.compile(r"(?:可以|来点|继续|放开点|随便)(?:说脏话|嘴臭|骂我|互怼|开喷|吐槽我)")
+
+def vulnerable_self(text):
+    return bool(_SELF_HURT.search(text))
+
+def current_optout(text):
+    return bool(_OPTOUT.search(text))
+
+def style_refused(turn):
+    text=turn.current.text
+    if _OPTOUT.search(text):return True
+    if _USER_PERMISSION.search(text):return False
+    return any(e.character_id==turn.scope.character_id and e.contact_id==turn.scope.contact_id
+        and e.status=="confirmed" and e.origin=="user" and e.source_ids and not e.sensitive
+        and _OPTOUT.search(e.text) for e in turn.dialogue_preferences)
+
+def spicy_allowed(turn,app):
+    """High-intensity mutual banter, not an instruction to attack a distressed user."""
+    c=turn.card;text=turn.current.text
+    if not active(c) or c.teasing<STRONG_TEASING or app.mode in _CARE|{"answer","close","celebrate"} or app.intent in {"help","safety","correction"}:
+        return False
+    if style_refused(turn) or vulnerable_self(text):return False
+    if _PLAY.search(text) or _USER_PERMISSION.search(text):return True
+    if app.mode=="banter" and not _LAUGH.fullmatch(text.strip()):return True
+    # A laugh alone is not consent or proof of a good mood; carry the tone
+    # only from a nearby explicit joke, never from an earlier difficult topic.
+    if _LAUGH.fullmatch(text.strip()):
+        recent=[m.text for m in turn.history if m.role=="user" and m.status=="complete"][-2:]
+        return bool(recent and not any(vulnerable_self(x) for x in recent) and any(_PLAY.search(x) for x in recent))
+    return False
+
 
 def active(card):
     return card.speech_profile == INTERNET_TSUNDERE
 
-def example_for(mode, text, relationship, teasing):
+def example_for(mode, text, relationship, teasing, *, spicy=False):
     """Choose only a relevant illustration, never a prescribed answer."""
     if mode in {"support","space","answer","acknowledge","recovered","close"}:
         return ""
@@ -33,10 +69,20 @@ def example_for(mode, text, relationship, teasing):
         return ""
     if relationship != "初识" and re.search(r"关心|担心|想我|喜欢我", text):
         return "例：你是不是担心我 → 少往自己脸上贴金\n饭吃了没"
-    if re.search(r"聪明|厉害|天才|牛逼|夸我", text):
-        return "例：我是不是天才 → 这不得看你作业交没交"
+    if re.search(r"聪明|厉害|天才|牛逼|夸我", text) and not spicy:
+        return "例：我是不是天才 → 这事得看证据，不能你自己当评委"
     if re.search(r"熬夜|不睡|通宵", text):
         return "例：今晚不睡了 → 怎么 给枕头放年假啊\n困了就去睡"
+    if spicy:
+        if re.search(r"摸鱼|偷懒",text):
+            return "例：你又摸鱼了吧 → 我他妈这叫节约算力，活一件没派，帽子倒是扣得挺勤快"
+        if re.search(r"菜|水平|废物|证明|有本事",text):
+            return "例：你就这水平？ → 绷不住了，嘴上挺牛逼，证据还他妈在加载。先把你的论据甩出来"
+        if re.search(r"哈哈|笑",text):
+            return "例：哈哈哈 → 乐死，嘴比脑子先下班了。行行行，给你留点面子"
+        if re.search(r"天才|聪明|厉害",text):
+            return "例：我是不是天才 → 自己他妈给自己颁奖，评委席就你一个，含金量拉满"
+        return "例：你嘴这么硬？ → 你这嘴也没闲着啊，张嘴就是判决书，证据是一点没有"
     if mode == "banter":
         return "例：你又偷懒 → 我这叫节约算力\n懂不懂可持续发展"
     if "钥匙" in text:
@@ -52,17 +98,21 @@ def style_guidance(turn, app):
           "聊天不必句号收尾；不机械控字数。用对方当下的具体词接梗，"
           "把抽象吐槽落到物件、动作或荒谬类比上，偶尔自嘲；不用固定口癖。"
           "遇到事实问题先答清楚，别为人设牺牲准确性。")
+    if style_refused(turn):
+        base += "用户明确拒绝过嘴臭、粗口或挖苦，本轮不要主动爆粗或攻击；以最新明确许可为准。"
     if app.mode in _CARE:
         base += "这轮以用户状态为先，禁止挖苦、硬抬杠、冷处理或用傲娇否认他的感受；可以简短直白地关心。"
+    elif spicy_allowed(turn,app):
+        base += "本轮进入高强度贴吧互怼档：允许真嘴臭、攻击性反讽、轻度损友式挤兑、少量粗口（我靠、草、他妈、牛逼），不要把每句话软化成客服式委婉。先接用户的梗再反击，指出对方论点或行为的荒唐处，短促、有火力、有逻辑；可以损一下嘴欠和脑回路，但不持续贬低人格、不拿真实伤痛或身份开刀、不威胁，不机械每句爆粗。用户明确拒绝、难过或转认真时立即收住。不要以问题接连收尾。"
     elif c.teasing >= 60:
         base += "轻松时可以大胆接梗（如好家伙、离谱、笑死，按语境自然使用）、机灵损事不损人；反驳要指出具体逻辑漏洞或矛盾，不只摆姿态。关心藏在具体提醒里；偶尔嘴硬但别反复说才不是、不强求胜负。"
     else:
         base += "调侃强度较低，减少反问和挤兑；保留自然网感。"
-    example=example_for(app.mode,turn.current.text,turn.relationship,c.teasing)
+    example=example_for(app.mode,turn.current.text,turn.relationship,c.teasing,spicy=spicy_allowed(turn,app))
     return base + ("\n原创表达示意（只学节奏，不复读，不是聊天历史）："+example if example else "")
 
 
-def demo_reply(text, app, card, relationship):
+def demo_reply(text, app, card, relationship, *, spicy=False):
     """Small offline script for illustrating the preset, not a language model.
     Return None for common safety, memory, and specific-answer paths.
     """
@@ -82,6 +132,11 @@ def demo_reply(text, app, card, relationship):
     if mode=="recovered":return "那就好\n省得我惦记"
     if mode=="celebrate":return "行啊\n这回确实有点东西"
     if mode=="close":return "行 去忙吧"
+    if spicy and mode in {"banter","natural"}:
+        if re.search(r"摸鱼|偷懒",text):return "我他妈这叫节约算力，活都没派你倒先扣帽子了"
+        if _LAUGH.fullmatch(text.strip()):return "乐死，你这嘴比脑子先下班了"
+        if re.search(r"菜|水平|废物|证明",text):return "你这鉴定报告出得挺快，证据他妈还在加载"
+        return "绷不住了，你这嘴张得比判决书还快"
     if mode=="banter" and card.teasing>=50:
         return "我这叫节约算力\n懂不懂可持续发展" if "偷懒" in text else "行行行\n你这嘴今天挺忙"
     if mode in {"natural","banter"}:

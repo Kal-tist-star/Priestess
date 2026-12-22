@@ -128,7 +128,7 @@ class Workspace(ShadowStore):
                     AND m.status='confirmed' AND m.kind='preference' AND m.origin='user' AND m.sensitive=0
                   ORDER BY m.updated_at DESC LIMIT 60""",(scope.character_id,scope.contact_id)).fetchall()
         return tuple(self._ev21(r) for r in rows if not sensitive_text(r["text"]) and
-                     re.search(r"说话|称呼|叫我|吐槽|调侃|追问|问我|安慰|作息|熬夜|喝水|语气|玩笑|回访",r["text"]))[:6]
+                     re.search(r"说话|称呼|叫我|吐槽|调侃|追问|问我|安慰|作息|熬夜|喝水|语气|玩笑|回访|骂我|嘴臭|粗口|脏话|挖苦",r["text"]))[:6]
     @staticmethod
     def _ev21(row):
         from dataclasses import replace
