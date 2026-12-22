@@ -1,0 +1,79 @@
+"""Actual PyQt6 offscreen click/worker/graph tests. Linux offscreen is not Windows real-device."""
+import os,tempfile,unittest,time,threading,json
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+try:
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from src.gui.v2_window import V2Window
+except ImportError:QApplication=None
+from src.core.v2.workspace import Workspace
+from src.core.v2.provider import ModelConfig
+class DelayedHandler(BaseHTTPRequestHandler):
+    received=threading.Event()
+    release=threading.Event()
+    def log_message(self,*_):pass
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]));self.received.set();self.release.wait(5)
+        self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
+        try:
+            obj=json.dumps({"choices":[{"delta":{"content":"我在听。"},"index":0}]},ensure_ascii=False).encode()
+            self.wfile.write(b"data: "+obj+b"\n\ndata: [DONE]\n\n");self.wfile.flush()
+        except (BrokenPipeError,ConnectionResetError):pass
+@unittest.skipUnless(QApplication is not None,"PyQt6 optional unavailable")
+class NativeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.w=Workspace(Path(self.tmp.name)/"companion.sqlite3")
+        self.gui=V2Window(self.w,Path(__file__).resolve().parents[1]/"assets/v2")
+        self.gui.show();self.app.processEvents();self.addCleanup(self.close)
+    def close(self):
+        if self.gui.worker:
+            self.gui.stop();self.wait_pred(lambda:self.gui.worker is None,10)
+        self.gui.force_quit=True;self.gui.close();self.app.processEvents()
+    def wait_pred(self,fn,limit=5):
+        deadline=time.monotonic()+limit
+        while not fn() and time.monotonic()<deadline:
+            self.app.processEvents();QTest.qWait(15)
+        self.assertTrue(fn())
+    def send(self,text):
+        self.gui.input.setPlainText(text);QTest.mouseClick(self.gui.send_btn,Qt.MouseButton.LeftButton)
+        self.wait_pred(lambda:self.gui.worker is None)
+    def test_native_chat_memory_and_theme(self):
+        self.assertEqual(self.gui.roles.count(),1)
+        self.send("今天有点累");self.assertIn("关心",self.gui.mood.text())
+        self.send("我喜欢喝咖啡");self.assertEqual(self.gui.memories.count(),1)
+        self.assertGreater(self.w.graph(self.gui.scope)["revision"],0)
+        self.assertGreater(len(self.gui.graph.scene().items()),2)
+        self.gui.toggle_theme();self.assertEqual(self.w.option("theme"),"light")
+        self.gui.toggle_room();self.assertTrue(self.gui.room.isHidden())
+        self.gui.toggle_room();self.assertFalse(self.gui.room.isHidden())
+        self.gui.toggle_pet();self.app.processEvents();self.assertTrue(self.gui.pet.isVisible())
+        self.gui.toggle_pet();self.assertFalse(self.gui.pet.isVisible())
+        self.assertEqual(len(self.w.messages(self.gui.scope)),4)
+        if os.environ.get("PURESIS_TEST_SCREENSHOT_DIR"):
+            p=Path(os.environ["PURESIS_TEST_SCREENSHOT_DIR"]);p.mkdir(parents=True,exist_ok=True)
+            self.gui.apply_theme("dark");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-dark.png"))
+            self.gui.apply_theme("light");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-light.png"))
+    def test_native_switch_during_real_mock_stream(self):
+        a=self.gui.scope
+        b=self.w.create_character("傲娇测试角色");self.gui.reload_roles(a.character_id)
+        DelayedHandler.received.clear();DelayedHandler.release.clear()
+        srv=ThreadingHTTPServer(("127.0.0.1",0),DelayedHandler)
+        t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
+        try:
+            self.gui.demo=False;self.gui.config=ModelConfig(f"http://127.0.0.1:{srv.server_port}","synthetic-model","",True)
+            self.gui.input.setPlainText("最近有点烦");self.gui.send()
+            self.wait_pred(DelayedHandler.received.is_set)
+            self.gui.reload_roles(b.character_id);bs=self.gui.scope
+            self.assertEqual(bs.character_id,b.character_id)
+            DelayedHandler.release.set();self.wait_pred(lambda:self.gui.worker is None,10)
+            self.assertEqual(self.w.messages(a)[-1]["content"],"我在听。")
+            self.assertEqual(self.w.messages(bs),[])
+        finally:
+            DelayedHandler.release.set();srv.shutdown();srv.server_close();t.join()
+if __name__=="__main__":unittest.main()

@@ -1,0 +1,101 @@
+"""Explicit, session-consented OpenAI-compatible transport. No SDK or secrets on disk."""
+from dataclasses import dataclass,field
+import json, threading, urllib.request, urllib.error
+from urllib.parse import urlsplit
+class ProviderError(RuntimeError): pass
+class Cancelled(RuntimeError): pass
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kw): raise ProviderError("API 地址重定向，未转发凭据。请配置最终地址。")
+@dataclass(frozen=True)
+class ModelConfig:
+    base_url: str
+    model: str
+    api_key: str = field(default="",repr=False)
+    consent: bool = False
+    max_tokens: int = 600
+    temperature: float = 0.75
+    def endpoint(self):
+        u=urlsplit(self.base_url.strip())
+        if u.username or u.password or u.query or u.fragment or not u.hostname:
+            raise ValueError("API 地址不合法")
+        if u.scheme!="https" and not (u.scheme=="http" and u.hostname in ("127.0.0.1","localhost","::1")):
+            raise ValueError("仅支持 HTTPS 或本机 HTTP 地址")
+        if not self.model.strip() or len(self.model)>120:raise ValueError("请输入模型名称")
+        if not 32<=self.max_tokens<=2048 or not 0<=self.temperature<=1.5:raise ValueError("模型参数超出范围")
+        base=self.base_url.strip().rstrip("/")
+        return base if base.endswith("/chat/completions") else base+"/chat/completions"
+class OpenAICompatible:
+    def __init__(self,config):
+        self.config=config
+        self.endpoint=config.endpoint()
+    def complete(self,messages,system,*,cancel=None,on_delta=None,stream=True):
+        if not self.config.consent:raise ProviderError("尚未确认向该 API 发送聊天内容")
+        cancel=cancel or threading.Event()
+        if cancel.is_set():raise Cancelled()
+        body=json.dumps({"model":self.config.model,"messages":[{"role":"system","content":system},*messages],
+                         "max_tokens":self.config.max_tokens,"temperature":self.config.temperature,
+                         "stream":bool(stream)},ensure_ascii=False).encode("utf-8")
+        headers={"Content-Type":"application/json","Accept":"text/event-stream, application/json"}
+        if self.config.api_key:headers["Authorization"]="Bearer "+self.config.api_key
+        request=urllib.request.Request(self.endpoint,data=body,headers=headers,method="POST")
+        # Do not follow redirects (including credential-forwarding redirects).
+        opener=urllib.request.build_opener(NoRedirect())
+        total=0;parts=[]
+        try:
+            with opener.open(request,timeout=30) as response:
+                if cancel.is_set():raise Cancelled()
+                ct=response.headers.get("Content-Type","")
+                if "text/event-stream" not in ct:
+                    raw=response.read(1_000_001)
+                    if len(raw)>1_000_000:raise ProviderError("模型回复过大")
+                    data=json.loads(raw)
+                    if "error" in data:raise ProviderError("模型服务返回错误")
+                    text=data["choices"][0]["message"]["content"]
+                    if not isinstance(text,str):raise ProviderError("模型未返回文本")
+                    if cancel.is_set():raise Cancelled()
+                    if on_delta:on_delta(text)
+                    return text
+                event_data=[];done=False
+                # SSE may have multiple data lines; bound memory and reject malformed events.
+                def process():
+                    nonlocal total,done
+                    if not event_data:return
+                    payload="\n".join(event_data);event_data.clear()
+                    if payload.strip()=="[DONE]":done=True;return
+                    data=json.loads(payload)
+                    if "error" in data:raise ProviderError("模型服务返回错误")
+                    for choice in data.get("choices") or []:
+                        if choice.get("index",0)!=0:continue
+                        chunk=(choice.get("delta") or {}).get("content") or ""
+                        if not isinstance(chunk,str):raise ProviderError("流式文本异常")
+                        if chunk:
+                            total+=len(chunk)
+                            if total>16000:raise ProviderError("模型回复过长")
+                            parts.append(chunk)
+                            if on_delta:on_delta(chunk)
+                        if choice.get("finish_reason"):done=True
+                while True:
+                    if cancel.is_set():raise Cancelled()
+                    raw=response.readline(65537)
+                    if len(raw)>65536:raise ProviderError("模型事件过大")
+                    if not raw:break
+                    line=raw.decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        process()
+                        if done:break
+                    elif line.startswith("data:"):
+                        event_data.append(line[5:].lstrip(" "))
+                        if sum(map(len,event_data))>100_000:raise ProviderError("模型事件过大")
+                process()
+                if cancel.is_set():raise Cancelled()
+                if not done:raise ProviderError("流式连接提前中断，未保存残缺回复")
+                return "".join(parts)
+        except (Cancelled,ProviderError):raise
+        except urllib.error.HTTPError as e:
+            # Never echo provider error body, prompts, URL credentials, or API key.
+            code=e.code;e.close()
+            raise ProviderError(f"模型服务 HTTP {code}；检查地址、模型名、密钥或余额。") from None
+        except (urllib.error.URLError,TimeoutError,OSError):
+            raise ProviderError("模型连接失败或超时，请检查网络或 API 设置。") from None
+        except (KeyError,IndexError,TypeError,ValueError,UnicodeError):
+            raise ProviderError("模型返回格式不符合兼容接口。") from None

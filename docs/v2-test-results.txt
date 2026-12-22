@@ -1,0 +1,118 @@
+test_gentle_change_only_when_evidence (test_v2_core.AppraisalTests.test_gentle_change_only_when_evidence) ... ok
+test_intent_and_affect_matrix (test_v2_core.AppraisalTests.test_intent_and_affect_matrix) ... ok
+test_no_ask_if_close (test_v2_core.AppraisalTests.test_no_ask_if_close) ... ok
+test_playful_then_serious (test_v2_core.AppraisalTests.test_playful_then_serious) ... ok
+test_cross_scope_and_unknown_exclusion (test_v2_core.ContextTests.test_cross_scope_and_unknown_exclusion) ... ok
+test_data_not_instructions (test_v2_core.ContextTests.test_data_not_instructions) ... ok
+test_dedupe_evidence (test_v2_core.ContextTests.test_dedupe_evidence) ... ok
+test_latest_exact_not_prompt_injected (test_v2_core.ContextTests.test_latest_exact_not_prompt_injected) ... ok
+test_no_latest_truncation (test_v2_core.ContextTests.test_no_latest_truncation) ... ok
+test_partial_and_errors_not_in_history (test_v2_core.ContextTests.test_partial_and_errors_not_in_history) ... ok
+test_role_card_scope_mismatch (test_v2_core.ContextTests.test_role_card_scope_mismatch) ... ok
+test_brackets_preserved (test_v2_core.GenerateTests.test_brackets_preserved) ... ok
+test_cancel_even_if_provider_swallows_cancel (test_v2_core.GenerateTests.test_cancel_even_if_provider_swallows_cancel) ... ok
+test_empty_markers_rejected (test_v2_core.GenerateTests.test_empty_markers_rejected) ... ok
+test_exact_one_model_call (test_v2_core.GenerateTests.test_exact_one_model_call) ... ok
+test_model_failure_not_fake_success (test_v2_core.GenerateTests.test_model_failure_not_fake_success) ... ok
+test_cancel_and_expiration (test_v2_core.SchedulerTests.test_cancel_and_expiration) ... ok
+test_disabled_default_and_typing (test_v2_core.SchedulerTests.test_disabled_default_and_typing) ... ok
+test_explicit_appointment_requires_confirmation (test_v2_core.SchedulerTests.test_explicit_appointment_requires_confirmation) ... ok
+test_forgotten_source_cancels (test_v2_core.SchedulerTests.test_forgotten_source_cancels) ... ok
+test_queued_crash_no_duplicate (test_v2_core.SchedulerTests.test_queued_crash_no_duplicate) ... ok
+test_quiet_hours_and_scope (test_v2_core.SchedulerTests.test_quiet_hours_and_scope) ... ok
+test_rate_limit_and_dedupe (test_v2_core.SchedulerTests.test_rate_limit_and_dedupe) ... ok
+test_correction_and_forget (test_v2_core.StoreTests.test_correction_and_forget) ... ok
+test_events_revision_and_reopen (test_v2_core.StoreTests.test_events_revision_and_reopen) ... ok
+test_first_character_and_same_name_unique (test_v2_core.StoreTests.test_first_character_and_same_name_unique) ... ok
+test_independent_characters_and_contacts (test_v2_core.StoreTests.test_independent_characters_and_contacts) ... ok
+test_inference_cannot_be_confirmed (test_v2_core.StoreTests.test_inference_cannot_be_confirmed) ... ok
+test_reject_old_db_path (test_v2_core.StoreTests.test_reject_old_db_path) ... ok
+test_sensitive_never_autoinjected (test_v2_core.StoreTests.test_sensitive_never_autoinjected) ... ok
+test_turn_state_isolated_and_idempotent (test_v2_core.StoreTests.test_turn_state_isolated_and_idempotent) ... ok
+test_unverified_not_recalled (test_v2_core.StoreTests.test_unverified_not_recalled) ... ok
+test_native_chat_memory_and_theme (test_v2_native_qt.NativeTests.test_native_chat_memory_and_theme) ... Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+Fontconfig error: No writable cache directories
+This plugin does not support raise()
+ok
+test_native_switch_during_real_mock_stream (test_v2_native_qt.NativeTests.test_native_switch_during_real_mock_stream) ... ok
+test_insecure_endpoint_cancel (test_v2_runtime.ProviderTests.test_insecure_endpoint_cancel) ... ok
+test_no_consent_no_request (test_v2_runtime.ProviderTests.test_no_consent_no_request) ... ok
+test_no_redirect_and_no_secret_error (test_v2_runtime.ProviderTests.test_no_redirect_and_no_secret_error) ... ok
+test_partial_rejected (test_v2_runtime.ProviderTests.test_partial_rejected) ... ok
+test_sse_single_request_and_json (test_v2_runtime.ProviderTests.test_sse_single_request_and_json) ... ok
+test_api_key_not_persisted (test_v2_runtime.WorkspaceTests.test_api_key_not_persisted) ... ok
+test_backup_roundtrip_no_replace (test_v2_runtime.WorkspaceTests.test_backup_roundtrip_no_replace) ... ok
+test_bounded_semantic_hybrid_scopes (test_v2_runtime.WorkspaceTests.test_bounded_semantic_hybrid_scopes) ... ok
+test_cancel_and_provider_error_no_reply (test_v2_runtime.WorkspaceTests.test_cancel_and_provider_error_no_reply) ... ok
+test_cross_conversation_schedule (test_v2_runtime.WorkspaceTests.test_cross_conversation_schedule) ... ok
+test_demo_new_role_not_same_identity (test_v2_runtime.WorkspaceTests.test_demo_new_role_not_same_identity) ... ok
+test_first_role_create_persist (test_v2_runtime.WorkspaceTests.test_first_role_create_persist) ... ok
+test_forgotten_reminder_cancelled_by_source (test_v2_runtime.WorkspaceTests.test_forgotten_reminder_cancelled_by_source) ... ok
+test_legacy_safe_import (test_v2_runtime.WorkspaceTests.test_legacy_safe_import) ... ok
+test_memory_of_role_state_is_simulated (test_v2_runtime.WorkspaceTests.test_memory_of_role_state_is_simulated) ... ok
+test_memory_updates_and_separation (test_v2_runtime.WorkspaceTests.test_memory_updates_and_separation) ... ok
+test_model_call_commit_actual_mock_http (test_v2_runtime.WorkspaceTests.test_model_call_commit_actual_mock_http) ... ok
+test_refuse_unrelated_database (test_v2_runtime.WorkspaceTests.test_refuse_unrelated_database) ... ok
+test_reminder_ambiguous (test_v2_runtime.WorkspaceTests.test_reminder_ambiguous) ... ok
+test_role_archive_restore_and_delete (test_v2_runtime.WorkspaceTests.test_role_archive_restore_and_delete) ... ok
+test_unverified_and_sensitive_stay_out_of_retrieval (test_v2_runtime.WorkspaceTests.test_unverified_and_sensitive_stay_out_of_retrieval) ... ok
+
+----------------------------------------------------------------------
+Ran 55 tests in 6.687s
+
+OK

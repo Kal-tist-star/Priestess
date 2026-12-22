@@ -1,0 +1,295 @@
+"""Persistent v2 workspace. Isolated from the previous app's data by default."""
+import hashlib,json,sqlite3,uuid,os
+from pathlib import Path
+from dataclasses import asdict
+from datetime import datetime
+from .domain import CharacterCard,Scope,Message,TurnContext
+from .store import ShadowStore,now
+from .memory_candidates import extract
+from .appraisal import assess
+SCHEMA2="""
+CREATE TABLE IF NOT EXISTS v2_conversations(
+ id TEXT PRIMARY KEY,character_id TEXT NOT NULL REFERENCES characters(id),contact_id TEXT NOT NULL,
+ title TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS v2_conv_scope ON v2_conversations(character_id,contact_id,updated_at);
+CREATE TABLE IF NOT EXISTS v2_messages(
+ id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES v2_conversations(id) ON DELETE CASCADE,
+ character_id TEXT NOT NULL,contact_id TEXT NOT NULL,turn_id TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('user','assistant')),content TEXT NOT NULL,
+ created_at TEXT NOT NULL,metadata TEXT NOT NULL DEFAULT '{}',
+ UNIQUE(conversation_id,turn_id,role));
+CREATE INDEX IF NOT EXISTS v2_messages_by_conv ON v2_messages(conversation_id,created_at,id);
+CREATE TABLE IF NOT EXISTS v2_turns(
+ conversation_id TEXT NOT NULL REFERENCES v2_conversations(id) ON DELETE CASCADE,
+ turn_id TEXT NOT NULL,character_id TEXT NOT NULL,contact_id TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('running','complete','cancelled','failed')),
+ appraisal TEXT,post_done INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,
+ PRIMARY KEY(conversation_id,turn_id));
+CREATE TABLE IF NOT EXISTS v2_fact_index(
+ character_id TEXT NOT NULL,contact_id TEXT NOT NULL,fact_key TEXT NOT NULL,memory_id TEXT NOT NULL,
+ PRIMARY KEY(character_id,contact_id,fact_key));
+CREATE TABLE IF NOT EXISTS v2_redactions(
+ character_id TEXT NOT NULL,contact_id TEXT NOT NULL,source_id TEXT NOT NULL,
+ phrase_hash TEXT NOT NULL DEFAULT '',phrase_len INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(character_id,contact_id,source_id,phrase_hash));
+CREATE TABLE IF NOT EXISTS v2_character_events(character_id TEXT NOT NULL,day_slot TEXT NOT NULL,activity TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(character_id,day_slot));
+CREATE TABLE IF NOT EXISTS v2_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v2_imports(source_fingerprint TEXT PRIMARY KEY,created_at TEXT NOT NULL,summary TEXT NOT NULL);
+"""
+def _normalized(s):return str(s).casefold().strip()
+def _hash(s):return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+class Workspace(ShadowStore):
+    def __init__(self,path):
+        path=Path(path)
+        if path.exists() and path.stat().st_size:
+            con=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)
+            try:tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            finally:con.close()
+            if not {"characters","memories","v2_conversations","v2_messages"}.issubset(tables):
+                raise ValueError("目标文件不是 2.0 数据库；请选择全新目录。")
+        super().__init__(path)
+        with self.connect() as db:
+            db.executescript(SCHEMA2)
+            # In-flight work after a crash remains failed, never resends itself.
+            db.execute("UPDATE v2_turns SET status='failed',updated_at=? WHERE status='running'",(now(),))
+            db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE state='queued'",(now(),))
+        if not self.characters():
+            self.create_character("普瑞赛斯",identity="奶灰白龙娘，喜欢研究新东西和整理记忆。虚拟桌面伙伴。",
+                tone="自然、稍傲娇、嘴硬心软；认真时耐心、简短地倾听。",
+                traits=("好奇","可靠","轻微傲娇"),warmth=80,teasing=35,initiative=25)
+    def refresh_simulated_life(self,character_id,at=None):
+        at=at or datetime.now().astimezone()
+        h=at.hour;slot="night" if h<8 or h>=23 else "morning" if h<12 else "afternoon" if h<18 else "evening"
+        activity={"night":"休息","morning":"模拟：整理小屋","afternoon":"模拟：翻看星图","evening":"模拟：读书"}[slot]
+        key=at.date().isoformat()+":"+slot
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            prev=db.execute("SELECT activity,updated_at,mood FROM character_state WHERE character_id=?",(character_id,)).fetchone()
+            if not prev:return False
+            try:recent=(at-datetime.fromisoformat(prev["updated_at"])).total_seconds()<1800
+            except (ValueError,TypeError):recent=False
+            if recent and prev["activity"]=="陪你聊天":return False
+            if prev["activity"]==activity:return False
+            db.execute("INSERT OR IGNORE INTO v2_character_events VALUES(?,?,?,?)",(character_id,key,activity,at.isoformat()))
+            db.execute("UPDATE character_state SET activity=?,mood=?,updated_at=? WHERE character_id=?",(activity,prev["mood"] if recent else "平静",at.isoformat(),character_id))
+            return True
+    def retrieve(self,scope,query,limit=5):
+        from .retrieval import rank,LocalEmbedding
+        if not query.strip():return []
+        with self.connect() as db:
+            rows=db.execute("SELECT * FROM memories WHERE character_id=? AND contact_id=? AND status='confirmed' AND sensitive=0 AND origin='user' ORDER BY updated_at DESC,id LIMIT 2500",(scope.character_id,scope.contact_id)).fetchall()
+        path=os.getenv("PURESIS_V2_EMBED_MODEL","")
+        embedder=None
+        if path:
+            if not hasattr(self,"_embedding"):
+                try:self._embedding=LocalEmbedding(path)
+                except (OSError,ValueError):self._embedding=None
+            embedder=self._embedding
+        return [self._ev(r) for r in rank(query,rows,limit,embedder)]
+    def card(self,id):
+        for c in self.characters():
+            if c.character_id==id:return c
+        raise KeyError("角色不存在")
+    def set_option(self,key,value):
+        # Strict allowlist. No API key and no provider consent persisted.
+        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice"}:
+            raise ValueError("setting not allowed")
+        with self.connect() as db:
+            db.execute("INSERT INTO v2_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,json.dumps(value,ensure_ascii=False)))
+    def option(self,key,default=None):
+        with self.connect() as db:
+            row=db.execute("SELECT value FROM v2_settings WHERE key=?",(key,)).fetchone()
+        return json.loads(row[0]) if row else default
+    def save_card(self,card):
+        self.card(card.character_id);self.put_character(card)
+    def archive_character(self,id):
+        # Keep data for recovery; the UI calls this only with explicit confirmation.
+        if len(self.characters())<=1:raise ValueError("至少保留一个角色")
+        self.card(id)
+        with self.connect() as db:
+            db.execute("UPDATE characters SET enabled=0 WHERE id=?",(id,))
+            db.execute("UPDATE proactive_events SET state='cancelled',updated_at=? WHERE character_id=? AND state IN ('pending','queued')",(now(),id))
+    def archived(self):
+        with self.connect() as db:
+            return [(r["id"],json.loads(r["card_json"]).get("name","归档角色")) for r in db.execute("SELECT id,card_json FROM characters WHERE enabled=0")]
+    def restore_character(self,id):
+        with self.connect() as db:
+            return db.execute("UPDATE characters SET enabled=1 WHERE id=? AND enabled=0",(id,)).rowcount==1
+    def delete_character(self,id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT enabled,card_json FROM characters WHERE id=?",(id,)).fetchone()
+            if row is None:raise KeyError("角色不存在")
+            count=db.execute("SELECT COUNT(*) FROM characters WHERE enabled=1").fetchone()[0]
+            if row["enabled"] and count<=1:raise ValueError("至少保留一个角色")
+            for table in ("v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
+                          "memory_events","memories","proactive_events","committed_turns","relationships","v2_character_events","character_state"):
+                db.execute("DELETE FROM "+table+" WHERE character_id=?",(id,))
+            db.execute("DELETE FROM characters WHERE id=?",(id,))
+        avatar=json.loads(row["card_json"]).get("avatar_path","")
+        owned=self.path.parent/"avatars"/(id+".png")
+        if avatar and Path(avatar).resolve()==owned.resolve() and owned.is_file():owned.unlink()
+    def conversations(self,character_id,contact_id="owner"):
+        with self.connect() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM v2_conversations WHERE character_id=? AND contact_id=? ORDER BY updated_at DESC,id",(character_id,contact_id))]
+    def new_conversation(self,character_id,contact_id="owner",title="新的聊天"):
+        self.card(character_id)
+        id=str(uuid.uuid4());t=now()
+        with self.connect() as db:
+            db.execute("INSERT INTO v2_conversations VALUES(?,?,?,?,?,?)",(id,character_id,contact_id,title[:80],t,t))
+        return Scope(character_id,contact_id,id)
+    def scope(self,conversation_id):
+        with self.connect() as db:
+            r=db.execute("SELECT * FROM v2_conversations WHERE id=?",(conversation_id,)).fetchone()
+        if not r:raise KeyError("会话不存在")
+        self.card(r["character_id"])
+        return Scope(r["character_id"],r["contact_id"],r["id"])
+    @staticmethod
+    def _must_scope(db,scope):
+        row=db.execute("SELECT id FROM v2_conversations WHERE id=? AND character_id=? AND contact_id=?",
+                       (scope.conversation_id,scope.character_id,scope.contact_id)).fetchone()
+        if not row:raise ValueError("会话与角色/联系人不匹配")
+    def messages(self,scope,limit=300):
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            rows=db.execute("SELECT * FROM v2_messages WHERE conversation_id=? AND character_id=? AND contact_id=? ORDER BY rowid DESC LIMIT ?",
+                           (scope.conversation_id,scope.character_id,scope.contact_id,max(1,min(limit,2000)))).fetchall()
+        return [dict(r) for r in reversed(rows)]
+    def _redactions(self,db,scope):
+        rows=db.execute("SELECT source_id,phrase_hash,phrase_len FROM v2_redactions WHERE character_id=? AND contact_id=?",(scope.character_id,scope.contact_id)).fetchall()
+        return {r[0] for r in rows},[(r[1],r[2]) for r in rows if r[1] and r[2]>0]
+    @staticmethod
+    def _contains_hash(text,hashes):
+        t=_normalized(text)
+        for digest,n in hashes:
+            if n>len(t):continue
+            if any(_hash(t[i:i+n])==digest for i in range(len(t)-n+1)):return True
+        return False
+    def context_history(self,scope,exclude_id=""):
+        with self.connect() as db:
+            ids,hashes=self._redactions(db,scope)
+            rows=db.execute("SELECT * FROM v2_messages WHERE conversation_id=? AND character_id=? AND contact_id=? ORDER BY rowid DESC LIMIT 100",
+                (scope.conversation_id,scope.character_id,scope.contact_id)).fetchall()
+        # Remove the entire exchange for any forgotten source, not just assistant or user half.
+        bad_turns={r["turn_id"] for r in rows if r["id"] in ids or self._contains_hash(r["content"],hashes)}
+        return tuple(Message(r["role"],r["content"],r["id"]) for r in reversed(rows)
+                     if r["id"]!=exclude_id and r["turn_id"] not in bad_turns)
+    def begin(self,scope,text,turn_id=None):
+        text=str(text).strip()
+        if not text or len(text)>12000:raise ValueError("消息不能为空或超过 12000 字")
+        tid=turn_id or str(uuid.uuid4());mid=str(uuid.uuid4());t=now()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
+            old=db.execute("SELECT status FROM v2_turns WHERE conversation_id=? AND turn_id=?",(scope.conversation_id,tid)).fetchone()
+            if old:raise ValueError("此轮已经提交，请勿重复发送")
+            if db.execute("SELECT 1 FROM v2_turns WHERE conversation_id=? AND status='running'",(scope.conversation_id,)).fetchone():
+                raise ValueError("当前会话仍在生成")
+            db.execute("INSERT INTO v2_turns VALUES(?,?,?,?,?,?,?,?)",(scope.conversation_id,tid,scope.character_id,scope.contact_id,"running",None,0,t))
+            db.execute("INSERT INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(mid,scope.conversation_id,scope.character_id,scope.contact_id,tid,"user",text,t,"{}"))
+            db.execute("UPDATE v2_conversations SET updated_at=?,title=CASE WHEN title='新的聊天' THEN ? ELSE title END WHERE id=?",(t,text[:25],scope.conversation_id))
+        return tid,Message("user",text,mid)
+    def finish(self,scope,tid,result):
+        t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history},ensure_ascii=False)
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
+            cur=db.execute("UPDATE v2_turns SET status='complete',appraisal=?,updated_at=? WHERE conversation_id=? AND turn_id=? AND character_id=? AND contact_id=? AND status='running'",
+                (json.dumps(asdict(result.appraisal),ensure_ascii=False),t,scope.conversation_id,tid,scope.character_id,scope.contact_id))
+            if cur.rowcount!=1:return False
+            db.execute("INSERT INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,tid,"assistant",result.text,t,meta))
+            db.execute("UPDATE v2_conversations SET updated_at=? WHERE id=?",(t,scope.conversation_id))
+        return True
+    def fail(self,scope,tid,status):
+        if status not in ("failed","cancelled"):raise ValueError("invalid status")
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            return db.execute("UPDATE v2_turns SET status=?,updated_at=? WHERE conversation_id=? AND turn_id=? AND character_id=? AND contact_id=? AND status='running'",
+                       (status,now(),scope.conversation_id,tid,scope.character_id,scope.contact_id)).rowcount==1
+    def pending_post(self,scope,tid):
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            return db.execute("SELECT t.appraisal,m.id,m.content FROM v2_turns t JOIN v2_messages m ON m.conversation_id=t.conversation_id AND m.turn_id=t.turn_id AND m.role='user' WHERE t.conversation_id=? AND t.turn_id=? AND t.character_id=? AND t.contact_id=? AND t.status='complete' AND t.post_done=0",
+               (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
+    def complete_post(self,scope,tid):
+        from .domain import Appraisal
+        r=self.pending_post(scope,tid)
+        if not r:return
+        a=json.loads(r["appraisal"]);a["evidence_ids"]=tuple(a.get("evidence_ids",()))
+        self.record_committed_turn(scope,tid,Appraisal(**a))
+        for c in extract(r["content"]):
+            mid=self.propose(scope,c.text,(r["id"],),kind=c.kind,sensitive=c.sensitive)
+            # A forgotten digest stays forgotten. Explicit manual restoration is a separate action.
+            with self.connect() as db:
+                row=self._row(db,scope,mid);prior=None
+                if c.fact_key:
+                    prior=db.execute("SELECT memory_id FROM v2_fact_index WHERE character_id=? AND contact_id=? AND fact_key=?",(scope.character_id,scope.contact_id,c.fact_key)).fetchone()
+            if row["status"] in ("forgotten","superseded"):continue
+            if c.status=="confirmed":
+                if prior and prior[0]!=mid:
+                    with self.connect() as db:old=self._row(db,scope,prior[0])
+                    if old["status"]=="confirmed":self.correct(scope,prior[0],mid)
+                    else:self.confirm(scope,mid)
+                else:self.confirm(scope,mid)
+                if c.fact_key:
+                    with self.connect() as db:
+                        db.execute("INSERT INTO v2_fact_index VALUES(?,?,?,?) ON CONFLICT(character_id,contact_id,fact_key) DO UPDATE SET memory_id=excluded.memory_id",(scope.character_id,scope.contact_id,c.fact_key,mid))
+        with self.connect() as db:
+            db.execute("UPDATE v2_turns SET post_done=1 WHERE conversation_id=? AND turn_id=? AND status='complete'",(scope.conversation_id,tid))
+    def recover_post(self):
+        with self.connect() as db:
+            rows=db.execute("SELECT * FROM v2_turns WHERE status='complete' AND post_done=0").fetchall()
+        for r in rows:
+            try:self.complete_post(Scope(r["character_id"],r["contact_id"],r["conversation_id"]),r["turn_id"])
+            except Exception:pass # retry at next startup; Never resend a model request.
+    @staticmethod
+    def _redact_row(db,scope,r):
+        phrase=_normalized(r["text"]);digest=_hash(phrase) if phrase else ""
+        sources=json.loads(r["source_ids"])
+        for src in sources or ["memory:"+r["id"]]:
+            db.execute("INSERT OR IGNORE INTO v2_redactions VALUES(?,?,?,?,?)",
+               (scope.character_id,scope.contact_id,src,digest,len(phrase)))
+    @staticmethod
+    def _cancel_related(db,scope,id,sources):
+        keys=[id,*sources]
+        for key in keys:
+            db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE character_id=? AND contact_id=? AND source_id=? AND state IN ('pending','queued')",
+                       (now(),scope.character_id,scope.contact_id,key))
+    def forget(self,scope,id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            r=self._row(db,scope,id)
+            if r["status"]=="forgotten":return
+            self._redact_row(db,scope,r)
+            self._cancel_related(db,scope,id,json.loads(r["source_ids"]))
+            db.execute("UPDATE memories SET status='forgotten',text='',source_ids='[]',supersedes=NULL,updated_at=? WHERE id=?",(now(),id))
+            db.execute("DELETE FROM v2_fact_index WHERE character_id=? AND contact_id=? AND memory_id=?",(scope.character_id,scope.contact_id,id))
+            self._event(db,scope,id,"forget")
+    def correct(self,scope,old_id,new_id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            old=self._row(db,scope,old_id);new=self._row(db,scope,new_id)
+            if old_id==new_id or old["status"]!="confirmed" or new["status"] not in ("unverified","confirmed") or new["origin"]!="user":raise ValueError("invalid correction")
+            self._redact_row(db,scope,old)
+            self._cancel_related(db,scope,old_id,json.loads(old["source_ids"]))
+            db.execute("UPDATE memories SET status='superseded',updated_at=? WHERE id=?",(now(),old_id))
+            db.execute("UPDATE memories SET status='confirmed',supersedes=?,updated_at=? WHERE id=?",(old_id,now(),new_id))
+            db.execute("UPDATE v2_fact_index SET memory_id=? WHERE character_id=? AND contact_id=? AND memory_id=?",(new_id,scope.character_id,scope.contact_id,old_id))
+            self._event(db,scope,old_id,"supersede");self._event(db,scope,new_id,"confirm_correction")
+    def append_proactive(self,scope,event_id,text):
+        # Idempotent local chat message; never external send.
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
+            r=db.execute("SELECT * FROM proactive_events WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",
+                         (event_id,scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
+            if r is None:return False
+            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,now(),json.dumps({"proactive":True,"event_id":event_id})))
+            db.execute("UPDATE proactive_events SET state='delivered',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",(now(),event_id,scope.character_id,scope.contact_id,scope.conversation_id))
+            return cur.rowcount==1
+    def backup(self,path):
+        p=Path(path);p.parent.mkdir(parents=True,exist_ok=True)
+        if p.exists():raise FileExistsError("不覆盖现有备份")
+        with self.connect() as src:
+            dest=sqlite3.connect(p)
+            try:src.backup(dest)
+            finally:dest.close()
+        return p

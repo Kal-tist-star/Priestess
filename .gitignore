@@ -64,3 +64,11 @@ instance-core-supervisor.lock
 config/settings.json.lock
 *.bak*
 *_dsh_*
+
+# Priestess v2 local runtime
+.venv-v2/
+v2-data/
+*.p2backup
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
