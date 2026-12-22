@@ -99,7 +99,7 @@ class CompanionService:
             if cut is not None or a.mode in {"space","recovered"}:
                 self.scheduler.cancel_followups(scope)
             if (a.mode=="space" or cut=="") and not demo:
-                r=TurnResult(boundary_reply(current.text,card),a,(),0)
+                r=TurnResult(boundary_reply(current.text,card),a,(),0,dialogue_mode="explicit_boundary")
             elif reminder=="clarify":
                 r=TurnResult("你想让我几点提醒你？说清楚日期和时间，我就能记下来。",a,(),0)
             elif reminder=="schedule":

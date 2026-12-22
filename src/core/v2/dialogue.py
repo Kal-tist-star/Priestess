@@ -11,10 +11,13 @@ from .speech_profiles import INTERNET_TSUNDERE
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
-_QUESTION=re.compile(r"[？?]|(?:吗|呢|有没有|要不要|是不是|没|么)$")
+_QUESTION=re.compile(r"[？?]|(?:吗|么)(?:[，,。！!；;\s]|$)|(?:呢|有没有|要不要|是不是|没|是吧)$|有没有|要不要|是不是")
 _SHORT=re.compile(r"^(?:哈哈+|嘿嘿+|嗯+|哦+|好吧|行吧|好|笑死[了]?|懂了|谢谢|是吗|算了)[。！!…~ ]*$")
 _DISMISS=re.compile(r"^(?:算了|算啦|那算了|不弄了)[。!！…~ ]*$")
 _FEEDBACK=re.compile(r"你(?:怎么|为什么|咋|总是|老是|又|别|不要|能不能别).{0,12}(?:追问|问我|问个不停|问这|问问题|提醒我睡|说我熬夜|提作息|像客服)|(?:别|不要)(?:总是|老是|一直)(?:问|安慰|说教|劝)")
+_LISTEN_EXPLICIT=re.compile(r"(?:就是想|只是想|只想)(?:吐槽|聊聊|说两句)|(?:并不需要|不需要|不想听|不用)(?:你|给我)?(?:给)?建议")
+_FALSE_SHARED=re.compile(r"刚才(?:是)?我(?:嘴欠|多嘴|说错|叫错|不该|没注意|误会|说多了|问多了)")
+_USER_SHARED=re.compile(r"刚才|上次|之前|你(?:说|叫|喊|提|骂)|你刚")
 _OPINION=re.compile(r"你(?:怎么看|觉得|认为|赞不赞同|同意吗|说实话)|(?:说说|讲讲)你的(?:看法|观点)")
 _WEAK=re.compile(r"^我(?:现在|今天|最近)?(?:白忙活|折腾半天|忙了半天|啥也没做成|不太想干了|提不起劲|觉得自己.{0,6}不行)")
 _TIME_QUERY=re.compile(r"几点|几号|星期几|周几|什么时间|现在.{0,3}时间|具体.{0,2}时间|多久|钟点")
@@ -45,6 +48,8 @@ def _is_question(value):
 def refine(turn, app):
     text=turn.current.text.strip()
     if app.mode in {"support","space","close","recovered"} or app.intent=="help":return app
+    if _LISTEN_EXPLICIT.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
+        return replace(app,mood="unknown",confidence="high",intent="listen",mode="listen",reason="explicitly requests listening without advice")
     if _FEEDBACK.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
         return replace(app,mood="unknown",confidence="high",intent="correction",mode="acknowledge",reason="explicit feedback on interaction",pet="idle")
     if app.mode=="natural" and _WEAK.search(text):
@@ -112,6 +117,8 @@ def decide(turn,app):
     if names:cues.append("尊重用户明确拒绝的称呼，不使用这些称呼。")
     show_clock=bool(_TIME_QUERY.search(current) or _SLEEP.search(current))
     if not show_clock:cues.append("日期仅用于时间锚定，不主动报时间或催作息。")
+    if not previous and not _USER_SHARED.search(current):cues.append("当前会话没有之前的伙伴回复；不为不存在的刚才话语道歉，不假造共同经历。")
+    if not informational:cues.append("无需主动解释自己看不见窗外或没有感官，除非用户真的问了相关能力；也不要假装看见。")
     guard=not informational or bool(names)
     return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues))
 
@@ -143,6 +150,8 @@ def quality_filter(body,turn,decision):
             flags.append("unsolicited_repeated_theme");continue
         if any(name in s for name in decision.forbidden_names):
             flags.append("explicit_address_boundary");continue
+        if not decision.prior_replies and not _USER_SHARED.search(turn.current.text) and _FALSE_SHARED.search(s):
+            flags.append("invented_shared_exchange");continue
         if decision.category=="listen" and _NO_REASON.search(s) and not any(_NO_REASON.search(x) and not _HYPOTHETICAL.search(x) for x in re.split(r"[。！!；;\n]",decision.user_grounding)) and not _HYPOTHETICAL.search(s):
             flags.append("unsupported_specific_reason");continue
         if _TIME_ATTRIBUTION.search(s) and not re.search(r"昨天|前天",decision.user_grounding):
@@ -169,6 +178,7 @@ def quality_filter(body,turn,decision):
         if decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"
+        elif re.fullmatch(r"哈哈+[。！!…~ ]*",turn.current.text.strip()):clean="行行行，笑吧。"
         else:clean="行，不扯远了。" if turn.card.teasing>=50 else "嗯，继续。"
         flags.append("local_safe_fallback")
     return clean,tuple(dict.fromkeys(flags))

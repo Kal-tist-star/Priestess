@@ -102,6 +102,18 @@ class DialogueTests(unittest.TestCase):
                 tid,msg=w.begin(s2,"你摸鱼了吧")
                 r=svc.respond(s2,tid,msg,config=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True),demo=False)
             self.assertNotIn("笨蛋",r.text);self.assertIn("explicit_address_boundary",r.quality_flags)
+    def test_first_encounter_cannot_fabricate_earlier_apology(self):
+        t=turn("以后不要叫我笨蛋");a,d=policy(t)
+        self.assertIn("没有之前的伙伴回复",d.instruction)
+        clean,flags=quality_filter("行，不叫了。刚才是我嘴欠，这个称呼以后不用。",t,d)
+        self.assertEqual(clean,"行，不叫了。");self.assertIn("invented_shared_exchange",flags)
+        t=turn("刚才你叫我笨蛋，以后不要这样");a,d=policy(t)
+        self.assertNotIn("invented_shared_exchange",quality_filter("抱歉，刚才是我嘴欠。",t,d)[1])
+    def test_explicit_listen_and_unpunctuated_question(self):
+        t=turn("刚才就是想吐槽，并不需要建议");a,d=policy(t)
+        self.assertEqual((a.mode,d.question_limit),("listen",0))
+        body,flags=quality_filter("行，我不多嘴。你怎么想呢，是不是很烦",t,d)
+        self.assertEqual(body,"行，我不多嘴。");self.assertIn("consecutive_or_excess_question",flags)
     def test_help_streaming_and_no_hidden_rewrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             w=Workspace(Path(tmp)/"t.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)
