@@ -76,7 +76,7 @@ class NativeTests(unittest.TestCase):
             p=Path(os.environ["PURESIS_TEST_SCREENSHOT_DIR"]);p.mkdir(parents=True,exist_ok=True)
             self.gui.apply_theme("dark");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-dark.png"))
             self.gui.apply_theme("light");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-light.png"))
-    def test_short_partner_messages_render_separately_but_commit_once(self):
+    def test_short_partner_messages_render_once_and_commit_once(self):
         self.send("你好")
         messages=self.w.messages(self.gui.scope)
         self.assertEqual(len(messages),2)
@@ -84,8 +84,42 @@ class NativeTests(unittest.TestCase):
         with patch.object(self.gui,"add_bubble",wraps=self.gui.add_bubble) as render:
             self.gui.refresh_chat()
             rendered=[args[0][1] for args in render.call_args_list if args[0][0]=="assistant"]
-        self.assertEqual(len(rendered),2)
+        self.assertEqual(len(rendered),1)
         self.assertEqual("\n".join(rendered),messages[-1]["content"])
+    def test_all_stepper_buttons_and_composer_ime(self):
+        from PyQt6.QtGui import QInputMethodEvent
+        from src.gui.v2_window import conversational_pause
+        for theme in ("dark","light"):
+            self.gui.apply_theme(theme)
+            for d,tab,fields in ((CardDialog(self.gui),1,("warm","tease","init")),(SettingsDialog(self.gui),1,("quiet1","quiet2","cap")),(LifeDialog(self.gui,self.gui.scope),None,("budget",))):
+                d.show()
+                if tab is not None:d.findChild(QTabWidget).setCurrentIndex(tab)
+                self.app.processEvents()
+                for field in fields:
+                    control=getattr(d,field);control.setValue(control.minimum()+1)
+                    before=control.value()
+                    QTest.mouseClick(control.plus_button,Qt.MouseButton.LeftButton)
+                    self.assertEqual(control.value(),before+1,(theme,field))
+                    QTest.mouseClick(control.minus_button,Qt.MouseButton.LeftButton)
+                    self.assertEqual(control.value(),before,(theme,field))
+                    control.setValue(control.maximum())
+                    self.assertFalse(control.plus_button.isEnabled())
+                d.reject()
+            inp=self.gui.input;inp.setFocus();inp.clear()
+            hint=inp.placeholderText();self.assertTrue(hint)
+            QApplication.sendEvent(inp,QInputMethodEvent("jiage",[]))
+            self.assertEqual(inp.placeholderText(),"")
+            self.assertTrue(inp._preedit)
+            commit=QInputMethodEvent();commit.setCommitString("价格")
+            QApplication.sendEvent(inp,commit)
+            self.assertEqual(inp.toPlainText(),"价格");self.assertFalse(inp._preedit)
+            inp.clear();self.assertEqual(inp.placeholderText(),hint)
+        import random
+        rng=random.Random(42)
+        pauses=[conversational_pause("不知道",rng) for _ in range(10)]
+        self.assertGreater(min(pauses),0);self.assertGreater(max(pauses)-min(pauses),.3)
+        self.assertEqual(conversational_pause("帮我解决这个问题",rng),0)
+
     def test_exploration_dialog_real_worker_remains_local(self):
         self.w.set_option("quiet_start",0);self.w.set_option("quiet_end",0)
         dialog=LifeDialog(self.gui,self.gui.scope)

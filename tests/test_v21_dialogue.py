@@ -22,6 +22,20 @@ def policy(t):
     return a,decide(t,a)
 
 class DialogueTests(unittest.TestCase):
+    def test_casual_stall_and_retort_not_customer_service(self):
+        h=[m("assistant","来聊点啥",1)]
+        t=turn("不知道",h);a,d=policy(t)
+        self.assertEqual(d.category,"initiative");self.assertEqual(d.question_limit,0)
+        self.assertIn("自己先分享",d.instruction)
+        body,flags=quality_filter("不知道就随便聊，闲着也是闲着。",t,d)
+        self.assertIn("empty_topic_handoff",flags);self.assertNotIn("随便聊",body)
+        h=[m("assistant","不知道就随便扯呗，反正闲着也是闲着",1)]
+        t=turn("这不扯淡吗",h);a,d=policy(t)
+        self.assertIn("不是让你把原话重新措辞",d.instruction)
+        self.assertEqual(d.question_limit,0)
+        t=turn("我也不知道",[m("assistant","那个接口返回的状态码是什么",1)])
+        self.assertNotEqual(policy(t)[1].category,"initiative")
+
     def test_real_baseline_explicit_listening_and_distress(self):
         t=turn("我刚被同学当众说作品烂，有点难受")
         a,d=policy(t)

@@ -186,7 +186,7 @@ class Workspace(ShadowStore):
         raise KeyError("角色不存在")
     def set_option(self,key,value):
         # Strict allowlist. No API key and no provider consent persisted.
-        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice","room_visible","reflection_daily_limit"}:
+        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice","room_visible","reflection_daily_limit","natural_pacing"}:
             raise ValueError("setting not allowed")
         with self.connect() as db:
             db.execute("INSERT INTO v2_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,json.dumps(value,ensure_ascii=False)))

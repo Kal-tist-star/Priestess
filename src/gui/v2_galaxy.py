@@ -37,10 +37,12 @@ class GalaxyCanvas(QWidget):
         self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None;self.tiers={};self.followups=set();self.archive=[];self.raw_points={};self.archive_selected=None;self._archive_hit=[];self._archive_layout=[]
         self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.points={};self._hit=[];self._label_hits=[];self._press=None;self._last=None;self._dragged=False
         rng=random.Random(4208)
-        self.stars=[(rng.random(),rng.random(),rng.uniform(.55,1.55),rng.randint(38,155)) for _ in range(36)]
+        self.stars=[(rng.random(),rng.random(),rng.uniform(.35,1.4),rng.randint(32,160)) for _ in range(170)]
+        self._background=None;self._background_key=None;self._portrait_cache=None;self._portrait_key=None
+        self._raw_cache={};self._replay_ids=None;self._layout_key=None;self._layout_cache=None
     def set_records(self,records,recalled=(),tiers=None,followups=()):
         # Caller supplies only current scope; defense in depth excludes sensitive and forgotten records.
-        self.records=[m for m in records if not m.sensitive and m.status in STATUS_LABEL]
+        self._layout_key=None;self.records=[m for m in records if not m.sensitive and m.status in STATUS_LABEL]
         self.recalled=set(recalled)&{m.id for m in self.records};self.tiers=dict(tiers or {});self.followups=set(followups)&{m.id for m in self.records if m.status=="confirmed"}
         self.displayed=sorted(self.records,key=lambda m: (m.id not in self.recalled,m.id not in self.followups,self.tier(m)!="core", self.tier(m)!="important"))[:MAX_STARS]
         if self.selected_id and self.selected_id not in {m.id for m in self.records}:self.selected_id=None
@@ -49,14 +51,21 @@ class GalaxyCanvas(QWidget):
         return self.tiers.get(m.id,"important") if m.status=="confirmed" and not m.sensitive else "ordinary"
     def set_archive(self,records):
         self.archive=list(records[:MAX_ARCHIVE_STARS]);self._archive_layout=[]
+        ids={row["id"] for row in self.archive}
+        self._raw_cache={mid:entry for mid,entry in self._raw_cache.items() if mid in ids}
         for row in self.archive:
-            rng=random.Random(int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8],"big"))
-            while True:
-                x,y,z=[rng.uniform(-1,1) for _ in range(3)]
-                if .013<x*x+y*y+z*z<1:break
-            self._archive_layout.append((row["id"],(x*438,y*285,z*145),rng.uniform(.7,1.55)))
+            mid=row["id"]
+            if mid not in self._raw_cache:
+                rng=random.Random(int.from_bytes(hashlib.sha256(mid.encode()).digest()[:8],"big"))
+                while True:
+                    x,y,z=[rng.uniform(-1,1) for _ in range(3)]
+                    if .013<x*x+y*y+z*z<1:break
+                self._raw_cache[mid]=(mid,(x*438,y*285,z*145),rng.uniform(.7,1.55))
+            self._archive_layout.append(self._raw_cache[mid])
         if self.archive_selected not in {r["id"] for r in self.archive}:self.archive_selected=None
         self.update()
+    def set_replay_ids(self,ids):
+        self._replay_ids=ids;self.update()
     def select_archive(self,mid):
         self.archive_selected=mid if mid in {r["id"] for r in self.archive} else None
         self.selected_id=None;self.update()
@@ -72,16 +81,17 @@ class GalaxyCanvas(QWidget):
     def zoom_by(self,factor):
         self.zoom=max(.65,min(2.8,self.zoom*factor));self.update()
     def _project(self,xyz):
-        x,y,z=xyz;ca,sa=math.cos(self.yaw),math.sin(self.yaw)
+        x,y,z=xyz;ca,sa,cp,sp,scale,cx,cy=self._projection
         xx=x*ca+z*sa;zz=-x*sa+z*ca
-        cp,sp=math.cos(self.pitch),math.sin(self.pitch)
         yy=y*cp-zz*sp;z2=y*sp+zz*cp
         perspective=max(.56,min(1.7,1+z2/550))
-        scale=min(self.width()/820,self.height()/590)*self.zoom
-        return QPointF(self.width()/2+xx*scale*perspective,self.height()/2+yy*scale*perspective),perspective,z2
+        return QPointF(cx+xx*scale*perspective,cy+yy*scale*perspective),perspective,z2
     def _layout(self):
+        shown=self.displayed if self._replay_ids is None else [m for m in self.records if m.id in self._replay_ids][:MAX_STARS]
+        key=tuple((m.id,m.kind,m.status,m.event_state,m.valid_until,self.tier(m)) for m in shown)
+        if key==self._layout_key:return self._layout_cache
         groups=defaultdict(list)
-        for m in self.displayed:groups[memory_group(m)].append(m)
+        for m in shown:groups[memory_group(m)].append(m)
         base={"preference":(-235,-70,30),"fact":(218,-83,-30),"episode":(8,155,30),"plan":(28,-155,45),"other":(-40,-160,-70)}
         anchors={k:base[k] for k in groups}
         nodes=[]
@@ -95,6 +105,7 @@ class GalaxyCanvas(QWidget):
                     ta=(i+len(nodes))*.92;xyz=(145*math.cos(ta),115*math.sin(ta),bz+math.sin(ta)*40)
                 else:xyz=(bx*.74+math.cos(theta)*radius,by*.72+math.sin(theta)*radius*.82,bz+math.sin(theta*1.7)*82)
                 nodes.append((m,k,xyz))
+        self._layout_key=key;self._layout_cache=(anchors,nodes)
         return anchors,nodes
     @staticmethod
     def _color(hexcode,alpha=255):
@@ -107,15 +118,24 @@ class GalaxyCanvas(QWidget):
         p.setPen(QColor(color));p.drawText(QPointF(x,y),text)
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);rect=QRectF(self.rect());w,h=self.width(),self.height()
-        grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor("#101a28"));grad.setColorAt(.55,QColor("#091421"));grad.setColorAt(1,QColor("#13182a"));p.fillRect(rect,QBrush(grad))
-        for x,y,r,c,a in ((.26,.42,.44,"#335d76",78),(.72,.36,.46,"#43528d",48),(.58,.83,.3,"#654789",28)):
-            self._glow(p,QPointF(w*x,h*y),max(w,h)*r,c,a)
-        for sx,sy,r,alpha in self.stars:
-            pos=QPointF(sx*w,sy*h);p.setBrush(self._color("#c8d9ff",alpha));p.setPen(Qt.PenStyle.NoPen);p.drawEllipse(pos,r,r)
+        self._projection=(math.cos(self.yaw),math.sin(self.yaw),math.cos(self.pitch),math.sin(self.pitch),min(w/820,h/590)*self.zoom,w/2,h/2)
+        key=(w,h,self.devicePixelRatioF())
+        if self._background_key!=key:
+            dpr=key[2];bg=QPixmap(max(1,int(w*dpr)),max(1,int(h*dpr)));bg.setDevicePixelRatio(dpr)
+            bp=QPainter(bg);bp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor("#071022"));grad.setColorAt(.53,QColor("#080b1b"));grad.setColorAt(1,QColor("#150e29"));bp.fillRect(rect,QBrush(grad))
+            for x,y,r,c,a in ((.23,.66,.54,"#214a91",105),(.72,.36,.43,"#51358d",97),(.58,.83,.39,"#236b83",60),(.15,.18,.31,"#2c3f80",65)):
+                self._glow(bp,QPointF(w*x,h*y),max(w,h)*r,c,a)
+            for sx,sy,r,alpha in self.stars:
+                pos=QPointF(sx*w,sy*h);bp.setBrush(self._color("#c8d9ff",alpha));bp.setPen(Qt.PenStyle.NoPen);bp.drawEllipse(pos,r,r)
+            bp.end();self._background=bg;self._background_key=key
+        p.drawPixmap(0,0,self._background)
+        replay=self._replay_ids
         # Each bright white point corresponds to one actual archived message.
         # Batch ordinary stars into a few depth buckets, not 1200 expensive glow gradients.
         batches=[QPolygonF() for _ in range(4)];self.raw_points={};self._archive_hit=[]
         for mid,xyz,radius in self._archive_layout:
+            if replay is not None and mid not in replay:continue
             pt,depth,z=self._project(xyz);self.raw_points[mid]=(pt.x(),pt.y())
             bucket=max(0,min(3,int((depth-.55)*4)))
             batches[bucket].append(pt)
@@ -144,17 +164,19 @@ class GalaxyCanvas(QWidget):
             p.setPen(QPen(self._color(c,opacity),1.2 if opacity>100 else .8))
             p.drawLine(center if m.id in self.recalled or self.tier(m)=="core" else anchorpoints[k],pt)
         # Core, with the existing original portrait rather than a borrowed fish asset.
-        core_r=max(29,57*size);self._glow(p,center,core_r*2.6,"#ab91ff",74)
-        p.setBrush(self._color("#1e2446",220));p.setPen(QPen(self._color("#c9b6ff",180),1.5));p.drawEllipse(center,core_r,core_r)
+        core_r=max(29,57*size);self._glow(p,center,core_r*2.6,"#739bff",105)
+        sphere=QRadialGradient(center-QPointF(core_r*.25,core_r*.3),core_r*1.5);sphere.setColorAt(0,QColor("#526dba"));sphere.setColorAt(.5,QColor("#252b58"));sphere.setColorAt(1,QColor("#101429"));p.setBrush(QBrush(sphere));p.setPen(QPen(self._color("#b5ceff",205),1.5));p.drawEllipse(center,core_r,core_r)
         p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(self._color("#c4b2ff",100),1));p.drawEllipse(center,core_r+7,core_r+7)
         if not self.portrait.isNull():
-            q=self.portrait.scaled(int(core_r*1.48),int(core_r*1.66),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation);p.drawPixmap(QPointF(center.x()-q.width()/2,center.y()-q.height()/2),q)
+            pkey=(int(core_r*1.48),int(core_r*1.66),self.portrait.cacheKey());
+            if self._portrait_key!=pkey:self._portrait_cache=self.portrait.scaled(pkey[0],pkey[1],Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation);self._portrait_key=pkey
+            q=self._portrait_cache;p.drawPixmap(QPointF(center.x()-q.width()/2,center.y()-q.height()/2),q)
         else:self._text(p,"✦",center.x()-9,center.y()+7,"#ddceff",16,True)
         corefont=QFont("Noto Sans CJK SC",10,QFont.Weight.DemiBold);p.setFont(corefont);fm=QFontMetricsF(corefont);title=self.role_name[:14]
         self._text(p,title,center.x()-fm.horizontalAdvance(title)/2,center.y()+core_r+21,"#e8ddff",10,True)
         occupied=[QRectF(center.x()-core_r-8,center.y()-core_r-8,2*core_r+16,2*core_r+37)]
         for k,pt in anchorpoints.items():
-            cnt=sum(memory_group(m)==k for m in self.displayed)
+            cnt=sum(kind==k for _,kind,_ in nodes)
             tint=KIND_COLORS[k];p.setPen(QPen(self._color(tint,150),1.2));p.setBrush(self._color(tint,70));p.drawEllipse(pt,5,5)
             text=KIND_LABEL.get(k,"其他")+"星群  "+str(cnt)
             f=QFont("Noto Sans CJK SC",9,QFont.Weight.DemiBold);fm=QFontMetricsF(f)
@@ -198,10 +220,10 @@ class GalaxyCanvas(QWidget):
             occupied.append(box);self._label_hits.append((m.id,box));p.setPen(QPen(self._color(KIND_COLORS[k],115),.8) if chosen else Qt.PenStyle.NoPen);p.setBrush(self._color("#0d1225",225));p.drawRoundedRect(box,6,6)
             self._text(p,label_text,box.x()+6,box.y()+14,"#f0e9ff" if chosen else "#d5d7e9",9,chosen)
         self._text(p,"MEMORY OBSERVATORY",19,26,"#a9b4d4",10,True)
-        self._text(p,"原始记录 "+str(len(self.archive))+"  ·  记忆 "+str(len(self.displayed)),19,43,"#dcd4fa",9)
+        self._text(p,"原始记录 "+str(len(self.raw_points))+"  ·  记忆 "+str(len(nodes)),19,43,"#dcd4fa",9)
         self._text(p,"拖动旋转   ·   滚轮缩放   ·   点击记忆",18,h-17,"#a8b0c8",9)
         self._text(p,"连线表示类型归属与最近上下文",18,h-35,"#91a5bd",8)
-        if not nodes and not self.archive:self._text(p,"还没有符合筛选的非敏感记忆",max(18,w/2-103),h/2+core_r+48,"#b4bad0",10)
+        if not nodes and not self.raw_points:self._text(p,"还没有符合筛选的非敏感记忆",max(18,w/2-103),h/2+core_r+48,"#b4bad0",10)
         elif len(self.records)>MAX_STARS:self._text(p,f"绘制 {MAX_STARS} 条重点记忆，搜索可定位其余记录",18,h-35,"#a8b0c8",9)
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton:

@@ -1,6 +1,6 @@
 """Native Qt v2 candidate. Three columns, independent roles, durable core, no legacy data access."""
 from __future__ import annotations
-import json, math, re, threading, shutil, uuid, time
+import json, math, re, threading, shutil, uuid, time, random
 from pathlib import Path
 from datetime import datetime
 from dataclasses import asdict, replace
@@ -39,18 +39,58 @@ def confirm(parent,title,message):return QMessageBox.question(parent,title,messa
 def dialog_buttons(d,l):
     b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);b.button(QDialogButtonBox.StandardButton.Ok).setText("保存");b.button(QDialogButtonBox.StandardButton.Cancel).setText("取消");b.accepted.connect(d.accept);b.rejected.connect(d.reject);l.addWidget(b)
 
+def stepped_control(spin, name):
+    """Explicit real buttons, independent of native QSS sub-control hit rectangles."""
+    spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+    spin.setAccessibleName(name)
+    spin.setKeyboardTracking(False)
+    box=QWidget();row=QHBoxLayout(box);row.setContentsMargins(0,0,0,0);row.setSpacing(5)
+    minus=button("−",spin.stepDown);plus=button("＋",spin.stepUp)
+    spin.minus_button=minus;spin.plus_button=plus
+    for b,title in ((minus,"减少"),(plus,"增加")):
+        b.setAutoDefault(False);b.setMinimumSize(38,34);b.setAccessibleName(title+name)
+        b.setAutoRepeat(True);b.setAutoRepeatDelay(400);b.setAutoRepeatInterval(100)
+    def sync(*_):
+        minus.setEnabled(spin.value()>spin.minimum());plus.setEnabled(spin.value()<spin.maximum())
+    spin.valueChanged.connect(sync);sync()
+    row.addWidget(spin,1);row.addWidget(minus);row.addWidget(plus)
+    return box
+
+def conversational_pause(text, rng=random):
+    """Small cancellable pacing before generation; never block Qt or increase API calls."""
+    from ..core.v2.appraisal import assess
+    from ..core.v2.domain import Message
+    a=assess(Message("user",text,"pace"))
+    if a.mode in {"support","answer","comfort","space"}:return 0
+    if len(text)<=5:return rng.uniform(.65,1.55)
+    return rng.uniform(.95,2.3)
+
 class Composer(QPlainTextEdit):
     submit=pyqtSignal()
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs);self._hint="";self._preedit=False
+    def setPlaceholderText(self,text):
+        self._hint=text
+        super().setPlaceholderText("" if self._preedit else text)
+    def inputMethodEvent(self,e):
+        self._preedit=bool(e.preeditString())
+        super().setPlaceholderText("" if self._preedit else self._hint)
+        super().inputMethodEvent(e)
+    def focusOutEvent(self,e):
+        super().focusOutEvent(e)
+        self._preedit=False;super().setPlaceholderText(self._hint)
     def keyPressEvent(self,e):
+        if self._preedit:
+            super().keyPressEvent(e);return
         if e.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter) and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             self.submit.emit();e.accept();return
         super().keyPressEvent(e)
 
 class ProviderWorker(QThread):
     preview=pyqtSignal(str);result=pyqtSignal(object);error=pyqtSignal(str);cancelled=pyqtSignal()
-    def __init__(self,service,scope,tid,current,config,demo):
+    def __init__(self,service,scope,tid,current,config,demo,pace=True):
         super().__init__();self.service=service;self.scope=scope;self.tid=tid;self.current=current;self.config=config;self.demo=demo
-        self.flag=threading.Event();self._parts=[]
+        self.flag=threading.Event();self._parts=[];self.pace=pace
     def stop(self):self.flag.set()
     def run(self):
         def delta(t):
@@ -60,6 +100,7 @@ class ProviderWorker(QThread):
             text=validator._INTERNAL.sub("",raw)
             text=re.sub(r"\[(?:情绪|emotion|sticker|表情|搜索|工具|tool|pet_emotion)?[^\]]*$","",text)
             self.preview.emit(text)
+        if self.pace and not self.demo:self.flag.wait(conversational_pause(self.current.text))
         try:self.result.emit(self.service.respond(self.scope,self.tid,self.current,config=self.config,cancel=self.flag,on_preview=delta,demo=self.demo))
         except Cancelled:self.cancelled.emit()
         except (ProviderError,ValueError) as e:self.error.emit(str(e))
@@ -93,7 +134,7 @@ class LifeDialog(QDialog):
         reflected=self.reflection.settings(scope)
         self.reflect=QCheckBox("允许后台 DeepSeek/已配置模型自主思考（额外 API 消耗）");self.reflect.setChecked(reflected["enabled"]);l.addWidget(self.reflect)
         self.reflect.setEnabled(enabled);self.enabled.toggled.connect(self.reflect.setEnabled)
-        budgetrow=QHBoxLayout();budgetrow.addWidget(label("全应用反思日预算",10));self.budget=QSpinBox();self.budget.setRange(0,10);self.budget.setValue(reflected["limit"]);budgetrow.addWidget(self.budget)
+        budgetrow=QHBoxLayout();budgetrow.addWidget(label("全应用反思日预算",10));self.budget=QSpinBox();self.budget.setRange(0,10);self.budget.setValue(reflected["limit"]);budgetrow.addWidget(stepped_control(self.budget,"反思日预算"))
         self.usage=muted_label("",10);budgetrow.addWidget(self.usage,1);l.addLayout(budgetrow)
         l.addWidget(muted_label("默认 3 次，最高 10 次；每次最多 350 输出 token，间隔至少 45 分钟。失败/中断也计入额度。只发送探索资料、角色风格档位和旧模拟观点；不发送私聊。",10))
         bar=QHBoxLayout();self.save_btn=button("保存探索设置",self.save);self.run_btn=button("探索 / 思考一次",self.run_once)
@@ -233,7 +274,9 @@ class MemoryGraph(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setToolTip("实心：已确认 / 虚线环：未核实 / 灰色：被替代。点击节点查看详情。")
     def redraw(self,g,colors):
-        self.colors=colors;s=self.scene();s.clear();s.setSceneRect(0,0,320,190);s.setBackgroundBrush(QColor(colors["hero2"]))
+        self.colors=colors;s=self.scene();s.clear();s.setSceneRect(0,0,320,190)
+        cosmic=QLinearGradient(0,0,320,190);cosmic.setColorAt(0,QColor("#0a1530"));cosmic.setColorAt(.55,QColor("#10152a"));cosmic.setColorAt(1,QColor("#231735"));s.setBackgroundBrush(QBrush(cosmic))
+        colors={**colors,"text":"#dbe7ff","muted":"#a5b4d2","soft":"#7898d6","hero2":"#10182f","accent":"#c3b5ff","accentbg":"#273c70","green":"#9cebd5"}
         nodes=g.get("nodes",[])[1:];visible=nodes[:10];cx,cy=160,93
         muted=QColor(colors["soft"]);muted.setAlpha(80)
         for i in range(22):
@@ -333,9 +376,9 @@ class CardDialog(QDialog):
         self.speech_profile=QComboBox();self.speech_profile.addItem("通用 / 自定义",GENERAL);self.speech_profile.addItem("网络吐槽 · 嘴硬心软",INTERNET_TSUNDERE)
         self.speech_profile.setCurrentIndex(max(0,self.speech_profile.findData(card.speech_profile if card else GENERAL)));vf.addRow("语言风格预设",self.speech_profile)
         self.examples=QPlainTextEdit("\n".join(card.examples) if card else "");self.examples.setPlaceholderText("写下你希望她如何说话的例句");self.examples.setMaximumHeight(90);vf.addRow("对话样例（每行一条）",self.examples)
-        self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",self.warm)
-        self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",self.tease)
-        self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);vf.addRow("主动程度",self.init)
+        self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",stepped_control(self.warm,"温柔"))
+        self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",stepped_control(self.tease,"调侃 / 毒舌"))
+        self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);vf.addRow("主动程度",stepped_control(self.init,"主动程度"))
         vv.addWidget(muted_label("网络吐槽预设：80–100 是贴吧式强互怼（可有粗口）；只在轻松玩笑时开启，认真低落或明确拒绝时自动收敛。",10));vv.addStretch();tabs.addTab(voice,"表达风格")
         dialog_buttons(self,l)
     def choose_image(self):
@@ -399,12 +442,13 @@ class SettingsDialog(QDialog):
         companion=QWidget();cl=QVBoxLayout(companion);cl.setContentsMargins(14,14,14,12);cl.setSpacing(10)
         cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候与事件回访");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
         cf=QFormLayout();cf.setVerticalSpacing(9);cl.addLayout(cf)
-        self.quiet1=QSpinBox();self.quiet1.setRange(0,23);self.quiet1.setValue(int(self.w.option("quiet_start",23)));cf.addRow("勿扰开始（小时）",self.quiet1)
-        self.quiet2=QSpinBox();self.quiet2.setRange(0,23);self.quiet2.setValue(int(self.w.option("quiet_end",8)));cf.addRow("勿扰结束（小时）",self.quiet2)
-        self.cap=QSpinBox();self.cap.setRange(0,10);self.cap.setValue(int(self.w.option("daily_limit",2)));cf.addRow("每天最多非约定消息",self.cap)
+        self.quiet1=QSpinBox();self.quiet1.setRange(0,23);self.quiet1.setValue(int(self.w.option("quiet_start",23)));cf.addRow("勿扰开始（小时）",stepped_control(self.quiet1,"勿扰开始（小时）"))
+        self.quiet2=QSpinBox();self.quiet2.setRange(0,23);self.quiet2.setValue(int(self.w.option("quiet_end",8)));cf.addRow("勿扰结束（小时）",stepped_control(self.quiet2,"勿扰结束（小时）"))
+        self.cap=QSpinBox();self.cap.setRange(0,10);self.cap.setValue(int(self.w.option("daily_limit",2)));cf.addRow("每天最多非约定消息",stepped_control(self.cap,"每天最多非约定消息"))
         cl.addWidget(muted_label("事件日期仅为用户所述计划；日期次日再尝试关心，不自动承诺提醒。主动陪伴开关可暂停普通回访。",10))
         self.pet=QCheckBox("启用独立桌宠");self.pet.setChecked(bool(self.w.option("pet",False)));cl.addWidget(self.pet)
         self.voice=QCheckBox("完成后朗读（系统语音，非克隆）");self.voice.setChecked(bool(self.w.option("voice",False)));cl.addWidget(self.voice)
+        self.pace=QCheckBox("自然回复节奏（轻微停顿）");self.pace.setChecked(bool(self.w.option("natural_pacing",True)));cl.addWidget(self.pace)
         self.motion=QCheckBox("减少动态效果");self.motion.setChecked(bool(self.w.option("reduced_motion",False)));cl.addWidget(self.motion)
         self.tray=QCheckBox("关闭窗口后在系统托盘继续（如支持）");self.tray.setChecked(bool(self.w.option("tray",False)));cl.addWidget(self.tray)
         cl.addStretch();tabs.addTab(companion,"陪伴")
@@ -563,9 +607,15 @@ class V2Window(QMainWindow):
         QSplitter::handle {{background:transparent;}}
         QGraphicsView#constellation {{background:{c["hero2"]};border:1px solid {c["line"]};border-radius:12px;}}
         QSlider::groove:horizontal {{height:4px;background:{c["line"]};border-radius:2px;}} QSlider::sub-page:horizontal {{background:{c["accent"]};border-radius:2px;}} QSlider::handle:horizontal {{width:12px;margin:-5px 0;background:{c["accent"]};border:1px solid {c["line"]};border-radius:6px;}}
-        QScrollBar:vertical {{background:transparent;width:8px;margin:1px;}}
-        QScrollBar::handle:vertical {{background:{c["soft"]};min-height:25px;border-radius:4px;}}
-        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
+        QScrollBar:vertical {{background:{c["panel"]};width:9px;margin:0; border:0;border-radius:4px;}}
+        QScrollBar:horizontal {{background:{c["panel"]};height:9px;margin:0;border:0;border-radius:4px;}}
+        QScrollBar::handle:vertical {{background:{c["line"]};min-height:28px;border:0;border-radius:4px;}}
+        QScrollBar::handle:horizontal {{background:{c["line"]};min-width:28px;border:0;border-radius:4px;}}
+        QScrollBar::handle:hover {{background:{c["soft"]};}}
+        QScrollBar::handle:pressed {{background:{c["accent"]};}}
+        QScrollBar::add-page,QScrollBar::sub-page {{background:transparent;border:0;}}
+        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;border:0;background:transparent;}}
+        QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {{width:0;border:0;background:transparent;}}
         QComboBox QAbstractItemView {{background:{c["panel"]};color:{c["text"]};selection-background-color:{c["accentbg"]};border:1px solid {c["line"]};}}
         QTabWidget::pane {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:10px;}}
         QTabBar::tab {{background:{c["sub"]};color:{c["muted"]};padding:10px 22px;margin-right:4px;border-top-left-radius:8px;border-top-right-radius:8px;}}
@@ -715,7 +765,7 @@ class V2Window(QMainWindow):
         # Modal local observatory. Selection, filtering and replay cannot change model context.
         if not self.scope:return
         scope=self.scope;card=self.w.card(scope.character_id);d=QDialog(self)
-        d.setWindowTitle(card.name+" · 记忆星海");d.resize(1320,820);d.setMinimumSize(850,580)
+        d.setWindowTitle(card.name+" · 记忆星海");d.resize(1320,820);d.setMinimumSize(900,700)
         lay=QVBoxLayout(d);lay.setContentsMargins(16,14,16,13);lay.setSpacing(9)
         header=QHBoxLayout();hv=QVBoxLayout();hv.setSpacing(3);hv.addWidget(label("普瑞赛斯 · 记忆星海",22,True))
         subtitle=muted_label("PRIESTESS / MEMORY ATLAS  ·  "+card.name+" 的独立空间",10);subtitle.setWordWrap(False);hv.addWidget(subtitle);header.addLayout(hv);header.addStretch()
@@ -736,16 +786,19 @@ class V2Window(QMainWindow):
         controls.addWidget(states);lay.addLayout(controls)
         split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);lay.addWidget(split,1)
         graph=GalaxyCanvas(getattr(self,"_chat_pix",QPixmap()),card.name);graph.setObjectName("memoryGalaxy");split.addWidget(graph)
-        right=card_frame("panel");right.setMinimumWidth(270);rl=QVBoxLayout(right);rl.setContentsMargins(13,10,13,10);rl.setSpacing(7)
+        right=card_frame("panel");right.setMinimumWidth(300);rl=QVBoxLayout(right);rl.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize);rl.setContentsMargins(13,10,13,10);rl.setSpacing(7)
         rec_count=muted_label("当前记录",11);rl.addWidget(rec_count)
-        items=QListWidget();items.setObjectName("galaxyRecords");items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);items.setTextElideMode(Qt.TextElideMode.ElideRight);items.setToolTip("筛选、搜索或点星球定位；敏感记忆不会绘入星海。");rl.addWidget(items,2)
-        rl.addWidget(label("记忆详情",13,True));status=label("选择一颗星",10);status.setObjectName("statusPill");rl.addWidget(status,0,Qt.AlignmentFlag.AlignLeft)
-        detail=QTextEdit();detail.setReadOnly(True);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
+        items=QListWidget();items.setObjectName("galaxyRecords");items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);items.setTextElideMode(Qt.TextElideMode.ElideRight);items.setToolTip("筛选、搜索或点星球定位；敏感记忆不会绘入星海。");items.setMinimumHeight(82);items.setMaximumHeight(135);rl.addWidget(items,1)
+        rl.addWidget(label("记忆详情",13,True));status=label("选择一颗星",10);status.setObjectName("statusPill");status.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred);rl.addWidget(status)
+        detail=QTextEdit();detail.setObjectName("galaxyDetail");detail.setReadOnly(True);detail.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth);detail.setMinimumHeight(104);detail.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
+        footer=card_frame("panel");footer_layout=QVBoxLayout(footer);footer_layout.setContentsMargins(9,7,9,7);footer_layout.setSpacing(6)
         tiers=QComboBox();tiers.addItem("普通记忆","ordinary");tiers.addItem("重要记忆","important");tiers.addItem("核心记忆","core")
-        edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");edit_tier.addWidget(apply_mark);rl.addLayout(edit_tier)
-        source_btn=button("查看原始来源");source_btn.setEnabled(False);rl.addWidget(source_btn)
-        cancel_followup=button("不再回访这件事");cancel_followup.setObjectName("galaxyCancelFollowup");cancel_followup.setEnabled(False);rl.addWidget(cancel_followup)
-        split.addWidget(right);split.setSizes([930,330]);split.setStretchFactor(0,1)
+        edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");edit_tier.addWidget(apply_mark);footer_layout.addLayout(edit_tier)
+        source_btn=button("查看原始来源");source_btn.setObjectName("galaxySource");source_btn.setEnabled(False);footer_layout.addWidget(source_btn)
+        cancel_followup=button("不再回访这件事");cancel_followup.setObjectName("galaxyCancelFollowup");cancel_followup.setEnabled(False);footer_layout.addWidget(cancel_followup)
+        details_scroll=QScrollArea();details_scroll.setObjectName("galaxyDetailsScroll");details_scroll.setWidgetResizable(True);details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);details_scroll.setMinimumWidth(330);details_scroll.setWidget(right)
+        side=QWidget();side.setMinimumWidth(345);side_layout=QVBoxLayout(side);side_layout.setContentsMargins(0,0,0,0);side_layout.setSpacing(6);side_layout.addWidget(details_scroll,1);side_layout.addWidget(footer)
+        split.addWidget(side);split.setSizes([920,375]);split.setStretchFactor(0,1);split.setStretchFactor(1,0)
         timeline=QHBoxLayout();tl=muted_label("时间回放",10);timeline.addWidget(tl);slider=QSlider(Qt.Orientation.Horizontal);slider.setObjectName("galaxyTimeline");timeline.addWidget(slider,1)
         playback=button("时间回放");timeline.addWidget(playback);lay.addLayout(timeline)
         bottom=QHBoxLayout()
@@ -753,13 +806,16 @@ class V2Window(QMainWindow):
             q=muted_label(text,9);q.setStyleSheet("color:"+ (color if self.colors is DARK else self.colors["muted"])+";font-size:12px;");bottom.addWidget(q)
         bottom.addStretch();rotate_btn=button("开始旋转");bottom.addWidget(rotate_btn);bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
         state={"mems":[],"archive":[],"tiers":{},"recalled":set(),"revision":None,"signature":None,"last_row":None,"selected":None,"filtered":{},"raw_filtered":{},"timeline":[],"followups":{},"followup_enabled":False}
+        def replay_index(value=None):
+            value=slider.value() if value is None else value
+            return min(len(state["timeline"]),round(value*len(state["timeline"])/max(1,slider.maximum())))
         def paint_details(mid):
             state["selected"]=mid;cancel_followup.setEnabled(False)
             if mid in state["raw_filtered"]:
                 raw=state["raw_filtered"][mid];graph.select_archive(mid)
-                status.setText("普通原始记录 · "+("用户" if raw["role"]=="user" else "伙伴"))
-                detail.setPlainText(raw["text"]+"\n\n会话："+raw["conversation"]+"\n时间："+raw["timestamp"]+"\n原始记录不等于已确认的长期事实。")
-                source_btn.setEnabled(False);tiers.setEnabled(False);apply_mark.setEnabled(False);return
+                status.setText("原始聊天 · "+("用户" if raw["role"]=="user" else "伙伴"))
+                detail.setPlainText(raw["text"]+"\n\n会话："+raw["conversation"]+"\n时间："+raw["timestamp"]+"\n原始记录仅供回看。只有已确认记忆才能标记层级；原始记录没有事件回访。")
+                source_btn.setEnabled(True);tiers.setEnabled(False);apply_mark.setEnabled(False);apply_mark.setToolTip("原始聊天不是已确认记忆，不能直接提升层级。");cancel_followup.setToolTip("原始聊天没有事件回访。");return
             m=state["filtered"].get(mid)
             if not m:
                 state["selected"]=None;detail.clear();status.setText("选择一颗星")
@@ -789,12 +845,16 @@ class V2Window(QMainWindow):
                     except (ValueError,TypeError):pass
                 cancel_followup.setEnabled(m.status=="confirmed" and not m.sensitive and m.event_state=="open" and (not f or fstate in ("pending","queued")))
             detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context+meta)
-            source_btn.setEnabled(bool(m.source_ids));editable=m.status=="confirmed" and not m.sensitive
+            apply_mark.setToolTip("只能标记已确认的非敏感记忆。");cancel_followup.setToolTip("仅可撤销仍有效的事件回访。");source_btn.setEnabled(bool(m.source_ids));editable=m.status=="confirmed" and not m.sensitive
             tiers.setEnabled(editable);apply_mark.setEnabled(editable);tiers.setCurrentIndex(tiers.findData(tag))
         def selected(item):paint_details(item.data(ROLE) if item else None)
         def show_sources():
             mid=state["selected"]
-            if not mid or mid.startswith("archive:"):return
+            if not mid:return
+            if mid in state["raw_filtered"]:
+                raw=state["raw_filtered"][mid]
+                srcs=QDialog(d);srcs.setWindowTitle("原始聊天记录");srcs.resize(580,410);sl=QVBoxLayout(srcs)
+                sl.addWidget(label(raw["conversation"],14,True));body=QTextEdit();body.setReadOnly(True);body.setPlainText(raw["timestamp"]+"\n\n"+raw["text"]);sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec();return
             try:rows=self.w.memory_source_messages(scope,mid)
             except KeyError:note(d,"记录已变化","请重新打开星海确认当前状态。");return
             if not rows:note(d,"来源说明","该记录可能来自手动添加或旧版导入，当前没有可解析的原始用户消息。");return
@@ -814,15 +874,18 @@ class V2Window(QMainWindow):
             try:self.w.set_memory_tier(scope,mid,tiers.currentData());refresh(True);self.refresh_memory()
             except (KeyError,ValueError) as e:note(d,"无法标记",str(e))
         apply_mark.clicked.connect(mark)
-        def populate(*_):
+        def populate(*_,preview=False):
             q=search.text().strip().casefold();kind=kinds.currentData();mode=states.currentData();old=state["selected"];recent=state["recalled"]
-            allowed=set(state["timeline"][:slider.value()])
+            allowed=set(state["timeline"] if preview else state["timeline"][:replay_index()])
             def mem_match(m):
                 tag=state["tiers"].get(m.id,"ordinary")
                 f=state["followups"].get(m.id,{}).get("state","")
                 return m.id in allowed and (not q or q in m.text.casefold()) and (kind=="all" or kind=="episode" and m.kind=="episode" or memory_group(m)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode or mode==tag or mode=="followup_pending" and f in ("pending","queued") or mode=="followup_closed" and f in ("delivered","cancelled","expired","unknown"))
             matches=[m for m in state["mems"] if mem_match(m)]
             raw=[m for m in state["archive"] if m["id"] in allowed and kind in ("all","archive") and mode in ("all","archive") and (not q or q in (m["text"]+" "+m["conversation"]).casefold())]
+            if preview:
+                graph.set_records(matches,recent,state["tiers"],[mid for mid,f in state["followups"].items() if f["state"] in ("pending","queued") and state["followup_enabled"]]);graph.set_archive(raw)
+                graph.set_replay_ids(set(state["timeline"][:replay_index()]));return
             state["filtered"]={m.id:m for m in matches};state["raw_filtered"]={m["id"]:m for m in raw}
             items.blockSignals(True);items.clear();idx=None
             # Search/filter all records, but cap list widgets on low-spec PCs.
@@ -843,7 +906,7 @@ class V2Window(QMainWindow):
                     if m["id"]==old:idx=items.count()-1
             graph.set_records(matches,recent,state["tiers"],[mid for mid,f in state["followups"].items() if f["state"] in ("pending","queued") and state["followup_enabled"]]);graph.set_archive(raw)
             rec_count.setText(f"记忆 {len(matches)} 条  ·  原始星点 {len(raw)}"+(" · 列表最多500条，搜索完整范围" if len(matches)>500 or len(raw)>500 else ""))
-            tl.setText(f"时间回放 {slider.value()}/{len(state['timeline'])}")
+            tl.setText(f"时间回放 {replay_index()}/{len(state['timeline'])}")
             if idx is None and items.count() and old not in state["raw_filtered"]:
                 idx=next((i for i in range(items.count()) if items.item(i).data(ROLE) in recent),0)
             items.setCurrentRow(idx if idx is not None else -1);items.blockSignals(False)
@@ -856,13 +919,19 @@ class V2Window(QMainWindow):
             try:
                 rev=self.w.memory_revision(scope);context=tuple(self.w.latest_context_evidence(scope));last=self.w.observatory_last_row(scope)
                 followups=followup_projection(self.w,scope);enabled=bool(self.w.option("proactive",False))
+                if (slider.isSliderDown() or playback_timer.isActive()) and not force:return
                 if not force and rev==state["revision"] and context==state["signature"] and last==state["last_row"] and followups==state["followups"] and enabled==state["followup_enabled"]:return
-                was_latest=slider.value()==slider.maximum()
+                was_latest=slider.value()==slider.maximum();old_index=replay_index()
                 state.update(mems=self.w.list_memories(scope,include_superseded=True),archive=self.w.observatory_archive(scope),tiers=self.w.memory_tiers(scope),revision=rev,signature=context,last_row=last,followups=followups,followup_enabled=enabled)
                 visible_ids={m.id for m in state["mems"] if not m.sensitive and m.status=="confirmed"};state["recalled"]=set(context)&visible_ids
                 timeline=sorted([(datekey(m.timestamp),m.id) for m in state["mems"]]+[(datekey(m["timestamp"]),m["id"]) for m in state["archive"]],key=lambda x:(x[0],x[1]))
                 state["timeline"]=[i for _,i in timeline]
-                slider.blockSignals(True);slider.setRange(0,len(timeline));slider.setValue(len(timeline) if was_latest or force else min(slider.value(),len(timeline)));slider.blockSignals(False)
+                slider.blockSignals(True)
+                resolution=max(1000,len(timeline)*8) if timeline else 0
+                slider.setRange(0,resolution);slider.setSingleStep(max(1,round(resolution/max(1,len(timeline)))))
+                slider.setPageStep(max(1,resolution//10))
+                slider.setValue(resolution if was_latest or force else round(min(old_index,len(timeline))*resolution/max(1,len(timeline))))
+                slider.blockSignals(False)
                 counts=(len(state["archive"]),sum(v=="important" for v in state["tiers"].values()),sum(v=="core" for v in state["tiers"].values()),len(state["recalled"]))
                 for w,n in zip(indicators,counts):w.setText(str(n))
                 populate()
@@ -871,26 +940,38 @@ class V2Window(QMainWindow):
             for n in range(items.count()):
                 if items.item(n).data(ROLE)==mid:items.setCurrentRow(n);return
             paint_details(mid)
-        search.textChanged.connect(populate);kinds.currentIndexChanged.connect(populate);states.currentIndexChanged.connect(populate);slider.valueChanged.connect(populate)
+        search.textChanged.connect(populate);kinds.currentIndexChanged.connect(populate);states.currentIndexChanged.connect(populate)
+        # Keep drag position and count live; expensive list repopulation is deferred until release.
+        def preview_replay(value):
+            tl.setText(f"时间回放 {replay_index(value)}/{len(state['timeline'])}")
+            if slider.isSliderDown() or playback_timer.isActive():graph.set_replay_ids(set(state["timeline"][:replay_index(value)]))
+            else:graph.set_replay_ids(None);populate()
+        slider.sliderPressed.connect(lambda:populate(preview=True))
+        slider.valueChanged.connect(preview_replay)
+        slider.sliderReleased.connect(lambda:(graph.set_replay_ids(None),populate()))
         items.currentItemChanged.connect(lambda i,o:selected(i));graph.picked.connect(pick);graph.archive_picked.connect(pick)
-        playback_timer=QTimer(d);playback_timer.setInterval(90)
+        playback_timer=QTimer(d);playback_timer.setTimerType(Qt.TimerType.PreciseTimer);playback_timer.setInterval(55)
         def step():
-            if slider.value()>=slider.maximum():playback_timer.stop();playback.setText("时间回放");return
+            if slider.value()>=slider.maximum():playback_timer.stop();graph.set_replay_ids(None);populate();playback.setText("时间回放");return
             slider.setValue(min(slider.maximum(),slider.value()+max(1,slider.maximum()//100)))
         playback_timer.timeout.connect(step)
         def play():
-            if playback_timer.isActive():playback_timer.stop();playback.setText("继续回放");return
+            if playback_timer.isActive():playback_timer.stop();graph.set_replay_ids(None);populate();playback.setText("继续回放");return
             if slider.value()>=slider.maximum():slider.setValue(0)
-            playback_timer.start();playback.setText("暂停回放")
+            populate(preview=True);playback_timer.start();playback.setText("暂停回放")
         playback.clicked.connect(play)
-        orbit=QTimer(d);orbit.setInterval(70)
+        def interrupt_play():
+            if playback_timer.isActive():playback_timer.stop();playback.setText("继续回放")
+        slider.sliderPressed.connect(interrupt_play)
+        orbit=QTimer(d);orbit.setTimerType(Qt.TimerType.PreciseTimer);orbit.setInterval(16);last_spin=[0.0]
         def spin():
-            if graph._press is None:graph.yaw+=.009;graph.update()
+            if graph._press is None:
+                now=time.monotonic();graph.yaw+=min(.05,now-last_spin[0])*.18;last_spin[0]=now;graph.update()
             else:orbit.stop();rotate_btn.setText("开始旋转")
         orbit.timeout.connect(spin)
         def toggle_orbit():
             if orbit.isActive():orbit.stop();rotate_btn.setText("开始旋转")
-            else:orbit.start();rotate_btn.setText("暂停旋转")
+            else:last_spin[0]=time.monotonic();orbit.start();rotate_btn.setText("暂停旋转")
         rotate_btn.clicked.connect(toggle_orbit)
         timer=QTimer(d);timer.timeout.connect(refresh);timer.start(1600);refresh(True)
         d.exec();timer.stop();playback_timer.stop();orbit.stop()
@@ -1004,7 +1085,7 @@ class V2Window(QMainWindow):
                 if not confirm(self,"启用模型服务","将当前消息、必要历史、角色设定及相关已确认记忆发送至你填写的 API 地址，可能收费。密钥仅本次运行保留；是否确认？"):return
                 config=replace(config,consent=True)
             self.demo=d.demo.isChecked();self.config=config
-            for k,v in {"endpoint":d.url.text().strip(),"model":d.model.text().strip(),"max_tokens":d.max_tok.value(),"proactive":d.proactive.isChecked(),"quiet_start":d.quiet1.value(),"quiet_end":d.quiet2.value(),"daily_limit":d.cap.value(),"pet":d.pet.isChecked(),"reduced_motion":d.motion.isChecked(),"tray":d.tray.isChecked(),"voice":d.voice.isChecked()}.items():self.w.set_option(k,v)
+            for k,v in {"endpoint":d.url.text().strip(),"model":d.model.text().strip(),"max_tokens":d.max_tok.value(),"proactive":d.proactive.isChecked(),"quiet_start":d.quiet1.value(),"quiet_end":d.quiet2.value(),"daily_limit":d.cap.value(),"pet":d.pet.isChecked(),"natural_pacing":d.pace.isChecked(),"reduced_motion":d.motion.isChecked(),"tray":d.tray.isChecked(),"voice":d.voice.isChecked()}.items():self.w.set_option(k,v)
             self.pet.low_motion=d.motion.isChecked();self.pet.setVisible(d.pet.isChecked());self.refresh_all()
         except Exception as e:note(self,"配置无效",str(e))
     def toggle_pet(self):
@@ -1022,7 +1103,7 @@ class V2Window(QMainWindow):
             tid,current=self.w.begin(self.scope,text)
         except Exception as e:note(self,"发送失败",str(e));return
         self.input.clear();self.status.setText("正在生成…");self.worker_scope=self.scope;self.preview_text=""
-        self.worker=ProviderWorker(self.service,self.scope,tid,current,self.config,self.demo)
+        self.worker=ProviderWorker(self.service,self.scope,tid,current,self.config,self.demo,bool(self.w.option("natural_pacing",True)))
         self.worker.preview.connect(self.on_preview);self.worker.result.connect(self.on_result);self.worker.error.connect(self.on_error);self.worker.cancelled.connect(self.on_cancel);self.worker.finished.connect(self.on_finished)
         self.pet.set_state("working");self.update_status();self.refresh_chat();self.worker.start()
     def stop(self):

@@ -82,14 +82,14 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
     if turn.role_interests:prefix+="\n这些角色关注方向来自本地已完成的探索记录，仅在话题相关或用户询问时自然使用，不代表真实人类经历；不编造阅读的文章或浏览行为。禁止把角色方向当作用户喜好。"
     if active(c):
-        prefix+="\n日常语感：先对具体细节给出自己的反应；短句可分行，别套客服总结、每轮问句或硬凑口癖。普通闲聊不是答题；认真求助则完整作答。"
+        prefix+="\n日常语感：先对具体细节给出自己的反应；通常直接一段话，只有确实是独立的补充想法时才另起空行；别套客服总结、每轮问句或硬凑口癖。普通闲聊不是答题；认真求助则完整作答。"
     if decision.category=="initiative":
         # Use a topic seed, not a scripted joke, and vary it deterministically
         # without a further call or persisting a false autobiographical event.
         import hashlib
         seeds=("日常物品的荒唐设计","虚构小动物的奇怪职业","游戏里的反常规则","生活中不合理的小习惯","假想城市的新发明","一个意外但合理的冷知识式假设")
         idx=int(hashlib.sha256(turn.turn_id.encode()).hexdigest()[:8],16)%len(seeds)
-        prefix+="\n用户把选题交给你：直接引入新话题，用两句完整陈述、不复用旧梗。随机选题方向（可自行换）："+seeds[idx]+"；自行创造具体内容，不把想象写成真实经历。"
+        prefix+="\n用户把选题交给你：直接引入新话题，具体展开即可，按自然语义决定长短、不复用旧梗。随机选题方向（可自行换）："+seeds[idx]+"；自行创造具体内容，不把想象写成真实经历。"
     direction=decision.instruction
     if topic_cut(turn.current.text) is not None:direction+='用户明确切换话题，只接其新话题，不复述、联想或追问刚才的事。'
     if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话决策：'+direction

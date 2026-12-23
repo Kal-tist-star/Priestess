@@ -3,7 +3,7 @@ import json,os,tempfile,unittest
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 try:
- from PyQt6.QtWidgets import QApplication,QLineEdit,QComboBox,QListWidget,QSlider
+ from PyQt6.QtWidgets import QApplication,QLineEdit,QComboBox,QListWidget,QSlider,QPushButton,QTextEdit
  from PyQt6.QtCore import Qt,QPoint,QTimer
  from PyQt6.QtTest import QTest
  from src.gui.v2_galaxy import GalaxyCanvas,MAX_STARS
@@ -71,6 +71,20 @@ class GalaxyTests(unittest.TestCase):
        slider=dialog.findChild(QSlider,"galaxyTimeline")
        slider.setValue(0);self.app.processEvents();self.assertFalse(canvas.records);self.assertFalse(canvas.archive)
        slider.setValue(slider.maximum());self.app.processEvents();self.assertEqual(len(canvas.records),2);self.assertEqual(len(canvas.archive),4)
+       rows=dialog.findChild(QListWidget,"galaxyRecords");count=rows.count()
+       slider.setSliderDown(True);slider.setValue(0);self.app.processEvents()
+       self.assertEqual(rows.count(),count);self.assertEqual(canvas._replay_ids,set())
+       slider.setSliderDown(False);self.app.processEvents();self.assertEqual(rows.count(),0)
+       slider.setValue(slider.maximum());kind.setCurrentIndex(kind.findData("archive"));self.app.processEvents()
+       self.assertTrue(rows.count());rows.setCurrentRow(0)
+       source=dialog.findChild(QPushButton,"galaxySource");self.assertTrue(source.isEnabled())
+       detail=dialog.findChild(QTextEdit,"galaxyDetail");self.assertIn("只有已确认记忆",detail.toPlainText())
+       self.assertTrue(source.isVisibleTo(dialog))
+       def close_source():
+        src=self.app.activeModalWidget()
+        if src and src is not dialog:src.reject()
+       QTimer.singleShot(30,close_source);QTest.mouseClick(source,Qt.MouseButton.LeftButton)
+
       except Exception as e:errors.append(e)
       finally:
        if dialog:dialog.reject()
