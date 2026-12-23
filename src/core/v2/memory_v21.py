@@ -102,6 +102,34 @@ def _date_plus(value,n):
     try:return (date.fromisoformat(value)+timedelta(days=n)).isoformat()
     except (ValueError,OverflowError):return ""
 
+# Explicit preferences have a polarity separate from their object. This keeps
+# "喜欢喝桂花乌龙" and "不喜欢桂花乌龙" as corrections of the same thing.
+_PREF_VERB=r"最喜欢|很喜欢|不喜欢|讨厌|不爱吃|爱吃|不爱|喜欢"
+_PREF_DIRECT=re.compile(rf"(?:其实)?我(?:现在|以后|最近|已经|一直|平时)?(?:开始|更)?({_PREF_VERB})([^。！？；，,]{{1,40}})")
+_PREF_ELLIPTIC=re.compile(rf"({_PREF_VERB})([^。！？；，,]{{1,40}})")
+_PREF_REVERSE=re.compile(rf"([^。！？；，,]{{1,35}})我(?:现在|以后|已经|最近)(?:更)?({_PREF_VERB})(?:了)?")
+_PROJECT_FACT=re.compile(r"(?:其实)?我(?:刚刚|刚|今天|最近|已经)?(?:做完了?|完成了?|开发完了?|做了|开发了)(?:一个|一款|个)?[^。！？；，,]{2,40}(?:软件|小程序|应用|程序|项目|[Aa][Pp][Pp])")
+_PROJECT_DETAIL=re.compile(r"(?:按钮|界面|功能|配色|布局|页面|主题|交互)[^。！？；，,]{1,45}")
+def preference_detail(text,*,allow_elliptic=False):
+    text=text.strip(" ！!。")
+    if sensitive_text(text) or _UNCERTAIN.search(text) or re.search(r"[？?「」『』“”]",text):return None
+    match=_PREF_DIRECT.fullmatch(text)
+    if not match and allow_elliptic:match=_PREF_ELLIPTIC.fullmatch(text)
+    if match:verb,target=match.groups()
+    else:
+        match=_PREF_REVERSE.fullmatch(text)
+        if not match:return None
+        target,verb=match.groups()
+    target=target.strip().removesuffix("了")
+    # Normalize only the explicit consumption verbs on the object; do not
+    # guess synonyms or merge different objects.
+    target=re.sub(r"^(?:喝|吃)(?=.+$)","",target).strip()
+    if not target:return None
+    return ("不喜欢" if verb.startswith("不") or verb=="讨厌" else "喜欢",target)
+def _preference_item(text,*,allow_elliptic=False):
+    detail=preference_detail(text,allow_elliptic=allow_elliptic)
+    return Item(text,"preference","confirmed","preference:"+detail[1].casefold()) if detail else None
+
 def collect(text,at_iso):
     """A small bounded evidence extractor: user text, never assistant inference."""
     text=text.strip()
@@ -109,25 +137,42 @@ def collect(text,at_iso):
     # Existing user-requested explicit memory contract (including sensitive marked
     # unverified). Never automatically harvest sensitive text from other clauses.
     if re.match(r"^(?:请)?记住",text):
-        return [Item(c.text,c.kind,c.status,c.fact_key,c.sensitive or sensitive_text(c.text)) for c in extract(text)]
+        result=[]
+        for c in extract(text):
+            pref=_preference_item(c.text) if c.status=="confirmed" and not c.sensitive else None
+            result.append(pref or Item(c.text,c.kind,c.status,c.fact_key,c.sensitive or sensitive_text(c.text)))
+        return result
     if sensitive_text(text) or _UNCERTAIN.search(text) or re.search(r"[“”「」『』]",text): return []
     at=time_of(at_iso)
     out=[]
-    # Preserve exact source clauses; don't silently turn temporary intent into durable taste.
-    for clause in re.split(r"[。；;\n，,]+",text):
-        clause=clause.strip(" ！!")
+    # Preserve exact source clauses. A subjectless preference may inherit
+    # the first person only from the immediately preceding comma-linked
+    # personal preference, never from a third party or a different sentence.
+    clauses=list(re.finditer(r"([^。；;\n，,]+)([。；;\n，,]*)",text))
+    preceding_preference=False
+    skip_detail=False
+    for i,part in enumerate(clauses):
+        clause=part[1].strip(" ！!")
+        comma_link=bool(part[2] and re.fullmatch(r"[，,]+",part[2]))
+        allow=preceding_preference;preceding_preference=False
+        if skip_detail:
+            skip_detail=False;continue
         if not clause or UNSAFE_SOURCE.match(clause) or re.search(r"(?:^|今天|明天|后天|昨天|前天|最近|刚刚|下周|本周|这周)(?:我(?:的)?)?(?:朋友|同学|同事|室友|家人|老师|哥哥|姐姐|弟弟|妹妹|他们|他|她)",clause):continue
         cs=extract(clause)
-        # Support explicit reversed-word-order preferences with stable object.
-        reversed_pref=re.fullmatch(r"([^。！？；，,]{1,35})我(?:现在|以后|已经|最近)(更喜欢|喜欢|不喜欢|讨厌|不爱吃|爱吃)(?:了)?",clause)
-        if reversed_pref:
-            target=reversed_pref.group(1).strip()
-            out.append(Item(clause,'preference','confirmed','preference:'+target.casefold()))
+        pref=_preference_item(clause,allow_elliptic=allow)
+        if pref:
+            out.append(pref);preceding_preference=comma_link
             continue
-        cs2=re.fullmatch(r"我(?:现在|以后|最近|已经|一直)?(?:开始|更)?(喜欢|不喜欢|讨厌|最喜欢|不爱吃|爱吃)([^。！？；，,]{1,40})",clause)
-        if cs2:
-            target=re.sub(r"了$","",cs2.group(2)).strip()
-            if target:out.append(Item(clause,'preference','confirmed','preference:'+target.casefold()))
+        # Narrow, first-person finished project; if one adjacent explicit
+        # feature detail follows in the same sentence, keep that literal
+        # source too. No inferred fact, temporary emotion or third-party data.
+        if _PROJECT_FACT.fullmatch(clause):
+            value=clause
+            if comma_link and i+1<len(clauses):
+                nxt=clauses[i+1][1].strip(" ！!")
+                if _PROJECT_DETAIL.fullmatch(nxt) and not sensitive_text(nxt):
+                    value=clause+part[2]+nxt;skip_detail=True
+            out.append(Item(value,'fact','confirmed'))
             continue
         # Literal, recurring routines are user-reported facts. Never infer
         # a calendar commitment or schedule an action from a routine.
@@ -231,6 +276,16 @@ def submit_items(w,db,scope,source_id,source_at,text,items):
         if item.fact_key:
             linked=db.execute("SELECT m.* FROM v2_fact_index f JOIN memories m ON m.id=f.memory_id AND m.character_id=f.character_id AND m.contact_id=f.contact_id WHERE f.character_id=? AND f.contact_id=? AND f.fact_key=?",(scope.character_id,scope.contact_id,item.fact_key)).fetchone()
             if linked and linked["status"]=="confirmed":previous=linked
+            elif item.kind=="preference" and item.fact_key.startswith("preference:"):
+                detail=preference_detail(item.text,allow_elliptic=True)
+                if detail:
+                    for row in db.execute("""SELECT * FROM memories WHERE character_id=? AND contact_id=? AND status='confirmed'
+                        AND sensitive=0 AND origin='user' AND kind IN ('preference','fact')
+                        AND instr(text,?)>0 ORDER BY updated_at DESC LIMIT 40""",
+                        (scope.character_id,scope.contact_id,detail[1])):
+                        old_detail=preference_detail(row["text"],allow_elliptic=row["kind"]=="preference")
+                        if old_detail and old_detail[1].casefold()==detail[1].casefold() and old_detail[0]!=detail[0]:
+                            previous=row;break
         if previous:
             # If recovering posts out of order, never replace newer, authoritative speech.
             prev_at=db.execute("SELECT source_at FROM v21_memory_meta WHERE memory_id=?",(previous["id"],)).fetchone()
@@ -273,6 +328,22 @@ def rank_v21(query,rows,at,limit=5,embedder=None,history=()):
     q=(_terms(query)-GENERIC)
     qtopics=topics(query)
     pquery=bool(PREF_Q.search(query))
+    # Generic polarity-specific recall: prefer matching confirmed tastes;
+    # if none exist keep the opposite as evidence, clearly labelled in the
+    # context rather than fabricate an answer. Specific-object recall is
+    # unchanged, and boundaries are not treated as food/taste preferences.
+    generic_pref=re.search(r"(不喜欢|讨厌|不爱吃|喜欢|偏好|爱好|爱吃)(?:喝|吃|做|的)?(?:什么|哪些|啥|哪种)",query)
+    guess_drink=bool(re.search(r"猜.{0,12}(?:买|喝|点|选).{0,10}(?:什么|啥)",query) and
+                     any(re.search(r"杯|饮料|喝",m.text) for m in history[-4:] if m.role=="user"))
+    if (generic_pref or guess_drink) and not re.search(r"喜欢(?:和|及|、|又)不喜欢",query):
+        polarity="不喜欢" if generic_pref and generic_pref[1] in ("不喜欢","讨厌","不爱吃") else "喜欢"
+        matching=[r for r in rows if r["kind"] in {"preference","fact"} and
+                  (d:=preference_detail(r["text"],allow_elliptic=r["kind"]=="preference")) and d[0]==polarity
+                  and (not guess_drink or bool(re.search(r"喝|饮料|茶|咖啡|果汁|牛奶|可乐",r["text"])))]
+        if matching:
+            keep={r["id"] for r in matching}
+            rows=[r for r in rows if r["id"] in keep]
+            pquery=True
     qdate=parse_date(query,at)
     short=bool(STATUS_SHORT.fullmatch(query.strip()))
     # A short result can link to exactly one current pending event, but that
@@ -292,10 +363,10 @@ def rank_v21(query,rows,at,limit=5,embedder=None,history=()):
         topic_match=bool(row.get("topic") and row["topic"] in qtopics)
         # With an explicit topic, a conflicting known event topic cannot enter.
         if qtopics and row.get("topic") and not topic_match:continue
-        if not (matches or topic_match or (pquery and row["kind"]=="preference")):continue
+        if not (matches or topic_match or (pquery and (row["kind"]=="preference" or (row["kind"]=="fact" and preference_detail(row["text"]))))):continue
         relevance=sum(1.0+min(4,len(term))*.1 for term in matches)
         if topic_match:relevance+=4.0
-        if pquery and row["kind"]=="preference":relevance+=2
+        if pquery and (row["kind"]=="preference" or (row["kind"]=="fact" and preference_detail(row["text"]))):relevance+=2
         if qdate and row.get("event_date"):
             if row["event_date"]==qdate:relevance+=2.0
             elif RECALL_Q.search(query) and topic_match:relevance*=.6

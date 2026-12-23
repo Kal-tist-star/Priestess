@@ -223,6 +223,41 @@ class V21Memory(unittest.TestCase):
                 rows.append((f"fixture-{i}",self.s.character_id,self.s.contact_id,txt,json.dumps([f"synthetic-{i}"]),"fact","user","confirmed",0,(T+timedelta(days=10)).isoformat(),(T+timedelta(days=10)).isoformat(),None,hashlib.sha256(txt.encode()).hexdigest()))
             db.executemany("INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",rows)
         self.assertIn("我喜欢星际观测",[m.text for m in self.w.retrieve(self.s,"星际观测",at=T+timedelta(days=11))])
+    def test_real_baseline_elliptic_preference_correction(self):
+        self.send("记住：我喜欢喝桂花乌龙",at=T)
+        self.send("不对，刚才说错了，我喜欢喝茉莉花茶，不喜欢桂花乌龙",at=T+timedelta(minutes=1))
+        next_scope=self.w.new_conversation(self.c.character_id)
+        tastes=self.w.retrieve(next_scope,"我之前跟你说过我喜欢喝什么吗",at=T+timedelta(minutes=2))
+        self.assertEqual([e.text for e in tastes],["我喜欢喝茉莉花茶"])
+        self.assertEqual([e.text for e in self.w.retrieve(next_scope,"我不喜欢喝什么",at=T)],["不喜欢桂花乌龙"])
+        self.assertEqual([e.text for e in self.w.retrieve(next_scope,"桂花乌龙",at=T)],["不喜欢桂花乌龙"])
+        current=Message("user","我喜欢喝什么","query",created_at=T.isoformat())
+        system=assemble(TurnContext(next_scope,"turn",self.c,current,memories=tuple(tastes)),assess(current)).system
+        self.assertIn('"偏好方向":"喜欢"',system)
+        self.assertNotIn("桂花乌龙",system)
+        recent=(Message("user","雨停了，我去买了杯热的","recent",created_at=T.isoformat()),)
+        guess=self.w.retrieve(next_scope,"你猜我买的什么？",at=T,history=recent)
+        self.assertEqual([m.text for m in guess],["我喜欢喝茉莉花茶"])
+        self.assertTrue(any(e.status=="superseded" and e.text=="我喜欢喝桂花乌龙" for e in self.w.list_memories(self.s,include_superseded=True)))
+        self.assertFalse(collect("我朋友喜欢茶，不喜欢咖啡",T.isoformat()))
+        self.assertEqual(len(collect("我喜欢茶。不喜欢咖啡",T.isoformat())),1)
+    def test_fix_legacy_remember_preference_stored_as_fact(self):
+        self.send("记住：我喜欢喝桂花乌龙",at=T)
+        old=self.w.list_memories(self.s)[0]
+        with self.w.connect() as db:
+            db.execute("UPDATE memories SET kind='fact' WHERE id=?",(old.id,))
+            db.execute("DELETE FROM v2_fact_index WHERE memory_id=?",(old.id,))
+        self.send("我不喜欢桂花乌龙",at=T+timedelta(minutes=1))
+        self.assertEqual([m.text for m in self.w.retrieve(self.s,"桂花乌龙",at=T)],["我不喜欢桂花乌龙"])
+    def test_user_project_literal_recall_and_privacy(self):
+        words="其实我刚做完一个番茄钟软件，按钮全是我瞎选的颜色"
+        self.send(words,at=T)
+        other_convo=self.w.new_conversation(self.c.character_id)
+        memories=self.w.retrieve(other_convo,"我那个软件最该改什么",at=T+timedelta(minutes=1))
+        self.assertEqual([m.text for m in memories],[words])
+        self.assertFalse(self.w.retrieve(self.w.new_conversation(self.c.character_id,"other"),"软件",at=T))
+        self.assertFalse(collect("我朋友刚做完一个番茄钟软件",T.isoformat()))
+        self.assertFalse(collect("我刚做完一个番茄钟软件，别保存",T.isoformat()))
     def test_holdout_dataset_frozen(self):
         p=Path(__file__).resolve().parents[1]/"eval/companion_v21/scenarios.json"
         import hashlib

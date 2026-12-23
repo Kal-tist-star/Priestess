@@ -51,7 +51,7 @@ class Cognition(unittest.TestCase):
                 return "下雨了，记得带伞。"
             cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
             with patch("src.core.v2.runtime.OpenAICompatible.complete",complete):
-                for text in ["我今天方案被退回","别安慰我了，陪我说两句就好","先不聊这个了，今天下雨了","雨还挺大的"]:
+                for text in ["我今天方案被退回","别安慰我了，陪我说两句就好","算了，不聊这个了，今天下雨了","雨还挺大的"]:
                     tid,msg=w.begin(s,text);svc.respond(s,tid,msg,config=cfg,demo=False)
             self.assertEqual(len(calls),3)
             for messages,system in calls[1:]:

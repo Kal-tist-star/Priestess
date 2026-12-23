@@ -22,6 +22,14 @@ def policy(t):
     return a,decide(t,a)
 
 class DialogueTests(unittest.TestCase):
+    def test_real_baseline_explicit_listening_and_distress(self):
+        t=turn("我刚被同学当众说作品烂，有点难受")
+        a,d=policy(t)
+        self.assertEqual(a.mode,"comfort")
+        t=turn("先别给我建议，我现在只是想说说")
+        a,d=policy(t)
+        self.assertEqual(a.mode,"listen")
+        self.assertEqual(d.question_limit,0)
     def test_suppresses_unsolicited_sleep_without_second_call(self):
         t=turn("你这个AI又摸鱼了吧");a,d=policy(t)
         self.assertFalse(d.show_clock);self.assertNotIn("02:40",clock_data(t,d));self.assertIn("作息",d.suppress_themes)
