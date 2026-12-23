@@ -2,7 +2,8 @@
 import json
 from dataclasses import dataclass
 from .domain import TurnContext, Appraisal
-from .speech_profiles import style_guidance,spicy_allowed
+from .speech_profiles import style_guidance,spicy_allowed,active,example_for
+from .voice_examples import illustration
 from .memory_v21 import time_of,preference_detail
 from .memory_semantics import address_detail,routine_detail,query_facets,evidence_facet
 from .cognition import GUIDANCE, META_GUIDANCE, continuity_guidance, topic_cut
@@ -78,6 +79,8 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
            "角色模拟心境":_clip(turn.simulated_mood,80),"本轮判断":app.mood,
            "置信度":app.confidence,"意图":app.intent}
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
+    if active(c):
+        prefix+="\n日常语感：先对具体细节给出自己的反应；短句可分行，别套客服总结、每轮问句或硬凑口癖。普通闲聊不是答题；认真求助则完整作答。"
     direction=decision.instruction
     if topic_cut(turn.current.text) is not None:direction+='用户明确切换话题，只接其新话题，不复述、联想或追问刚才的事。'
     if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话决策：'+direction
@@ -119,11 +122,19 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
     # The core policy and relevant evidence are already present. Optional
     # style examples, supplementary continuity and meta suggestions may be
     # omitted rather than starving the model of its authoritative context.
-    style=style_guidance(turn,app)
+    style=style_guidance(turn,app,decision=decision,include_example=False)
+    sample=illustration(turn,app,decision,example_for(app.mode,turn.current.text,turn.relationship,c.teasing,spicy=spicy_allowed(turn,app))) if active(c) else ""
+    # Style example is independent of the verbose optional voice guidance; fit
+    # it after evidence and try concise style when the long block won't fit.
+    example_section="\n原创表达示意（仅学表达，不是记忆，不复读）："+sample if sample else ""
+    if example_section and len(system+example_section)<=MAX_SYSTEM_CHARS:system+=example_section
     legacy=GUIDANCE+continuity_guidance(turn,app)
     for title,body in (("角色专属表达",style),("对话协同",legacy),("可选候选",META_GUIDANCE if metadata else "")):
         section="\n"+title+"："+body
         if body and len(system+section)<=MAX_SYSTEM_CHARS:system+=section
+        elif title=="角色专属表达" and body:
+            compact="\n角色专属表达："+("轻松互怼可以尖锐反讽或少量自然粗口；不羞辱真实困境。" if decision.spicy else "按场景表达：认真时收起挖苦；不盲从、不为了人设硬接梗。")
+            if len(system+compact)<=MAX_SYSTEM_CHARS:system+=compact
     if len(system)>MAX_SYSTEM_CHARS:
         raise ValueError("角色资料超过上下文上限")
     # Keep the newest current user intact, only truncate older context by complete message.

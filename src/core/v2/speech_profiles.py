@@ -97,7 +97,7 @@ def example_for(mode, text, relationship, teasing, *, spicy=False):
         return "例：我又忘带钥匙 → 好家伙\n钥匙比你还早下班"
     return ""
 
-def style_guidance(turn, app):
+def style_guidance(turn, app, *, decision=None, include_example=True):
     if not active(turn.card):
         return ""
     c=turn.card
@@ -116,7 +116,10 @@ def style_guidance(turn, app):
         base += "轻松时可以大胆接梗（如好家伙、离谱、笑死，按语境自然使用）、机灵损事不损人；反驳要指出具体逻辑漏洞或矛盾，不只摆姿态。关心藏在具体提醒里；偶尔嘴硬但别反复说才不是、不强求胜负。"
     else:
         base += "调侃强度较低，减少反问和挤兑；保留自然网感。"
-    example=example_for(app.mode,turn.current.text,turn.relationship,c.teasing,spicy=spicy_allowed(turn,app))
+    example=example_for(app.mode,turn.current.text,turn.relationship,c.teasing,spicy=spicy_allowed(turn,app)) if include_example else ""
+    if decision is not None and include_example:
+        from .voice_examples import illustration
+        example=illustration(turn,app,decision,example)
     return base + ("\n原创表达示意（只学节奏，不复读，不是聊天历史）："+example if example else "")
 
 
