@@ -8,6 +8,7 @@ from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
 from .role_life import LifeEngine,direct_recall,share_text,valid_share
+from .reflection import ReflectionEngine
 from .speech_profiles import active, demo_reply, spicy_allowed
 from .memory_v21 import STATUS_SHORT,collect
 from .memory_reply import pure_memory_write,confirmed_recall
@@ -76,7 +77,7 @@ def parse_reminder(text,at):
 
 class CompanionService:
     def __init__(self,workspace):
-        self.w=workspace;self.scheduler=Scheduler(workspace);self.life=LifeEngine(workspace)
+        self.w=workspace;self.scheduler=Scheduler(workspace);self.life=LifeEngine(workspace);self.reflection=ReflectionEngine(workspace)
         self.w.recover_post()
     def respond(self,scope,tid,current,*,config=None,cancel=None,on_preview=None,demo=True):
         cancel=cancel or threading.Event()
@@ -97,7 +98,7 @@ class CompanionService:
         interests=()
         if self.life.settings(scope)[0]:
             interests=tuple(x["topic"] for x in sorted(self.life.profile(scope),key=lambda x:(-x["count"],-x["weight"],x["topic"])) if x["count"]>0 and x["weight"]>-2)[:3]
-        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope),role_interests=interests)
+        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope),role_interests=interests,role_reflections=self.reflection.context_views(scope,current.text))
         a=assess(current,history)
         if cut:
             a=assess(replace(current,text=cut),())
@@ -113,12 +114,17 @@ class CompanionService:
             address_ack=explicit_address_ack(turn) if a.mode!="support" else None
             recall=confirmed_recall(turn) if a.mode not in {"support","space"} else None
             reality=role_reality_reply(current.text,card) if a.mode!="support" and not demo else None
+            pause_reflect=bool(re.fullmatch(r"(?:请你|你)?(?:以后|先|暂时)?(?:别|不要|停止|关闭|暂停)(?:再)?(?:后台思考|自主思考|自动写日记|后台反思)[。！! ]*",current.text.strip()))
             pause_life=bool(re.fullmatch(r"(?:请你|你)?(?:以后|先|暂时)?(?:别|不要|停止|关闭)(?:再)?(?:主动探索|自动探索|自主探索|主动分享探索(?:结果|日志)?)[。！! ]*",current.text.strip()))
             life=direct_recall(self.life,scope,current.text) if a.mode not in {"support","space"} else None
             buffered=False
             if reality:
                 a=Appraisal("unknown","high","answer","answer",(current.source_id,),"explicit question about role reality")
                 r=TurnResult(reality,a,(),0,dialogue_mode="role_reality")
+            elif pause_reflect and a.mode!="support":
+                self.reflection.configure(scope,False,self.reflection.settings(scope)["limit"])
+                r=TurnResult("好，暂停后台模型思考。已写的角色日记保留。",a,(),0,dialogue_mode="reflection_pause")
+                buffered=True
             elif pause_life and a.mode!="support":
                 self.life.stop_sharing(scope)
                 r=TurnResult("好，暂停自主探索和分享。以前的探索日志还在，想恢复可以到探索日志里开启。",a,(),0,dialogue_mode="life_pause")

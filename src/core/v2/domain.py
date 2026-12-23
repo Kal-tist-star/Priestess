@@ -93,6 +93,7 @@ class TurnContext:
     timestamp: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
     dialogue_preferences: tuple[Evidence, ...] = ()
     role_interests: tuple[str, ...] = ()
+    role_reflections: tuple[dict, ...] = ()
     def __post_init__(self):
         if self.card.character_id != self.scope.character_id or self.current.role != "user":
             raise ValueError("role/scope mismatch")

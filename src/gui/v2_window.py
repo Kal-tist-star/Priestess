@@ -67,33 +67,42 @@ class ProviderWorker(QThread):
 
 class LifeWorker(QThread):
     result=pyqtSignal(object)
-    def __init__(self,life,scope,allow_network):
-        super().__init__();self.life=life;self.scope=scope;self.allow_network=allow_network;self.flag=threading.Event()
+    def __init__(self,life,scope,allow_network,reflection=None,config=None):
+        super().__init__();self.life=life;self.scope=scope;self.allow_network=allow_network;self.reflection=reflection;self.config=config;self.flag=threading.Event()
     def stop(self):self.flag.set()
     def run(self):
-        try:self.result.emit(self.life.run_one(self.scope,allow_network=self.allow_network,cancel=self.flag))
+        try:
+            entry=self.life.run_one(self.scope,allow_network=self.allow_network,cancel=self.flag)
+            reflection=self.reflection.run_one(self.scope,self.config,cancel=self.flag) if self.reflection and self.config and not self.flag.is_set() else None
+            self.result.emit(entry or reflection)
         except Exception:self.result.emit(None)
 
 class LifeDialog(QDialog):
     """Scoped, explicit controls: no network until opt-in, no model cost."""
     def __init__(self,parent,scope):
-        super().__init__(parent);self.parent_window=parent;self.scope=scope;self.life=parent.service.life
-        self.setWindowTitle("角色探索日志");self.resize(690,580)
+        super().__init__(parent);self.parent_window=parent;self.scope=scope;self.life=parent.service.life;self.reflection=parent.service.reflection
+        self.setWindowTitle("角色探索与日记");self.resize(780,680)
         l=QVBoxLayout(self)
         l.addWidget(label("她的探索日志",18,True))
         l.addWidget(muted_label("记录程序实际选取的本地思考卡或读取的公开标题，不是现实经历。每 3 小时最多 1 次、全应用每天最多 2 次；勿扰期间暂停。",10))
         enabled,online=self.life.settings(scope)
         self.enabled=QCheckBox("允许此角色自主探索");self.enabled.setChecked(enabled);l.addWidget(self.enabled)
-        self.online=QCheckBox("允许读取 NASA/JPL 公开 RSS（每日最多 1 次）");self.online.setChecked(online);l.addWidget(self.online)
-        l.addWidget(muted_label("只读取公开标题和链接，不使用聊天/记忆/密钥，不调用模型或发送第三方消息。离线演示时不联网。开启主动陪伴才会分享给你。",10))
+        self.online=QCheckBox("允许读取 NASA/JPL 公开内容（RSS 每日 1 次；反思正文最多 2 次）");self.online.setChecked(online);l.addWidget(self.online)
+        l.addWidget(muted_label("公开阅读只访问固定站点，不上传聊天/记忆/模型密钥。若另行授权反思，可读取有限正文并交给当前模型。离线演示时不联网。开启主动陪伴才会分享。",10))
         self.online.setEnabled(enabled);self.enabled.toggled.connect(self.online.setEnabled)
-        bar=QHBoxLayout();self.save_btn=button("保存探索设置",self.save);self.run_btn=button("探索一次",self.run_once)
+        reflected=self.reflection.settings(scope)
+        self.reflect=QCheckBox("允许后台 DeepSeek/已配置模型自主思考（额外 API 消耗）");self.reflect.setChecked(reflected["enabled"]);l.addWidget(self.reflect)
+        self.reflect.setEnabled(enabled);self.enabled.toggled.connect(self.reflect.setEnabled)
+        budgetrow=QHBoxLayout();budgetrow.addWidget(label("全应用反思日预算",10));self.budget=QSpinBox();self.budget.setRange(0,10);self.budget.setValue(reflected["limit"]);budgetrow.addWidget(self.budget)
+        self.usage=muted_label("",10);budgetrow.addWidget(self.usage,1);l.addLayout(budgetrow)
+        l.addWidget(muted_label("默认 3 次，最高 10 次；每次最多 350 输出 token，间隔至少 45 分钟。失败/中断也计入额度。只发送探索资料、角色风格档位和旧模拟观点；不发送私聊。",10))
+        bar=QHBoxLayout();self.save_btn=button("保存探索设置",self.save);self.run_btn=button("探索 / 思考一次",self.run_once)
         bar.addWidget(self.save_btn);bar.addWidget(self.run_btn);l.addLayout(bar)
         self.status=muted_label("",10);l.addWidget(self.status)
         self.profile=muted_label("",10);l.addWidget(self.profile)
         self.items=QListWidget();l.addWidget(self.items,1)
-        self.detail=QPlainTextEdit();self.detail.setReadOnly(True);self.detail.setMaximumHeight(120);l.addWidget(self.detail)
-        row=QHBoxLayout();row.addWidget(button("多探索此主题",lambda:self.adjust(1)));row.addWidget(button("少探索此主题",lambda:self.adjust(-1)));row.addWidget(button("删除此记录",self.hide_entry));row.addWidget(button("关闭",self.accept));l.addLayout(row)
+        self.detail=QPlainTextEdit();self.detail.setReadOnly(True);self.detail.setMaximumHeight(190);l.addWidget(self.detail)
+        row=QHBoxLayout();row.addWidget(button("多探索此主题",lambda:self.adjust(1)));row.addWidget(button("少探索此主题",lambda:self.adjust(-1)));row.addWidget(button("删除观点",self.hide_reflection));row.addWidget(button("删除此记录",self.hide_entry));row.addWidget(button("关闭",self.accept));l.addLayout(row)
         self.items.currentItemChanged.connect(self.show_detail)
         self._signature=None;self._running=False;self.refresh()
         self.refresh_timer=QTimer(self);self.refresh_timer.setInterval(1000);self.refresh_timer.timeout.connect(self.refresh);self.refresh_timer.start()
@@ -103,8 +112,16 @@ class LifeDialog(QDialog):
         enabled=self.enabled.isChecked();online=enabled and self.online.isChecked()
         if online and not was_online and not confirm(self,"公开阅读授权","只访问 NASA/JPL 的固定公开 RSS 地址，可能消耗少量网络流量，源站可见网络访问地址。不上传聊天、记忆或 API 密钥。离线演示保持不联网。是否开启？"):
             self.online.setChecked(False);return False
-        self.life.configure(self.scope,enabled,online);self.status.setText("已保存探索设置。")
-        if (not enabled or (was_online and not online)) and self.parent_window.life_worker and self.parent_window.life_worker.scope==self.scope:self.parent_window.life_worker.stop()
+        reflect=enabled and self.reflect.isChecked()
+        config=self.parent_window.config if not self.parent_window.demo else None
+        if reflect and config is None:
+            self.status.setText("请先启用并授权真实模型，再开启后台思考。");return False
+        if reflect and not self.reflection.matches(self.scope,config) and not confirm(self,"后台思考授权","后台会向当前已授权模型发送本地探索卡/公开标题或有限正文、角色风格档位和之前模拟观点，可能消耗 API 额度。不发送私聊或用户记忆。是否允许？"):
+            self.reflect.setChecked(False);return False
+        self.life.configure(self.scope,enabled,online)
+        self.reflection.configure(self.scope,reflect,self.budget.value(),config=config)
+        self.status.setText("已保存探索与反思设置。")
+        if (not enabled or not reflect or self.budget.value()==0 or (was_online and not online)) and self.parent_window.life_worker and self.parent_window.life_worker.scope==self.scope:self.parent_window.life_worker.stop()
         return True
     def run_once(self):
         if not self.save() or not self.enabled.isChecked():self.status.setText("请先允许此角色自主探索。");return
@@ -113,7 +130,9 @@ class LifeDialog(QDialog):
         else:self.status.setText("正在进行其他活动，请稍后再试。")
     def refresh(self):
         records=self.life.entries(self.scope)
-        profile=self.life.profile(self.scope);sig=(tuple(r["id"] for r in records),tuple((p["topic"],p["count"],p["weight"]) for p in profile))
+        budget=self.reflection.settings(self.scope)
+        self.usage.setText(f"今日占用 {budget['reserved']}/{budget['limit']} · 请求 {budget['sent']} · 完成 {budget['completed']} · 未完成 {budget['failed']}")
+        profile=self.life.profile(self.scope);sig=(tuple((r["id"],r.get("reflection_view")) for r in records),tuple((p["topic"],p["count"],p["weight"]) for p in profile))
         running=self.parent_window.life_worker is not None
         self.run_btn.setEnabled(not running)
         if self._running and not running:
@@ -125,6 +144,7 @@ class LifeDialog(QDialog):
         self.items.clear()
         for r in records:
             kind="公开标题" if r["kind"]=="feed" else "本地思考卡"
+            if r.get("reflection_view"):kind+=" · 有日记"
             it=QListWidgetItem(f"{r['created_at'][:16].replace('T',' ')}  ·  {kind}  ·  {r['title']}")
             it.setData(ROLE,r["id"]);self.items.addItem(it)
             if selected==r["id"]:self.items.setCurrentItem(it)
@@ -136,10 +156,15 @@ class LifeDialog(QDialog):
         return next((r for r in self.life.entries(self.scope) if r["id"]==item.data(ROLE)),None)
     def show_detail(self,*_):
         r=self.selected()
-        self.detail.setPlainText(r["note"]+("\n来源："+r["source_url"] if r["source_url"] else "\n来源：普瑞赛斯随附原创本地思考卡") if r else "")
+        from ..core.v2.reflection import reflection_suffix
+        self.detail.setPlainText(r["note"]+("\n来源："+r["source_url"] if r["source_url"] else "\n来源：普瑞赛斯随附原创本地思考卡")+reflection_suffix(r)+("\n已读取正文片段（来源资料，非角色观点）：\n"+r["reflection_excerpt"] if r.get("reflection_excerpt") else "") if r else "")
     def adjust(self,delta):
         r=self.selected()
         if r:self.life.adjust(self.scope,r["topic"],delta);self.refresh()
+    def hide_reflection(self):
+        r=self.selected()
+        if r and r.get("reflection_view") and confirm(self,"删除模拟观点","保留原探索材料，删除生成日记与关联伙伴消息，不自动重新生成。是否继续？"):
+            self.reflection.hide(self.scope,r["id"]);self.refresh();self.parent_window.refresh_all()
     def hide_entry(self):
         r=self.selected()
         if r and confirm(self,"删除探索记录","将删除此日志的标题、内容与衍生伙伴消息，并阻止重复分享；你自己的消息保持不变。是否删除？"):
@@ -967,6 +992,7 @@ class V2Window(QMainWindow):
         self.send_btn.setEnabled(self.worker is None)
         self.stop_btn.setEnabled(self.worker is not None)
     def settings(self):
+        if self.life_worker:note(self,"探索或反思中","请等待当前后台任务结束后再修改模型设置。");return
         if self.worker:note(self,"正在回复","请等待当前回复结束或先停止回复。");return
         d=SettingsDialog(self)
         if d.exec()!=QDialog.DialogCode.Accepted:return
@@ -1035,7 +1061,7 @@ class V2Window(QMainWindow):
         if self.closing or self.life_worker or self.worker:return False
         if not self.service.life.settings(scope)[0]:return False
         self.next_life_check=time.monotonic()+120
-        self.life_worker=LifeWorker(self.service.life,scope,allow_network=not self.demo)
+        self.life_worker=LifeWorker(self.service.life,scope,allow_network=not self.demo,reflection=self.service.reflection,config=self.config if not self.demo else None)
         self.life_worker.result.connect(self.life_result)
         self.life_worker.finished.connect(self.life_finished)
         self.life_worker.start();return True

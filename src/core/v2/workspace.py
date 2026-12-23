@@ -61,6 +61,13 @@ class Workspace(ShadowStore):
             db.executescript(SCHEMA21)
             from .role_life import SCHEMA_LIFE
             db.executescript(SCHEMA_LIFE)
+            from .reflection import SCHEMA_REFLECTION
+            db.executescript(SCHEMA_REFLECTION)
+            if "fingerprint" not in {r[1] for r in db.execute("PRAGMA table_info(v21_reflect_settings)")}:
+                db.execute("ALTER TABLE v21_reflect_settings ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
+            if "excerpt" not in {r[1] for r in db.execute("PRAGMA table_info(v21_reflections)")}:
+                db.execute("ALTER TABLE v21_reflections ADD COLUMN excerpt TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE v21_reflect_runs SET status='unknown' WHERE status IN ('reserved','sent')")
             db.execute("UPDATE v21_life_runs SET status='interrupted' WHERE status='running'")
             if "memory_facet" not in {r[1] for r in db.execute("PRAGMA table_info(v21_memory_meta)")}:
                 db.execute("ALTER TABLE v21_memory_meta ADD COLUMN memory_facet TEXT NOT NULL DEFAULT ''")
@@ -179,7 +186,7 @@ class Workspace(ShadowStore):
         raise KeyError("角色不存在")
     def set_option(self,key,value):
         # Strict allowlist. No API key and no provider consent persisted.
-        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice","room_visible"}:
+        if key not in {"theme","proactive","quiet_start","quiet_end","daily_limit","model","endpoint","temperature","max_tokens","demo_mode","pet","reduced_motion","tray","voice","room_visible","reflection_daily_limit"}:
             raise ValueError("setting not allowed")
         with self.connect() as db:
             db.execute("INSERT INTO v2_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,json.dumps(value,ensure_ascii=False)))
@@ -197,6 +204,7 @@ class Workspace(ShadowStore):
             db.execute("UPDATE characters SET enabled=0 WHERE id=?",(id,))
             db.execute("UPDATE proactive_events SET state='cancelled',updated_at=? WHERE character_id=? AND state IN ('pending','queued')",(now(),id))
             db.execute("UPDATE v21_life_runs SET status='cancelled' WHERE character_id=? AND status='running'",(id,))
+            db.execute("UPDATE v21_reflect_runs SET status='cancelled' WHERE character_id=? AND status IN ('reserved','sent')",(id,))
     def archived(self):
         with self.connect() as db:
             return [(r["id"],json.loads(r["card_json"]).get("name","归档角色")) for r in db.execute("SELECT id,card_json FROM characters WHERE enabled=0")]
@@ -210,7 +218,8 @@ class Workspace(ShadowStore):
             if row is None:raise KeyError("角色不存在")
             count=db.execute("SELECT COUNT(*) FROM characters WHERE enabled=1").fetchone()[0]
             if row["enabled"] and count<=1:raise ValueError("至少保留一个角色")
-            for table in ("v21_life_entries","v21_life_interests","v21_life_runs","v21_life_settings","v21_memory_meta","v21_redaction_kind","v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
+            db.execute("UPDATE v21_reflect_runs SET status='cancelled' WHERE character_id=? AND status IN ('reserved','sent')",(id,))
+            for table in ("v21_reflections","v21_reflect_runs","v21_reflect_settings","v21_life_entries","v21_life_interests","v21_life_runs","v21_life_settings","v21_memory_meta","v21_redaction_kind","v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
                           "memory_events","memories","proactive_events","committed_turns","relationships","v2_character_events","character_state"):
                 db.execute("DELETE FROM "+table+" WHERE character_id=?",(id,))
             db.execute("DELETE FROM characters WHERE id=?",(id,))
@@ -267,7 +276,7 @@ class Workspace(ShadowStore):
             # Imported and proactive entries have no v2_turn row; retain them.
             rows=db.execute("SELECT m.* FROM v2_messages m LEFT JOIN v2_turns t ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id WHERE m.conversation_id=? AND m.character_id=? AND m.contact_id=? AND (t.status='complete' OR t.status IS NULL) ORDER BY m.rowid DESC LIMIT 100",
                 (scope.conversation_id,scope.character_id,scope.contact_id)).fetchall()
-            locally_authored_life_ids={r[0] for r in db.execute("SELECT id FROM v21_life_entries WHERE character_id=? AND contact_id=? AND kind='local' AND hidden=0",(scope.character_id,scope.contact_id))}
+            locally_authored_life_ids={r[0] for r in db.execute("SELECT id FROM v21_life_entries WHERE character_id=? AND contact_id=? AND kind='local' AND hidden=0 AND NOT EXISTS(SELECT 1 FROM v21_reflections r WHERE r.entry_id=v21_life_entries.id AND r.hidden=0)",(scope.character_id,scope.contact_id))}
         # Remove the entire exchange for any forgotten source, not just assistant or user half.
         bad_turns={r["turn_id"] for r in rows if r["id"] in ids or sensitive_history(r["content"]) or self._contains_hash(r["content"],hashes)}
         def context_content(r):
@@ -407,9 +416,10 @@ class Workspace(ShadowStore):
                 (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
             if not source:return None
             if result.life_source_id:
-                entry=db.execute("SELECT * FROM v21_life_entries WHERE id=? AND character_id=? AND contact_id=? AND hidden=0",(result.life_source_id,scope.character_id,scope.contact_id)).fetchone()
+                from .reflection import entry_with_reflection
+                entry=entry_with_reflection(db,scope,result.life_source_id)
                 from .role_life import _setting,share_text
-                if entry is None or not _setting(db,scope)[0]:
+                if entry is None:
                     result=replace(result,text="这一条探索记录目前不可用。",life_source_id="")
                 else:result=replace(result,text=share_text(entry))
             candidates=collect(source["content"],source["created_at"])

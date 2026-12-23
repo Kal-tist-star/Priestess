@@ -101,6 +101,23 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(len(self.w.messages(self.gui.scope)),0)
         self.assertIn("近期探索",dialog.profile.text())
         dialog.accept();self.app.processEvents()
+    def test_native_reflection_authorization_and_budget_controls(self):
+        self.w.set_option("quiet_start",0);self.w.set_option("quiet_end",0)
+        self.gui.demo=False
+        self.gui.config=ModelConfig("https://example.invalid/v1","fake","synthetic",True)
+        dialogue=LifeDialog(self.gui,self.gui.scope);dialogue.show();self.app.processEvents()
+        self.assertFalse(dialogue.reflect.isChecked());self.assertEqual(dialogue.budget.value(),3)
+        self.assertEqual(dialogue.budget.maximum(),10)
+        dialogue.enabled.setChecked(True);dialogue.reflect.setChecked(True);dialogue.budget.setValue(6)
+        valid=json.dumps({"view":"我觉得这件事的取舍不只在外观，还要看误操作是否能撤销。","question":"能否让退回一步变得明显？","next_topic":"设计"},ensure_ascii=False)
+        with patch("src.gui.v2_window.confirm",return_value=True),patch("src.core.v2.reflection.OpenAICompatible.complete",return_value=valid) as call:
+            QTest.mouseClick(dialogue.run_btn,Qt.MouseButton.LeftButton)
+            self.wait_pred(lambda:self.gui.life_worker is None,8)
+            self.assertEqual(call.call_count,1)
+        dialogue.refresh();self.assertEqual(dialogue.items.count(),1)
+        self.assertIn("有日记",dialogue.items.item(0).text());self.assertIn("1/6",dialogue.usage.text())
+        self.assertEqual(len(self.w.list_memories(self.gui.scope)),0)
+        dialogue.accept();self.app.processEvents()
     def test_native_compact_layout_and_dialog_tabs(self):
         self.gui.resize(920,650);self.app.processEvents();QTest.qWait(200)
         self.send("我喜欢喝茶")

@@ -126,6 +126,8 @@ class LifeEngine:
             if not _active(db,scope):raise ValueError("角色已归档")
             db.execute("INSERT INTO v21_life_settings VALUES(?,?,?,?) ON CONFLICT(character_id,contact_id) DO UPDATE SET enabled=excluded.enabled,online=excluded.online",(scope.character_id,scope.contact_id,int(enabled),int(enabled and online)))
             if not enabled:
+                db.execute("UPDATE v21_reflect_settings SET enabled=0 WHERE character_id=? AND contact_id=?",(scope.character_id,scope.contact_id))
+                db.execute("UPDATE v21_reflect_runs SET status='cancelled' WHERE character_id=? AND contact_id=? AND status IN ('reserved','sent')",(scope.character_id,scope.contact_id))
                 db.execute("UPDATE proactive_events SET state='cancelled',topic='' WHERE character_id=? AND contact_id=? AND kind='virtual_share' AND state IN ('pending','queued')",(scope.character_id,scope.contact_id))
             else:
                 db.execute("UPDATE proactive_events SET state='cancelled',topic='' WHERE character_id=? AND contact_id=? AND kind='greeting' AND explicit=0 AND state IN ('pending','queued')",(scope.character_id,scope.contact_id))
@@ -135,7 +137,9 @@ class LifeEngine:
     def entries(self,scope,limit=100):
         with self.w.connect() as db:
             self.w._must_scope(db,scope)
-            return [dict(r) for r in db.execute("SELECT * FROM v21_life_entries WHERE character_id=? AND contact_id=? AND hidden=0 ORDER BY rowid DESC LIMIT ?",(scope.character_id,scope.contact_id,max(1,min(200,limit))))]
+            return [dict(r) for r in db.execute("""SELECT e.*,r.basis AS reflection_basis,r.view AS reflection_view,r.question AS reflection_question,r.next_topic AS reflection_next_topic,r.excerpt AS reflection_excerpt FROM v21_life_entries e
+                LEFT JOIN v21_reflections r ON r.entry_id=e.id AND r.character_id=e.character_id AND r.contact_id=e.contact_id AND r.hidden=0
+                WHERE e.character_id=? AND e.contact_id=? AND e.hidden=0 ORDER BY e.rowid DESC LIMIT ?""",(scope.character_id,scope.contact_id,max(1,min(200,limit))))]
     def profile(self,scope):
         with self.w.connect() as db:
             self.w._must_scope(db,scope)
@@ -153,6 +157,8 @@ class LifeEngine:
             db.execute("BEGIN IMMEDIATE");self.w._must_scope(db,scope)
             cur=db.execute("UPDATE v21_life_entries SET hidden=1,title='',note='',source_url='' WHERE id=? AND character_id=? AND contact_id=? AND hidden=0",(id,scope.character_id,scope.contact_id))
             if not cur.rowcount:return False
+            db.execute("UPDATE v21_reflections SET hidden=1,view='',question='',next_topic='',excerpt='' WHERE entry_id=? AND character_id=? AND contact_id=?",(id,scope.character_id,scope.contact_id))
+            db.execute("UPDATE v21_reflect_runs SET status='cancelled' WHERE entry_id=? AND character_id=? AND contact_id=? AND status IN ('reserved','sent')",(id,scope.character_id,scope.contact_id))
             db.execute("UPDATE proactive_events SET state='cancelled',topic='' WHERE kind='virtual_share' AND source_id=? AND character_id=? AND contact_id=? AND state IN ('pending','queued')",(id,scope.character_id,scope.contact_id))
             # Remove only derived assistant display entries, leave user messages intact.
             db.execute("DELETE FROM v2_messages WHERE character_id=? AND contact_id=? AND role='assistant' AND json_valid(metadata) AND json_extract(metadata,'$.life_source_id')=?",(scope.character_id,scope.contact_id,id))
@@ -203,7 +209,9 @@ class LifeEngine:
                 if not available:
                     db.execute("UPDATE v21_life_runs SET status='empty' WHERE id=?",(run_id,));return None
                 # Stable interest + novelty: explicit weights affect what is explored; no core persona edits.
-                best=max(available,key=lambda d:(weights.get(d.topic,0)*2-counts.get(d.topic,0),sha256((run_id+d.key).encode()).hexdigest()))
+                from .reflection import influence
+                curiosity=influence(db,scope)
+                best=max(available,key=lambda d:(weights.get(d.topic,0)*3-counts.get(d.topic,0)+min(2,curiosity[d.topic]),sha256((run_id+d.key).encode()).hexdigest()))
                 if best.kind=="feed":
                     best=Discovery(best.key,best.kind,"太空",_clean(best.title,180),"NASA/JPL 公开 RSS 标题；未打开文章正文。",best.url)
                 entry_id=str(uuid.uuid4())
@@ -223,18 +231,26 @@ class LifeEngine:
 def valid_share(db,scope,event):
     enabled,_=_setting(db,scope)
     if not enabled or not _active(db,scope):return None
-    return db.execute("SELECT * FROM v21_life_entries WHERE id=? AND character_id=? AND contact_id=? AND hidden=0",(event["source_id"],scope.character_id,scope.contact_id)).fetchone()
+    from .reflection import entry_with_reflection
+    return entry_with_reflection(db,scope,event["source_id"])
 
 def share_text(entry,*,spontaneous=False):
+    from .reflection import reflection_suffix
+    e=dict(entry);suffix=reflection_suffix(e)
     if entry["kind"]=="feed":
-        return "我刚从 NASA/JPL 的公开目录读到一条新标题："+entry["title"]+"。\n"+entry["source_url"]+"\n只看了标题，还没读正文。"
-    return ("我刚翻到一张本地探索卡：" if spontaneous else "最近整理了一张本地探索卡：")+entry["title"]+"。\n"+entry["note"]
+        basis="基于已读取的有限正文片段，不代表读完全文。" if e.get("reflection_basis")=="article_excerpt" else "只看了标题，还没读正文。"
+        return "我刚从 NASA/JPL 的公开目录读到一条新标题："+entry["title"]+"。\n"+entry["source_url"]+"\n"+basis+suffix
+    return ("我刚翻到一张本地探索卡：" if spontaneous else "最近整理了一张本地探索卡：")+entry["title"]+"。\n"+entry["note"]+suffix
 
 def direct_recall(engine,scope,text):
     if engine.settings(scope)[0] and re.fullmatch(r"你(?:自己)?(?:最近|现在|平时)?(?:喜欢|关注|感兴趣的)(?:什么|啥|哪些主题|什么主题)[？?。！! ]*",text.strip()):
         p=[x for x in engine.profile(scope) if x["count"]>0 and x["weight"]>-2]
         p=sorted(p,key=lambda x:(-x["count"],-x["weight"],x["topic"]))[:3]
         return (("从实际探索记录看，我最近在关注"+"、".join(x["topic"] for x in p)+"。这是角色探索状态，不是用户档案。") if p else "目前还没有积累探索主题。","")
+    if re.fullmatch(r"(?:你)?(?:最近|今天|之前|刚才)?(?:写了什么日记|日记是什么|有什么想法|有什么观点|思考了什么|反思了什么|想法是什么)[？?。！! ]*",text.strip()):
+        rows=[r for r in engine.entries(scope,100) if r.get("reflection_view")]
+        if rows:return share_text(rows[0]),rows[0]["id"]
+        if engine.settings(scope)[0]:return ("目前还没有完成的角色日记，等真正生成后再告诉你。","")
     if not re.fullmatch(r"(?:你)?(?:刚才|刚刚|今天|最近|这两天|平时)?(?:在干嘛|干嘛呢|在做什么|做了什么|都做了什么|看了什么|在看什么|探索了什么|有什么新鲜事|最近有什么新事|读了什么|看到了什么新闻|看到的新闻是什么|看到的标题是什么)[？?。！! ]*",text.strip()):
         return None
     if not engine.settings(scope)[0]:return None
