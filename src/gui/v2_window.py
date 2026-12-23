@@ -555,8 +555,9 @@ class V2Window(QMainWindow):
             suggestions.addStretch();el.addLayout(suggestions)
             self.chat_layout.addStretch(1);self.chat_layout.addWidget(empty);self.chat_layout.addStretch(1)
         from src.core.v2.voice_examples import short_bubbles
+        styled_messages=self.w.card(self.scope.character_id).speech_profile==INTERNET_TSUNDERE
         for m in msgs:
-            parts=short_bubbles(m["content"]) if m["role"]=="assistant" and self.w.card(self.scope.character_id).speech_profile==INTERNET_TSUNDERE else (m["content"],)
+            parts=short_bubbles(m["content"]) if m["role"]=="assistant" and styled_messages else (m["content"],)
             for part in parts:self.add_bubble(m["role"],part,timestamp=m.get("created_at",""))
         self.temporary=None
         if self.worker and self.worker_scope==self.scope:

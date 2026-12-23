@@ -60,7 +60,7 @@ class SpeechTests(unittest.TestCase):
                 self.assertLessEqual(len(p.system),MAX_SYSTEM_CHARS)
         p=self.prompt("今天天气不错")
         self.assertIn("原创表达示意",p.system)
-        self.assertIn("太阳负责露脸",p.system)
+        self.assertIn("反向收伞",p.system)
         self.assertNotIn("饭吃了没",p.system)
     def test_boundaries_and_safety_precede_style(self):
         for text in ("我不想活了","别再问了","你记错了","帮我写 Python"):

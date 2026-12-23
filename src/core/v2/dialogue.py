@@ -120,7 +120,9 @@ def decide(turn,app):
         if m:boundary_targets.append(m[1])
     initiative=bool(re.search(r"话题你来挑|你(?:来|先|主动)(?:找|挑|说|讲)(?:个|点)?(?:话题|有意思)|别给我出题|自己先讲|别.{0,6}像(?:相亲|采访)",current))
     question_limit=-1 if informational else 1
-    if initiative and not informational:question_limit=0
+    if initiative and not informational:
+        question_limit=0
+        category="initiative"
     if not informational and (category in {"feedback","dismiss"} or _SHORT.fullmatch(current)
         or app.mode in {"listen","space","stay","recovered","close"} or any(re.search(r"问|追问",x) for x in boundary_targets)
         or previous and _is_question(previous[-1])):
@@ -144,7 +146,7 @@ def decide(turn,app):
     if category=="opinion":cues.append(_STANCE+"先说看法和理由，不要只顺着用户。")
     if category=="listen":cues.append("只依据用户实际说出的困难；没说对方不给理由，就不能当成发生过。先接住感受；未求建议不急于分析。")
     if category=="playful":cues.append("接当下梗，用具体类比，允许上一轮玩笑自然结束；不强行换成关心作息。")
-    if initiative:cues.append("用户邀请你主动抛话题：先给出具体有趣的假想、观察角度或独立观点，不用问题开场或结尾，不编真实生活经历，不讲没人理你之类的负担。")
+    if initiative:cues.append("用户邀请你主动抛话题：另起一个全新话题（不要继续分析刚刚的对象），第一句直接陈述具体有趣的假想、观察角度或独立观点；后一句展开，不用问句、不编真实生活经历、不讲没人理你之类的负担。")
     cues.append("第三人笑声或短句不证明具体关系、动机；需要推测时直说是猜测。")
     if _LIGHT_SWITCH.search(current):cues.append("用户转到新对象，围绕新话题接话；不强行把刚才的项目或旧梗串到新事情，也不主动催促。")
     if app.mode not in {"space","close"}:cues.append("用户无明确任务也可以随便聊，不用有事才来找你；吐槽不等于赶人。")

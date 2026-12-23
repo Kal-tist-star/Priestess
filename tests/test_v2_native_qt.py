@@ -76,6 +76,16 @@ class NativeTests(unittest.TestCase):
             p=Path(os.environ["PURESIS_TEST_SCREENSHOT_DIR"]);p.mkdir(parents=True,exist_ok=True)
             self.gui.apply_theme("dark");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-dark.png"))
             self.gui.apply_theme("light");self.app.processEvents();self.gui.grab().save(str(p/"desktop-v2-light.png"))
+    def test_short_partner_messages_render_separately_but_commit_once(self):
+        self.send("你好")
+        messages=self.w.messages(self.gui.scope)
+        self.assertEqual(len(messages),2)
+        self.assertIn("\n",messages[-1]["content"])
+        with patch.object(self.gui,"add_bubble",wraps=self.gui.add_bubble) as render:
+            self.gui.refresh_chat()
+            rendered=[args[0][1] for args in render.call_args_list if args[0][0]=="assistant"]
+        self.assertEqual(len(rendered),2)
+        self.assertEqual("\n".join(rendered),messages[-1]["content"])
     def test_native_compact_layout_and_dialog_tabs(self):
         self.gui.resize(920,650);self.app.processEvents();QTest.qWait(200)
         self.send("我喜欢喝茶")

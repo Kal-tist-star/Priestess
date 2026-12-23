@@ -41,11 +41,19 @@ class VoiceRetrievalTests(unittest.TestCase):
         p=assemble(t,a,decision=d)
         self.assertGreaterEqual(len(p.evidence_ids),1);self.assertLessEqual(len(p.system),MAX_SYSTEM_CHARS)
         self.assertIn("日常语感",p.system)
+    def test_initiative_is_independent_and_examples_do_not_answer_same_words(self):
+        t,a,d=self.turn("话题你来挑",history=(Message("assistant","刚才那个面包好吃","old"),))
+        self.assertEqual(d.category,"initiative")
+        self.assertEqual(d.question_limit,0)
+        self.assertIn("全新话题",assemble(t,a,decision=d).system)
+        t,a,d=self.turn("这家店的汤碗大得像脸盆，刚买了")
+        self.assertIsNone(select(t,a,d))
     def test_bubbles_are_lossless_and_only_simple_chat(self):
         s="你还真行\n这回有点东西"
         self.assertEqual("\n".join(short_bubbles(s)),s)
         self.assertEqual(len(short_bubbles(s)),2)
-        for text in ("1. 第一项\n2. 第二项","词：解释\n另一个词：解释","\x60\x60\x60\ncode\n\x60\x60\x60","“你好”\n“再见”","行\n\n够了"):
+        self.assertEqual(short_bubbles("行\n\n够了"),("行","够了"))
+        for text in ("1. 第一项\n2. 第二项","词：解释\n另一个词：解释","\x60\x60\x60\ncode\n\x60\x60\x60","“你好”\n“再见”"):
             self.assertEqual(short_bubbles(text),(text,))
 
 if __name__=="__main__":unittest.main()
