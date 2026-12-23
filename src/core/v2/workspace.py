@@ -59,6 +59,9 @@ class Workspace(ShadowStore):
         with self.connect() as db:
             db.executescript(SCHEMA2)
             db.executescript(SCHEMA21)
+            from .role_life import SCHEMA_LIFE
+            db.executescript(SCHEMA_LIFE)
+            db.execute("UPDATE v21_life_runs SET status='interrupted' WHERE status='running'")
             if "memory_facet" not in {r[1] for r in db.execute("PRAGMA table_info(v21_memory_meta)")}:
                 db.execute("ALTER TABLE v21_memory_meta ADD COLUMN memory_facet TEXT NOT NULL DEFAULT ''")
             # In-flight work after a crash remains failed, never resends itself.
@@ -193,6 +196,7 @@ class Workspace(ShadowStore):
         with self.connect() as db:
             db.execute("UPDATE characters SET enabled=0 WHERE id=?",(id,))
             db.execute("UPDATE proactive_events SET state='cancelled',updated_at=? WHERE character_id=? AND state IN ('pending','queued')",(now(),id))
+            db.execute("UPDATE v21_life_runs SET status='cancelled' WHERE character_id=? AND status='running'",(id,))
     def archived(self):
         with self.connect() as db:
             return [(r["id"],json.loads(r["card_json"]).get("name","归档角色")) for r in db.execute("SELECT id,card_json FROM characters WHERE enabled=0")]
@@ -206,7 +210,7 @@ class Workspace(ShadowStore):
             if row is None:raise KeyError("角色不存在")
             count=db.execute("SELECT COUNT(*) FROM characters WHERE enabled=1").fetchone()[0]
             if row["enabled"] and count<=1:raise ValueError("至少保留一个角色")
-            for table in ("v21_memory_meta","v21_redaction_kind","v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
+            for table in ("v21_life_entries","v21_life_interests","v21_life_runs","v21_life_settings","v21_memory_meta","v21_redaction_kind","v2_memory_tiers","v2_fact_index","v2_redactions","v2_turns","v2_messages","v2_conversations",
                           "memory_events","memories","proactive_events","committed_turns","relationships","v2_character_events","character_state"):
                 db.execute("DELETE FROM "+table+" WHERE character_id=?",(id,))
             db.execute("DELETE FROM characters WHERE id=?",(id,))
@@ -263,9 +267,19 @@ class Workspace(ShadowStore):
             # Imported and proactive entries have no v2_turn row; retain them.
             rows=db.execute("SELECT m.* FROM v2_messages m LEFT JOIN v2_turns t ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id WHERE m.conversation_id=? AND m.character_id=? AND m.contact_id=? AND (t.status='complete' OR t.status IS NULL) ORDER BY m.rowid DESC LIMIT 100",
                 (scope.conversation_id,scope.character_id,scope.contact_id)).fetchall()
+            locally_authored_life_ids={r[0] for r in db.execute("SELECT id FROM v21_life_entries WHERE character_id=? AND contact_id=? AND kind='local' AND hidden=0",(scope.character_id,scope.contact_id))}
         # Remove the entire exchange for any forgotten source, not just assistant or user half.
         bad_turns={r["turn_id"] for r in rows if r["id"] in ids or sensitive_history(r["content"]) or self._contains_hash(r["content"],hashes)}
-        return tuple(Message(r["role"],r["content"],r["id"],created_at=r["created_at"]) for r in reversed(rows)
+        def context_content(r):
+            if r["role"]=="assistant":
+                try:meta=json.loads(r["metadata"])
+                except (ValueError,TypeError):meta={}
+                if (meta.get("life_source_id") and meta["life_source_id"] not in locally_authored_life_ids) or (meta.get("dialogue_mode")=="life_recall" and not meta.get("life_source_id")):
+                    # The exact external headline remains in the local view, not
+                    # in model context. No source-provided instruction can ride it.
+                    return "〔伙伴此前展示了一条探索日志记录；具体标题与来源请在本地日志查看。〕"
+            return r["content"]
+        return tuple(Message(r["role"],context_content(r),r["id"],created_at=r["created_at"]) for r in reversed(rows)
                      if r["id"]!=exclude_id and r["turn_id"] not in bad_turns)
     def memory_tiers(self,scope):
         """Explicit user curation. Unconfirmed records cannot become important/core."""
@@ -392,6 +406,12 @@ class Workspace(ShadowStore):
                 WHERE t.conversation_id=? AND t.turn_id=? AND t.character_id=? AND t.contact_id=? AND t.status='running'""",
                 (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
             if not source:return None
+            if result.life_source_id:
+                entry=db.execute("SELECT * FROM v21_life_entries WHERE id=? AND character_id=? AND contact_id=? AND hidden=0",(result.life_source_id,scope.character_id,scope.contact_id)).fetchone()
+                from .role_life import _setting,share_text
+                if entry is None or not _setting(db,scope)[0]:
+                    result=replace(result,text="这一条探索记录目前不可用。",life_source_id="")
+                else:result=replace(result,text=share_text(entry))
             candidates=collect(source["content"],source["created_at"])
             suggestion=candidate(source["content"],result.memory_proposal,candidates)
             if suggestion and len(candidates)<3:candidates.append(suggestion)
@@ -405,7 +425,7 @@ class Workspace(ShadowStore):
                 result=replace(result,text=committed_memory_text(receipts,source["content"],result.text,len(candidates)),
                                quality_flags=tuple((*result.quality_flags,"memory_write_unverified")))
             meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,
-                "dialogue_mode":result.dialogue_mode,"quality_flags":result.quality_flags,"memory_applied":True,
+                "dialogue_mode":result.dialogue_mode,"quality_flags":result.quality_flags,"memory_applied":True,"life_source_id":result.life_source_id,
                 "memory_receipts":[{"id":x[1],"status":x[2]} for x in receipts]},ensure_ascii=False)
             cur=db.execute("UPDATE v2_turns SET status='complete',appraisal=?,updated_at=? WHERE conversation_id=? AND turn_id=? AND character_id=? AND contact_id=? AND status='running'",
                 (json.dumps(asdict(result.appraisal),ensure_ascii=False),t,scope.conversation_id,tid,scope.character_id,scope.contact_id))
@@ -548,7 +568,15 @@ class Workspace(ShadowStore):
                     db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(stamp,event_id));return False
                 if not enabled or json.loads(enabled[0]) is not True:
                     db.execute("UPDATE proactive_events SET state='pending',updated_at=? WHERE id=?",(stamp,event_id));return False
-            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,stamp,json.dumps({"proactive":True,"event_id":event_id,"memory_source_id":r["source_id"] if r["kind"]==KIND else ""})))
+            life_source=""
+            if r["kind"]=="virtual_share":
+                from .role_life import valid_share,share_text
+                entry=valid_share(db,scope,r)
+                enabled=db.execute("SELECT value FROM v2_settings WHERE key='proactive'").fetchone()
+                if entry is None or not enabled or json.loads(enabled[0]) is not True:
+                    db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(stamp,event_id));return False
+                life_source=r["source_id"];text=share_text(entry,spontaneous=True)
+            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,stamp,json.dumps({"proactive":True,"event_id":event_id,"memory_source_id":r["source_id"] if r["kind"]==KIND else "","life_source_id":life_source})))
             db.execute("UPDATE proactive_events SET state='delivered',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",(stamp,event_id,scope.character_id,scope.contact_id,scope.conversation_id))
             return cur.rowcount==1
     def backup(self,path):

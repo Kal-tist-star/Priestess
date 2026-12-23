@@ -17,6 +17,7 @@ class TurnResult:
     memory_proposal: str = ''
     dialogue_mode: str = ''
     quality_flags: tuple[str,...] = ()
+    life_source_id: str = ""
 
 async def generate(turn: TurnContext, provider, *, metadata=False, appraisal=None, decision=None) -> TurnResult:
     appraisal=appraisal or refine(turn,assess(turn.current,turn.history))

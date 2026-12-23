@@ -66,6 +66,10 @@ class Scheduler:
                 if r["state"]!="pending" or r["conversation_id"]!=scope.conversation_id:continue
                 if at>=datetime.fromisoformat(r["expires_at"]):
                     db.execute("UPDATE proactive_events SET state='expired',updated_at=? WHERE id=?",(at.isoformat(),r["id"]));continue
+                if r["kind"]=="virtual_share":
+                    from .role_life import valid_share
+                    if valid_share(db,scope,r) is None:
+                        db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(at.isoformat(),r["id"]));continue
                 if r["kind"]==KIND and not valid_claim(db,scope,r,at):
                     db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(at.isoformat(),r["id"]));continue
                 if at<datetime.fromisoformat(r["due_at"]) or (user_typing and not r["explicit"]) or queued:continue
@@ -73,7 +77,7 @@ class Scheduler:
                     continue
                 candidates.append(r)
             if not candidates:return None
-            r=sorted(candidates,key=lambda x:(not x["explicit"], x["kind"]!=KIND,datetime.fromisoformat(x["due_at"]),x["id"]))[0]
+            r=sorted(candidates,key=lambda x:(not x["explicit"], x["kind"]!=KIND, x["kind"]=="greeting",datetime.fromisoformat(x["due_at"]),x["id"]))[0]
             # In multi-conversation tick order, an eligible memory followup
             # outranks a generic greeting in another conversation.
             if r["kind"]=="greeting" and any(x["kind"]==KIND and x["state"]=="pending"

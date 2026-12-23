@@ -65,6 +65,86 @@ class ProviderWorker(QThread):
         except (ProviderError,ValueError) as e:self.error.emit(str(e))
         except Exception:self.error.emit("本轮未完成，聊天记录未写入模型假回复。请检查本地数据库或模型设置。")
 
+class LifeWorker(QThread):
+    result=pyqtSignal(object)
+    def __init__(self,life,scope,allow_network):
+        super().__init__();self.life=life;self.scope=scope;self.allow_network=allow_network;self.flag=threading.Event()
+    def stop(self):self.flag.set()
+    def run(self):
+        try:self.result.emit(self.life.run_one(self.scope,allow_network=self.allow_network,cancel=self.flag))
+        except Exception:self.result.emit(None)
+
+class LifeDialog(QDialog):
+    """Scoped, explicit controls: no network until opt-in, no model cost."""
+    def __init__(self,parent,scope):
+        super().__init__(parent);self.parent_window=parent;self.scope=scope;self.life=parent.service.life
+        self.setWindowTitle("角色探索日志");self.resize(690,580)
+        l=QVBoxLayout(self)
+        l.addWidget(label("她的探索日志",18,True))
+        l.addWidget(muted_label("记录程序实际选取的本地思考卡或读取的公开标题，不是现实经历。每 3 小时最多 1 次、全应用每天最多 2 次；勿扰期间暂停。",10))
+        enabled,online=self.life.settings(scope)
+        self.enabled=QCheckBox("允许此角色自主探索");self.enabled.setChecked(enabled);l.addWidget(self.enabled)
+        self.online=QCheckBox("允许读取 NASA/JPL 公开 RSS（每日最多 1 次）");self.online.setChecked(online);l.addWidget(self.online)
+        l.addWidget(muted_label("只读取公开标题和链接，不使用聊天/记忆/密钥，不调用模型或发送第三方消息。离线演示时不联网。开启主动陪伴才会分享给你。",10))
+        self.online.setEnabled(enabled);self.enabled.toggled.connect(self.online.setEnabled)
+        bar=QHBoxLayout();self.save_btn=button("保存探索设置",self.save);self.run_btn=button("探索一次",self.run_once)
+        bar.addWidget(self.save_btn);bar.addWidget(self.run_btn);l.addLayout(bar)
+        self.status=muted_label("",10);l.addWidget(self.status)
+        self.profile=muted_label("",10);l.addWidget(self.profile)
+        self.items=QListWidget();l.addWidget(self.items,1)
+        self.detail=QPlainTextEdit();self.detail.setReadOnly(True);self.detail.setMaximumHeight(120);l.addWidget(self.detail)
+        row=QHBoxLayout();row.addWidget(button("多探索此主题",lambda:self.adjust(1)));row.addWidget(button("少探索此主题",lambda:self.adjust(-1)));row.addWidget(button("删除此记录",self.hide_entry));row.addWidget(button("关闭",self.accept));l.addLayout(row)
+        self.items.currentItemChanged.connect(self.show_detail)
+        self._signature=None;self._running=False;self.refresh()
+        self.refresh_timer=QTimer(self);self.refresh_timer.setInterval(1000);self.refresh_timer.timeout.connect(self.refresh);self.refresh_timer.start()
+        self.finished.connect(lambda _:self.refresh_timer.stop())
+    def save(self):
+        was_enabled,was_online=self.life.settings(self.scope)
+        enabled=self.enabled.isChecked();online=enabled and self.online.isChecked()
+        if online and not was_online and not confirm(self,"公开阅读授权","只访问 NASA/JPL 的固定公开 RSS 地址，可能消耗少量网络流量，源站可见网络访问地址。不上传聊天、记忆或 API 密钥。离线演示保持不联网。是否开启？"):
+            self.online.setChecked(False);return False
+        self.life.configure(self.scope,enabled,online);self.status.setText("已保存探索设置。")
+        if (not enabled or (was_online and not online)) and self.parent_window.life_worker and self.parent_window.life_worker.scope==self.scope:self.parent_window.life_worker.stop()
+        return True
+    def run_once(self):
+        if not self.save() or not self.enabled.isChecked():self.status.setText("请先允许此角色自主探索。");return
+        if self.parent_window.start_life(self.scope,manual=True):
+            self.status.setText("正在探索；如果达到频率限制，将不生成新记录。")
+        else:self.status.setText("正在进行其他活动，请稍后再试。")
+    def refresh(self):
+        records=self.life.entries(self.scope)
+        profile=self.life.profile(self.scope);sig=(tuple(r["id"] for r in records),tuple((p["topic"],p["count"],p["weight"]) for p in profile))
+        running=self.parent_window.life_worker is not None
+        self.run_btn.setEnabled(not running)
+        if self._running and not running:
+            self.status.setText("探索完成，已更新日志。" if sig!=self._signature else "没有新增记录（可能处于勿扰、频率限制或无新材料）。")
+        self._running=running
+        if sig==self._signature:return
+        self._signature=sig
+        current=self.items.currentItem();selected=current.data(ROLE) if current else None
+        self.items.clear()
+        for r in records:
+            kind="公开标题" if r["kind"]=="feed" else "本地思考卡"
+            it=QListWidgetItem(f"{r['created_at'][:16].replace('T',' ')}  ·  {kind}  ·  {r['title']}")
+            it.setData(ROLE,r["id"]);self.items.addItem(it)
+            if selected==r["id"]:self.items.setCurrentItem(it)
+        if self.items.count() and self.items.currentItem() is None:self.items.setCurrentRow(0)
+        self.profile.setText("近期探索："+(" / ".join(f"{p['topic']} {p['count']}次({p['weight']:+d})" for p in profile if p["count"] or p["weight"]) or "尚无记录"))
+    def selected(self):
+        item=self.items.currentItem()
+        if not item:return None
+        return next((r for r in self.life.entries(self.scope) if r["id"]==item.data(ROLE)),None)
+    def show_detail(self,*_):
+        r=self.selected()
+        self.detail.setPlainText(r["note"]+("\n来源："+r["source_url"] if r["source_url"] else "\n来源：普瑞赛斯随附原创本地思考卡") if r else "")
+    def adjust(self,delta):
+        r=self.selected()
+        if r:self.life.adjust(self.scope,r["topic"],delta);self.refresh()
+    def hide_entry(self):
+        r=self.selected()
+        if r and confirm(self,"删除探索记录","将删除此日志的标题、内容与衍生伙伴消息，并阻止重复分享；你自己的消息保持不变。是否删除？"):
+            self.life.hide(self.scope,r["id"]);self.refresh();self.parent_window.refresh_all()
+
 class ConnectionTestWorker(QThread):
     result=pyqtSignal(str)
     def __init__(self,config):
@@ -350,7 +430,7 @@ class V2Window(QMainWindow):
     def __init__(self,workspace,assets):
         super().__init__();self.w=workspace;self.assets=assets;self.service=CompanionService(workspace)
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
-        self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
+        self.life_worker=None;self.next_life_check=0.0;self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
         self.setWindowTitle("普瑞赛斯 2.1 候选 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
         self._build();self.room.setVisible(bool(self.w.option("room_visible",False)));self.room_toggle.setText("收起小屋" if not self.room.isHidden() else "小屋");self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
@@ -377,7 +457,7 @@ class V2Window(QMainWindow):
         self.roles=QListWidget();self.roles.setObjectName("roleList");self.roles.setIconSize(QSize(34,34));self.roles.setMaximumHeight(190);self.roles.currentItemChanged.connect(self.role_changed);l.addWidget(self.roles)
         l.addWidget(button("＋ 创建角色",self.new_role))
         role_menu=button("角色管理");rm=QMenu(role_menu)
-        rm.addAction("编辑当前角色",self.edit_role);rm.addAction("导入角色卡",self.import_role);rm.addAction("导出角色卡",self.export_role);rm.addSeparator();rm.addAction("归档当前角色",self.archive_role);rm.addAction("恢复归档角色",self.restore_role);rm.addAction("删除角色及其数据",self.delete_role)
+        rm.addAction("编辑当前角色",self.edit_role);rm.addAction("探索日志",self.open_life);rm.addAction("导入角色卡",self.import_role);rm.addAction("导出角色卡",self.export_role);rm.addSeparator();rm.addAction("归档当前角色",self.archive_role);rm.addAction("恢复归档角色",self.restore_role);rm.addAction("删除角色及其数据",self.delete_role)
         role_menu.setMenu(rm);l.addWidget(role_menu);l.addSpacing(10)
         cv=QHBoxLayout();cv.addWidget(label("会话",13,True));cv.addStretch();new_chat=button("＋",self.new_conv);new_chat.setToolTip("新会话");new_chat.setAccessibleName("新会话");new_chat.setFixedWidth(36);cv.addWidget(new_chat);l.addLayout(cv)
         self.convs=QListWidget();self.convs.setObjectName("conversationList");self.convs.currentItemChanged.connect(self.conv_changed);l.addWidget(self.convs,1)
@@ -425,6 +505,7 @@ class V2Window(QMainWindow):
         mr=QHBoxLayout();mr.setSpacing(5);mr.addWidget(button("确认",self.confirm_memory));mr.addWidget(button("纠正",self.correct_memory));mr.addWidget(button("忘记",self.forget_memory));r.addLayout(mr)
         r.addWidget(button("＋ 新增记忆",self.add_memory));r.addSpacing(3)
         controls=QHBoxLayout();self.proactive_btn=button("主动陪伴：已关闭",self.toggle_proactive);controls.addWidget(self.proactive_btn,1);self.pet_btn=button("桌宠",self.toggle_pet);controls.addWidget(self.pet_btn);r.addLayout(controls)
+        self.life_btn=button("探索日志",self.open_life);r.addWidget(self.life_btn)
         r.addStretch(1);split.addWidget(self.room);split.setSizes([216,740,328]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
     def apply_theme(self,theme,save=True):
         self.colors=LIGHT if theme=="light" else DARK
@@ -947,8 +1028,27 @@ class V2Window(QMainWindow):
                 for i in range(self.convs.count()):
                     if self.convs.item(i).data(ROLE)==row["id"]:self.convs.item(i).setText(row["title"])
         if self.closing:self.close()
+    def open_life(self):
+        if not self.scope:return
+        dlg=LifeDialog(self,self.scope);dlg.exec();self.refresh_all()
+    def start_life(self,scope,manual=False):
+        if self.closing or self.life_worker or self.worker:return False
+        if not self.service.life.settings(scope)[0]:return False
+        self.next_life_check=time.monotonic()+120
+        self.life_worker=LifeWorker(self.service.life,scope,allow_network=not self.demo)
+        self.life_worker.result.connect(self.life_result)
+        self.life_worker.finished.connect(self.life_finished)
+        self.life_worker.start();return True
+    def life_result(self,result):
+        if result and self.life_worker and not self.closing and self.scope==self.life_worker.scope:self.status.setText("角色探索日志已更新。")
+    def life_finished(self):
+        if self.life_worker:self.life_worker.deleteLater();self.life_worker=None
+        if self.closing:self.close()
     def tick(self):
-        if not self.scope or self.worker:return
+        if not self.scope or self.worker or self.closing:return
+        if time.monotonic()>=self.next_life_check and not self.input.toPlainText().strip():
+            self.next_life_check=time.monotonic()+120
+            self.start_life(self.scope)
         if self.w.refresh_simulated_life(self.scope.character_id):self.refresh_all()
         self.service.daily_candidate(self.scope)
         reconcile_followups(self.w,datetime.now().astimezone())
@@ -1006,6 +1106,8 @@ class V2Window(QMainWindow):
             self.closing=False
             if self._resize_timer:self._resize_timer.stop()
             self.hide();event.ignore();return
+        if self.life_worker:
+            self.closing=True;self.life_worker.stop();event.ignore();self.status.setText("正在安全结束探索…");return
         self.closing=True
         if self._resize_timer:self._resize_timer.stop()
         self.timer.stop();self.pet.close()

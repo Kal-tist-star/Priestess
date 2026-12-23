@@ -78,7 +78,9 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
     state={"现在":_clip(clock_data(turn,decision),60),"熟悉程度":_clip(turn.relationship,90),
            "角色模拟心境":_clip(turn.simulated_mood,80),"本轮判断":app.mood,
            "置信度":app.confidence,"意图":app.intent}
+    if turn.role_interests:state["角色近期关注（模拟探索记录，不是用户兴趣）"]=[_clip(x,40) for x in turn.role_interests[:3]]
     prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
+    if turn.role_interests:prefix+="\n这些角色关注方向来自本地已完成的探索记录，仅在话题相关或用户询问时自然使用，不代表真实人类经历；不编造阅读的文章或浏览行为。禁止把角色方向当作用户喜好。"
     if active(c):
         prefix+="\n日常语感：先对具体细节给出自己的反应；短句可分行，别套客服总结、每轮问句或硬凑口癖。普通闲聊不是答题；认真求助则完整作答。"
     if decision.category=="initiative":

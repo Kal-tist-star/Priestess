@@ -7,6 +7,7 @@ from .orchestrator import generate,TurnResult
 from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
+from .role_life import LifeEngine,direct_recall,share_text,valid_share
 from .speech_profiles import active, demo_reply, spicy_allowed
 from .memory_v21 import STATUS_SHORT,collect
 from .memory_reply import pure_memory_write,confirmed_recall
@@ -75,7 +76,7 @@ def parse_reminder(text,at):
 
 class CompanionService:
     def __init__(self,workspace):
-        self.w=workspace;self.scheduler=Scheduler(workspace)
+        self.w=workspace;self.scheduler=Scheduler(workspace);self.life=LifeEngine(workspace)
         self.w.recover_post()
     def respond(self,scope,tid,current,*,config=None,cancel=None,on_preview=None,demo=True):
         cancel=cancel or threading.Event()
@@ -92,7 +93,11 @@ class CompanionService:
         # A fresh creative turn is not an invitation to pull unrelated old
         # preferences into the story; explicitly requested recall still works.
         evidence=() if creative and not query_facets(recall_text) else tuple(self.w.retrieve(scope,recall_text,history=history))
-        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope))
+        # Role exploration interests are separate from user memory and never raw web text.
+        interests=()
+        if self.life.settings(scope)[0]:
+            interests=tuple(x["topic"] for x in sorted(self.life.profile(scope),key=lambda x:(-x["count"],-x["weight"],x["topic"])) if x["count"]>0 and x["weight"]>-2)[:3]
+        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope),role_interests=interests)
         a=assess(current,history)
         if cut:
             a=assess(replace(current,text=cut),())
@@ -108,10 +113,19 @@ class CompanionService:
             address_ack=explicit_address_ack(turn) if a.mode!="support" else None
             recall=confirmed_recall(turn) if a.mode not in {"support","space"} else None
             reality=role_reality_reply(current.text,card) if a.mode!="support" and not demo else None
+            pause_life=bool(re.fullmatch(r"(?:请你|你)?(?:以后|先|暂时)?(?:别|不要|停止|关闭)(?:再)?(?:主动探索|自动探索|自主探索|主动分享探索(?:结果|日志)?)[。！! ]*",current.text.strip()))
+            life=direct_recall(self.life,scope,current.text) if a.mode not in {"support","space"} else None
             buffered=False
             if reality:
                 a=Appraisal("unknown","high","answer","answer",(current.source_id,),"explicit question about role reality")
                 r=TurnResult(reality,a,(),0,dialogue_mode="role_reality")
+            elif pause_life and a.mode!="support":
+                self.life.stop_sharing(scope)
+                r=TurnResult("好，暂停自主探索和分享。以前的探索日志还在，想恢复可以到探索日志里开启。",a,(),0,dialogue_mode="life_pause")
+                buffered=True
+            elif life:
+                r=TurnResult(life[0],a,(),0,dialogue_mode="life_recall",life_source_id=life[1])
+                buffered=True
             elif address_ack:
                 r=TurnResult(address_ack,a,(),0,dialogue_mode="explicit_address_boundary")
             elif not demo and a.mode not in {"support","space"} and pure_memory_write(current.text):
@@ -181,6 +195,11 @@ class CompanionService:
         if not e:return None
         card=self.w.card(scope.character_id)
         if e["kind"]=="appointment":text=f"到你约好的时间啦，还记得这件事吗：{e['topic']}。"
+        elif e["kind"]=="virtual_share":
+            with self.w.connect() as db:entry=valid_share(db,scope,e)
+            if entry is None:
+                self.scheduler.settle(scope,e["id"],"cancelled",at);return None
+            text=share_text(entry,spontaneous=True)
         elif e["kind"]==KIND:
             # Only a known topic from a scoped, source-linked open event.
             text=(f"之前你提过{e['topic']}，后来怎么样啦？\n不想聊就算了。" if active(card) else f"你之前提到{e['topic']}，后来怎么样了？不急着回答。")
@@ -197,6 +216,8 @@ class CompanionService:
         at=at or datetime.now().astimezone()
         if not self.w.messages(scope,limit=1):return
         reconcile(self.w,scope,at)
+        # An enabled exploration journal replaces canned greetings with real source-backed shares.
+        if self.life.settings(scope)[0]:return
         # One local greeting candidate per role/day, due later; does not cause a model call.
         due=at+timedelta(minutes=20)
         self.scheduler.schedule(scope,"greeting","今天的日常问候","local-day:"+at.date().isoformat(),

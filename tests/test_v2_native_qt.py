@@ -8,7 +8,7 @@ try:
     from PyQt6.QtWidgets import QApplication,QTabWidget,QDialogButtonBox
     from PyQt6.QtCore import Qt,QTimer
     from PyQt6.QtTest import QTest
-    from src.gui.v2_window import V2Window,SettingsDialog,CardDialog
+    from src.gui.v2_window import V2Window,SettingsDialog,CardDialog,LifeDialog
 except ImportError:QApplication=None
 from src.core.v2.workspace import Workspace
 from src.core.v2.provider import ModelConfig
@@ -86,6 +86,21 @@ class NativeTests(unittest.TestCase):
             rendered=[args[0][1] for args in render.call_args_list if args[0][0]=="assistant"]
         self.assertEqual(len(rendered),2)
         self.assertEqual("\n".join(rendered),messages[-1]["content"])
+    def test_exploration_dialog_real_worker_remains_local(self):
+        self.w.set_option("quiet_start",0);self.w.set_option("quiet_end",0)
+        dialog=LifeDialog(self.gui,self.gui.scope)
+        dialog.show();self.app.processEvents()
+        self.assertFalse(dialog.enabled.isChecked());self.assertFalse(dialog.online.isChecked())
+        dialog.enabled.setChecked(True)
+        QTest.mouseClick(dialog.run_btn,Qt.MouseButton.LeftButton)
+        self.wait_pred(lambda:self.gui.life_worker is None,8)
+        dialog.refresh()
+        self.assertEqual(dialog.items.count(),1)
+        record=self.gui.service.life.entries(self.gui.scope)[0]
+        self.assertEqual(record["kind"],"local")
+        self.assertEqual(len(self.w.messages(self.gui.scope)),0)
+        self.assertIn("近期探索",dialog.profile.text())
+        dialog.accept();self.app.processEvents()
     def test_native_compact_layout_and_dialog_tabs(self):
         self.gui.resize(920,650);self.app.processEvents();QTest.qWait(200)
         self.send("我喜欢喝茶")
