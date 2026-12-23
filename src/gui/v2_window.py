@@ -641,7 +641,7 @@ class V2Window(QMainWindow):
         self.life_btn=button("探索日志",self.open_life);r.addWidget(self.life_btn)
         r.addStretch(1);split.addWidget(self.room);split.setSizes([216,740,328]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0);split.splitterMoved.connect(self._remember_splitter)
         self.scroll.verticalScrollBar().rangeChanged.connect(lambda *_:self._queue_reflow())
-        self.scroll.verticalScrollBar().actionTriggered.connect(self._chat_scroll_action);self.scroll.viewport().installEventFilter(self)
+        self.scroll.verticalScrollBar().actionTriggered.connect(self._chat_scroll_action);self.scroll.viewport().installEventFilter(self);self.chat_content.installEventFilter(self)
     def apply_theme(self,theme,save=True):
         self.colors=LIGHT if theme=="light" else DARK
         c=self.colors
@@ -697,6 +697,10 @@ class V2Window(QMainWindow):
         if self.scope:self.refresh_all()
     def eventFilter(self,obj,event):
         if hasattr(self,"scroll") and obj is self.scroll.viewport() and event.type()==QEvent.Type.Resize:self._queue_reflow()
+        if hasattr(self,"chat_content") and obj is self.chat_content and event.type() in (QEvent.Type.Move,QEvent.Type.Resize):
+            # Native scrollbar appearance can move/resize the lane after the
+            # outer resize handler has run. Align once geometry is committed.
+            QTimer.singleShot(0,self._align_composer_lane)
         return super().eventFilter(obj,event)
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -748,20 +752,30 @@ class V2Window(QMainWindow):
         self.chat_content.setMaximumWidth(lane);self.composer_lane.setMaximumWidth(lane)
         self.chat_layout.setContentsMargins(inset,16,inset,12)
         self.composer_layout.setContentsMargins(inset,11,inset,16)
-        # Align to the actual chat lane, not the nominal scrollbar extent.
-        # Windows fractional scaling may leave additional native frame or
-        # scrollbar spacing; even a 4px discrepancy becomes visible.
-        self.chat_body.layout().activate()
-        chat_x=self.chat_content.mapTo(self.main,QPoint(0,0)).x()
-        footer_x=self.footer.mapTo(self.main,QPoint(0,0)).x()
-        available=self.footer.contentsRect()
-        left=max(0,chat_x-footer_x-available.x())
-        right=max(0,available.width()-left-self.chat_content.width())
-        self.footer_row.setContentsMargins(left,0,right,0)
         self.input.setFixedHeight(max(56,min(96,round(self.main.height()*.09))))
         for bubble,column,provisional in self._bubble_items:
             self._size_bubble(bubble,column,provisional,lane,inset)
+        # Input height and wrapped messages can make the scrollbar appear
+        # or vanish. Resolve alignment *after* those geometry changes.
+        self.chat_body.layout().activate()
+        self._align_composer_lane()
+        QTimer.singleShot(0,self._align_composer_lane)
         if self._follow_chat_tail:QTimer.singleShot(0,self._keep_chat_tail)
+    def _align_composer_lane(self):
+        if self.closing or not hasattr(self,"footer_row") or not self.isVisible():return
+        chat_x=self.chat_content.mapTo(self.main,QPoint(0,0)).x()
+        footer_x=self.footer.mapTo(self.main,QPoint(0,0)).x()
+        available=self.footer.contentsRect()
+        actual=self.chat_content.width()
+        left=max(0,chat_x-footer_x-available.x())
+        right=max(0,available.width()-left-actual)
+        # Use measured width, not an earlier viewport-derived maximum that
+        # may differ after Windows adjusts its native scrollbar geometry.
+        if self.composer_lane.maximumWidth()!=actual:self.composer_lane.setMaximumWidth(actual)
+        margins=self.footer_row.contentsMargins()
+        if (margins.left(),margins.right())!=(left,right):
+            self.footer_row.setContentsMargins(left,0,right,0)
+        self.footer_row.activate()
     def toggle_theme(self):self.apply_theme("dark" if self.colors is LIGHT else "light")
     def toggle_room(self):
         self.room.setVisible(self.room.isHidden());self.room_toggle.setText("小屋" if self.room.isHidden() else "收起小屋")
