@@ -148,7 +148,7 @@ class CompanionService:
                 topic=re.split(r"提醒我|记得(?:来)?问我|到(?:时|点)问我|过来问我",current.text,maxsplit=1)[-1].strip(" ，。！？")
                 topic=topic[:200] or "问问你的近况"
                 event_id=self.scheduler.schedule(scope,"appointment",topic,current.source_id,due,due+timedelta(hours=24),explicit=True)
-                r=TurnResult(f"记下了。{due.strftime('%m月%d日 %H:%M')}（本机时间），我会提醒你：{topic}。电脑关闭时需要等程序重新运行。",a,(),0)
+                r=TurnResult(f"记下了。{due.month:02d}月{due.day:02d}日 {due.hour:02d}:{due.minute:02d}（本机时间），我会提醒你：{topic}。电脑关闭时需要等程序重新运行。",a,(),0)
             else:
                 def preview(chunk):
                     if cancel.is_set():raise Cancelled()
