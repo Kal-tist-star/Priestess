@@ -51,6 +51,22 @@ class P3(unittest.TestCase):
         with patch.object(OpenAICompatible,"complete") as call:
             self.assertIsNone(self.svc.proactive_tick(self.s,at=self.now+timedelta(hours=8),config=cfg));call.assert_not_called()
 
+    def test_cancellation_at_database_commit_disallows_delayed_proactive(self):
+        from threading import Event
+        from src.core.v2.provider import ModelConfig,OpenAICompatible
+        self.enable();flag=Event()
+        cfg=ModelConfig("https://example.invalid/v1","test","synthetic",True)
+        eid=self.svc.scheduler.schedule(self.s,"greeting","今天的日常问候","cancel-race",self.now,self.now+timedelta(hours=1))
+        real=self.w.append_proactive
+        def race(*args,**kwargs):
+            flag.set()
+            return real(*args,**kwargs)
+        with patch.object(OpenAICompatible,"complete",return_value="路过打个招呼。"),patch.object(self.w,"append_proactive",side_effect=race):
+            self.assertIsNone(self.svc.proactive_tick(self.s,at=self.now,config=cfg,cancel=flag))
+        self.assertFalse(self.w.messages(self.s))
+        with self.w.connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM proactive_events WHERE id=?",(eid,)).fetchone()[0],"unknown")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM v21_proactive_model_budget").fetchone()[0],1)
     def test_proactive_no_model_for_explicit_reminder_or_local_default(self):
         from src.core.v2.provider import ModelConfig,OpenAICompatible
         cfg=ModelConfig("https://example.invalid/v1","test","synthetic",True)

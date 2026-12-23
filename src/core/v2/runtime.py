@@ -79,7 +79,10 @@ class CompanionService:
     def __init__(self,workspace):
         self.w=workspace;self.scheduler=Scheduler(workspace);self.life=LifeEngine(workspace);self.reflection=ReflectionEngine(workspace)
         self.w.recover_post()
-    def respond(self,scope,tid,current,*,config=None,cancel=None,on_preview=None,demo=True):
+    def respond(self,scope,tid,current,*,config=None,cancel=None,on_preview=None,demo=True,attachment=None):
+        from .vision import respond_image,capability_reply
+        if attachment is not None:
+            return respond_image(self,scope,tid,current,attachment,config=config,cancel=cancel,on_preview=on_preview,demo=demo)
         cancel=cancel or threading.Event()
         card=self.w.card(scope.character_id);state=self.w.state(scope)
         history=self.w.context_history(scope,current.source_id)
@@ -98,7 +101,7 @@ class CompanionService:
         interests=()
         if self.life.settings(scope)[0]:
             interests=tuple(x["topic"] for x in sorted(self.life.profile(scope),key=lambda x:(-x["count"],-x["weight"],x["topic"])) if x["count"]>0 and x["weight"]>-2)[:3]
-        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope),role_interests=interests,role_reflections=self.reflection.context_views(scope,current.text))
+        turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope),role_interests=interests,role_reflections=self.reflection.context_views(scope,current.text),role_canon=self.w.role_canon(scope))
         a=assess(current,history)
         if cut:
             a=assess(replace(current,text=cut),())
@@ -118,7 +121,16 @@ class CompanionService:
             pause_life=bool(re.fullmatch(r"(?:请你|你)?(?:以后|先|暂时)?(?:别|不要|停止|关闭)(?:再)?(?:主动探索|自动探索|自主探索|主动分享探索(?:结果|日志)?)[。！! ]*",current.text.strip()))
             life=direct_recall(self.life,scope,current.text) if a.mode not in {"support","space"} else None
             buffered=False
-            if reality:
+            from .role_canon import parse_command
+            canon_command=parse_command(current.text,history)
+            vision_capability=capability_reply(current.text,config,demo)
+            if vision_capability and a.mode!="support":
+                r=TurnResult(vision_capability,a,(),0,dialogue_mode="vision_capability")
+            elif canon_command is not None and a.mode!="support":
+                # No model call and no optimistic success before SQLite commit.
+                r=TurnResult("",a,(),0,dialogue_mode="role_canon")
+                buffered=True
+            elif reality:
                 a=Appraisal("unknown","high","answer","answer",(current.source_id,),"explicit question about role reality")
                 r=TurnResult(reality,a,(),0,dialogue_mode="role_reality")
             elif pause_reflect and a.mode!="support":
@@ -244,7 +256,7 @@ class CompanionService:
         delivery_at=at if fixed_clock else datetime.now().astimezone()
         if not e["explicit"] and _quiet(delivery_at.hour,p):
             self.scheduler.settle(scope,e["id"],"unknown",delivery_at);return None
-        return text if self.w.append_proactive(scope,e["id"],text,at=delivery_at,model_generated=generated) else None
+        return text if self.w.append_proactive(scope,e["id"],text,at=delivery_at,model_generated=generated,cancel=cancel) else None
     def daily_candidate(self,scope,at=None):
         if not self.w.option("proactive",False):return
         at=at or datetime.now().astimezone()
@@ -253,6 +265,7 @@ class CompanionService:
         # An enabled exploration journal replaces canned greetings with real source-backed shares.
         if self.life.settings(scope)[0]:return
         # One greeting candidate per role/day; generating it is opt-in at delivery.
-        due=at+timedelta(minutes=20)
+        from .persona_policy import persona_policy
+        due=at+timedelta(minutes=persona_policy(self.w.card(scope.character_id)).greeting_delay_minutes)
         self.scheduler.schedule(scope,"greeting","今天的日常问候","local-day:"+at.date().isoformat(),
             due,due+timedelta(hours=12))

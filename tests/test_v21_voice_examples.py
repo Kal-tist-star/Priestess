@@ -56,13 +56,13 @@ class VoiceRetrievalTests(unittest.TestCase):
         self.assertEqual(a.mode,"listen")
         t,a,d=self.turn("这家店的汤碗大得像脸盆，刚买了")
         self.assertIsNone(select(t,a,d))
-    def test_bubbles_are_lossless_and_only_explicit_independent_paragraphs(self):
+    def test_one_bubble_per_committed_reply_preserves_formatting(self):
         s="你还真行\n这回有点东西"
         self.assertEqual(short_bubbles(s),(s,))
         self.assertEqual(short_bubbles("行\n\n够了"),("行\n\n够了",))
         s="这个想法有点意思。\n\n另外还有件事值得琢磨。"
         self.assertEqual("\n\n".join(short_bubbles(s)),s)
-        self.assertEqual(len(short_bubbles(s)),2)
+        self.assertEqual(short_bubbles(s),(s,))
         for text in ("1. 第一项\n2. 第二项","词：解释\n另一个词：解释","```\ncode\n```","“你好”\n“再见”"):
             self.assertEqual(short_bubbles(text),(text,))
 

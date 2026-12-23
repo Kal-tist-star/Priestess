@@ -94,6 +94,7 @@ class TurnContext:
     dialogue_preferences: tuple[Evidence, ...] = ()
     role_interests: tuple[str, ...] = ()
     role_reflections: tuple[dict, ...] = ()
+    role_canon: tuple[tuple[str,str], ...] = ()
     def __post_init__(self):
         if self.card.character_id != self.scope.character_id or self.current.role != "user":
             raise ValueError("role/scope mismatch")

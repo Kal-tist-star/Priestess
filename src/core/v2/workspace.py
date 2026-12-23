@@ -65,6 +65,8 @@ class Workspace(ShadowStore):
             db.executescript(SCHEMA_LIFE)
             from .reflection import SCHEMA_REFLECTION
             db.executescript(SCHEMA_REFLECTION)
+            from .role_canon import SCHEMA_CANON
+            db.executescript(SCHEMA_CANON)
             if "fingerprint" not in {r[1] for r in db.execute("PRAGMA table_info(v21_reflect_settings)")}:
                 db.execute("ALTER TABLE v21_reflect_settings ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
             if "excerpt" not in {r[1] for r in db.execute("PRAGMA table_info(v21_reflections)")}:
@@ -131,6 +133,11 @@ class Workspace(ShadowStore):
                 except (OSError,ValueError):self._embedding=None
             embedder=self._embedding
         return [self._ev21(r) for r in rank_v21(query,rows,at,limit,embedder,history)]
+    def role_canon(self,scope):
+        from .role_canon import rows
+        with self.connect() as db:
+            self._must_scope(db,scope)
+            return rows(db,scope)
     def dialogue_preferences(self,scope):
         """Small, verified set of explicit dialogue preferences, independent of
         topical memory relevance; no inferred psychological traits."""
@@ -281,6 +288,10 @@ class Workspace(ShadowStore):
             locally_authored_life_ids={r[0] for r in db.execute("SELECT id FROM v21_life_entries WHERE character_id=? AND contact_id=? AND kind='local' AND hidden=0 AND NOT EXISTS(SELECT 1 FROM v21_reflections r WHERE r.entry_id=v21_life_entries.id AND r.hidden=0)",(scope.character_id,scope.contact_id))}
         # Remove the entire exchange for any forgotten source, not just assistant or user half.
         bad_turns={r["turn_id"] for r in rows if r["id"] in ids or sensitive_history(r["content"]) or self._contains_hash(r["content"],hashes)}
+        # Canon command transcripts remain in the local archive, not in model
+        # history; only current explicitly confirmed lore is supplied as data.
+        from .role_canon import role_setting_statement
+        bad_turns.update(r["turn_id"] for r in rows if r["role"]=="user" and role_setting_statement(r["content"]))
         def context_content(r):
             if r["role"]=="assistant":
                 try:meta=json.loads(r["metadata"])
@@ -424,16 +435,33 @@ class Workspace(ShadowStore):
                 if entry is None:
                     result=replace(result,text="这一条探索记录目前不可用。",life_source_id="")
                 else:result=replace(result,text=share_text(entry))
-            candidates=collect(source["content"],source["created_at"])
-            suggestion=candidate(source["content"],result.memory_proposal,candidates)
-            if suggestion and len(candidates)<3:candidates.append(suggestion)
-            receipts=submit_items(self,db,scope,source["id"],source["created_at"],source["content"],candidates)
+            if result.dialogue_mode=="vision":
+                # Images and model-derived descriptions never become user memories.
+                receipts=[]
+            elif result.dialogue_mode=="role_canon":
+                from .role_canon import parse_command,apply
+                prev=db.execute("""SELECT m.* FROM v2_messages m JOIN v2_turns t
+                    ON t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id AND t.status='complete'
+                    WHERE m.conversation_id=? AND m.character_id=? AND m.contact_id=? AND m.turn_id<>?
+                    ORDER BY m.rowid DESC LIMIT 6""",
+                    (scope.conversation_id,scope.character_id,scope.contact_id,tid)).fetchall()
+                previous=tuple(Message(row["role"],row["content"],row["id"]) for row in reversed(prev)
+                               if not sensitive_history(row["content"]))
+                action=parse_command(source["content"],previous)
+                if action is None:raise ValueError("角色设定未能确认")
+                result=replace(result,text=apply(db,scope,action,source["id"],t))
+                receipts=[]
+            else:
+                candidates=collect(source["content"],source["created_at"])
+                suggestion=candidate(source["content"],result.memory_proposal,candidates)
+                if suggestion and len(candidates)<3:candidates.append(suggestion)
+                receipts=submit_items(self,db,scope,source["id"],source["created_at"],source["content"],candidates)
             # Pure memory operations use the actual committed receipt, never an
             # optimistic LLM acknowledgement. Mixed corrections are also checked
             # before visibility; missing/ambiguous evidence is not claimed saved.
             if result.dialogue_mode in {"memory_write","explicit_address_boundary"}:
                 result=replace(result,text=committed_memory_text(receipts,source["content"],result.text,len(candidates)))
-            elif explicit_mutation(source["content"]) and result.dialogue_mode not in {"explicit_boundary","memory_recall"} and (not any(x[2]=="confirmed" for x in receipts) or sum(x[2]=="confirmed" for x in receipts)<len(candidates)):
+            elif explicit_mutation(source["content"]) and result.dialogue_mode not in {"explicit_boundary","memory_recall","role_canon","vision"} and (not any(x[2]=="confirmed" for x in receipts) or sum(x[2]=="confirmed" for x in receipts)<len(candidates)):
                 result=replace(result,text=committed_memory_text(receipts,source["content"],result.text,len(candidates)),
                                quality_flags=tuple((*result.quality_flags,"memory_write_unverified")))
             meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,
@@ -577,7 +605,7 @@ class Workspace(ShadowStore):
             if sum(datetime.fromisoformat(r[0]).astimezone(at.tzinfo).date()==at.date() for r in attempts)>=maximum_daily:return False
             if any(at-datetime.fromisoformat(r[0])<timedelta(minutes=180) for r in attempts):return False
             return bool(db.execute("INSERT OR IGNORE INTO v21_proactive_model_budget VALUES(?,?)",(event_id,at.isoformat())).rowcount)
-    def append_proactive(self,scope,event_id,text,*,at=None,model_generated=False):
+    def append_proactive(self,scope,event_id,text,*,at=None,model_generated=False,cancel=None):
         # Idempotent local chat message; never external send.
         from .event_followups import KIND, valid_claim
         at=at or datetime.now().astimezone();stamp=at.isoformat()
@@ -589,7 +617,7 @@ class Workspace(ShadowStore):
             if not r["explicit"]:
                 enabled=db.execute("SELECT value FROM v2_settings WHERE key='proactive'").fetchone()
                 running=db.execute("SELECT 1 FROM v2_turns WHERE conversation_id=? AND status='running'",(scope.conversation_id,)).fetchone()
-                if not enabled or json.loads(enabled[0]) is not True or running:
+                if not enabled or json.loads(enabled[0]) is not True or running or (cancel is not None and cancel.is_set()):
                     db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE id=?",(stamp,event_id));return False
             if at>=datetime.fromisoformat(r["expires_at"]):
                 db.execute("UPDATE proactive_events SET state='expired',updated_at=? WHERE id=?",(stamp,event_id));return False
@@ -607,6 +635,8 @@ class Workspace(ShadowStore):
                 if entry is None or not enabled or json.loads(enabled[0]) is not True:
                     db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(stamp,event_id));return False
                 life_source=r["source_id"];text=share_text(entry,spontaneous=True)
+            if not r["explicit"] and cancel is not None and cancel.is_set():
+                db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE id=?",(stamp,event_id));return False
             cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,stamp,json.dumps({"proactive":True,"proactive_model":bool(model_generated),"event_id":event_id,"memory_source_id":r["source_id"] if r["kind"]==KIND else "","life_source_id":life_source})))
             db.execute("UPDATE proactive_events SET state='delivered',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",(stamp,event_id,scope.character_id,scope.contact_id,scope.conversation_id))
             return cur.rowcount==1

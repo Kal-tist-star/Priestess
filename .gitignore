@@ -75,3 +75,6 @@ v2-data/
 
 # Official OFL font, fetched with pinned blob verification by build script
 /assets/v2/fonts/
+
+# Owner-pinned HD pet atlas is downloaded only for authorized private builds.
+/assets/v2/pet-atlas-hd.png

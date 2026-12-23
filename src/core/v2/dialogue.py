@@ -8,6 +8,8 @@ from datetime import datetime,timedelta
 import re
 from .memory_v21 import time_of,collect
 from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,style_refused,current_optout,explicit_roast_request
+from .persona_policy import persona_policy
+from .role_canon import role_ownership_fields,misattributes,contradicts_confirmed_canon
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
@@ -32,7 +34,7 @@ _TIME_ATTRIBUTION=re.compile(r"(?:昨天|前天)(?=你(?:还|曾)?(?:说|提|问
 _TARGETED_ABUSE=re.compile(r"你(?:他妈(?:的)?|真是|就是|是个|个|这个|简直是)+.{0,5}(?:废物|傻逼|脑残|垃圾|蠢货|菜逼|没用的东西)|活该你|你(?:就是)?活该")
 _STANCE="不盲从也不为反驳而反驳；观点须有具体理由；不知道就承认，不编造个人经历或事实。"
 _LIGHT_SWITCH=re.compile(r"(?:^|[，。！？!？；;、])\s*(?:对了|话说|另外)(?:[，。：:\s]*).{2,}")
-_EMPTY_INVITATION=re.compile(r"随便(?:聊|扯|说)|聊点(?:啥|什么)|想(?:聊|说|起).{0,10}(?:开口|再说|再聊)|闲着也是闲着|(?:换|让)你(?:来)?(?:抛|挑|找)(?:话题)?|那你(?:是)?想聊点|有(?:事|话)说事|不知道聊什么|先(?:安静|这么)待着")
+_EMPTY_INVITATION=re.compile(r"随便(?:聊|扯|说)|聊点(?:啥|什么)|想(?:聊|说|起).{0,10}(?:开口|再说|再聊)|(?:换|让)你(?:来)?(?:起|开)(?:个|一)头|闲着也是闲着|(?:换|让)你(?:来)?(?:抛|挑|找)(?:话题)?|那你(?:是)?想聊点|有(?:事|话)说事|不知道聊什么|先(?:安静|这么)待着")
 _NO_TOPIC=re.compile(r"^(?:我(?:也)?不知道|不知道|没(?:有)?话题|不知道聊(?:啥|什么)|无聊(?:死了)?|没啥好聊的)[。！!？?…~ ]*$")
 _RETORT=re.compile(r"^(?:这不(?:是)?扯淡吗|这不(?:是)?废话吗|你这不(?:是)?(?:扯淡|废话)吗|说了等于没说|你(?:就|这也)会(?:说|聊)这个)[。！!？?…~ ]*$")
 _DISMISS_CHAT=re.compile(r"(?:没事|没什么事|无事)(?:就)?(?:别|不要|不用)(?:来)?(?:找我|烦我|打扰我|拿我当消遣|浪费我时间)|别拿我当消遣|有事说事[，,](?:没事|无事)(?:就)?(?:滚|别)")
@@ -104,6 +106,8 @@ class Decision:
     instruction: str
     spicy: bool = False
     no_profanity: bool = False
+    role_fields: tuple[str,...] = ()
+    low_teasing: bool = False
 
 def decide(turn,app):
     current=turn.current.text.strip()
@@ -126,8 +130,13 @@ def decide(turn,app):
     initiative=bool(re.search(r"话题你来挑|你(?:来|先|主动)(?:找|挑|说|讲)(?:个|点)?(?:话题|有意思)|别给我出题|自己先讲|别.{0,6}像(?:相亲|采访)",current))
     stalled=(app.mode=="natural" and bool(previous) and bool(_EMPTY_INVITATION.search(previous[-1])) and bool(_NO_TOPIC.fullmatch(current)))
     retort=(app.mode in {"natural","banter"} and bool(previous) and bool(_RETORT.fullmatch(current)))
-    initiative=initiative or stalled
-    question_limit=-1 if informational else 1
+    p=persona_policy(turn.card)
+    # "无聊" or "没话题" at high initiative can open a concrete thought
+    # without an explicit instruction. Never re-interpret a factual "不知道".
+    bored=(app.mode=="natural" and p.initiative=="high" and bool(re.fullmatch(
+        r"(?:好|有点|真|太)?无聊(?:死了)?|没(?:有)?话题|不知道聊(?:啥|什么)",current.rstrip("。！!？?…~ "))))
+    initiative=initiative or stalled or bored
+    question_limit=-1 if informational else (0 if p.initiative=="low" and category in {"chat","playful"} else 1)
     if explicit_opinion and not informational:question_limit=0
     if initiative and not informational:
         question_limit=0
@@ -158,6 +167,7 @@ def decide(turn,app):
     if retort:
         question_limit=0;category="chat"
         cues.append("反问是在吐槽上一轮说得空泛或不合口味，不是让你把原话重新措辞。直接接这个梗，可以承认无聊、轻松反驳或自嘲；像朋友一样接下去，不责怪对方不找话题、不说挨骂，别把球踢回去。低调侃角色不骂人。如果上一轮涉及严肃事实或技术判断，直接回应质疑，承认不确定之处，不用玩笑或转移话题糊弄。")
+    if bored and not stalled:cues.append("用户说没话题或无聊；直接分享一个具体趣味想法，不把任务丢给用户。")
     if stalled:cues.append("用户不是在回答事实问题，而是没有话题。别把话题又交还给用户，自己先分享具体有趣的想法；一两句即可，直接讲内容，别用“我先抛个话题”“那我先讲个故事”这种主持人口吻。不是又问聊什么，不要默认对方想结束。")
     if initiative:cues.append("用户邀请你主动抛话题：另起一个全新话题（不要继续分析刚刚的对象），直接说具体有趣的假想、观察角度或独立观点，按内容决定长短，不用问句、不编真实生活经历、不讲没人理你之类的负担。")
     cues.append("第三人笑声或短句不证明具体关系、动机；需要推测时直说是猜测。")
@@ -166,7 +176,10 @@ def decide(turn,app):
     spicy=spicy_allowed(turn,app)
     if spicy:cues.append("这轮是高强度互怼，直接反击，嘴臭但不把用户的真实困难当笑话。别退回客套话。")
     elif turn.card.speech_profile==INTERNET_TSUNDERE:cues.append("霜璃可嘴硬但讲证据，认真时把人放在胜负前。不是每次都要展现毒舌。")
-    if question_limit==0:cues.append("本轮不要追问、句尾不加问题；上一问已经足够。")
+    role_fields=role_ownership_fields(turn)
+    if role_fields:
+        cues.append("眼前问的是伙伴自己的"+"/".join(role_fields)+"，角色自述用我/我的；绝不说成用户的经历。已明确共同想象时在其框架内自然接续，不每次打断解释。")
+    if question_limit==0:cues.append("本轮不要追问、句尾不加问题；上一问已经足够。" if previous and _is_question(previous[-1]) else "本轮用自然陈述式接话，不主动追问。")
     elif question_limit==1:cues.append("最多一处必要的轻问，不附带额外追问。")
     if suppress:cues.append("未由用户开启的话题不要引入："+ "、".join(suppress)+"。")
     if names:cues.append("尊重用户明确拒绝的称呼，不使用这些称呼。")
@@ -174,8 +187,8 @@ def decide(turn,app):
     if not show_clock:cues.append("日期仅用于时间锚定，不主动报时间或催作息。")
     if not previous and not _USER_SHARED.search(current):cues.append("当前会话没有之前的伙伴回复；不为不存在的刚才话语道歉，不假造共同经历。")
     if not informational:cues.append("无需主动解释自己看不见窗外或没有感官，除非用户真的问了相关能力；也不要假装看见。")
-    guard=not informational or bool(names) or style_refused(turn)
-    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn))
+    guard=not informational or bool(names) or style_refused(turn) or bool(role_fields)
+    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn),role_fields,p.teasing=="low")
 
 def clock_data(turn,decision):
     at=time_of(turn.timestamp)
@@ -223,6 +236,12 @@ def quality_filter(body,turn,decision):
             flags.append("empty_topic_handoff");continue
         if decision.category not in {"information","feedback"} and _DISMISS_CHAT.search(s) and not re.search(r"不是|不会|不用担心|你以为",s):
             flags.append("dismissive_companion");continue
+        if decision.role_fields and contradicts_confirmed_canon(_QUOTED_PART.sub("",s),turn,decision.role_fields):
+            flags.append("role_canon_mismatch");continue
+        if decision.role_fields and misattributes(_QUOTED_PART.sub("",s),decision.role_fields):
+            flags.append("role_subject_mismatch");continue
+        if decision.low_teasing and decision.category in {"chat","playful","listen"} and re.search(r"你.{0,4}(?:嘴欠|菜逼|傻逼|废物|脑残|蠢货)|你他妈|去你妈",s) and not re.search(r"不是|别说自己|你说自己",s):
+            flags.append("low_teasing_violation");continue
         if decision.no_profanity and re.search(r"他妈|妈的|傻逼|草[，！!。 ]|卧槽|菜逼|操你|去你妈",s):
             flags.append("explicit_profanity_boundary");continue
         if not decision.spicy and _TARGETED_ABUSE.search(s) and not re.search(r"不是|并非|不算|别说自己|别把自己|你说自己",s):
@@ -259,13 +278,22 @@ def quality_filter(body,turn,decision):
     clean="".join(retained).strip()
     if not clean or (len(_normalized(clean))<=5 and _is_question(clean)):
         # Last resort, not a fabricated fact or a second generated reply.
-        if "empty_topic_handoff" in flags:
+        if "empty_topic_handoff" in flags and _RETORT.fullmatch(turn.current.text.strip()):
+            # A criticism of the previous reply isn't permission to invent a
+            # new subject. Briefly own it rather than replacing it with a
+            # stock joke or making the user lead the conversation.
+            clean="行，这回算你抓到把柄了。" if turn.card.teasing>=70 else "嗯，刚才那句确实有点空。"
+        elif "empty_topic_handoff" in flags:
             # Original neutral fallbacks are only used if the sole model answer
             # failed the contextual gate; no invented observations or second API call.
             seeds=("我有个离谱的想法：如果电梯按钮能显示里面有多挤，这楼里估计能少一半尴尬。","突然觉得游戏里的自动寻路应该分成两档：最快到达和绝不绕进奇怪的角落。","有些包装设计真是反人类，恨不得让人先考个拆封资格证。","要是桌面图标也有脾气，第一个罢工的估计是回收站。")
             import hashlib
             start=int(hashlib.sha256(turn.turn_id.encode()).hexdigest()[:8],16)%len(seeds)
             clean=next((seeds[(start+i)%len(seeds)] for i in range(len(seeds)) if seeds[(start+i)%len(seeds)] not in decision.prior_replies),seeds[start])
+        elif "role_subject_mismatch" in flags or "role_canon_mismatch" in flags:
+            from .role_canon import related_canon
+            canon=related_canon(turn)
+            clean=("嗯，我的"+canon[0][0]+"是"+canon[0][1]+"。" if canon else "对，说的是我自己的设定，不是你的。")
         elif "ungrounded_group_scene" in flags:clean="行，慢慢熟。" if turn.card.teasing>=50 else "好呀，慢慢熟悉就好。"
         elif decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"

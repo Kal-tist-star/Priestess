@@ -4,8 +4,8 @@ import json, math, re, threading, shutil, uuid, time, random
 from pathlib import Path
 from datetime import datetime
 from dataclasses import asdict, replace
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint, QPointF, QRectF, QSize
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPixmap, QPainter, QPen, QCursor, QIcon, QLinearGradient, QRadialGradient, QPainterPath, QBrush
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint, QPointF, QRectF, QSize, QEvent
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPixmap, QPainter, QPen, QIcon, QLinearGradient, QRadialGradient, QPainterPath, QBrush
 from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,
     QFormLayout,QLabel,QPushButton,QListWidget,QListWidgetItem,QLineEdit,QPlainTextEdit,QTextEdit,
     QScrollArea,QSplitter,QDialog,QDialogButtonBox,QSpinBox,QCheckBox,QMessageBox,
@@ -16,6 +16,10 @@ from ..core.v2.runtime import CompanionService
 from ..core.v2.speech_profiles import GENERAL, INTERNET_TSUNDERE
 from ..core.v2.provider import ModelConfig,OpenAICompatible,Cancelled,ProviderError
 from ..core.v2 import validator
+from .v2_pet import PetWidget
+from .v2_bubble import make_chat_bubble
+from .v2_vision import AttachmentPanel,is_attachment_mime
+from ..core.v2.vision import supports_vision,image_message_text
 from .v2_galaxy import GalaxyCanvas,KIND_LABEL,STATUS_LABEL,group_kind,memory_group
 from ..core.v2.event_followups import projection as followup_projection, cancel as cancel_memory_followup, reconcile_all as reconcile_followups
 DARK={"bg":"#15131f","panel":"#1c1929","sub":"#272238","text":"#f2eef9","muted":"#aaa3bc","line":"#373149","accent":"#c3adfc","accentbg":"#43365f","chat":"#242133","green":"#9bdac5","hero1":"#302747","hero2":"#201c30","soft":"#8270a8"}
@@ -104,7 +108,22 @@ class HintTextEdit(_InputHint,QTextEdit):
     pass
 
 class Composer(HintPlainTextEdit):
-    submit=pyqtSignal();composing=pyqtSignal()
+    submit=pyqtSignal();composing=pyqtSignal();image_mime=pyqtSignal(object)
+    def canInsertFromMimeData(self,source):
+        return is_attachment_mime(source) or super().canInsertFromMimeData(source)
+    def insertFromMimeData(self,source):
+        if is_attachment_mime(source):self.image_mime.emit(source)
+        else:super().insertFromMimeData(source)
+    def dragEnterEvent(self,e):
+        if is_attachment_mime(e.mimeData()):e.acceptProposedAction()
+        else:super().dragEnterEvent(e)
+    def dragMoveEvent(self,e):
+        if is_attachment_mime(e.mimeData()):e.acceptProposedAction()
+        else:super().dragMoveEvent(e)
+    def dropEvent(self,e):
+        if is_attachment_mime(e.mimeData()):
+            self.image_mime.emit(e.mimeData());e.acceptProposedAction()
+        else:super().dropEvent(e)
     def inputMethodEvent(self,e):
         super().inputMethodEvent(e)
         if self._preedit:self.composing.emit()
@@ -117,9 +136,9 @@ class Composer(HintPlainTextEdit):
 
 class ProviderWorker(QThread):
     preview=pyqtSignal(str);result=pyqtSignal(object);error=pyqtSignal(str);cancelled=pyqtSignal()
-    def __init__(self,service,scope,tid,current,config,demo,pace=True):
+    def __init__(self,service,scope,tid,current,config,demo,pace=True,attachment=None):
         super().__init__();self.service=service;self.scope=scope;self.tid=tid;self.current=current;self.config=config;self.demo=demo
-        self.flag=threading.Event();self._parts=[];self.pace=pace
+        self.flag=threading.Event();self._parts=[];self.pace=pace;self.attachment=attachment;self.was_image=attachment is not None
     def stop(self):self.flag.set()
     def run(self):
         def delta(t):
@@ -130,10 +149,13 @@ class ProviderWorker(QThread):
             text=re.sub(r"\[(?:情绪|emotion|sticker|表情|搜索|工具|tool|pet_emotion)?[^\]]*$","",text)
             self.preview.emit(text)
         if self.pace and not self.demo:self.flag.wait(conversational_pause(self.current.text))
-        try:self.result.emit(self.service.respond(self.scope,self.tid,self.current,config=self.config,cancel=self.flag,on_preview=delta,demo=self.demo))
+        try:
+            extra={"attachment":self.attachment} if self.attachment is not None else {}
+            self.result.emit(self.service.respond(self.scope,self.tid,self.current,config=self.config,cancel=self.flag,on_preview=delta,demo=self.demo,**extra))
         except Cancelled:self.cancelled.emit()
         except (ProviderError,ValueError) as e:self.error.emit(str(e))
         except Exception:self.error.emit("本轮未完成，聊天记录未写入模型假回复。请检查本地数据库或模型设置。")
+        finally:self.attachment=None
 
 class ProactiveWorker(QThread):
     notice=pyqtSignal(object,str)
@@ -356,51 +378,30 @@ class MemoryGraph(QGraphicsView):
         if obj and obj.data(0):self.picked.emit(obj.data(0))
         super().mousePressEvent(e)
 
-class PetWidget(QLabel):
-    """User-controlled desktop overlay. Timer only active when visible."""
-    ROWS={"idle":(0,6),"right":(1,8),"left":(2,8),"wave":(3,4),"celebrate":(4,5),
-          "failed":(5,8),"waiting":(6,6),"working":(7,6),"review":(8,6)}
-    def __init__(self,asset_dir):
-        super().__init__();self.assets=asset_dir;self.setWindowFlags(Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground);self.setFixedSize(144,156)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter);self.rows_cache={};self.state="idle";self.frame=0;self.drag=None;self.low_motion=False
-        self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.setInterval(220);self.tick()
-        self.setToolTip("拖动桌宠；双击打招呼；右键隐藏。")
-    def set_state(self,state):
-        if state not in self.ROWS:state="idle"
-        if state!=self.state:self.state=state;self.frame=0;self.tick()
-    def tick(self):
-        if self.state=="idle" and not self.low_motion and self.isVisible():
-            p=QCursor.pos()-self.geometry().center()
-            if 25<math.hypot(p.x(),p.y())<550:
-                angle=(math.degrees(math.atan2(p.x(),-p.y()))+360)%360
-                idx=int((angle+11.25)//22.5)%16;row,col=9+idx//8,idx%8
-            else:row,col=0,self.frame%6
-        else:
-            row,n=self.ROWS[self.state];col=0 if self.low_motion else self.frame%n
-        if row not in self.rows_cache:self.rows_cache[row]=QPixmap(str(self.assets/f"pet-row-{row}.png"))
-        pix=self.rows_cache[row].copy(col*96,0,96,104)
-        self.setPixmap(pix.scaled(self.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
-        self.frame+=1
-    def showEvent(self,e):
-        self.timer.start();super().showEvent(e)
-    def hideEvent(self,e):
-        self.timer.stop();super().hideEvent(e)
-    def mousePressEvent(self,e):
-        if e.button()==Qt.MouseButton.RightButton:self.hide();return
-        self.drag=e.globalPosition().toPoint()-self.frameGeometry().topLeft()
-    def mouseMoveEvent(self,e):
-        if self.drag is not None:
-            dest=e.globalPosition().toPoint()-self.drag
-            if abs(dest.x()-self.x())>3:self.set_state("right" if dest.x()>self.x() else "left")
-            self.move(dest)
-    def mouseReleaseEvent(self,e):self.drag=None;self.set_state("idle")
-    def mouseDoubleClickEvent(self,e):
-        self.set_state("wave");QTimer.singleShot(1500,lambda:self.set_state("idle"))
+def scroll_dialog_tab(body):
+    """Let a settings/editor panel scroll vertically instead of growing
+    the dialog beyond the available high-DPI display height."""
+    body.layout().setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+    body.setObjectName("dialogTabBody")
+    scroll=QScrollArea();scroll.setObjectName("dialogTabScroll")
+    scroll.setFrameShape(QFrame.Shape.NoFrame);scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setMinimumSize(0,120);scroll.setWidget(body)
+    return scroll
+
+def fit_dialog_screen(dialog,width,height):
+    screen=dialog.screen() or QApplication.primaryScreen()
+    if screen:
+        bounds=screen.availableGeometry()
+        # availableGeometry excludes the taskbar. Keep a further margin for
+        # native dialog decoration and desktop positioning tolerance.
+        width=min(width,max(420,bounds.width()-28))
+        height=min(height,max(350,bounds.height()-56))
+    dialog.resize(width,height)
 
 class CardDialog(QDialog):
     def __init__(self,parent,card=None):
-        super().__init__(parent);self.setWindowTitle("编辑角色" if card else "创建角色");self.resize(545,510)
+        super().__init__(parent);self.setWindowTitle("编辑角色" if card else "创建角色")
         self.card=card;l=QVBoxLayout(self);l.setContentsMargins(20,18,20,16);l.setSpacing(12)
         l.addWidget(label("编辑你的伙伴" if card else "认识一位新伙伴",19,True))
         l.addWidget(muted_label("每个角色都有独立的身份、对话和记忆，不会共享其他角色的记录。",10))
@@ -412,7 +413,7 @@ class CardDialog(QDialog):
         self.tone=HintLineEdit(card.tone if card else "");self.tone.setPlaceholderText("例如：嘴硬心软，偶尔卖萌");self.tone.setCursorPosition(0);form.addRow("说话风格",self.tone)
         self.traits=HintLineEdit("、".join(card.traits) if card else "");self.traits.setPlaceholderText("好奇、傲娇、可靠");self.traits.setCursorPosition(0);form.addRow("性格（顿号分开）",self.traits)
         self.avatar=HintLineEdit(card.avatar_path if card else "");self.avatar.setReadOnly(True);self.avatar.setPlaceholderText("自定义图像（可选）")
-        row=QHBoxLayout();row.addWidget(self.avatar);row.addWidget(button("选择图片",self.choose_image));form.addRow("头像",row);pv.addStretch();tabs.addTab(profile,"角色资料")
+        row=QHBoxLayout();row.addWidget(self.avatar);row.addWidget(button("选择图片",self.choose_image));form.addRow("头像",row);pv.addStretch();tabs.addTab(scroll_dialog_tab(profile),"角色资料")
         voice=QWidget();vv=QVBoxLayout(voice);vv.setContentsMargins(14,14,14,12);vv.setSpacing(10)
         vf=QFormLayout();vf.setVerticalSpacing(10);vv.addLayout(vf)
         self.speech_profile=QComboBox();self.speech_profile.addItem("通用 / 自定义",GENERAL);self.speech_profile.addItem("网络吐槽 · 嘴硬心软",INTERNET_TSUNDERE)
@@ -421,8 +422,16 @@ class CardDialog(QDialog):
         self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",stepped_control(self.warm,"温柔"))
         self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",stepped_control(self.tease,"调侃 / 毒舌"))
         self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);vf.addRow("主动程度",stepped_control(self.init,"主动程度"))
-        vv.addWidget(muted_label("网络吐槽预设：80–100 是贴吧式强互怼（可有粗口）；只在轻松玩笑时开启，认真低落或明确拒绝时自动收敛。",10));vv.addStretch();tabs.addTab(voice,"表达风格")
-        dialog_buttons(self,l)
+        self.axis_summary=muted_label("",10);vv.addWidget(self.axis_summary)
+        def refresh_axes(*_):
+            from ..core.v2.persona_policy import band
+            warmth={"low":"克制","mid":"友好","high":"亲切"}[band(self.warm.value())]
+            tease={"low":"直白","mid":"温和接梗","high":"犀利互怼"}[band(self.tease.value())]
+            initiative={"low":"跟随话题","mid":"补充看法","high":"主动提供话题"}[band(self.init.value())]
+            self.axis_summary.setText(f"当前：{warmth} · {tease} · {initiative}。三项独立生效；0–34 低，35–69 中，70–100 高。")
+        for spin in (self.warm,self.tease,self.init):spin.valueChanged.connect(refresh_axes)
+        refresh_axes();vv.addWidget(muted_label("网络吐槽预设的高强度互怼只用于轻松玩笑；认真低落或明确拒绝时自动收敛。主动陪伴仍受独立授权、每日上限和勿扰控制。",9));vv.addStretch();tabs.addTab(scroll_dialog_tab(voice),"表达风格")
+        dialog_buttons(self,l);fit_dialog_screen(self,545,535)
     def choose_image(self):
         path,_=QFileDialog.getOpenFileName(self,"选择角色头像","","图片 (*.png *.jpg *.jpeg *.webp)")
         if path:
@@ -436,7 +445,7 @@ class CardDialog(QDialog):
 
 class SettingsDialog(QDialog):
     def __init__(self,parent):
-        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置");self.resize(640,690)
+        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置")
         l=QVBoxLayout(self);l.setContentsMargins(20,18,20,16);l.setSpacing(12)
         l.addWidget(label("陪伴设置",19,True));l.addWidget(muted_label("选择你喜欢的交流方式，掌控模型和本地数据。",10))
         tabs=QTabWidget();l.addWidget(tabs,1)
@@ -480,7 +489,7 @@ class SettingsDialog(QDialog):
         self.demo.toggled.connect(self.refresh_connection_test)
         for field in (self.url,self.model,self.key):field.textChanged.connect(self.invalidate_connection_test)
         self.refresh_connection_test();ml.addStretch()
-        tabs.addTab(model,"模型")
+        tabs.addTab(scroll_dialog_tab(model),"模型")
         companion=QWidget();cl=QVBoxLayout(companion);cl.setContentsMargins(14,14,14,12);cl.setSpacing(10)
         cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候与事件回访");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
         self.proactive_ai=QCheckBox("允许 AI 生成主动问候（本次运行，额外 API 消耗）");self.proactive_ai.setChecked(parent.proactive_ai);cl.addWidget(self.proactive_ai)
@@ -496,7 +505,7 @@ class SettingsDialog(QDialog):
         self.pace=QCheckBox("自然回复节奏（轻微停顿）");self.pace.setChecked(bool(self.w.option("natural_pacing",True)));cl.addWidget(self.pace)
         self.motion=QCheckBox("减少动态效果");self.motion.setChecked(bool(self.w.option("reduced_motion",False)));cl.addWidget(self.motion)
         self.tray=QCheckBox("关闭窗口后在系统托盘继续（如支持）");self.tray.setChecked(bool(self.w.option("tray",False)));cl.addWidget(self.tray)
-        cl.addStretch();tabs.addTab(companion,"陪伴")
+        cl.addStretch();tabs.addTab(scroll_dialog_tab(companion),"陪伴")
         privacy=QWidget();pl=QVBoxLayout(privacy);pl.setContentsMargins(14,14,14,12);pl.setSpacing(14)
         pl.addWidget(label("数据与隐私",14,True))
         for title,body in (
@@ -505,8 +514,8 @@ class SettingsDialog(QDialog):
             ("主动陪伴","默认本地规则；单独授权 AI 主动问候才调用当前模型，不发送到外部聊天应用。"),
             ("备份与恢复","可从主界面数据与隐私菜单导出密码加密备份，恢复到新目录。")):
             pl.addWidget(label(title,11,True));pl.addWidget(muted_label(body,10))
-        pl.addStretch();tabs.addTab(privacy,"隐私")
-        dialog_buttons(self,l)
+        pl.addStretch();tabs.addTab(scroll_dialog_tab(privacy),"隐私")
+        dialog_buttons(self,l);fit_dialog_screen(self,640,690)
 
     def refresh_connection_test(self):
         self.test_btn.setEnabled(self.test_worker is not None or not self.demo.isChecked())
@@ -544,8 +553,8 @@ class V2Window(QMainWindow):
     def __init__(self,workspace,assets):
         super().__init__();self.w=workspace;self.assets=assets;self.service=CompanionService(workspace)
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
-        self.life_worker=None;self.proactive_worker=None;self.proactive_ai=False;self.next_life_check=0.0;self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
-        self.setWindowTitle("普瑞赛斯 2.1 RC3.1 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
+        self.life_worker=None;self.proactive_worker=None;self.proactive_ai=False;self._settings_open=False;self.next_life_check=0.0;self.scope=None;self.colors=DARK;self._resize_timer=None;self._layout_window_width=-1;self._sidebar_fraction=None;self._room_fraction=None;self._bubble_items=[];self._follow_chat_tail=True;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
+        self.setWindowTitle("普瑞赛斯 2.1 RC4 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,470)
         self._build();self.room.setVisible(bool(self.w.option("room_visible",False)));self.room_toggle.setText("收起小屋" if not self.room.isHidden() else "小屋");self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(15000)
@@ -561,46 +570,56 @@ class V2Window(QMainWindow):
         root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(12,10,12,12);outer.setSpacing(10)
         hdr=card_frame("topbar");h=QHBoxLayout(hdr);h.setContentsMargins(16,9,14,9);h.setSpacing(10)
         brand=label("◆",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
-        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1 RC3.1",8));h.addLayout(bv)
+        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1 RC4",8));h.addLayout(bv)
         h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
         self.room_toggle=button("小屋",self.toggle_room);self.room_toggle.setToolTip("打开伙伴小屋，查看肖像、模拟状态与快捷记忆管理");h.addWidget(self.room_toggle);entry=button("记忆星海",self.expand_graph);entry.setToolTip("打开独立的记忆观测台");h.addWidget(entry)
         self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)
         split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);self.split=split;outer.addWidget(split,1)
-        self.sidebar=card_frame("panel");self.sidebar.setMinimumWidth(172);l=QVBoxLayout(self.sidebar);l.setContentsMargins(14,16,14,14);l.setSpacing(8)
+        self.sidebar=card_frame("panel");self.sidebar.setMinimumWidth(172);self.sidebar.setMaximumWidth(320)
+        sidebar_frame=QVBoxLayout(self.sidebar);sidebar_frame.setContentsMargins(2,2,2,2);sidebar_frame.setSpacing(0)
+        self.sidebar_scroll=QScrollArea();self.sidebar_scroll.setObjectName("sidebarScroll");self.sidebar_scroll.setWidgetResizable(True);self.sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame);self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sidebar_body=QWidget();sidebar_body.setObjectName("sidebarBody");l=QVBoxLayout(sidebar_body);l.setContentsMargins(12,14,12,12);l.setSpacing(8);l.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        self.sidebar_scroll.setWidget(sidebar_body);sidebar_frame.addWidget(self.sidebar_scroll,1)
         l.addWidget(label("伙伴空间",15,True));l.addWidget(muted_label("每个角色，独立的记忆",10))
-        self.roles=QListWidget();self.roles.setObjectName("roleList");self.roles.setIconSize(QSize(34,34));self.roles.setMaximumHeight(190);self.roles.currentItemChanged.connect(self.role_changed);l.addWidget(self.roles)
+        self.roles=QListWidget();self.roles.setObjectName("roleList");self.roles.setIconSize(QSize(34,34));self.roles.setMinimumHeight(58);self.roles.setMaximumHeight(190);self.roles.currentItemChanged.connect(self.role_changed);l.addWidget(self.roles)
         l.addWidget(button("＋ 创建角色",self.new_role))
         role_menu=button("角色管理");rm=QMenu(role_menu)
         rm.addAction("编辑当前角色",self.edit_role);rm.addAction("探索日志",self.open_life);rm.addAction("导入角色卡",self.import_role);rm.addAction("导出角色卡",self.export_role);rm.addSeparator();rm.addAction("归档当前角色",self.archive_role);rm.addAction("恢复归档角色",self.restore_role);rm.addAction("删除角色及其数据",self.delete_role)
         role_menu.setMenu(rm);l.addWidget(role_menu);l.addSpacing(10)
         cv=QHBoxLayout();cv.addWidget(label("会话",13,True));cv.addStretch();new_chat=button("＋",self.new_conv);new_chat.setToolTip("新会话");new_chat.setAccessibleName("新会话");new_chat.setFixedWidth(36);cv.addWidget(new_chat);l.addLayout(cv)
-        self.convs=QListWidget();self.convs.setObjectName("conversationList");self.convs.currentItemChanged.connect(self.conv_changed);l.addWidget(self.convs,1)
+        self.convs=QListWidget();self.convs.setObjectName("conversationList");self.convs.setMinimumHeight(48);self.convs.currentItemChanged.connect(self.conv_changed);l.addWidget(self.convs,1)
         l.addWidget(muted_label("本地存储 · 角色隔离",10))
         data_menu=button("数据与隐私");dm=QMenu(data_menu);dm.addAction("加密备份",self.backup);dm.addAction("恢复到新目录",self.restore);dm.addAction("导入旧版数据副本",self.import_legacy)
         data_menu.setMenu(dm);l.addWidget(data_menu);split.addWidget(self.sidebar)
-        main=card_frame("chatPanel");main.setMinimumWidth(360);v=QVBoxLayout(main);v.setContentsMargins(0,0,0,0);v.setSpacing(0)
+        main=card_frame("chatPanel");self.main=main;main.setMinimumWidth(360);v=QVBoxLayout(main);v.setContentsMargins(0,0,0,0);v.setSpacing(0)
         chat_head=card_frame("chatHeader");ch=QHBoxLayout(chat_head);ch.setContentsMargins(22,15,20,13);ch.setSpacing(11)
         self.chat_avatar=QLabel();self.chat_avatar.setFixedSize(52,52);self.chat_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter);self.chat_avatar.setObjectName("smallAvatar");ch.addWidget(self.chat_avatar)
         titlecol=QVBoxLayout();titlecol.setSpacing(4)
         self.title=label("霜璃",18,True);titlecol.addWidget(self.title)
         self.rel=muted_label("",10);titlecol.addWidget(self.rel);ch.addLayout(titlecol,1)
         private=label("独立记忆",10);private.setObjectName("tag");ch.addWidget(private);v.addWidget(chat_head)
-        self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QFrame.Shape.NoFrame);self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.chat_body=QWidget();self.chat_body.setObjectName("chatBody")
         body_row=QHBoxLayout(self.chat_body);body_row.setContentsMargins(0,0,0,0);body_row.setSpacing(0)
-        self.chat_content=QWidget();self.chat_content.setMaximumWidth(940)
+        self.chat_content=QWidget();self.chat_content.setMaximumWidth(1800)
         self.chat_layout=QVBoxLayout(self.chat_content);self.chat_layout.setContentsMargins(22,16,22,12);self.chat_layout.setSpacing(15)
         body_row.addStretch(0);body_row.addWidget(self.chat_content,1);body_row.addStretch(0)
         self.scroll.setWidget(self.chat_body);v.addWidget(self.scroll,1)
-        footer=card_frame("composerPanel");fv=QVBoxLayout(footer);fv.setContentsMargins(20,11,20,16);fv.setSpacing(8)
+        footer=card_frame("composerPanel");self.footer=footer
+        footer_row=QHBoxLayout(footer);self.footer_row=footer_row;footer_row.setContentsMargins(0,0,0,0);footer_row.setSpacing(0)
+        self.composer_lane=QWidget();self.composer_lane.setObjectName("composerLane");self.composer_lane.setMaximumWidth(1800)
+        fv=QVBoxLayout(self.composer_lane);self.composer_layout=fv;fv.setContentsMargins(22,11,22,16);fv.setSpacing(8)
+        footer_row.addStretch(0);footer_row.addWidget(self.composer_lane,1);footer_row.addStretch(0)
         self.status=muted_label("准备好聊天了",10);fv.addWidget(self.status)
-        compose=card_frame("inputCard");cc=QVBoxLayout(compose);cc.setContentsMargins(10,7,10,8);cc.setSpacing(5)
-        self.input=Composer();self.input.setObjectName("composer");self.input.submit.connect(self.send);self.input.textChanged.connect(self.stop_proactive_if_typing);self.input.composing.connect(self.stop_proactive_if_typing);self.input.setPlaceholderText("跟她说说今天的事……");self.input.setFixedHeight(64);cc.addWidget(self.input)
-        tools=QHBoxLayout();tools.addWidget(muted_label("Enter 发送  ·  Shift + Enter 换行",9));tools.addStretch()
+        compose=card_frame("inputCard");self.compose=compose;cc=QVBoxLayout(compose);cc.setContentsMargins(10,7,10,8);cc.setSpacing(5)
+        self.attachment_panel=AttachmentPanel(compose);self.attachment_panel.changed.connect(self.stop_proactive_if_typing);cc.addWidget(self.attachment_panel)
+        self.input=Composer();self.input.setObjectName("composer");self.input.image_mime.connect(self._paste_image);self.input.submit.connect(self.send);self.input.textChanged.connect(self.stop_proactive_if_typing);self.input.composing.connect(self.stop_proactive_if_typing);self.input.setPlaceholderText("跟她说说今天的事……");self.input.setFixedHeight(64);cc.addWidget(self.input)
+        tools=QHBoxLayout();self.input_tools=tools;tools.addWidget(muted_label("Enter 发送  ·  Shift + Enter 换行",9));tools.addStretch()
+        self.image_btn=button("图片",self._choose_image);self.image_btn.setObjectName("attachImageButton");self.image_btn.setToolTip("添加本地图片；也可粘贴或拖入一张图片");tools.addWidget(self.image_btn)
         self.stop_btn=button("停止",self.stop);self.stop_btn.setEnabled(False);tools.addWidget(self.stop_btn)
         self.send_btn=button("发送  ↗",self.send);self.send_btn.setObjectName("accent");self.send_btn.setMinimumWidth(94);tools.addWidget(self.send_btn);cc.addLayout(tools);fv.addWidget(compose);v.addWidget(footer)
         split.addWidget(main)
-        self.room=card_frame("panel");self.room.setMinimumWidth(245)
+        self.room=card_frame("panel");self.room.setMinimumWidth(245);self.room.setMaximumWidth(450)
         rl=QVBoxLayout(self.room);rl.setSpacing(0);rl.setContentsMargins(2,2,2,2)
         roomscroll=QScrollArea();roomscroll.setObjectName("roomScroll");roomscroll.setWidgetResizable(True);roomscroll.setFrameShape(QFrame.Shape.NoFrame);roomscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         roomcontents=QWidget();roomcontents.setObjectName("roomBody");r=QVBoxLayout(roomcontents);r.setContentsMargins(14,13,14,12);r.setSpacing(6);roomscroll.setWidget(roomcontents);rl.addWidget(roomscroll)
@@ -620,7 +639,9 @@ class V2Window(QMainWindow):
         r.addWidget(button("＋ 新增记忆",self.add_memory));r.addSpacing(3)
         controls=QHBoxLayout();self.proactive_btn=button("主动陪伴：已关闭",self.toggle_proactive);controls.addWidget(self.proactive_btn,1);self.pet_btn=button("桌宠",self.toggle_pet);controls.addWidget(self.pet_btn);r.addLayout(controls)
         self.life_btn=button("探索日志",self.open_life);r.addWidget(self.life_btn)
-        r.addStretch(1);split.addWidget(self.room);split.setSizes([216,740,328]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
+        r.addStretch(1);split.addWidget(self.room);split.setSizes([216,740,328]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0);split.splitterMoved.connect(self._remember_splitter)
+        self.scroll.verticalScrollBar().rangeChanged.connect(lambda *_:self._queue_reflow())
+        self.scroll.verticalScrollBar().actionTriggered.connect(self._chat_scroll_action);self.scroll.viewport().installEventFilter(self)
     def apply_theme(self,theme,save=True):
         self.colors=LIGHT if theme=="light" else DARK
         c=self.colors
@@ -628,9 +649,10 @@ class V2Window(QMainWindow):
         QWidget {{background:{c["bg"]};color:{c["text"]};font-family:'Noto Sans CJK SC','Microsoft YaHei','Segoe UI';font-size:14px;}}
         QFrame#panel,QFrame#chatPanel,QFrame#topbar,QFrame#metricCard {{background:{c["panel"]};border:1px solid {c["line"]};border-radius:15px;}}
         QFrame#chatHeader {{background:{c["panel"]};border:0;border-bottom:1px solid {c["line"]};border-top-left-radius:15px;border-top-right-radius:15px;}}
+        QWidget#composerLane {{background:transparent;}}
         QFrame#composerPanel {{background:{c["panel"]};border:0;border-top:1px solid {c["line"]};border-bottom-left-radius:15px;border-bottom-right-radius:15px;}}
         QFrame#inputCard {{background:{c["sub"]};border:1px solid {c["line"]};border-radius:14px;}}
-        QWidget#roomBody {{background:{c["panel"]};}} QScrollArea#roomScroll {{background:{c["panel"]};border:0;}}
+        QWidget#roomBody,QWidget#sidebarBody,QWidget#dialogTabBody {{background:{c["panel"]};}} QScrollArea#roomScroll,QScrollArea#sidebarScroll,QScrollArea#dialogTabScroll {{background:{c["panel"]};border:0;}}
         QLabel {{background:transparent;}}
         QLabel[tone="muted"] {{color:{c["muted"]};}} QLabel[tone="confirmed"] {{color:{c["green"]};}} QLabel[tone="pending"] {{color:{c["accent"]};}}
         QLabel#brandMark {{color:{c["accent"]};padding:0 6px;}}
@@ -673,17 +695,70 @@ class V2Window(QMainWindow):
         self.theme_btn.setText("深色" if theme=="light" else "浅色")
         if save:self.w.set_option("theme",theme)
         if self.scope:self.refresh_all()
+    def eventFilter(self,obj,event):
+        if hasattr(self,"scroll") and obj is self.scroll.viewport() and event.type()==QEvent.Type.Resize:self._queue_reflow()
+        return super().eventFilter(obj,event)
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        if not hasattr(self,"scroll") or not self.scope or self.closing:return
+        if not hasattr(self,"scroll") or self.closing:return
+        self._queue_reflow()
+    def _queue_reflow(self):
+        if self.closing:return
         if self._resize_timer is None:
             self._resize_timer=QTimer(self);self._resize_timer.setSingleShot(True)
-            self._resize_timer.timeout.connect(lambda:self.refresh_chat() if self.scope and not self.worker and not self.closing and self.isVisible() else None)
-        self._resize_timer.start(140)
+            self._resize_timer.timeout.connect(lambda:self._reflow() if not self.closing and self.isVisible() else None)
+        # Size updates are cheap and don't rebuild chat or interrupt streaming.
+        self._resize_timer.start(65)
+    def _chat_scroll_action(self,*_):
+        bar=self.scroll.verticalScrollBar()
+        self._follow_chat_tail=(bar.maximum()-bar.sliderPosition())<=24
+    def _keep_chat_tail(self):
+        if self._follow_chat_tail and not self.closing:
+            bar=self.scroll.verticalScrollBar();bar.setValue(bar.maximum())
+    def _remember_splitter(self,*_):
+        sizes=self.split.sizes();total=max(1,sum(sizes))
+        self._sidebar_fraction=sizes[0]/total
+        if not self.room.isHidden() and sizes[2]>0:self._room_fraction=sizes[2]/total
+        self._queue_reflow()
+    def _fit_splitter(self):
+        available=self.split.width()-self.split.handleWidth()*(1 if self.room.isHidden() else 2)
+        if available<=0:return
+        sidebar=min(320,max(172,round(available*(self._sidebar_fraction or .17))))
+        room=0 if self.room.isHidden() else min(450,max(245,round(available*(self._room_fraction or .23))))
+        # All three panels remain accessible even at the minimum window size.
+        overflow=max(0,sidebar+room+360-available)
+        cut=min(overflow,max(0,sidebar-172));sidebar-=cut;overflow-=cut
+        room-=min(overflow,max(0,room-245))
+        self.split.setSizes([sidebar,max(360,available-sidebar-room),room])
+    @staticmethod
+    def _lane_width(viewport_width):
+        # Use the full width at laptop sizes and expand smoothly toward a
+        # comfortable reading column at widescreen/ultrawide sizes.
+        return max(1,min(viewport_width,1800,round(1140+max(0,viewport_width-1140)*.55)))
+    def _reflow(self,force=False):
+        if not hasattr(self,"scroll") or self.closing:return
+        if force or self._layout_window_width!=self.width():
+            self._layout_window_width=self.width()
+            self._fit_splitter()
+        vw=max(1,self.scroll.viewport().width())
+        lane=self._lane_width(vw)
+        inset=12 if vw<520 else 22 if vw<1050 else 26
+        # Chat and composer use the same width and insets. Reserve the
+        # vertical scroll bar's width so their respective edges coincide.
+        self.chat_content.setMaximumWidth(lane);self.composer_lane.setMaximumWidth(lane)
+        self.chat_layout.setContentsMargins(inset,16,inset,12)
+        self.composer_layout.setContentsMargins(inset,11,inset,16)
+        self.footer_row.setContentsMargins(0,0,max(0,self.scroll.width()-vw),0)
+        self.input.setFixedHeight(max(56,min(96,round(self.main.height()*.09))))
+        for bubble,column,provisional in self._bubble_items:
+            self._size_bubble(bubble,column,provisional,lane,inset)
+        if self._follow_chat_tail:QTimer.singleShot(0,self._keep_chat_tail)
     def toggle_theme(self):self.apply_theme("dark" if self.colors is LIGHT else "light")
     def toggle_room(self):
         self.room.setVisible(self.room.isHidden());self.room_toggle.setText("小屋" if self.room.isHidden() else "收起小屋")
         self.w.set_option("room_visible",not self.room.isHidden())
+        self._layout_window_width=-1
+        self._queue_reflow()
     def reload_roles(self,select=None):
         target=select or (self.scope.character_id if self.scope else None)
         self.roles.blockSignals(True);self.roles.clear();idx=0
@@ -712,7 +787,9 @@ class V2Window(QMainWindow):
         self.conv_changed(self.convs.currentItem(),None)
     def conv_changed(self,item,_old):
         if not item:return
-        self.scope=self.w.scope(item.data(ROLE));self.w.refresh_simulated_life(self.scope.character_id);self.refresh_all();self.service.daily_candidate(self.scope)
+        new_scope=self.w.scope(item.data(ROLE))
+        if new_scope!=self.scope:self.attachment_panel.clear()
+        self.scope=new_scope;self.w.refresh_simulated_life(self.scope.character_id);self.refresh_all();self.service.daily_candidate(self.scope)
     def new_conv(self):
         if not self.scope:return
         s=self.w.new_conversation(self.scope.character_id);self.load_convs(s.character_id,s.conversation_id)
@@ -732,12 +809,13 @@ class V2Window(QMainWindow):
         self.title.setText(c.name);self.rel.setText("虚拟桌面伙伴  ·  "+state["relationship"])
         self.mood.setText("心情 · "+state["mood"]);self.life.setText("模拟 · "+state["activity"].removeprefix("模拟："))
         self.show_role_avatar(c);self.refresh_chat();self.refresh_memory()
-        self.proactive_btn.setText("主动陪伴 · 开启" if self.w.option("proactive",False) else "主动陪伴 · 关闭")
+        self.proactive_btn.setText(("主动陪伴 · AI" if self.proactive_ai and not self.demo and self.config else "主动陪伴 · 本地") if self.w.option("proactive",False) else "主动陪伴 · 关闭")
         self.pet_btn.setText("桌宠 · 开启" if self.pet.isVisible() else "桌宠")
         self.update_status()
     def _fill_prompt(self,text):
         self.input.setPlainText(text);self.input.setFocus()
     def refresh_chat(self):
+        self._bubble_items=[];self._follow_chat_tail=True
         while self.chat_layout.count():
             item=self.chat_layout.takeAt(0);w=item.widget()
             if w:w.hide();w.setParent(None);w.deleteLater()
@@ -764,13 +842,14 @@ class V2Window(QMainWindow):
         if self.worker and self.worker_scope==self.scope:
             self.temporary=self.add_bubble("assistant",self.preview_text or "正在想……",provisional=True)
         self.chat_layout.addStretch(1)
-        QTimer.singleShot(0,lambda:self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum()))
+        self._queue_reflow()
+        QTimer.singleShot(0,self._keep_chat_tail)
     @staticmethod
     def _clock(value):
         try:return datetime.fromisoformat(value).astimezone().strftime("%H:%M")
         except (ValueError,TypeError):return ""
     def add_bubble(self,role,text,provisional=False,timestamp=""):
-        row=QWidget();lay=QHBoxLayout(row);lay.setContentsMargins(0,0,0,0);lay.setSpacing(9)
+        row=QWidget();row.setObjectName("chatRow");lay=QHBoxLayout(row);lay.setContentsMargins(0,0,0,0);lay.setSpacing(9)
         user=(role=="user");colors=self.colors
         av=QLabel("我" if user else self._chat_name[:1] if hasattr(self,"_chat_name") else "◆")
         av.setFixedSize(34,34);av.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -781,19 +860,32 @@ class V2Window(QMainWindow):
         stamp=self._clock(timestamp);name="我" if user else getattr(self,"_chat_name","伙伴")
         meta=muted_label(name+(" · "+stamp if stamp else "")+(" · 正在回复" if provisional else ""),9)
         meta.setAlignment(Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft);cl.addWidget(meta)
-        b=label(text,11);b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        b=make_chat_bubble(text,provisional=provisional);b.setObjectName("chatBubble");b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse|Qt.TextInteractionFlag.TextSelectableByKeyboard)
         fill=colors["accentbg"] if user else colors["chat"]
         corner=("border-top-right-radius:5px;" if user else "border-top-left-radius:5px;")
         b.setStyleSheet(f"font-size:15px;font-weight:400;background:{fill};border:1px solid {colors['line']};border-radius:14px;{corner}padding:10px 13px;"+("color:"+colors["muted"]+";" if provisional else ""))
-        fm=QFontMetrics(b.font());natural=max(fm.horizontalAdvance(line) for line in (text.splitlines() or [""]))
-        cap=max(150,int(min(940,max(self.chat_content.width(),self.scroll.viewport().width(),self.split.sizes()[1]))*.70)-35)
-        width=min(cap,max(132,int(natural*1.24)+46));b.setFixedWidth(cap if provisional else width)
-        b.setMinimumHeight(max(42,b.heightForWidth(b.width())+2));cl.addWidget(b,0,Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft)
+        cl.addWidget(b,0,Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft)
+        lane=self._lane_width(max(1,self.scroll.viewport().width()))
+        self._size_bubble(b,column,provisional,lane,self.chat_layout.contentsMargins().left())
+        self._bubble_items.append((b,column,provisional))
         if user:
             lay.addStretch();lay.addWidget(column,0,Qt.AlignmentFlag.AlignTop);lay.addWidget(av,0,Qt.AlignmentFlag.AlignTop)
         else:
             lay.addWidget(av,0,Qt.AlignmentFlag.AlignTop);lay.addWidget(column,0,Qt.AlignmentFlag.AlignTop);lay.addStretch()
         self.chat_layout.addWidget(row);return b
+    def _size_bubble(self,b,column,provisional,lane,inset):
+        # Keep compact messages compact, long lines readable, and retain
+        # enough room for the avatar and opposing side in narrow windows.
+        usable=max(100,lane-2*inset-43)
+        cap=max(100,min(880,round(usable*(.86 if lane<580 else .74))))
+        b.ensurePolished()
+        fm=QFontMetrics(b.font());natural=max(fm.horizontalAdvance(line) for line in (b.text().splitlines() or [""]))
+        width=cap if provisional else min(cap,max(115,natural+35))
+        if getattr(b,"_measure_key",None)==(width,b.text(),b.font().toString()):return
+        b._measure_key=(width,b.text(),b.font().toString())
+        if b.width()!=width:b.setFixedWidth(width)
+        column.setMaximumWidth(cap)
+        b.setFixedHeight(b.heightForWidth(width))
     def refresh_memory(self):
         g=self.w.graph(self.scope);self.graph_title.setText("记忆星图");self.graph_title.setToolTip(f"当前角色记忆版本 R{g['revision']}")
         self.graph.redraw(g,self.colors);selected=self.memories.currentItem();focused=selected.data(ROLE) if selected else None;self.memories.clear()
@@ -1120,9 +1212,14 @@ class V2Window(QMainWindow):
             except Exception as e:note(self,"无法导入",str(e))
     def update_status(self):
         self.model_status.setText("离线演示 · 不联网" if self.demo else "已授权模型 · "+(self.config.model if self.config else "待配置"))
-        self.send_btn.setEnabled(self.worker is None)
+        self.send_btn.setEnabled(self.worker is None);self.image_btn.setEnabled(self.worker is None)
         self.stop_btn.setEnabled(self.worker is not None)
     def settings(self):
+        if self._settings_open:return
+        self._settings_open=True
+        try:self._settings_dialog()
+        finally:self._settings_open=False
+    def _settings_dialog(self):
         if self.proactive_worker:self.proactive_worker.stop()
         if self.life_worker:note(self,"探索或反思中","请等待当前后台任务结束后再修改模型设置。");return
         if self.worker:note(self,"正在回复","请等待当前回复结束或先停止回复。");return
@@ -1152,16 +1249,28 @@ class V2Window(QMainWindow):
             if self.proactive_worker:self.proactive_worker.stop()
         self.w.set_option("proactive",new);self.refresh_all()
         if new:self.service.daily_candidate(self.scope)
+    def _choose_image(self):
+        if self.worker:return
+        self.attachment_panel.choose()
+    def _paste_image(self,mime):
+        if self.worker:return
+        self.attachment_panel.accept_mime(mime)
     def send(self):
         if self.proactive_worker:self.proactive_worker.stop()
         if self.worker or not self.scope:return
         text=self.input.toPlainText().strip()
-        if not text:return
+        image=self.attachment_panel.payload
+        if not text and image is None:return
+        if image is not None:
+            if self.demo or not supports_vision(self.config):
+                note(self,"图片尚未发送","当前模型未获图片能力授权。请在设置启用官方 DeepSeek Flash 后重试，图片仍留在预览中。");return
+            if not confirm(self,"发送图片至 DeepSeek","将这张规范化图片、当前文字和必要聊天文字上下文发送至官方 DeepSeek（当前已授权 Flash 模型），可能产生 API 费用。原图不在本地聊天数据库存档；模型回复会正常存成文字聊天记录。请先裁剪敏感信息。只发送这一次图片，是否确认？"):return
         try:
-            tid,current=self.w.begin(self.scope,text)
+            tid,current=self.w.begin(self.scope,image_message_text(text) if image is not None else text)
         except Exception as e:note(self,"发送失败",str(e));return
+        self.attachment_panel.clear()
         self.input.clear();self.status.setText("正在生成…");self.worker_scope=self.scope;self.preview_text=""
-        self.worker=ProviderWorker(self.service,self.scope,tid,current,self.config,self.demo,bool(self.w.option("natural_pacing",True)))
+        self.worker=ProviderWorker(self.service,self.scope,tid,current,self.config,self.demo,bool(self.w.option("natural_pacing",True)),attachment=image)
         self.worker.preview.connect(self.on_preview);self.worker.result.connect(self.on_result);self.worker.error.connect(self.on_error);self.worker.cancelled.connect(self.on_cancel);self.worker.finished.connect(self.on_finished)
         self.pet.set_state("working");self.update_status();self.refresh_chat();self.worker.start()
     def stop(self):
@@ -1170,7 +1279,9 @@ class V2Window(QMainWindow):
     def on_preview(self,text):
         self.preview_text=text
         if self.scope==self.worker_scope and self.temporary:
-            self.temporary.setText(text or "正在想……");self.temporary.setMinimumHeight(max(46,self.temporary.heightForWidth(self.temporary.width())+2))
+            self.temporary.setText(text or "正在想……")
+            self.temporary.setFixedHeight(self.temporary.heightForWidth(self.temporary.width()))
+            if self._follow_chat_tail:QTimer.singleShot(0,self._keep_chat_tail)
     def on_result(self,r):
         self.pet.set_state({"celebrate":"celebrate","concerned":"waiting"}.get(r.appraisal.pet,"idle"))
         self.status.setText("已存档" if not self.demo else "离线演示 · 非真实模型回复")
@@ -1182,7 +1293,8 @@ class V2Window(QMainWindow):
                 self.tts.say(r.text)
             except (ImportError,RuntimeError):self.status.setText("文本已保存；系统语音暂不可用。")
     def on_error(self,err):
-        self.status.setText("发送失败："+err+" 原话已保留；请检查设置中的「测试连接」，再重试。");self.pet.set_state("failed")
+        tail=" 原图未保存；重试需要重新添加图片。" if self.worker and self.worker.was_image else " 原话已保留；请检查设置中的「测试连接」，再重试。"
+        self.status.setText("发送失败："+err+tail);self.pet.set_state("failed")
     def on_cancel(self):self.status.setText("已停止。未保存残缺回复。");self.pet.set_state("idle")
     def on_finished(self):
         if self.worker:
@@ -1210,8 +1322,8 @@ class V2Window(QMainWindow):
         if self.life_worker:self.life_worker.deleteLater();self.life_worker=None
         if self.closing:self.close()
     def tick(self):
-        if not self.scope or self.worker or self.closing:return
-        if time.monotonic()>=self.next_life_check and not self.input.toPlainText().strip():
+        if not self.scope or self.worker or self.closing or self._settings_open:return
+        if time.monotonic()>=self.next_life_check and not self.input.toPlainText().strip() and self.attachment_panel.payload is None:
             self.next_life_check=time.monotonic()+120
             self.start_life(self.scope)
         if self.w.refresh_simulated_life(self.scope.character_id):self.refresh_all()
@@ -1225,7 +1337,7 @@ class V2Window(QMainWindow):
             try:scopes.append(self.w.scope(row[0]))
             except (KeyError,ValueError):continue
         if not scopes or self.proactive_worker:return
-        typing=bool(self.input.toPlainText().strip() or self.input._preedit)
+        typing=bool(self.input.toPlainText().strip() or self.input._preedit or self.attachment_panel.payload is not None)
         cfg=self.config if self.proactive_ai and not self.demo and not self.life_worker else None
         if cfg is not None:
             self.proactive_worker=ProactiveWorker(self.service,scopes,cfg,typing)
@@ -1237,7 +1349,7 @@ class V2Window(QMainWindow):
                     if text:self.proactive_notice(scope,text)
                 except Exception:continue
     def stop_proactive_if_typing(self):
-        if self.proactive_worker and (self.input.toPlainText().strip() or self.input._preedit):self.proactive_worker.stop()
+        if self.proactive_worker and (self.input.toPlainText().strip() or self.input._preedit or self.attachment_panel.payload is not None):self.proactive_worker.stop()
     def proactive_notice(self,scope,text):
         if self.closing:return
         if scope==self.scope:self.refresh_all()

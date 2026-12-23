@@ -73,11 +73,6 @@ def illustration(turn,app,decision,legacy=""):
     return f"例：{e.user} → {e.reply}" if e else ""
 
 def short_bubbles(text):
-    """Presentation only. Never split code, lists, quoted text or long answers."""
-    if not isinstance(text,str) or len(text)>130 or any(c in text for c in ('`','“','”','「','」','<','>','http://','https://','|','**','：',':')):return (text,)
-    # A normal single newline is just formatting, not a second sent message.
-    # Only separate complete paragraphs with explicit blank lines qualify.
-    parts=re.split(r"\n[ \t]*\n",text)
-    if any("\n" in p or len(p.strip())<7 for p in parts):return (text,)
-    if not 2<=len(parts)<=3 or any(not p.strip() or len(p)>65 or re.match(r"\s*(?:[-*#]|\d+[.、)]|[一二三四五六七八九十]+[、.])",p) for p in parts):return (text,)
-    return tuple(parts)
+    """One committed reply is one visible message. Preserve intentional
+    formatting, including blank lines, without impersonating extra sends."""
+    return (text,)

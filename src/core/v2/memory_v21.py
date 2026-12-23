@@ -135,6 +135,8 @@ def _preference_item(text,*,allow_elliptic=False):
 def collect(text,at_iso):
     """A small bounded evidence extractor: user text, never assistant inference."""
     text=text.strip()
+    from .role_canon import role_setting_statement
+    if role_setting_statement(text) or re.match(r"^(?:请)?记住[：:，, ]*(?:你的|你这个角色的|角色设定|虚构设定)",text):return []
     if not text or len(text)>400 or NO_RECORD.search(text) or UNSAFE_SOURCE.match(text) or re.search(r"[？?]",text):return []
     # Existing user-requested explicit memory contract (including sensitive marked
     # unverified). Never automatically harvest sensitive text from other clauses.

@@ -230,6 +230,23 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(self.gui.config.max_tokens,512);self.assertEqual(self.w.option("max_tokens"),512)
             self.assertEqual(self.gui.config.api_key,"synthetic-not-a-real-key")
             self.assertIn("已授权模型",self.gui.model_status.text());confirm.assert_called_once()
+    def test_settings_pause_proactive_timer_and_live_persona_bands(self):
+        from datetime import datetime,timedelta
+        from src.core.v2.provider import OpenAICompatible
+        self.gui.demo=False;self.gui.config=ModelConfig("https://example.invalid/v1","test","synthetic",True)
+        self.gui.proactive_ai=True;self.w.set_option("proactive",True);self.w.set_option("quiet_start",0);self.w.set_option("quiet_end",0)
+        now=datetime.now().astimezone()
+        self.gui.service.scheduler.schedule(self.gui.scope,"greeting","今天的日常问候","modal-guard",now-timedelta(seconds=1),now+timedelta(hours=1))
+        def simulated_dialog(dialog):
+            self.assertTrue(self.gui._settings_open);self.gui.tick();QTest.qWait(80);self.assertIsNone(self.gui.proactive_worker)
+            return 0
+        with patch.object(SettingsDialog,"exec",simulated_dialog),patch.object(OpenAICompatible,"complete") as provider:
+            self.gui.settings();provider.assert_not_called()
+        self.assertFalse(self.gui._settings_open)
+        role=CardDialog(self.gui);role.warm.setValue(20);role.tease.setValue(60);role.init.setValue(100)
+        self.assertIn("克制",role.axis_summary.text());self.assertIn("温和接梗",role.axis_summary.text());self.assertIn("主动提供话题",role.axis_summary.text())
+        role.reject()
+
     def test_proactive_ai_separate_consent_and_async_native_tick(self):
         from datetime import datetime,timedelta
         from src.core.v2.provider import OpenAICompatible
