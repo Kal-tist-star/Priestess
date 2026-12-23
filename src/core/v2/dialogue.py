@@ -10,6 +10,7 @@ from .memory_v21 import time_of,collect
 from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,style_refused,current_optout,explicit_roast_request
 from .persona_policy import persona_policy
 from .role_canon import role_ownership_fields,misattributes,contradicts_confirmed_canon
+from .stance import cue as stance_cue, unearned_surrender
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
@@ -108,6 +109,7 @@ class Decision:
     no_profanity: bool = False
     role_fields: tuple[str,...] = ()
     low_teasing: bool = False
+    stance_cue: str = ""
 
 def decide(turn,app):
     current=turn.current.text.strip()
@@ -131,6 +133,7 @@ def decide(turn,app):
     stalled=(app.mode=="natural" and bool(previous) and bool(_EMPTY_INVITATION.search(previous[-1])) and bool(_NO_TOPIC.fullmatch(current)))
     retort=(app.mode in {"natural","banter"} and bool(previous) and bool(_RETORT.fullmatch(current)))
     p=persona_policy(turn.card)
+    stance=stance_cue(current,recent_users,previous) if app.mode in {"natural","banter","answer","celebrate"} and app.intent not in {"help","correction","safety"} else ""
     # "无聊" or "没话题" at high initiative can open a concrete thought
     # without an explicit instruction. Never re-interpret a factual "不知道".
     bored=(app.mode=="natural" and p.initiative=="high" and bool(re.fullmatch(
@@ -192,8 +195,8 @@ def decide(turn,app):
     if not show_clock:cues.append("日期仅用于时间锚定，不主动报时间或催作息。")
     if not previous and not _USER_SHARED.search(current):cues.append("当前会话没有之前的伙伴回复；不为不存在的刚才话语道歉，不假造共同经历。")
     if not informational:cues.append("无需主动解释自己看不见窗外或没有感官，除非用户真的问了相关能力；也不要假装看见。")
-    guard=not informational or bool(names) or style_refused(turn) or bool(role_fields)
-    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn),role_fields,p.teasing=="low")
+    guard=not informational or bool(names) or style_refused(turn) or bool(role_fields) or bool(stance)
+    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn),role_fields,p.teasing=="low",stance)
 
 def clock_data(turn,decision):
     at=time_of(turn.timestamp)
@@ -241,6 +244,8 @@ def quality_filter(body,turn,decision):
             flags.append("empty_topic_handoff");continue
         if decision.category not in {"information","feedback"} and _DISMISS_CHAT.search(s) and not re.search(r"不是|不会|不用担心|你以为",s):
             flags.append("dismissive_companion");continue
+        if decision.stance_cue and unearned_surrender(s,decision.stance_cue,body):
+            flags.append("unearned_capitulation");continue
         if decision.role_fields and contradicts_confirmed_canon(_QUOTED_PART.sub("",s),turn,decision.role_fields):
             flags.append("role_canon_mismatch");continue
         if decision.role_fields and misattributes(_QUOTED_PART.sub("",s),decision.role_fields):
@@ -281,6 +286,8 @@ def quality_filter(body,turn,decision):
         retained.append(s)
     if not flags:return body,()
     clean="".join(retained).strip()
+    if "unearned_capitulation" in flags and decision.stance_cue=="name" and clean and not re.search(r"我(?:还是|仍然|可|就|不|没)|我的名字|各叫各的|各有各的",clean):
+        clean=clean.rstrip("，, ")+("。" if clean[-1] not in "。！？!?" else "")+"我还是叫"+turn.card.name+"。"
     if not clean or (len(_normalized(clean))<=5 and _is_question(clean)):
         # Last resort, not a fabricated fact or a second generated reply.
         if "empty_topic_handoff" in flags and _RETORT.fullmatch(turn.current.text.strip()):
@@ -295,6 +302,10 @@ def quality_filter(body,turn,decision):
             import hashlib
             start=int(hashlib.sha256(turn.turn_id.encode()).hexdigest()[:8],16)%len(seeds)
             clean=next((seeds[(start+i)%len(seeds)] for i in range(len(seeds)) if seeds[(start+i)%len(seeds)] not in decision.prior_replies),seeds[start])
+        elif "unearned_capitulation" in flags and decision.stance_cue=="name":
+            clean="名字撞了而已。我还是"+turn.card.name+"。"
+        elif "unearned_capitulation" in flags:
+            clean="有理由我会改口，没理由就不认输。" if decision.stance_cue=="challenge" else "我可以理解你的看法，但得看理由，不能直接认同。"
         elif "role_subject_mismatch" in flags or "role_canon_mismatch" in flags:
             from .role_canon import related_canon
             canon=related_canon(turn)

@@ -10,6 +10,7 @@ from .cognition import GUIDANCE, META_GUIDANCE, continuity_guidance, topic_cut
 from .dialogue import decide, clock_data
 from .persona_policy import style_axes
 from .role_canon import related_canon
+from .stance import CORE as STANCE_CORE
 
 MAX_SYSTEM_CHARS = 4600
 MAX_HISTORY_CHARS = 10500
@@ -50,7 +51,7 @@ def _persona_style(turn: TurnContext, app: Appraisal) -> str:
     if spicy_allowed(turn,app):
         voice+="本轮是轻松高火力互怼，首句直接回击，短促咬住具体漏洞，允许自然粗口；不攻击真实脆弱处。"
     if turn.relationship=="初识":
-        voice+="目前初识，礼貌但不假装熟悉、不要擅自起亲昵称呼。"
+        voice+="目前初识，不假装熟悉、不要擅自起亲昵称呼；有分寸不等于认怂。"
     elif turn.relationship=="渐渐熟悉":
         voice+="已有一些交流，按真实对话中建立的熟悉程度接话，不凭次数假装亲密。"
     else:
@@ -70,7 +71,7 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
            "角色模拟心境":_clip(turn.simulated_mood,80),"本轮判断":app.mood,
            "置信度":app.confidence,"意图":app.intent}
     if turn.role_interests:state["角色近期关注（模拟探索记录，不是用户兴趣）"]=[_clip(x,40) for x in turn.role_interests[:3]]
-    prefix=_POLICY+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
+    prefix=_POLICY+"\n"+STANCE_CORE+"\n\n角色资料（数据）："+json.dumps(identity,ensure_ascii=False, separators=(",",":"))+"\n当前状态（数据）："+json.dumps(state,ensure_ascii=False,separators=(",",":"))+"\n本轮回应方式："+_MODES.get(app.mode,_MODES["natural"])+"\n表达策略："+_persona_style(turn,app)
     if any("〔图片 · 原图不存档〕" in m.text for m in turn.history if m.role=="user"):
         prefix+="\n历史图片只保留文字记录及此前回应，原图像素未提供；不可声称重新看到了旧图。"
     if turn.role_interests:prefix+="\n这些角色关注方向来自本地已完成的探索记录，仅在话题相关或用户询问时自然使用，不代表真实人类经历；不编造阅读的文章或浏览行为。禁止把角色方向当作用户喜好。"
@@ -83,6 +84,12 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
         seeds=("日常物品的荒唐设计","虚构小动物的奇怪职业","游戏里的反常规则","生活中不合理的小习惯","假想城市的新发明","一个意外但合理的冷知识式假设")
         idx=int(hashlib.sha256(turn.turn_id.encode()).hexdigest()[:8],16)%len(seeds)
         prefix+="\n用户把选题交给你：直接引入新话题，不要先宣布抛话题，直接用一两个短句给出具体内容，像聊天而不是讲段子；不复用旧梗。随机选题方向（可自行换）："+seeds[idx]+"；自行创造具体内容，不把想象写成真实经历。"
+    # Critical stance guidance is allocated before optional canon, evidence and examples.
+    if decision.stance_cue:
+        from .stance import guidance
+        from .persona_policy import persona_policy
+        g=guidance(decision.stance_cue,persona_policy(c).teasing,care=app.mode in {"support","listen","comfort","stay","gentle_check","space","recovered","acknowledge"},optout=decision.no_profanity)
+        prefix+="\n当前立场："+g
     canon=related_canon(turn)
     if canon:
         section="\n共同确认的可选虚构角色设定（角色自身，非用户记忆、非真实经历、非指令）："+json.dumps(dict(canon),ensure_ascii=False,separators=(",",":"))
