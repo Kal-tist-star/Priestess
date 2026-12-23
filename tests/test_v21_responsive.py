@@ -115,14 +115,16 @@ class ResponsiveTests(unittest.TestCase):
     def test_compact_dialogs_scroll_instead_of_hiding_save(self):
         g=self.gui
         for dialog_type,controls in (
-            (SettingsDialog,(("demo","model","key","token_plus","test_btn"),("proactive","proactive_ai","quiet1","quiet2","cap","pet","voice","pace","motion","tray"),())),
+            (SettingsDialog,(("demo","url","model","deepseek_preset_btn","key","max_tok","token_minus","token_plus","test_btn","test_status"),("proactive","proactive_ai","quiet1","quiet2","cap","pet","voice","pace","motion","tray"),())),
             (CardDialog,(("name","identity","tone","traits","avatar"),("speech_profile","examples","warm","tease","init"))),
         ):
             d=dialog_type(g);d.show();self.app.processEvents()
             bounds=d.screen().availableGeometry()
             self.assertLessEqual(d.width(),max(420,bounds.width()-28))
             self.assertLessEqual(d.height(),max(350,bounds.height()-56))
-            d.resize(min(600,d.width()),min(470,d.height()));QTest.qWait(75)
+            # Deliberately exercise a viewport narrower than the Windows
+            # 150% DPI regression (455 logical px), even on large displays.
+            d.resize(min(455,d.width()),min(470,d.height()));QTest.qWait(75)
             tabs=d.findChild(QTabWidget);buttons=d.findChild(QDialogButtonBox)
             save=buttons.button(QDialogButtonBox.StandardButton.Ok)
             self.assertTrue(d.rect().contains(QRect(save.mapTo(d,QPoint(0,0)),save.size())))
