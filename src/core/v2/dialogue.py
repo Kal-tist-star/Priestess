@@ -48,7 +48,9 @@ def _recent(turn, role):
 
 _QUOTED_PART=re.compile(r'“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"')
 def _is_question(value):
-    return bool(_QUESTION.search(_QUOTED_PART.sub("",value).strip().rstrip("。！!…~ ")))
+    visible=_QUOTED_PART.sub("",value).strip().rstrip("。！!…~ ")
+    options=bool(re.search(r"你.{0,22}(?:是|会|想|第一反应).{0,22}还是.{1,20}$",visible) and not re.search(r"不是.{0,12}而是",visible))
+    return bool(_QUESTION.search(visible) or options)
 
 def _sentences(body):
     # Punctuation inside balanced quoted speech belongs to that dialogue,
@@ -189,6 +191,9 @@ def quality_filter(body,turn,decision):
             flags.append("simulated_dependency");continue
         if re.search(r"说明(?:她|他|对方).{0,15}(?:关系不差|关系很好|关系很亲|很信任你|很喜欢你)",s) and not re.search(r"可能|也许|猜|如果|听起来|像是",s+" "+decision.user_grounding):
             flags.append("unsupported_relationship_inference");continue
+        ungrounded_action=re.search(r"(?:她|他|朋友|对方).{0,6}(吃完|吃过|尝过|喝完|喝过|看完|看过|用过)",s)
+        if ungrounded_action and ungrounded_action[1] not in decision.user_grounding and not re.search(r"如果|可能|也许|我猜|假如|假设|要是|听起来",s):
+            flags.append("unsupported_third_party_action");continue
         if decision.category not in {"information","feedback"} and _DISMISS_CHAT.search(s) and not re.search(r"不是|不会|不用担心|你以为",s):
             flags.append("dismissive_companion");continue
         if decision.no_profanity and re.search(r"他妈|妈的|傻逼|草[，！!。 ]|卧槽|菜逼|操你|去你妈",s):

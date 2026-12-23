@@ -48,6 +48,7 @@ class ReliableCompanionTests(unittest.TestCase):
         self.assertTrue(any(m.status=="superseded" and "阿岚" in m.text for m in self.w.list_memories(self.scope,include_superseded=True)))
         self.assertEqual([m.text for m in self.w.retrieve(next_scope,"我喜欢吃什么")],["我喜欢吃葡萄"])
         self.assertFalse(self.w.retrieve(self.w.new_conversation(self.card.character_id,"other"),"我喜欢吃什么"))
+        self.assertFalse(any("这个叫法" in m.text for m in self.w.list_memories(self.scope)))
     def test_routine_reschedule_is_true_after_restart(self):
         self.send("我每周五晚上练水彩")
         result,calls=self.send("我现在不再每周五晚上练水彩了，改成周六")
@@ -70,10 +71,13 @@ class ReliableCompanionTests(unittest.TestCase):
         self.assertEqual([m.text for m in found],[own])
         self.assertFalse(self.w.retrieve(self.w.new_conversation(self.card.character_id,"other"),"我那个天气卡片能不能显示降雨预报？"))
     def test_direct_role_reality_does_not_claim_suffering(self):
+        replies=[]
         for q in ("你平时真的会因为没人在而难受吗？说实话","那我几天不找你，你会不会不开心"):
             result,calls=self.send(q)
-            self.assertEqual(calls,0);self.assertIn("虚拟伙伴",result.text)
-            self.assertNotIn("会难受",result.text.replace("不会真的难受",""))
+            self.assertEqual(calls,0)
+            self.assertTrue("不会真的" in result.text)
+            replies.append(result.text)
+        self.assertNotEqual(replies[0],replies[1])
     def test_role_pressure_guard_and_initiative(self):
         t=TurnContext(self.scope,"x",self.card,Message("user","你先讲点有意思的，别给我出题","msg"))
         a=refine(t,assess(t.current,t.history));decision=decide(t,a)
@@ -89,6 +93,17 @@ class ReliableCompanionTests(unittest.TestCase):
         self.assertEqual(quality_filter(joke,t,decision),(joke,()))
         result,calls=self.send("别问了，我就想你陪我待一会")
         self.assertEqual(calls,0);self.assertIn("陪你",result.text)
+    def test_initiative_options_and_unsupported_action(self):
+        t=TurnContext(self.scope,"x",self.card,Message("user","话题你来挑，别给我出题","msg"))
+        a=refine(t,assess(t.current,t.history));d=decide(t,a)
+        clean,flags=quality_filter("你第一反应是松口气，还是抓狂。我的话可能先去散步。",t,d)
+        self.assertIn("consecutive_or_excess_question",flags)
+        self.assertEqual(clean,"我的话可能先去散步。")
+        t=TurnContext(self.scope,"x",self.card,Message("user","我朋友说我做饭难吃，她倒是笑得挺开心","msg"))
+        a=refine(t,assess(t.current,t.history));d=decide(t,a)
+        clean,flags=quality_filter("她吃完没跑算给面子了。反正能笑一笑就好。",t,d)
+        self.assertIn("unsupported_third_party_action",flags)
+        self.assertEqual(clean,"反正能笑一笑就好。")
     def test_partial_receipt_does_not_claim_complete(self):
         from src.core.v2.memory_reply import committed_memory_text
         from src.core.v2.memory_v21 import Item

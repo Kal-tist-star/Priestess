@@ -164,6 +164,9 @@ def collect(text,at_iso):
         if skip_detail:
             skip_detail=False;continue
         if not clause or UNSAFE_SOURCE.match(clause) or re.search(r"(?:^|今天|明天|后天|昨天|前天|最近|刚刚|下周|本周|这周)(?:我(?:的)?)?(?:朋友|同学|同事|室友|家人|老师|哥哥|姐姐|弟弟|妹妹|他们|他|她)",clause):continue
+        # A bare "这个叫法" is not an independently identified preference.
+        # Avoid the older generic extractor reintroducing it under a taste key.
+        if re.fullmatch(r"我(?:不喜欢|讨厌|喜欢)(?:这个|那个|这种|那种)(?:叫法|称呼|名字)(?:了)?",clause):continue
         cs=extract(clause)
         address=address_detail(clause)
         if address:

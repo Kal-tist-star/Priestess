@@ -34,8 +34,18 @@ def committed_memory_text(receipts,source,original,planned_count=0):
             parts.append("这项旧安排已停用")
         else:
             parts.append("「"+item.text[:100]+"」")
-    if len(parts)==1 and parts[0]=="以后不这么叫你":return "行，以后不这么叫你。"
-    return "好，按你刚说的记下了："+"；".join(parts)+"。"
+    if len(confirmed)==1:
+        item=confirmed[0]
+        a=address_detail(item.text);routine=routine_detail(item.text)
+        if a:return "行，"+parts[0]+"。"
+        if routine and routine.previous_day:
+            suffix=f"周{routine.day}{routine.period}{routine.activity}。" if routine.period else f"改到周{routine.day}；具体时段没说，就不乱记。"
+            return ("行，"+routine.activity+suffix if not routine.period else "行，"+suffix)+"周"+routine.previous_day+"的旧安排已不再作为当前安排。"
+        if routine and not routine.active:return "知道啦，这项旧安排停用了。"
+        taste=preference_detail(item.text,allow_elliptic=item.kind=="preference")
+        if taste:return "记住了，"+item.text+"。"
+        return "这条记下了："+parts[0]+"。"
+    return "改好了，以这次为准："+"；".join(parts)+"。"
 
 def confirmed_recall(turn):
     """Only a narrow multi-facet memory query or an explicitly dated routine.
