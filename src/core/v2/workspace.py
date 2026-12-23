@@ -473,7 +473,7 @@ class Workspace(ShadowStore):
             db.execute("INSERT INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,tid,"assistant",result.text,t,meta))
             db.execute("UPDATE v2_conversations SET updated_at=? WHERE id=?",(t,scope.conversation_id))
         if candidates and getattr(self,"_embedding",None):self._embedding.clear()
-        return result
+        return replace(result,memory_receipts=tuple((x[1],x[2]) for x in receipts))
     def fail(self,scope,tid,status):
         if status not in ("failed","cancelled"):raise ValueError("invalid status")
         with self.connect() as db:

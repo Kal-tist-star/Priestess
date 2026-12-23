@@ -108,6 +108,7 @@ def _date_plus(value,n):
 # "喜欢喝桂花乌龙" and "不喜欢桂花乌龙" as corrections of the same thing.
 _PREF_VERB=r"最喜欢|很喜欢|不喜欢|讨厌|不爱吃|爱吃|不爱|喜欢"
 _PREF_DIRECT=re.compile(rf"(?:其实)?我(?:现在|以后|最近|已经|一直|平时)?(?:开始|更)?({_PREF_VERB})([^。！？；，,]{{1,40}})")
+_PREF_WEEK=re.compile(rf"我(?:平时|通常|一般)(?:每周|每星期|周)([一二三四五六日天])(?:早上|上午|中午|下午|晚上|夜里)?({_PREF_VERB})([^。！？；，,]{{2,35}})")
 _PREF_ELLIPTIC=re.compile(rf"({_PREF_VERB})([^。！？；，,]{{1,40}})")
 _PREF_REVERSE=re.compile(rf"([^。！？；，,]{{1,35}})我(?:现在|以后|已经|最近)(?:更)?({_PREF_VERB})(?:了)?")
 _PROJECT_FACT=re.compile(r"(?:其实)?我(?:刚刚|刚|今天|最近|已经)?(?:做完了?|完成了?|开发完了?|做了|开发了)(?:一个|一款|个)?[^。！？；，,]{2,40}(?:软件|小程序|应用|程序|项目|工具|[Aa][Pp][Pp])")
@@ -115,6 +116,11 @@ _PROJECT_DETAIL=re.compile(r"(?:按钮|界面|功能|配色|布局|页面|主题
 def preference_detail(text,*,allow_elliptic=False):
     text=text.strip(" ！!。")
     if address_detail(text) or sensitive_text(text) or _UNCERTAIN.search(text) or re.search(r"[？?「」『』“”]",text):return None
+    weekly=_PREF_WEEK.fullmatch(text)
+    if weekly:
+        day,verb,target=weekly.groups()
+        if not re.search(r"朋友|同学|同事|家人|别人|他|她|取消|不|可能|想要|打算|要记得",target):
+            return ("不喜欢" if verb.startswith("不") or verb=="讨厌" else "喜欢","周"+day.replace("天","日")+target.strip().removesuffix("了"))
     match=_PREF_DIRECT.fullmatch(text)
     if not match and allow_elliptic:match=_PREF_ELLIPTIC.fullmatch(text)
     if match:verb,target=match.groups()

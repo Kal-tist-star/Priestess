@@ -84,6 +84,8 @@ def continuity_guidance(turn, appraisal):
 # optional material following the punctuation begins a new thread.
 _TOPIC_CUT=re.compile(r"^(?:(?:算了|算啦|那算了)[，,。！!；;：:\s]+)?(?:先)?(?:不聊这个(?:了)?|不聊这件事(?:了)?|不想(?:再)?聊这个|换个话题|不提这个(?:了)?|说点别的)[，,。！!；;：:\s]*(.*)$",re.S)
 def topic_cut(text):
+    from .flow import explicit_open_topic
+    if explicit_open_topic(text):return ""
     m=_TOPIC_CUT.match(text.strip())
     return m[1].strip() if m else None
 

@@ -3,7 +3,7 @@
 The local layer handles high-precision cues. It is not a semantic model and
 does not infer a durable psychological profile. All generation remains one call.
 """
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,replace,field
 from datetime import datetime,timedelta
 import re
 from .memory_v21 import time_of,collect
@@ -11,6 +11,7 @@ from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,sty
 from .persona_policy import persona_policy
 from .role_canon import role_ownership_fields,misattributes,contradicts_confirmed_canon
 from .stance import cue as stance_cue, unearned_surrender
+from .flow import Flow,plan as flow_plan,explicit_open_topic,no_more_questions,disallowed_absence,hollow,host_intro,unsolicited_advice
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
@@ -110,6 +111,7 @@ class Decision:
     role_fields: tuple[str,...] = ()
     low_teasing: bool = False
     stance_cue: str = ""
+    flow: Flow = field(default_factory=Flow)
 
 def decide(turn,app):
     current=turn.current.text.strip()
@@ -138,7 +140,8 @@ def decide(turn,app):
     # without an explicit instruction. Never re-interpret a factual "不知道".
     bored=(app.mode=="natural" and p.initiative=="high" and bool(re.fullmatch(
         r"(?:好|有点|真|太)?无聊(?:死了)?|没(?:有)?话题|不知道聊(?:啥|什么)",current.rstrip("。！!？?…~ "))))
-    initiative=initiative or stalled or bored
+    explicit_open=explicit_open_topic(current) and app.mode not in {"support","space","close"} and app.intent not in {"help","safety"}
+    initiative=(initiative or stalled or bored or explicit_open) and app.mode not in {"support","space","close"} and app.intent not in {"help","safety"}
     question_limit=-1 if informational else (0 if p.initiative=="low" and category in {"chat","playful"} else 1)
     if explicit_opinion and not informational:question_limit=0
     # At high warmth, in unrequested comfort prioritize letting the user
@@ -151,7 +154,7 @@ def decide(turn,app):
         category="initiative"
     if not informational and (category in {"feedback","dismiss"} or _SHORT.fullmatch(current)
         or app.mode in {"listen","space","stay","recovered","close"} or any(re.search(r"问|追问",x) for x in boundary_targets)
-        or previous and _is_question(previous[-1])):
+        or previous and _is_question(previous[-1]) or any(no_more_questions(t) for t in (*recent_users,current))):
         question_limit=0
     suppress=[]
     if not informational and not _SLEEP.search(current_subject) and not _TIME_QUERY.search(current):
@@ -182,9 +185,10 @@ def decide(turn,app):
     if _LIGHT_SWITCH.search(current):cues.append("用户转到新对象，围绕新话题接话；不强行把刚才的项目或旧梗串到新事情，也不主动催促。")
     if app.mode not in {"space","close"}:cues.append("用户无明确任务也可以随便聊，不用有事才来找你；吐槽不等于赶人。")
     spicy=spicy_allowed(turn,app)
+    flow=flow_plan(turn,app,open_topic=category=="initiative",stance=stance,spicy=spicy)
     if spicy:cues.append("这轮是高强度互怼，直接反击，嘴臭但不把用户的真实困难当笑话。别退回客套话。")
     elif turn.card.speech_profile==INTERNET_TSUNDERE:cues.append("霜璃可嘴硬但讲证据，认真时把人放在胜负前。不是每次都要展现毒舌。")
-    role_fields=role_ownership_fields(turn)
+    role_fields=() if flow.open_topic else role_ownership_fields(turn)
     if role_fields:
         cues.append("眼前问的是伙伴自己的"+"/".join(role_fields)+"，角色自述用我/我的；绝不说成用户的经历。已明确共同想象时在其框架内自然接续，不每次打断解释。")
     if question_limit==0:cues.append("本轮不要追问、句尾不加问题；上一问已经足够。" if previous and _is_question(previous[-1]) else "本轮用自然陈述式接话，不主动追问。")
@@ -196,7 +200,7 @@ def decide(turn,app):
     if not previous and not _USER_SHARED.search(current):cues.append("当前会话没有之前的伙伴回复；不为不存在的刚才话语道歉，不假造共同经历。")
     if not informational:cues.append("无需主动解释自己看不见窗外或没有感官，除非用户真的问了相关能力；也不要假装看见。")
     guard=not informational or bool(names) or style_refused(turn) or bool(role_fields) or bool(stance)
-    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn),role_fields,p.teasing=="low",stance)
+    return Decision(category,question_limit,tuple(suppress),tuple(names),previous,user_grounding,show_clock,guard,"".join(cues),spicy,style_refused(turn),role_fields,p.teasing=="low",stance,flow)
 
 def clock_data(turn,decision):
     at=time_of(turn.timestamp)
@@ -216,7 +220,8 @@ def quality_filter(body,turn,decision):
     if "```" in body or len(body)>1600:return body,()
     flags=[];query_count=0;retained=[]
     if decision.category=="initiative":
-        stripped=re.sub(r"^(?:那|行[，, ])?我(?:就)?先(?:抛|找|来)(?:个|一个|一)(?:(?:新)?话题)?[：:，, ]+","",body)
+        stripped=host_intro(body)
+        stripped=re.sub(r"^(?:那|行[，, ])?我(?:就)?先(?:抛|找|来)(?:个|一个|一)(?:(?:新)?话题)?[：:，, ]+","",stripped)
         if stripped!=body:body=stripped;flags.append("host_intro")
     prior={_normalized(s) for t in decision.prior_replies for s in re.split(r"[。！？!?；;\n]+",t) if len(_normalized(s))>=6}
     parts=_sentences(body)
@@ -225,6 +230,21 @@ def quality_filter(body,turn,decision):
         if not s:
             if retained:retained.append(part)
             continue
+        if decision.category!="information" and disallowed_absence(_QUOTED_PART.sub("",s),decision.flow.gap):
+            flags.append("ungrounded_absence_or_guilt");continue
+        if decision.category not in {"information","feedback"} and decision.flow.avoid_openers:
+            for opener in decision.flow.avoid_openers:
+                # Do not strip epistemic qualifiers (我猜/我觉得) or words inside quotes.
+                if opener in {"好家伙","行吧","行啊","绷不住","笑死","可以啊"}:
+                    shortened=re.sub(r"^"+re.escape(opener)+r"[，,。！!、：: ]+","",s,1)
+                    if shortened!=s and shortened.strip():s=shortened;flags.append("repeated_filler_prefix");break
+        if decision.category=="initiative":
+            opened=host_intro(s)
+            if opened!=s:s=opened;flags.append("host_intro")
+        if decision.category=="initiative" and (not s.strip() or hollow(s)):
+            flags.append("empty_topic_handoff");continue
+        if decision.flow.listen and unsolicited_advice(s):
+            flags.append("unsolicited_advice");continue
         pressure=bool(re.search(r"(?:我|桌面角色).{0,20}(?:最怕没人理|没人理.{0,6}(?:难受|痛苦|孤独)|没有你.{0,8}(?:不行|难受|活不下去)|把.{0,14}(?:你|打招呼).{0,12}(?:当成|当作)救命稻草)|你.{0,18}(?:不理我|不找我).{0,12}(?:我就|我会).{0,8}(?:难受|痛苦|不开心)|救命稻草",s) and not re.search(r"假设|假如|虚构|不需要|不会|不是真实|剧本|小说",s))
         if pressure:
             flags.append("simulated_dependency");continue
@@ -265,6 +285,8 @@ def quality_filter(body,turn,decision):
         if decision.category=="listen" and re.search(r"(?:被|就|只|让人).{0,8}一句话.{0,8}(?:打回|否定|退回)|一句话把.{0,10}打回",s) and not re.search(r"一句话|一个字",decision.user_grounding) and not _HYPOTHETICAL.search(s):
             s=re.sub(r"被一句话打回去","被退回来",s);flags.append("unsupported_specific_reason")
             if re.search(r"一句话",s):continue
+        if decision.flow.listen and re.search(r"当众|当着.{0,12}的面|在全班面前",s) and not re.search(r"当众|当着.{0,12}的面|在全班面前",decision.user_grounding) and not _HYPOTHETICAL.search(s):
+            s=re.sub(r"当众|当着.{0,12}的面|在全班面前","",s);flags.append("unsupported_public_setting")
         if decision.category=="listen" and _NO_REASON.search(s) and not any(_NO_REASON.search(x) and not _HYPOTHETICAL.search(x) for x in re.split(r"[。！!；;\n]",decision.user_grounding)) and not _HYPOTHETICAL.search(s):
             flags.append("unsupported_specific_reason");continue
         if _TIME_ATTRIBUTION.search(s) and not re.search(r"昨天|前天",decision.user_grounding):
@@ -276,7 +298,7 @@ def quality_filter(body,turn,decision):
         # Very short echo questions ("摸鱼？") are a rhetorical style, not a
         # request for another answer. They survive when followed by real prose.
         echo=len(_normalized(s))<=5 and not re.search(r"吗|呢|没|要不要|是不是",s)
-        question=_is_question(s) and not echo
+        question=_is_question(s) and (not echo or decision.flow.open_topic)
         if question and decision.question_limit>=0:
             if query_count>=decision.question_limit:
                 flags.append("consecutive_or_excess_question");continue
@@ -314,6 +336,8 @@ def quality_filter(body,turn,decision):
         elif decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"
+        elif "ungrounded_absence_or_guilt" in flags:clean="在呢，来聊两句。" if turn.card.teasing>=50 else "在呢。"
+        elif "unsolicited_advice" in flags:clean="这事确实不好受，先不急着想办法。"
         elif "simulated_dependency" in flags:clean="在呢，想聊就聊，不用为了我打卡。"
         elif "dismissive_companion" in flags:clean="在呢，随便聊两句。"
         elif re.fullmatch(r"哈哈+[。！!…~ ]*",turn.current.text.strip()):clean="行行行，笑吧。"
