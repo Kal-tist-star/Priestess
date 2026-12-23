@@ -21,26 +21,27 @@ FIXTURES={
     "teasing":"你这程序又摸鱼了吧，哈哈，来反驳我。",
     "initiative":"有点无聊",
 }
-def run(key):
+def run(key, warmth_only=False):
     cfg=ModelConfig("https://api.deepseek.com","deepseek-flash",key,True,max_tokens=350)
+    cap=3 if warmth_only else LIMIT
     real=OpenAICompatible.complete;count=0
     def counted(*args,**kwargs):
         nonlocal count
-        if count>=LIMIT:raise AssertionError("Hard request cap")
+        if count>=cap:raise AssertionError("Hard request cap")
         count+=1
         return real(*args,**kwargs)
     results=[]
     with tempfile.TemporaryDirectory(prefix="priestess-persona-fixtures-") as tmp:
         w=Workspace(Path(tmp)/"synthetic.sqlite3");svc=CompanionService(w);base=w.characters()[0]
         cards=[]
-        for axis in ("warmth","teasing","initiative"):
+        for axis in (("warmth",) if warmth_only else ("warmth","teasing","initiative")):
             for level in (20,60,100):
                 values={"warmth":60,"teasing":60,"initiative":60};values[axis]=level
                 c=replace(base,character_id="synthetic-"+axis+str(level),name="小松",
                     identity="虚构桌面伙伴，有自己的观点。",tone="日常口语",traits=(),examples=(),boundaries=(),
                     speech_profile=GENERAL,**values)
                 cards.append((axis,level,c))
-        for level in (20,60,100):
+        for level in (() if warmth_only else (20,60,100)):
             cards.append(("teasing",level,replace(base,character_id="synthetic-net"+str(level),
                 warmth=60,teasing=level,initiative=60)))
         with patch.object(OpenAICompatible,"complete",counted):
@@ -54,11 +55,11 @@ def run(key):
                     "observations":{"chars":len(r.text),"question_sentences":sum(_is_question(x) for x in _sentences(r.text)),
                                     "explicit_profanity":bool(re.search(r"他妈|卧槽|我靠|草[，。！!]",""+r.text))}})
     return {"fictional_only":True,"model":"deepseek-flash","request_count":count,
-            "hard_cap":LIMIT,"cases":results}
+            "hard_cap":cap,"cases":results}
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--live",action="store_true");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--live",action="store_true");p.add_argument("--warmth-only",action="store_true");a=p.parse_args()
     if not a.live:p.error("explicit --live required")
     key=os.getenv("DEEPSEEK_API_KEY")
     if not key:raise SystemExit("Secret absent; no calls")
-    result=run(key);print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
-    sys.exit(0 if result["request_count"]==LIMIT else 2)
+    result=run(key,a.warmth_only);print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
+    sys.exit(0 if result["request_count"]==result["hard_cap"] else 2)

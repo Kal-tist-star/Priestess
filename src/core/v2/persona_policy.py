@@ -19,11 +19,11 @@ def style_axes(card,app,spicy=False,optout=False):
     p=persona_policy(card)
     care=app.mode in {"support","listen","comfort","stay","gentle_check","space","recovered","acknowledge"}
     if p.warmth=="low":
-        warmth="温柔低：克制简短、冷静，先说具体事实或一句关心；不加撒娇、昵称、感叹号或长安慰。"
+        warmth="温柔低：克制简短、冷静，先一句事实或一句关心；除用户求助外尽量不长篇解释，不加撒娇、昵称、感叹号或长安慰。"
     elif p.warmth=="mid":
         warmth="温柔中：友好如普通朋友，具体回应加一句自然关照；不过度安慰。"
     else:
-        warmth="温柔高：把体谅直接说出来，针对具体处境给予支持；可稍柔软亲切，但不假装亲密或索求回应。"
+        warmth="温柔高：先具体说出理解与在意，再给一句贴合处境的支持；已说清具体失意事件时先陪伴，不立即问原因、不把对方逼成二选一，也不假装亲密或索求回应。"
     if care or optout:
         tease="调侃停用：认真难处、边界优先，收起挖苦，不激将。"
     elif p.teasing=="low":

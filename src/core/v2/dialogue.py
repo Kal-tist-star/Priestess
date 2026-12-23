@@ -138,6 +138,11 @@ def decide(turn,app):
     initiative=initiative or stalled or bored
     question_limit=-1 if informational else (0 if p.initiative=="low" and category in {"chat","playful"} else 1)
     if explicit_opinion and not informational:question_limit=0
+    # At high warmth, in unrequested comfort prioritize letting the user
+    # feel heard over asking them to dissect why they feel bad. Explicit help,
+    # safety assessment and factual questions retain their normal routing.
+    concrete_setback=bool(re.search(r"被.{0,12}(?:退回|拒绝|骂|批评|否定)|失败|没通过|没做好|没做成|没结果|白忙|退回来|落选|挂科|没过|弄丢|吵架",current))
+    if app.mode=="comfort" and app.intent=="share" and p.warmth=="high" and concrete_setback and not informational:question_limit=0
     if initiative and not informational:
         question_limit=0
         category="initiative"

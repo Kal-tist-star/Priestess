@@ -36,6 +36,19 @@ class PersonalityTests(unittest.TestCase):
                     self.assertLessEqual(len(prompt),MAX_SYSTEM_CHARS)
                     for other,other_term in (("warmth","温柔"),("teasing","调侃"),("initiative","主动")):
                         if other!=axis:self.assertIn(other_term+"中",prompt)
+    def test_high_warmth_comfort_is_not_an_interview(self):
+        fixture="今天课程方案改了三遍，老师最后还是退回来了，有点难受。"
+        for level in (20,60,100):
+            t,a,d=turn(fixture,warmth=level,initiative=60)
+            self.assertEqual(a.mode,"comfort")
+            self.assertEqual(d.question_limit,0 if level==100 else 1)
+            if level==100:
+                body,flags=quality_filter("改三次还被退，确实难受。是老师没有说清楚吗？",t,d)
+                self.assertEqual(body,"改三次还被退，确实难受。")
+                self.assertIn("consecutive_or_excess_question",flags)
+        t,a,d=turn("老师退回了方案，有点难受，帮我想想怎么办",warmth=100,initiative=60)
+        self.assertEqual(d.question_limit,-1)
+
     def test_initiative_changes_behavior_not_only_text(self):
         for profile in (GENERAL,INTERNET_TSUNDERE):
             for level,category,questions in ((20,"chat",0),(60,"chat",1),(100,"initiative",0)):
