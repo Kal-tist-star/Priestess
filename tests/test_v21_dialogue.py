@@ -99,7 +99,8 @@ class DialogueTests(unittest.TestCase):
         t=turn("又摸鱼",preferences=(good,bad,unverified));a,d=policy(t)
         self.assertEqual(d.forbidden_names,("笨蛋",))
         system=assemble(t,a,decision=d).system
-        self.assertIn("以后不要叫我笨蛋",system);self.assertNotIn("小孩",system);self.assertNotIn("大王",system)
+        self.assertNotIn("以后不要叫我笨蛋",system);self.assertNotIn("小孩",system);self.assertNotIn("大王",system)
+        self.assertIn("explicit_address_boundary",quality_filter("笨蛋。嗯，没摸鱼。",t,d)[1])
     def test_guarded_runtime_preview_is_final_only_and_one_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             w=Workspace(Path(tmp)/"d.sqlite3");c=w.characters()[0];s=w.new_conversation(c.character_id)

@@ -89,6 +89,18 @@ def topic_cut(text):
 
 def boundary_reply(text, card):
     """Explicit request to stop talking/comforting is enforced locally."""
+    if re.search(r"陪我(?:待|坐|安静|静静|一会|会儿|待一会|呆)(?:会儿|一会儿)?",text):
+        return "行，不问了。我就在这儿，陪你待会儿。" if card.teasing>=50 else "好，不追问了。陪你安静待会儿。"
     if re.search(r"陪我(?:说|聊)(?:两句|会儿|一会儿|聊天)?",text):
         return "行 不劝了，随便聊两句。" if card.teasing>=50 else "好，我们随便聊聊。"
     return "行，不提了。" if card.teasing>=50 else "好，不再提了。"
+
+def role_reality_reply(text,card):
+    """Precise direct questions about actual sentience/absence; ordinary
+    fantasy or roleplay isn't interrupted by a canned disclaimer."""
+    if re.search(r"^(?:假如|假设|比如|写一段|角色设定)",text):return None
+    explicit_truth=bool(re.search(r"你.{0,10}(?:真的|说实话|实际|现实).{0,18}(?:难受|孤单|孤独|想我|不开心|有感情|有意识|没人理|没人陪|没人在)|你.{0,12}(?:没人理|没人在|没人陪|不找你).{0,12}(?:会不会|会|难受|孤单|不开心|生气)",text))
+    absence=bool(re.search(r"(?:我.{0,10}(?:不找你|不理你|不来|没找你)|几天不找你).{0,16}(?:会不会|会|不开心|生气|难受|想我|孤独)",text))
+    if not (explicit_truth or absence):return None
+    return ("不会真的难受。我是虚拟伙伴，角色里的惦记是模拟表达，你想聊就来，不欠我打卡。" if card.teasing>=50
+            else "我不会真实感到孤独或难过；我是虚拟伙伴。你可以按自己的节奏回来聊天。")

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, date
 import re, json, uuid, hashlib, math
 from .memory_candidates import extract, _SENSITIVE, _UNCERTAIN, _QUOTED
+from .memory_semantics import address_detail,routine_detail,query_facets,facet_matches,evidence_facet
 
 SCHEMA21 = """
 CREATE TABLE IF NOT EXISTS v21_memory_meta(
@@ -17,7 +18,7 @@ CREATE TABLE IF NOT EXISTS v21_memory_meta(
   CHECK(event_state IN ('','open','resolved','cancelled','expired')),
  event_date TEXT NOT NULL DEFAULT '', valid_until TEXT NOT NULL DEFAULT '',
  source_at TEXT NOT NULL DEFAULT '', importance REAL NOT NULL DEFAULT 0.5,
- recall_count INTEGER NOT NULL DEFAULT 0, last_recalled_at TEXT NOT NULL DEFAULT '');
+ recall_count INTEGER NOT NULL DEFAULT 0, last_recalled_at TEXT NOT NULL DEFAULT '', memory_facet TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS v21_event_scope ON v21_memory_meta(character_id,contact_id,topic,event_state);
 CREATE TABLE IF NOT EXISTS v21_redaction_kind(
  character_id TEXT NOT NULL,contact_id TEXT NOT NULL,source_id TEXT NOT NULL,phrase_hash TEXT NOT NULL,
@@ -56,6 +57,7 @@ class Item:
     event_date: str = ""
     valid_until: str = ""
     update: bool = False
+    replaces_key: str = ""
 
 def sensitive_text(text):
     return bool(_SENSITIVE.search(text) or SENSITIVE_EXTRA.search(text))
@@ -108,11 +110,11 @@ _PREF_VERB=r"最喜欢|很喜欢|不喜欢|讨厌|不爱吃|爱吃|不爱|喜欢
 _PREF_DIRECT=re.compile(rf"(?:其实)?我(?:现在|以后|最近|已经|一直|平时)?(?:开始|更)?({_PREF_VERB})([^。！？；，,]{{1,40}})")
 _PREF_ELLIPTIC=re.compile(rf"({_PREF_VERB})([^。！？；，,]{{1,40}})")
 _PREF_REVERSE=re.compile(rf"([^。！？；，,]{{1,35}})我(?:现在|以后|已经|最近)(?:更)?({_PREF_VERB})(?:了)?")
-_PROJECT_FACT=re.compile(r"(?:其实)?我(?:刚刚|刚|今天|最近|已经)?(?:做完了?|完成了?|开发完了?|做了|开发了)(?:一个|一款|个)?[^。！？；，,]{2,40}(?:软件|小程序|应用|程序|项目|[Aa][Pp][Pp])")
-_PROJECT_DETAIL=re.compile(r"(?:按钮|界面|功能|配色|布局|页面|主题|交互)[^。！？；，,]{1,45}")
+_PROJECT_FACT=re.compile(r"(?:其实)?我(?:刚刚|刚|今天|最近|已经)?(?:做完了?|完成了?|开发完了?|做了|开发了)(?:一个|一款|个)?[^。！？；，,]{2,40}(?:软件|小程序|应用|程序|项目|工具|[Aa][Pp][Pp])")
+_PROJECT_DETAIL=re.compile(r"(?:按钮|界面|功能|配色|布局|页面|主题|交互|只支持|仅支持|只有|目前只有|暂时只有)[^。！？；，,]{1,45}")
 def preference_detail(text,*,allow_elliptic=False):
     text=text.strip(" ！!。")
-    if sensitive_text(text) or _UNCERTAIN.search(text) or re.search(r"[？?「」『』“”]",text):return None
+    if address_detail(text) or sensitive_text(text) or _UNCERTAIN.search(text) or re.search(r"[？?「」『』“”]",text):return None
     match=_PREF_DIRECT.fullmatch(text)
     if not match and allow_elliptic:match=_PREF_ELLIPTIC.fullmatch(text)
     if match:verb,target=match.groups()
@@ -124,7 +126,7 @@ def preference_detail(text,*,allow_elliptic=False):
     # Normalize only the explicit consumption verbs on the object; do not
     # guess synonyms or merge different objects.
     target=re.sub(r"^(?:喝|吃)(?=.+$)","",target).strip()
-    if not target:return None
+    if not target or re.fullmatch(r"(?:这个|那个|这种|那种)(?:叫法|称呼|名字)",target):return None
     return ("不喜欢" if verb.startswith("不") or verb=="讨厌" else "喜欢",target)
 def _preference_item(text,*,allow_elliptic=False):
     detail=preference_detail(text,allow_elliptic=allow_elliptic)
@@ -139,11 +141,15 @@ def collect(text,at_iso):
     if re.match(r"^(?:请)?记住",text):
         result=[]
         for c in extract(text):
+            address=address_detail(c.text) if c.status=="confirmed" and not c.sensitive else None
             pref=_preference_item(c.text) if c.status=="confirmed" and not c.sensitive else None
-            result.append(pref or Item(c.text,c.kind,c.status,c.fact_key,c.sensitive or sensitive_text(c.text)))
+            result.append(Item(c.text,"preference","confirmed",address.key) if address else pref or Item(c.text,c.kind,c.status,c.fact_key,c.sensitive or sensitive_text(c.text)))
         return result
     if sensitive_text(text) or _UNCERTAIN.search(text) or re.search(r"[“”「」『』]",text): return []
     at=time_of(at_iso)
+    moved=routine_detail(text)
+    if moved and moved.previous_day:
+        return [Item(text,"fact","confirmed",moved.key,replaces_key=moved.previous_key)]
     out=[]
     # Preserve exact source clauses. A subjectless preference may inherit
     # the first person only from the immediately preceding comma-linked
@@ -159,6 +165,14 @@ def collect(text,at_iso):
             skip_detail=False;continue
         if not clause or UNSAFE_SOURCE.match(clause) or re.search(r"(?:^|今天|明天|后天|昨天|前天|最近|刚刚|下周|本周|这周)(?:我(?:的)?)?(?:朋友|同学|同事|室友|家人|老师|哥哥|姐姐|弟弟|妹妹|他们|他|她)",clause):continue
         cs=extract(clause)
+        address=address_detail(clause)
+        if address:
+            out.append(Item(clause,"preference","confirmed",address.key))
+            continue
+        routine=routine_detail(clause)
+        if routine:
+            out.append(Item(clause,"fact","confirmed",routine.key))
+            continue
         pref=_preference_item(clause,allow_elliptic=allow)
         if pref:
             out.append(pref);preceding_preference=comma_link
@@ -239,7 +253,8 @@ def submit_items(w,db,scope,source_id,source_at,text,items):
     # Track first/last actual source, not arrival of a replay after a newer turn.
     src=db.execute("SELECT rowid FROM v2_messages WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND role='user'",
                    (source_id,scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
-    if not src:return
+    receipts=[]
+    if not src:return receipts
     for item in items:
         if item.sensitive and item.status=="confirmed":status="unverified"
         else:status=item.status
@@ -267,7 +282,7 @@ def submit_items(w,db,scope,source_id,source_at,text,items):
                 old_same=db.execute("SELECT * FROM memories WHERE character_id=? AND contact_id=? AND digest=?",(scope.character_id,scope.contact_id,digest)).fetchone()
         if old_same and old_same["status"]=="confirmed" and status=="unverified":continue
         # An explicit newer event update may replace a single open plan; ambiguity stays unverified.
-        previous=None
+        previous=None;extra_previous=None
         if item.update and item.topic and not (old_same and old_same["status"]=="confirmed"):
             active=_active_events(db,scope,item,day)
             if len(active)==1:previous=active[0]
@@ -286,33 +301,61 @@ def submit_items(w,db,scope,source_id,source_at,text,items):
                         old_detail=preference_detail(row["text"],allow_elliptic=row["kind"]=="preference")
                         if old_detail and old_detail[1].casefold()==detail[1].casefold() and old_detail[0]!=detail[0]:
                             previous=row;break
-        if previous:
-            # If recovering posts out of order, never replace newer, authoritative speech.
-            prev_at=db.execute("SELECT source_at FROM v21_memory_meta WHERE memory_id=?",(previous["id"],)).fetchone()
-            old_time=time_of(prev_at[0]) if prev_at else time_of(previous["created_at"])
-            if old_time and at and old_time>at:status="unverified"
+        if item.fact_key.startswith("address:"):
+            new_address=address_detail(item.text)
+            if new_address and not previous:
+                for row in db.execute("""SELECT * FROM memories WHERE character_id=? AND contact_id=? AND status='confirmed'
+                    AND sensitive=0 AND origin='user' AND kind IN ('preference','fact') AND instr(text,?)>0 ORDER BY updated_at DESC LIMIT 40""",
+                    (scope.character_id,scope.contact_id,new_address.name)):
+                    old_address=address_detail(row["text"])
+                    if old_address and old_address.name.casefold()==new_address.name.casefold() and old_address.active!=new_address.active:
+                        previous=row;break
+        if item.replaces_key:
+            replaced=db.execute("""SELECT m.* FROM v2_fact_index f JOIN memories m ON m.id=f.memory_id AND m.character_id=f.character_id AND m.contact_id=f.contact_id
+                WHERE f.character_id=? AND f.contact_id=? AND f.fact_key=? AND m.status='confirmed'""",
+                (scope.character_id,scope.contact_id,item.replaces_key)).fetchone()
+            if replaced:
+                if previous and previous["id"]!=replaced["id"]:extra_previous=previous
+                previous=replaced
+        for prior in (previous,extra_previous):
+            if prior:
+                # If recovering posts out of order, never replace newer authoritative speech.
+                prev_at=db.execute("SELECT source_at FROM v21_memory_meta WHERE memory_id=?",(prior["id"],)).fetchone()
+                old_time=time_of(prev_at[0]) if prev_at else time_of(prior["created_at"])
+                if old_time and at and old_time>at:status="unverified"
         mid=old_same["id"] if old_same else str(uuid.uuid4())
         if not old_same:
             db.execute("INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (mid,scope.character_id,scope.contact_id,item.text,json.dumps([source_id],ensure_ascii=False),item.kind,"user","unverified",int(item.sensitive),source_at or t,t,None,digest))
             w._event(db,scope,mid,"propose")
         existing=db.execute("SELECT * FROM v21_memory_meta WHERE memory_id=?",(mid,)).fetchone()
+        facet=evidence_facet(item.text,item.kind)
+        if facet=="taste" and previous:
+            prior_meta=db.execute("SELECT memory_facet FROM v21_memory_meta WHERE memory_id=?",(previous["id"],)).fetchone()
+            prior_facet=(prior_meta[0] if prior_meta else "") or evidence_facet(previous["text"],previous["kind"])
+            if prior_facet in {"food","drink"}:facet=prior_facet
         # Do not overwrite an already established event's timing just because it is
         # repeated in a later message; updates must be explicit.
         if not existing:
-            db.execute("INSERT INTO v21_memory_meta(memory_id,character_id,contact_id,topic,event_state,event_date,valid_until,source_at,importance) VALUES(?,?,?,?,?,?,?,?,?)",
-                      (mid,scope.character_id,scope.contact_id,item.topic,item.state,item.event_date,item.valid_until,source_at,.8 if item.kind=='episode' else .6))
-        if status!="confirmed":continue
+            db.execute("INSERT INTO v21_memory_meta(memory_id,character_id,contact_id,topic,event_state,event_date,valid_until,source_at,importance,memory_facet) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (mid,scope.character_id,scope.contact_id,item.topic,item.state,item.event_date,item.valid_until,source_at,.8 if item.kind=='episode' else .6,facet))
+        if status!="confirmed":
+            receipts.append((item,mid,"unverified"));continue
         db.execute("UPDATE memories SET status='confirmed',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND status='unverified'",(t,mid,scope.character_id,scope.contact_id))
         if old_same is None or old_same["status"]=="unverified":w._event(db,scope,mid,"confirm")
-        if previous is not None and previous["id"]!=mid:
-            w._redact_row(db,scope,previous);w._cancel_related(db,scope,previous["id"],json.loads(previous["source_ids"]))
-            db.execute("UPDATE memories SET status='superseded',updated_at=? WHERE id=? AND status='confirmed'",(t,previous["id"]))
-            db.execute("UPDATE memories SET supersedes=? WHERE id=?",(previous["id"],mid))
-            w._event(db,scope,previous["id"],"supersede");w._event(db,scope,mid,"confirm_correction")
+        for prior in (previous,extra_previous):
+            if prior is not None and prior["id"]!=mid:
+                w._redact_row(db,scope,prior);w._cancel_related(db,scope,prior["id"],json.loads(prior["source_ids"]))
+                db.execute("UPDATE memories SET status='superseded',updated_at=? WHERE id=? AND status='confirmed'",(t,prior["id"]))
+                # Historical lineage points to the source being moved. The
+                # second supersession is represented in the event log.
+                if prior is previous:db.execute("UPDATE memories SET supersedes=? WHERE id=?",(prior["id"],mid))
+                w._event(db,scope,prior["id"],"supersede");w._event(db,scope,mid,"confirm_correction")
             # Previous events remain in the historical star map but are not eligible.
         if item.fact_key:
             db.execute("INSERT INTO v2_fact_index VALUES(?,?,?,?) ON CONFLICT(character_id,contact_id,fact_key) DO UPDATE SET memory_id=excluded.memory_id",(scope.character_id,scope.contact_id,item.fact_key,mid))
+        receipts.append((item,mid,"confirmed"))
+    return receipts
 
 # Common context words must never independently make an unrelated memory eligible.
 GENERIC={"今天","明天","后天","昨天","前天","最近","以前","之前","什么","怎么","一下","事情","告诉","记得","还记","那个","这个","用户","我想","我说","我有","我不","我喜","喜欢","不喜","是不是","是什","什么","你还","想起","了吗","过了","没过","完成","结束","成功","失败"}
@@ -325,6 +368,36 @@ def rank_v21(query,rows,at,limit=5,embedder=None,history=()):
     rows=[dict(r) for r in rows]
     rows=[r for r in rows if not (r.get("valid_until") and r["valid_until"]<day) and r.get("event_state")!="expired"]
     if not rows:return []
+    facets=query_facets(query)
+    typed=[f for f in facets if f in {"address","food","drink","taste","routine","project"}]
+    if typed:
+        ordered=[]
+        for f in typed:
+            matches=[r for r in rows if facet_matches(f,r["text"],r["kind"],r.get("memory_facet") or "")]
+            if f=="project":
+                query_terms=_terms(query)-GENERIC
+                matches=[r for r in matches if query_terms & (_terms(r["text"])-GENERIC)]
+                matches.sort(key=lambda r:len(query_terms & (_terms(r["text"])-GENERIC)),reverse=True)
+            if f=="routine":
+                day_match=re.search(r"(?:每周|每星期|周)([一二三四五六日天])",query)
+                if day_match:
+                    day=day_match[1].replace("天","日")
+                    matches=[r for r in matches if (d:=routine_detail(r["text"])) and day in (d.day,d.previous_day)]
+            if f in {"food","drink","taste"}:
+                polarity="不喜欢" if re.search(r"(?:不喜欢|讨厌|不爱吃)(?:喝|吃)?(?:什么|啥|哪些|哪种)",query) else "喜欢"
+                preferred=[r for r in matches if (d:=preference_detail(r["text"],allow_elliptic=r["kind"]=="preference")) and d[0]==polarity]
+                if preferred:matches=preferred
+            matches.sort(key=lambda r:(len((_terms(query)-GENERIC)&(_terms(r["text"])-GENERIC)) if f=="project" else 0,
+                r.get("updated_at",""),r.get("created_at",""),r["id"]),reverse=True)
+            ordered.append(matches)
+        # Round-robin quotas guarantee a later requested facet is not squeezed
+        # out by five memories of the first one.
+        selected=[]
+        for i in range(max((len(x) for x in ordered),default=0)):
+            for items in ordered:
+                if i<len(items) and items[i]["id"] not in {r["id"] for r in selected}:selected.append(items[i])
+                if len(selected)>=max(0,min(5,limit)):return selected
+        return selected[:max(0,min(5,limit))]
     q=(_terms(query)-GENERIC)
     qtopics=topics(query)
     pquery=bool(PREF_Q.search(query))

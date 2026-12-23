@@ -68,6 +68,7 @@ class Evidence:
     valid_until: str = ""
     last_recalled_at: str = ""
     recall_count: int = 0
+    facet: str = ""
 
 @dataclass(frozen=True)
 class Appraisal:

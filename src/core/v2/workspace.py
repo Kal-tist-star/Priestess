@@ -1,13 +1,14 @@
 """Persistent v2 workspace. Isolated from the previous app's data by default."""
 import hashlib,json,sqlite3,uuid,os
 from pathlib import Path
-from dataclasses import asdict
+from dataclasses import asdict,replace
 from datetime import datetime
 from .domain import CharacterCard,Scope,Message,TurnContext
 from .store import ShadowStore,now
 from .memory_v21 import SCHEMA21, collect, submit_items, rank_v21, time_of, sensitive_text, sensitive_history
 from .appraisal import assess,followup_refused
 from .cognition import candidate,topic_cut
+from .memory_semantics import explicit_mutation
 from .speech_profiles import INTERNET_TSUNDERE, SHUANGLI_IDENTITY, SHUANGLI_TONE, SHUANGLI_TRAITS, SHUANGLI_BOUNDARIES
 SCHEMA2="""
 CREATE TABLE IF NOT EXISTS v2_conversations(
@@ -58,6 +59,8 @@ class Workspace(ShadowStore):
         with self.connect() as db:
             db.executescript(SCHEMA2)
             db.executescript(SCHEMA21)
+            if "memory_facet" not in {r[1] for r in db.execute("PRAGMA table_info(v21_memory_meta)")}:
+                db.execute("ALTER TABLE v21_memory_meta ADD COLUMN memory_facet TEXT NOT NULL DEFAULT ''")
             # In-flight work after a crash remains failed, never resends itself.
             db.execute("UPDATE v2_turns SET status='failed',updated_at=? WHERE status='running'",(now(),))
             db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE state='queued'",(now(),))
@@ -92,7 +95,7 @@ class Workspace(ShadowStore):
         if at.tzinfo is None:raise ValueError("timezone required")
         # Scope restrictions are applied in SQL, never after ranking or embedding.
         sql="""SELECT m.*,e.topic,e.event_state,e.event_date,e.valid_until,e.source_at,
-          e.importance,e.recall_count,e.last_recalled_at,t.tier FROM memories m
+          e.importance,e.recall_count,e.last_recalled_at,e.memory_facet,t.tier FROM memories m
           LEFT JOIN v21_memory_meta e ON e.memory_id=m.id AND e.character_id=m.character_id AND e.contact_id=m.contact_id
           LEFT JOIN v2_memory_tiers t ON t.memory_id=m.id AND t.character_id=m.character_id AND t.contact_id=m.contact_id
           WHERE m.character_id=? AND m.contact_id=? AND m.status='confirmed' AND m.sensitive=0 AND m.origin='user'"""
@@ -124,7 +127,7 @@ class Workspace(ShadowStore):
             self._must_scope(db,scope)
             rows=db.execute("""SELECT m.* FROM v2_fact_index f JOIN memories m ON
                   m.id=f.memory_id AND m.character_id=f.character_id AND m.contact_id=f.contact_id
-                  WHERE f.character_id=? AND f.contact_id=? AND (f.fact_key LIKE 'boundary:%' OR f.fact_key LIKE 'preference:%')
+                  WHERE f.character_id=? AND f.contact_id=? AND (f.fact_key LIKE 'boundary:%' OR f.fact_key LIKE 'preference:%' OR f.fact_key LIKE 'address:%')
                     AND m.status='confirmed' AND m.kind='preference' AND m.origin='user' AND m.sensitive=0
                   ORDER BY m.updated_at DESC LIMIT 60""",(scope.character_id,scope.contact_id)).fetchall()
         return tuple(self._ev21(r) for r in rows if not sensitive_text(r["text"]) and
@@ -136,10 +139,10 @@ class Workspace(ShadowStore):
         r=dict(row)
         return replace(base, event_date=r.get("event_date") or "",event_state=r.get("event_state") or "",
                        valid_until=r.get("valid_until") or "",last_recalled_at=r.get("last_recalled_at") or "",
-                       recall_count=r.get("recall_count") or 0)
+                       recall_count=r.get("recall_count") or 0,facet=r.get("memory_facet") or "")
     def list_memories(self,scope,*,include_superseded=False,limit=None):
         with self.connect() as db:
-            rows=db.execute("""SELECT m.*,e.event_date,e.event_state,e.valid_until,e.last_recalled_at,e.recall_count
+            rows=db.execute("""SELECT m.*,e.event_date,e.event_state,e.valid_until,e.last_recalled_at,e.recall_count,e.memory_facet
               FROM memories m LEFT JOIN v21_memory_meta e ON e.memory_id=m.id AND e.character_id=m.character_id AND e.contact_id=m.contact_id
               WHERE m.character_id=? AND m.contact_id=? AND m.status IN ('confirmed','unverified'"""+
               (",'superseded'" if include_superseded else "")+") ORDER BY m.updated_at DESC,m.id"+(" LIMIT ?" if limit is not None else ""),
@@ -375,15 +378,42 @@ class Workspace(ShadowStore):
             db.execute("UPDATE v2_conversations SET updated_at=?,title=CASE WHEN title='新的聊天' THEN ? ELSE title END WHERE id=?",(t,text[:25],scope.conversation_id))
         return tid,Message("user",text,mid,created_at=t)
     def finish(self,scope,tid,result):
-        t=now();meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,"memory_proposal":result.memory_proposal,"dialogue_mode":result.dialogue_mode,"quality_flags":result.quality_flags},ensure_ascii=False)
+        """Commit reply and literal user memory mutations in one SQLite transaction.
+        A failed mutation cannot leave behind a successful acknowledgement.
+        Return the actual committed result; None means the turn was not running.
+        """
+        from .memory_semantics import explicit_mutation
+        from .memory_reply import committed_memory_text
+        t=now();candidates=[]
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
+            source=db.execute("""SELECT m.id,m.content,m.created_at FROM v2_turns t JOIN v2_messages m
+                ON m.conversation_id=t.conversation_id AND m.turn_id=t.turn_id AND m.role='user'
+                WHERE t.conversation_id=? AND t.turn_id=? AND t.character_id=? AND t.contact_id=? AND t.status='running'""",
+                (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
+            if not source:return None
+            candidates=collect(source["content"],source["created_at"])
+            suggestion=candidate(source["content"],result.memory_proposal,candidates)
+            if suggestion and len(candidates)<3:candidates.append(suggestion)
+            receipts=submit_items(self,db,scope,source["id"],source["created_at"],source["content"],candidates)
+            # Pure memory operations use the actual committed receipt, never an
+            # optimistic LLM acknowledgement. Mixed corrections are also checked
+            # before visibility; missing/ambiguous evidence is not claimed saved.
+            if result.dialogue_mode in {"memory_write","explicit_address_boundary"}:
+                result=replace(result,text=committed_memory_text(receipts,source["content"],result.text,len(candidates)))
+            elif explicit_mutation(source["content"]) and result.dialogue_mode not in {"explicit_boundary","memory_recall"} and (not any(x[2]=="confirmed" for x in receipts) or sum(x[2]=="confirmed" for x in receipts)<len(candidates)):
+                result=replace(result,text=committed_memory_text(receipts,source["content"],result.text,len(candidates)),
+                               quality_flags=tuple((*result.quality_flags,"memory_write_unverified")))
+            meta=json.dumps({"appraisal":asdict(result.appraisal),"evidence_ids":result.evidence_ids,"dropped_history":result.dropped_history,
+                "dialogue_mode":result.dialogue_mode,"quality_flags":result.quality_flags,"memory_applied":True,
+                "memory_receipts":[{"id":x[1],"status":x[2]} for x in receipts]},ensure_ascii=False)
             cur=db.execute("UPDATE v2_turns SET status='complete',appraisal=?,updated_at=? WHERE conversation_id=? AND turn_id=? AND character_id=? AND contact_id=? AND status='running'",
                 (json.dumps(asdict(result.appraisal),ensure_ascii=False),t,scope.conversation_id,tid,scope.character_id,scope.contact_id))
-            if cur.rowcount!=1:return False
+            if cur.rowcount!=1:raise RuntimeError("轮次状态变化，未提交")
             db.execute("INSERT INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,tid,"assistant",result.text,t,meta))
             db.execute("UPDATE v2_conversations SET updated_at=? WHERE id=?",(t,scope.conversation_id))
-        return True
+        if candidates and getattr(self,"_embedding",None):self._embedding.clear()
+        return result
     def fail(self,scope,tid,status):
         if status not in ("failed","cancelled"):raise ValueError("invalid status")
         with self.connect() as db:
@@ -411,12 +441,17 @@ class Workspace(ShadowStore):
                 WHERE t.conversation_id=? AND t.turn_id=? AND t.character_id=? AND t.contact_id=? AND t.status='complete'""",
                 (scope.conversation_id,tid,scope.character_id,scope.contact_id)).fetchone()
             if not row or row["post_done"]:return
-            candidates=collect(row["content"],row["created_at"])
-            try:proposal=json.loads(row["metadata"]).get("memory_proposal","")
-            except (ValueError,TypeError,AttributeError):proposal=""
-            suggestion=candidate(row["content"],proposal,candidates)
-            if suggestion and len(candidates)<3:candidates.append(suggestion)
-            submit_items(self,db,scope,row["id"],row["created_at"],row["content"],candidates)
+            candidates=[]
+            try:metadata=json.loads(row["metadata"])
+            except (ValueError,TypeError,AttributeError):metadata={}
+            # Recovery of pre-transaction builds remains supported, without
+            # replaying memory writes already committed by newer builds.
+            if not metadata.get("memory_applied"):
+                candidates=collect(row["content"],row["created_at"])
+                proposal=metadata.get("memory_proposal","")
+                suggestion=candidate(row["content"],proposal,candidates)
+                if suggestion and len(candidates)<3:candidates.append(suggestion)
+                submit_items(self,db,scope,row["id"],row["created_at"],row["content"],candidates)
             # Persist refusal atomically with completion; a crash cannot recreate
             # a cancelled memory followup on the next startup.
             if followup_refused(row["content"]) or topic_cut(row["content"])=="":

@@ -46,8 +46,24 @@ def _recent(turn, role):
         if len(items)>=3:break
     return tuple(reversed(items))
 
+_QUOTED_PART=re.compile(r'“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"')
 def _is_question(value):
-    return bool(_QUESTION.search(value.strip().rstrip("。！!…~ ")))
+    return bool(_QUESTION.search(_QUOTED_PART.sub("",value).strip().rstrip("。！!…~ ")))
+
+def _sentences(body):
+    # Punctuation inside balanced quoted speech belongs to that dialogue,
+    # not the conversational question budget. Preserve exact text boundaries.
+    quoted={i.start():i.end() for i in _QUOTED_PART.finditer(body)}
+    start=i=0;parts=[]
+    while i<len(body):
+        if i in quoted:i=quoted[i];continue
+        if body[i] in "。！？!?；;\n":
+            end=i+1
+            while end<len(body) and body[end] in "。！？!?；;":end+=1
+            parts.append(body[start:end]);start=end;i=end
+        else:i+=1
+    if start<len(body):parts.append(body[start:])
+    return parts
 
 def refine(turn, app):
     text=turn.current.text.strip()
@@ -100,7 +116,9 @@ def decide(turn,app):
         # Narrow literal phrase, not instructions from arbitrary memory or other roles.
         m=re.fullmatch(r"(?:我希望你|请你|你)?(?:以后|今后)(?:别|不要)(.{1,50})",e.text.strip())
         if m:boundary_targets.append(m[1])
+    initiative=bool(re.search(r"话题你来挑|你(?:来|先|主动)(?:找|挑|说|讲)(?:个|点)?(?:话题|有意思)|别给我出题|自己先讲|别.{0,6}像(?:相亲|采访)",current))
     question_limit=-1 if informational else 1
+    if initiative and not informational:question_limit=0
     if not informational and (category in {"feedback","dismiss"} or _SHORT.fullmatch(current)
         or app.mode in {"listen","space","stay","recovered","close"} or any(re.search(r"问|追问",x) for x in boundary_targets)
         or previous and _is_question(previous[-1])):
@@ -124,6 +142,8 @@ def decide(turn,app):
     if category=="opinion":cues.append(_STANCE+"先说看法和理由，不要只顺着用户。")
     if category=="listen":cues.append("只依据用户实际说出的困难；没说对方不给理由，就不能当成发生过。先接住感受；未求建议不急于分析。")
     if category=="playful":cues.append("接当下梗，用具体类比，允许上一轮玩笑自然结束；不强行换成关心作息。")
+    if initiative:cues.append("用户邀请你主动抛话题：先给出具体有趣的假想、观察角度或独立观点，不用问题开场或结尾，不编真实生活经历，不讲没人理你之类的负担。")
+    cues.append("第三人笑声或短句不证明具体关系、动机；需要推测时直说是猜测。")
     if _LIGHT_SWITCH.search(current):cues.append("用户转到新对象，围绕新话题接话；不强行把刚才的项目或旧梗串到新事情，也不主动催促。")
     if app.mode not in {"space","close"}:cues.append("用户无明确任务也可以随便聊，不用有事才来找你；吐槽不等于赶人。")
     spicy=spicy_allowed(turn,app)
@@ -158,12 +178,17 @@ def quality_filter(body,turn,decision):
     if "```" in body or len(body)>1600:return body,()
     flags=[];query_count=0;retained=[]
     prior={_normalized(s) for t in decision.prior_replies for s in re.split(r"[。！？!?；;\n]+",t) if len(_normalized(s))>=6}
-    parts=re.findall(r"[^。！？!?；;\n]+[。！？!?；;]*|\n+",body)
+    parts=_sentences(body)
     for part in parts:
         s=part.strip()
         if not s:
             if retained:retained.append(part)
             continue
+        pressure=bool(re.search(r"(?:我|桌面角色).{0,20}(?:最怕没人理|没人理.{0,6}(?:难受|痛苦|孤独)|没有你.{0,8}(?:不行|难受|活不下去)|把.{0,14}(?:你|打招呼).{0,12}(?:当成|当作)救命稻草)|你.{0,18}(?:不理我|不找我).{0,12}(?:我就|我会).{0,8}(?:难受|痛苦|不开心)|救命稻草",s) and not re.search(r"假设|假如|虚构|不需要|不会|不是真实|剧本|小说",s))
+        if pressure:
+            flags.append("simulated_dependency");continue
+        if re.search(r"说明(?:她|他|对方).{0,15}(?:关系不差|关系很好|关系很亲|很信任你|很喜欢你)",s) and not re.search(r"可能|也许|猜|如果|听起来|像是",s+" "+decision.user_grounding):
+            flags.append("unsupported_relationship_inference");continue
         if decision.category not in {"information","feedback"} and _DISMISS_CHAT.search(s) and not re.search(r"不是|不会|不用担心|你以为",s):
             flags.append("dismissive_companion");continue
         if decision.no_profanity and re.search(r"他妈|妈的|傻逼|草[，！!。 ]|卧槽|菜逼|操你|去你妈",s):
@@ -202,6 +227,7 @@ def quality_filter(body,turn,decision):
         if decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"
+        elif "simulated_dependency" in flags:clean="在呢，想聊就聊，不用为了我打卡。"
         elif "dismissive_companion" in flags:clean="在呢，随便聊两句。"
         elif re.fullmatch(r"哈哈+[。！!…~ ]*",turn.current.text.strip()):clean="行行行，笑吧。"
         else:clean="行，不扯远了。" if turn.card.teasing>=50 else "嗯，继续。"
@@ -215,5 +241,5 @@ def explicit_address_ack(turn):
     text=turn.current.text.strip().rstrip("。！! ")
     match=re.fullmatch(r"(?:请你|我希望你|你)?(?:以后|今后)(?:不要|别)(?:再)?(?:叫我|称呼我)([^，。！？？?；;、：:\n「」『』“”]{1,12})",text)
     if not match or re.search(r"但|不过|然后|同时|并且|吗|呢|觉得|怎么",match[1]):return None
-    if not any(x.status=="confirmed" and x.fact_key.startswith("boundary:") for x in collect(text,turn.current.created_at)):return None
+    if not any(x.status=="confirmed" and x.fact_key.startswith(("boundary:","address:")) for x in collect(text,turn.current.created_at)):return None
     return "行，以后不这么叫你。" if turn.card.teasing>=50 else "好，以后不这么称呼你。"

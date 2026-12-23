@@ -30,7 +30,11 @@ def current_optout(text):
     return bool(_OPTOUT.search(text))
 
 def explicit_roast_request(text):
-    return bool(_EXPLICIT_ROAST.search(text) and not current_optout(text) and not vulnerable_self(text))
+    # Direct playful challenge + invitation outranks incidental laughter.
+    # A serious complaint or generic insult alone is not permission.
+    invited=bool(_EXPLICIT_ROAST.search(text) or (_PLAY.search(text) and
+        re.search(r"哈哈|笑死|绷不住",text) and re.search(r"来点真的|来真的|来点狠的|别客气|互怼|反驳我|想吐槽你",text)))
+    return invited and not current_optout(text) and not vulnerable_self(text)
 
 def style_refused(turn):
     text=turn.current.text

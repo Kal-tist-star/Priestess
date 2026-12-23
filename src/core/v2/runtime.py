@@ -8,8 +8,10 @@ from .appraisal import assess, followup_refused
 from .provider import OpenAICompatible,Cancelled,ProviderError
 from .proactive import Scheduler,Policy
 from .speech_profiles import active, demo_reply, spicy_allowed
-from .memory_v21 import STATUS_SHORT
-from .cognition import ReplyTail, topic_cut, boundary_reply
+from .memory_v21 import STATUS_SHORT,collect
+from .memory_reply import pure_memory_write,confirmed_recall
+from .memory_semantics import explicit_mutation,query_facets
+from .cognition import ReplyTail, topic_cut, boundary_reply, role_reality_reply
 from .event_followups import KIND, reconcile
 from .dialogue import decide,refine,explicit_address_ack
 
@@ -85,12 +87,17 @@ class CompanionService:
             # Keep the explicitly abandoned topic out of future contextual turns.
             last_cut=next((i for i in range(len(history)-1,-1,-1) if history[i].role=="user" and topic_cut(history[i].text) is not None),None)
             if last_cut is not None:history=history[last_cut:]
-        evidence=tuple(self.w.retrieve(scope,cut if cut is not None else current.text,history=history))
+        recall_text=cut if cut is not None else current.text
+        creative=bool(re.search(r"(?:讲|说|编|来)(?:个|一个|点)?(?:冷笑话|笑话|故事)|^(?:假如|假设)",recall_text))
+        # A fresh creative turn is not an invitation to pull unrelated old
+        # preferences into the story; explicitly requested recall still works.
+        evidence=() if creative and not query_facets(recall_text) else tuple(self.w.retrieve(scope,recall_text,history=history))
         turn=TurnContext(scope,tid,card,current,history,evidence,state["relationship"],state["mood"],dialogue_preferences=self.w.dialogue_preferences(scope))
         a=assess(current,history)
         if cut:
             a=assess(replace(current,text=cut),())
-        a=refine(turn,a);decision=decide(turn,a)
+        a=refine(replace(turn,current=replace(current,text=cut)),a) if cut else refine(turn,a)
+        decision=decide(turn,a)
         at=datetime.now().astimezone()
         reminder,due=parse_reminder(current.text,at) if a.mode not in ("support","space","listen") else (None,None)
         event_id=None
@@ -99,8 +106,20 @@ class CompanionService:
             if cut is not None or a.mode in {"space","recovered"}:
                 self.scheduler.cancel_followups(scope)
             address_ack=explicit_address_ack(turn) if a.mode!="support" else None
-            if address_ack:
+            recall=confirmed_recall(turn) if a.mode not in {"support","space"} else None
+            reality=role_reality_reply(current.text,card) if a.mode!="support" and not demo else None
+            buffered=False
+            if reality:
+                a=Appraisal("unknown","high","answer","answer",(current.source_id,),"explicit question about role reality")
+                r=TurnResult(reality,a,(),0,dialogue_mode="role_reality")
+            elif address_ack:
                 r=TurnResult(address_ack,a,(),0,dialogue_mode="explicit_address_boundary")
+            elif not demo and a.mode not in {"support","space"} and pure_memory_write(current.text):
+                # Commit establishes the actual text; this placeholder is never
+                # previewed or stored. The model is not the authority for writes.
+                r=TurnResult("",a,(),0,dialogue_mode="memory_write")
+            elif not demo and recall:
+                r=TurnResult(recall[0],a,recall[1],0,dialogue_mode="memory_recall")
             elif (a.mode=="space" or cut=="") and not demo:
                 r=TurnResult(boundary_reply(current.text,card),a,(),0,dialogue_mode="explicit_boundary")
             elif reminder=="clarify":
@@ -114,7 +133,8 @@ class CompanionService:
                 def preview(chunk):
                     if cancel.is_set():raise Cancelled()
                     if on_preview:on_preview(chunk)
-                tail=ReplyTail(None if decision.guard and not demo else preview)
+                buffered=not demo and (decision.guard or explicit_mutation(current.text) or bool(collect(current.text,current.created_at)))
+                tail=ReplyTail(None if buffered else preview)
                 async def provider(messages,system):
                     if demo:
                         return _demo(current.text,a,card,evidence,state["relationship"],turn)
@@ -123,10 +143,13 @@ class CompanionService:
                 r=asyncio.run(generate(turn,provider,metadata=not demo,appraisal=a,decision=decision))
                 if not demo:
                     tail.finish()
-                    if decision.guard:preview(r.text)
             if cancel.is_set():raise Cancelled()
-            if not self.w.finish(scope,tid,r):
-                raise Cancelled()
+            committed=self.w.finish(scope,tid,r)
+            if committed is None:raise Cancelled()
+            r=committed
+            # The final display of a guarded turn happens only after the
+            # durable reply+memory transaction succeeds.
+            if buffered and on_preview:on_preview(r.text)
         except Cancelled:
             self.w.fail(scope,tid,"cancelled")
             if event_id:self.scheduler.settle(scope,event_id,"cancelled",at)

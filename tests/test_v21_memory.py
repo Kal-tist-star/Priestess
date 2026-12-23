@@ -121,18 +121,30 @@ class V21Memory(unittest.TestCase):
     def test_failed_turn_does_not_create(self):
         tid,_=self.w.begin(self.s,"明天有答辩");self.w.fail(self.s,tid,"cancelled");self.w.complete_post(self.s,tid)
         self.assertFalse(self.event())
-    def test_rollback_then_recover(self):
+    def test_rollback_does_not_publish_memory_success_or_replay(self):
+        tid,m=self.w.begin(self.s,"记住：我喜欢咖啡")
+        from src.core.v2.provider import ModelConfig
         with patch("src.core.v2.workspace.submit_items",side_effect=RuntimeError("synthetic interruption")):
-            tid=self.send("明天有面试")
-        self.assertFalse(self.event())
-        self.assertIsNotNone(self.w.pending_post(self.s,tid))
-        self.w.recover_post()
-        self.assertEqual(len(self.event()),1)
+            with self.assertRaises(RuntimeError):
+                self.svc.respond(self.s,tid,m,config=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True),demo=False)
+        self.assertFalse(self.w.list_memories(self.s))
+        self.assertEqual([x["role"] for x in self.w.messages(self.s)],["user"])
         self.assertIsNone(self.w.pending_post(self.s,tid))
-        self.assertEqual(self.w.state(self.s)["interactions"],1)
+        self.w.recover_post()
+        self.assertFalse(self.w.list_memories(self.s))
+        self.assertEqual(self.w.state(self.s)["interactions"],0)
     def test_old_recovery_does_not_override_newer(self):
-        with patch("src.core.v2.workspace.submit_items",side_effect=RuntimeError("synthetic interruption")):
-            tid=self.send("我喜欢咖啡")
+        # Simulate a pre-atomic build's committed reply with incomplete
+        # memory postprocessing, not an artificial crash in the new path.
+        tid=self.send("我喜欢咖啡",at=T)
+        with self.w.connect() as db:
+            db.execute("DELETE FROM v2_fact_index")
+            db.execute("DELETE FROM v21_memory_meta")
+            db.execute("DELETE FROM memories")
+            row=db.execute("SELECT metadata FROM v2_messages WHERE turn_id=? AND role='assistant'",(tid,)).fetchone()
+            meta=json.loads(row[0]);meta.pop("memory_applied",None)
+            db.execute("UPDATE v2_messages SET metadata=? WHERE turn_id=? AND role='assistant'",(json.dumps(meta),tid))
+            db.execute("UPDATE v2_turns SET post_done=0 WHERE turn_id=?",(tid,))
         self.send("我不喜欢咖啡",at=T+timedelta(days=1))
         self.w.recover_post()
         self.assertEqual([r.text for r in self.w.retrieve(self.s,"咖啡",at=T+timedelta(days=1))],["我不喜欢咖啡"])
