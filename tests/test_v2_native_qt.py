@@ -105,15 +105,33 @@ class NativeTests(unittest.TestCase):
                     control.setValue(control.maximum())
                     self.assertFalse(control.plus_button.isEnabled())
                 d.reject()
-            inp=self.gui.input;inp.setFocus();inp.clear()
-            hint=inp.placeholderText();self.assertTrue(hint)
-            QApplication.sendEvent(inp,QInputMethodEvent("jiage",[]))
-            self.assertEqual(inp.placeholderText(),"")
-            self.assertTrue(inp._preedit)
-            commit=QInputMethodEvent();commit.setCommitString("价格")
-            QApplication.sendEvent(inp,commit)
-            self.assertEqual(inp.toPlainText(),"价格");self.assertFalse(inp._preedit)
-            inp.clear();self.assertEqual(inp.placeholderText(),hint)
+            from PyQt6.QtGui import QFocusEvent
+            from PyQt6.QtCore import QEvent
+            role=CardDialog(self.gui);role.show();self.app.processEvents()
+            settings=SettingsDialog(self.gui);settings.show();self.app.processEvents()
+            from src.gui.v2_window import HintLineEdit,HintTextEdit
+            search=HintLineEdit();search.setPlaceholderText("搜索记忆")
+            rich=HintTextEdit();rich.setPlaceholderText("多行测试")
+            for inp in (self.gui.input,role.name,role.identity,role.tone,role.traits,role.examples,settings.model,search,rich):
+                inp.clear()
+                # Explicit native focus events make the test independent of
+                # desktop focus policy and work on the Windows offscreen runner.
+                QApplication.sendEvent(inp,QFocusEvent(QEvent.Type.FocusOut,Qt.FocusReason.OtherFocusReason))
+                hint=inp.placeholderText();self.assertTrue(hint)
+                QApplication.sendEvent(inp,QFocusEvent(QEvent.Type.FocusIn,Qt.FocusReason.MouseFocusReason))
+                self.assertEqual(inp.placeholderText(),"",type(inp).__name__)
+                QApplication.sendEvent(inp,QInputMethodEvent("dafeiyu",[]))
+                self.assertEqual(inp.placeholderText(),"")
+                self.assertTrue(inp._preedit)
+                commit=QInputMethodEvent();commit.setCommitString("大肥鱼")
+                QApplication.sendEvent(inp,commit)
+                value=inp.toPlainText() if hasattr(inp,"toPlainText") else inp.text()
+                self.assertEqual(value,"大肥鱼");self.assertFalse(inp._preedit)
+                inp.clear();self.assertEqual(inp.placeholderText(),"")
+                QApplication.sendEvent(inp,QFocusEvent(QEvent.Type.FocusOut,Qt.FocusReason.OtherFocusReason))
+                self.assertEqual(inp.placeholderText(),hint)
+                self.assertEqual(inp.accessibleDescription(),hint)
+            role.reject();settings.reject()
         import random
         rng=random.Random(42)
         pauses=[conversational_pause("不知道",rng) for _ in range(10)]

@@ -22,6 +22,21 @@ def policy(t):
     return a,decide(t,a)
 
 class DialogueTests(unittest.TestCase):
+    def test_private_context_not_unfounded_group(self):
+        t=turn("行吧",[m("assistant","聊两句你自己判断",1)])
+        a,d=policy(t)
+        system=assemble(t,a,decision=d).system
+        self.assertIn("一对一私聊",system)
+        self.assertIn("不是群聊",system)
+        body,flags=quality_filter("行吧听着像刚进群没想好说啥的。没事，慢慢聊。",t,d)
+        self.assertIn("ungrounded_group_scene",flags);self.assertNotIn("进群",body)
+        t=turn("我刚进群",[]);a,d=policy(t)
+        reply="刚进群先悄悄看两眼消息也行。"
+        self.assertEqual(quality_filter(reply,t,d),(reply,()))
+        t=turn("行吧",[]);a,d=policy(t)
+        reply="假设刚进群的人都要讲一个笑话，那可有意思。"
+        self.assertEqual(quality_filter(reply,t,d),(reply,()))
+
     def test_casual_stall_and_retort_not_customer_service(self):
         h=[m("assistant","来聊点啥",1)]
         t=turn("不知道",h);a,d=policy(t)

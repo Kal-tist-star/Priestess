@@ -212,6 +212,11 @@ def quality_filter(body,turn,decision):
         ungrounded_action=re.search(r"(?:她|他|朋友|对方).{0,6}(吃完|吃过|尝过|喝完|喝过|看完|看过|用过)",s)
         if ungrounded_action and ungrounded_action[1] not in decision.user_grounding and not re.search(r"如果|可能|也许|我猜|假如|假设|要是|听起来",s):
             flags.append("unsupported_third_party_action");continue
+        if (decision.category in {"chat","playful","initiative"} and len(turn.current.text.strip())<=12
+            and re.search(r"(?:刚|新)(?:进|入|加入)(?:了)?群|刚进(?:这个|那个)群|欢迎.{0,5}(?:进群|入群)|群里.{0,8}(?:新人|新来的)|群友们",s)
+            and not re.search(r"群聊|群友|群主|群里|进群|入群|加群|QQ群|微信群|聊天群|群组",decision.user_grounding)
+            and not re.search(r"假设|假如|故事|设想|虚构",s)):
+            flags.append("ungrounded_group_scene");continue
         if _RETORT.fullmatch(turn.current.text.strip()) and decision.prior_replies and re.search(r"还得挨骂|把球踢过来|你(?:也|都)不.{0,6}(?:找话题|想话题)",s):
             flags.append("empty_topic_handoff");continue
         if (decision.category=="initiative" or _RETORT.fullmatch(turn.current.text.strip()) and decision.prior_replies) and _EMPTY_INVITATION.search(s) and len(_normalized(s))<=45:
@@ -261,6 +266,7 @@ def quality_filter(body,turn,decision):
             import hashlib
             start=int(hashlib.sha256(turn.turn_id.encode()).hexdigest()[:8],16)%len(seeds)
             clean=next((seeds[(start+i)%len(seeds)] for i in range(len(seeds)) if seeds[(start+i)%len(seeds)] not in decision.prior_replies),seeds[start])
+        elif "ungrounded_group_scene" in flags:clean="行，慢慢熟。" if turn.card.teasing>=50 else "好呀，慢慢熟悉就好。"
         elif decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"

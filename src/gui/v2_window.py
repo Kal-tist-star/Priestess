@@ -65,20 +65,46 @@ def conversational_pause(text, rng=random):
     if len(text)<=5:return rng.uniform(.65,1.55)
     return rng.uniform(.95,2.3)
 
-class Composer(QPlainTextEdit):
-    submit=pyqtSignal()
+class _InputHint:
+    """Keep Qt's placeholder out of editable focus and IME preedit entirely.
+
+    Windows IMEs may paint a composing run before committed text exists.
+    Hiding at focus entry avoids that race, and the hint remains accessible
+    and returns on blur. Read-only displays retain their hints.
+    """
     def __init__(self,*args,**kwargs):
-        super().__init__(*args,**kwargs);self._hint="";self._preedit=False
+        super().__init__(*args,**kwargs)
+        self._hint="";self._preedit=False;self._editing=False
+    def _refresh_hint(self):
+        super().setPlaceholderText("" if not self.isReadOnly() and (self._editing or self._preedit) else self._hint)
     def setPlaceholderText(self,text):
         self._hint=text
-        super().setPlaceholderText("" if self._preedit else text)
+        if text:
+            self.setAccessibleDescription(text)
+            if not self.toolTip():self.setToolTip(text)
+        self._refresh_hint()
+    def focusInEvent(self,e):
+        self._editing=True;self._refresh_hint();super().focusInEvent(e)
     def inputMethodEvent(self,e):
         self._preedit=bool(e.preeditString())
-        super().setPlaceholderText("" if self._preedit else self._hint)
+        self._refresh_hint()
         super().inputMethodEvent(e)
     def focusOutEvent(self,e):
         super().focusOutEvent(e)
-        self._preedit=False;super().setPlaceholderText(self._hint)
+        if e.reason()!=Qt.FocusReason.PopupFocusReason:
+            self._editing=False;self._preedit=False;self._refresh_hint()
+
+class HintLineEdit(_InputHint,QLineEdit):
+    pass
+
+class HintPlainTextEdit(_InputHint,QPlainTextEdit):
+    pass
+
+class HintTextEdit(_InputHint,QTextEdit):
+    pass
+
+class Composer(HintPlainTextEdit):
+    submit=pyqtSignal()
     def keyPressEvent(self,e):
         if self._preedit:
             super().keyPressEvent(e);return
@@ -142,7 +168,7 @@ class LifeDialog(QDialog):
         self.status=muted_label("",10);l.addWidget(self.status)
         self.profile=muted_label("",10);l.addWidget(self.profile)
         self.items=QListWidget();l.addWidget(self.items,1)
-        self.detail=QPlainTextEdit();self.detail.setReadOnly(True);self.detail.setMaximumHeight(190);l.addWidget(self.detail)
+        self.detail=HintPlainTextEdit();self.detail.setReadOnly(True);self.detail.setMaximumHeight(190);l.addWidget(self.detail)
         row=QHBoxLayout();row.addWidget(button("多探索此主题",lambda:self.adjust(1)));row.addWidget(button("少探索此主题",lambda:self.adjust(-1)));row.addWidget(button("删除观点",self.hide_reflection));row.addWidget(button("删除此记录",self.hide_entry));row.addWidget(button("关闭",self.accept));l.addLayout(row)
         self.items.currentItemChanged.connect(self.show_detail)
         self._signature=None;self._running=False;self.refresh()
@@ -365,17 +391,17 @@ class CardDialog(QDialog):
         tabs=QTabWidget();l.addWidget(tabs,1)
         profile=QWidget();pv=QVBoxLayout(profile);pv.setContentsMargins(14,14,14,12);pv.setSpacing(10)
         form=QFormLayout();form.setVerticalSpacing(10);pv.addLayout(form)
-        self.name=QLineEdit(card.name if card else "");self.name.setMaxLength(80);self.name.setPlaceholderText("给她一个名字");form.addRow("名字",self.name)
-        self.identity=QPlainTextEdit(card.identity if card else "");self.identity.setPlaceholderText("角色的背景、身份、经历与世界观");self.identity.setMaximumHeight(90);form.addRow("角色设定",self.identity)
-        self.tone=QLineEdit(card.tone if card else "");self.tone.setPlaceholderText("例如：嘴硬心软，偶尔卖萌");self.tone.setCursorPosition(0);form.addRow("说话风格",self.tone)
-        self.traits=QLineEdit("、".join(card.traits) if card else "");self.traits.setPlaceholderText("好奇、傲娇、可靠");self.traits.setCursorPosition(0);form.addRow("性格（顿号分开）",self.traits)
-        self.avatar=QLineEdit(card.avatar_path if card else "");self.avatar.setReadOnly(True);self.avatar.setPlaceholderText("自定义图像（可选）")
+        self.name=HintLineEdit(card.name if card else "");self.name.setMaxLength(80);self.name.setPlaceholderText("给她一个名字");form.addRow("名字",self.name)
+        self.identity=HintPlainTextEdit(card.identity if card else "");self.identity.setPlaceholderText("角色的背景、身份、经历与世界观");self.identity.setMaximumHeight(90);form.addRow("角色设定",self.identity)
+        self.tone=HintLineEdit(card.tone if card else "");self.tone.setPlaceholderText("例如：嘴硬心软，偶尔卖萌");self.tone.setCursorPosition(0);form.addRow("说话风格",self.tone)
+        self.traits=HintLineEdit("、".join(card.traits) if card else "");self.traits.setPlaceholderText("好奇、傲娇、可靠");self.traits.setCursorPosition(0);form.addRow("性格（顿号分开）",self.traits)
+        self.avatar=HintLineEdit(card.avatar_path if card else "");self.avatar.setReadOnly(True);self.avatar.setPlaceholderText("自定义图像（可选）")
         row=QHBoxLayout();row.addWidget(self.avatar);row.addWidget(button("选择图片",self.choose_image));form.addRow("头像",row);pv.addStretch();tabs.addTab(profile,"角色资料")
         voice=QWidget();vv=QVBoxLayout(voice);vv.setContentsMargins(14,14,14,12);vv.setSpacing(10)
         vf=QFormLayout();vf.setVerticalSpacing(10);vv.addLayout(vf)
         self.speech_profile=QComboBox();self.speech_profile.addItem("通用 / 自定义",GENERAL);self.speech_profile.addItem("网络吐槽 · 嘴硬心软",INTERNET_TSUNDERE)
         self.speech_profile.setCurrentIndex(max(0,self.speech_profile.findData(card.speech_profile if card else GENERAL)));vf.addRow("语言风格预设",self.speech_profile)
-        self.examples=QPlainTextEdit("\n".join(card.examples) if card else "");self.examples.setPlaceholderText("写下你希望她如何说话的例句");self.examples.setMaximumHeight(90);vf.addRow("对话样例（每行一条）",self.examples)
+        self.examples=HintPlainTextEdit("\n".join(card.examples) if card else "");self.examples.setPlaceholderText("写下你希望她如何说话的例句");self.examples.setMaximumHeight(90);vf.addRow("对话样例（每行一条）",self.examples)
         self.warm=QSpinBox();self.warm.setRange(0,100);self.warm.setValue(card.warmth if card else 60);vf.addRow("温柔",stepped_control(self.warm,"温柔"))
         self.tease=QSpinBox();self.tease.setRange(0,100);self.tease.setValue(card.teasing if card else 20);vf.addRow("调侃 / 毒舌",stepped_control(self.tease,"调侃 / 毒舌"))
         self.init=QSpinBox();self.init.setRange(0,100);self.init.setValue(card.initiative if card else 20);vf.addRow("主动程度",stepped_control(self.init,"主动程度"))
@@ -406,14 +432,14 @@ class SettingsDialog(QDialog):
             self.mode_hint.setText("当前为离线演示：即使填写密钥也不联网。想真实聊天请取消勾选。" if self.demo.isChecked() else "当前选择真实模型：保存并确认授权后，下一条消息才会联网。")
         self.demo.toggled.connect(refresh_model_mode);refresh_model_mode()
         form=QFormLayout();form.setHorizontalSpacing(14);form.setVerticalSpacing(10);ml.addLayout(form)
-        self.url=QLineEdit(str(self.w.option("endpoint","https://api.openai.com/v1")));form.addRow("兼容 API 地址",self.url)
-        self.model=QLineEdit(str(self.w.option("model","")));self.model.setPlaceholderText("输入模型名称，如 deepseek-flash");form.addRow("模型名称",self.model)
+        self.url=HintLineEdit(str(self.w.option("endpoint","https://api.openai.com/v1")));form.addRow("兼容 API 地址",self.url)
+        self.model=HintLineEdit(str(self.w.option("model","")));self.model.setPlaceholderText("输入模型名称，如 deepseek-flash");form.addRow("模型名称",self.model)
         def deepseek_preset():
             self.url.setText("https://api.deepseek.com");self.model.setText("deepseek-flash");self.max_tok.setValue(350)
             self.demo.setChecked(False)
         self.deepseek_preset_btn=button("配置 DeepSeek 官方 · 真实聊天",deepseek_preset)
         self.deepseek_preset_btn.setAutoDefault(False);form.addRow("",self.deepseek_preset_btn)
-        self.key=QLineEdit(parent.config.api_key if parent.config else "");self.key.setEchoMode(QLineEdit.EchoMode.Password);form.addRow("API 密钥",self.key)
+        self.key=HintLineEdit(parent.config.api_key if parent.config else "");self.key.setEchoMode(QLineEdit.EchoMode.Password);form.addRow("API 密钥",self.key)
         self.max_tok=QSpinBox();self.max_tok.setRange(32,2048);self.max_tok.setSingleStep(50)
         self.max_tok.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.max_tok.setAccessibleName("单轮输出 token 上限");self.max_tok.setValue(int(self.w.option("max_tokens",600)))
@@ -776,7 +802,7 @@ class V2Window(QMainWindow):
             fl.addWidget(muted_label(name,10));n=label("0",19,True);n.setStyleSheet("font-size:24px;font-weight:700;color:"+tint+";");fl.addWidget(n);indicators.append(n);totals.addWidget(frame,1)
         lay.addLayout(totals)
         controls=QHBoxLayout();controls.setSpacing(8)
-        search=QLineEdit();search.setPlaceholderText("搜索记忆或原始聊天记录…");search.setObjectName("galaxySearch");controls.addWidget(search,1)
+        search=HintLineEdit();search.setPlaceholderText("搜索记忆或原始聊天记录…");search.setObjectName("galaxySearch");controls.addWidget(search,1)
         kinds=QComboBox();kinds.setObjectName("galaxyKind");kinds.addItem("全部类型","all")
         for k,name in (*KIND_LABEL.items(),("other","其他"),("archive","原始记录")):kinds.addItem(name,k)
         controls.addWidget(kinds)
@@ -790,7 +816,7 @@ class V2Window(QMainWindow):
         rec_count=muted_label("当前记录",11);rl.addWidget(rec_count)
         items=QListWidget();items.setObjectName("galaxyRecords");items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);items.setTextElideMode(Qt.TextElideMode.ElideRight);items.setToolTip("筛选、搜索或点星球定位；敏感记忆不会绘入星海。");items.setMinimumHeight(82);items.setMaximumHeight(135);rl.addWidget(items,1)
         rl.addWidget(label("记忆详情",13,True));status=label("选择一颗星",10);status.setObjectName("statusPill");status.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred);rl.addWidget(status)
-        detail=QTextEdit();detail.setObjectName("galaxyDetail");detail.setReadOnly(True);detail.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth);detail.setMinimumHeight(104);detail.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
+        detail=HintTextEdit();detail.setObjectName("galaxyDetail");detail.setReadOnly(True);detail.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth);detail.setMinimumHeight(104);detail.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
         footer=card_frame("panel");footer_layout=QVBoxLayout(footer);footer_layout.setContentsMargins(9,7,9,7);footer_layout.setSpacing(6)
         tiers=QComboBox();tiers.addItem("普通记忆","ordinary");tiers.addItem("重要记忆","important");tiers.addItem("核心记忆","core")
         edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");edit_tier.addWidget(apply_mark);footer_layout.addLayout(edit_tier)
@@ -854,12 +880,12 @@ class V2Window(QMainWindow):
             if mid in state["raw_filtered"]:
                 raw=state["raw_filtered"][mid]
                 srcs=QDialog(d);srcs.setWindowTitle("原始聊天记录");srcs.resize(580,410);sl=QVBoxLayout(srcs)
-                sl.addWidget(label(raw["conversation"],14,True));body=QTextEdit();body.setReadOnly(True);body.setPlainText(raw["timestamp"]+"\n\n"+raw["text"]);sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec();return
+                sl.addWidget(label(raw["conversation"],14,True));body=HintTextEdit();body.setReadOnly(True);body.setPlainText(raw["timestamp"]+"\n\n"+raw["text"]);sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec();return
             try:rows=self.w.memory_source_messages(scope,mid)
             except KeyError:note(d,"记录已变化","请重新打开星海确认当前状态。");return
             if not rows:note(d,"来源说明","该记录可能来自手动添加或旧版导入，当前没有可解析的原始用户消息。");return
             srcs=QDialog(d);srcs.setWindowTitle("原始来源");srcs.resize(580,410);sl=QVBoxLayout(srcs)
-            sl.addWidget(label("原始用户消息",14,True));body=QTextEdit();body.setReadOnly(True);body.setPlainText("\n\n".join(x["created_at"]+"\n"+x["content"] for x in rows));sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec()
+            sl.addWidget(label("原始用户消息",14,True));body=HintTextEdit();body.setReadOnly(True);body.setPlainText("\n\n".join(x["created_at"]+"\n"+x["content"] for x in rows));sl.addWidget(body);sl.addWidget(button("关闭",srcs.accept));srcs.exec()
         source_btn.clicked.connect(show_sources)
         def cancel_selected():
             mid=state["selected"]
