@@ -11,7 +11,7 @@ from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,sty
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
-_QUESTION=re.compile(r"[？?]|(?:吗|么)(?:[，,。！!；;\s]|$)|(?:呢|有没有|要不要|是不是|没|是吧)$|有没有|要不要|是不是")
+_QUESTION=re.compile(r"[？?]|(?:吗|么)(?:[，,。！!；;\s]|$)|(?:呢|有没有|要不要|是不是|没|是吧)$|有没有|要不要|是不是|(?:什么|啥|哪种|哪个|多少)(?:热的|色|颜色|东西|事|品种|口味|型号|款式|类型)?$|(?:说说|告诉我).{0,10}(?:什么|啥|哪个|哪种)")
 _SHORT=re.compile(r"^(?:哈哈+|嘿嘿+|嗯+|哦+|好吧|行吧|好|笑死[了]?|懂了|谢谢|是吗|算了)[。！!…~ ]*$")
 _DISMISS=re.compile(r"^(?:算了|算啦|那算了|不弄了)[。!！…~ ]*$")
 _FEEDBACK=re.compile(r"你(?:怎么|为什么|咋|总是|老是|又|别|不要|能不能别).{0,12}(?:追问|问我|问个不停|问这|问问题|提醒我睡|说我熬夜|提作息|像客服|骂我|挖苦我|嘴臭)|(?:别|不要)(?:总是|老是|一直)(?:问|安慰|说教|劝)")
@@ -31,6 +31,9 @@ _HYPOTHETICAL=re.compile(r"如果|要是|假如|是否|有没有|没(?:有)?给.
 _TIME_ATTRIBUTION=re.compile(r"(?:昨天|前天)(?=你(?:还|曾)?(?:说|提|问|聊|讲)|还(?:在)?(?:说|提|嘀咕|问|聊|讲)|说过|提过)")
 _TARGETED_ABUSE=re.compile(r"你(?:他妈(?:的)?|真是|就是|是个|个|这个|简直是)+.{0,5}(?:废物|傻逼|脑残|垃圾|蠢货|菜逼|没用的东西)|活该你|你(?:就是)?活该")
 _STANCE="不盲从也不为反驳而反驳；观点须有具体理由；不知道就承认，不编造个人经历或事实。"
+_LIGHT_SWITCH=re.compile(r"(?:^|[，。！？!？；;、])\s*(?:对了|话说|另外)(?:[，。：:\s]*).{2,}")
+_DISMISS_CHAT=re.compile(r"(?:没事|没什么事|无事)(?:就)?(?:别|不要|不用)(?:来)?(?:找我|烦我|打扰我|拿我当消遣|浪费我时间)|别拿我当消遣|有事说事[，,](?:没事|无事)(?:就)?(?:滚|别)")
+
 
 def _recent(turn, role):
     at=time_of(turn.current.created_at) or time_of(turn.timestamp)
@@ -121,6 +124,8 @@ def decide(turn,app):
     if category=="opinion":cues.append(_STANCE+"先说看法和理由，不要只顺着用户。")
     if category=="listen":cues.append("只依据用户实际说出的困难；没说对方不给理由，就不能当成发生过。先接住感受；未求建议不急于分析。")
     if category=="playful":cues.append("接当下梗，用具体类比，允许上一轮玩笑自然结束；不强行换成关心作息。")
+    if _LIGHT_SWITCH.search(current):cues.append("用户转到新对象，围绕新话题接话；不强行把刚才的项目或旧梗串到新事情，也不主动催促。")
+    if app.mode not in {"space","close"}:cues.append("用户无明确任务也可以随便聊，不用有事才来找你；吐槽不等于赶人。")
     spicy=spicy_allowed(turn,app)
     if spicy:cues.append("这轮是高强度互怼，直接反击，嘴臭但不把用户的真实困难当笑话。别退回客套话。")
     elif turn.card.speech_profile==INTERNET_TSUNDERE:cues.append("霜璃可嘴硬但讲证据，认真时把人放在胜负前。不是每次都要展现毒舌。")
@@ -159,6 +164,8 @@ def quality_filter(body,turn,decision):
         if not s:
             if retained:retained.append(part)
             continue
+        if decision.category not in {"information","feedback"} and _DISMISS_CHAT.search(s) and not re.search(r"不是|不会|不用担心|你以为",s):
+            flags.append("dismissive_companion");continue
         if decision.no_profanity and re.search(r"他妈|妈的|傻逼|草[，！!。 ]|卧槽|菜逼|操你|去你妈",s):
             flags.append("explicit_profanity_boundary");continue
         if not decision.spicy and _TARGETED_ABUSE.search(s) and not re.search(r"不是|并非|不算|别说自己|别把自己|你说自己",s):
@@ -195,6 +202,7 @@ def quality_filter(body,turn,decision):
         if decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"
+        elif "dismissive_companion" in flags:clean="在呢，随便聊两句。"
         elif re.fullmatch(r"哈哈+[。！!…~ ]*",turn.current.text.strip()):clean="行行行，笑吧。"
         else:clean="行，不扯远了。" if turn.card.teasing>=50 else "嗯，继续。"
         flags.append("local_safe_fallback")

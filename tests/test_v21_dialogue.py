@@ -30,6 +30,20 @@ class DialogueTests(unittest.TestCase):
         a,d=policy(t)
         self.assertEqual(a.mode,"listen")
         self.assertEqual(d.question_limit,0)
+    def test_casual_companionship_is_not_a_demand_for_a_task(self):
+        t=turn("哟，你又摸鱼啊");a,d=policy(t)
+        reply,flags=quality_filter("摸鱼？我在这儿待命。没事就别拿我当消遣。",t,d)
+        self.assertIn("dismissive_companion",flags)
+        self.assertEqual(reply,"摸鱼？我在这儿待命。")
+        self.assertIn("不把正常闲聊当打扰",assemble(t,a,decision=d).system)
+    def test_casual_new_topic_and_prior_unpunctuated_question(self):
+        t=turn("好吧。对了，我今天买了盆薄荷",[m("user","我做了个软件",1),m("assistant","说说都选了啥色",2)])
+        a,d=policy(t)
+        self.assertIn("不强行把刚才的项目",d.instruction)
+        self.assertEqual(d.question_limit,0)
+        result,flags=quality_filter("薄荷啊，挺好。你买的什么品种",t,d)
+        self.assertIn("consecutive_or_excess_question",flags)
+        self.assertEqual(result,"薄荷啊，挺好。")
     def test_suppresses_unsolicited_sleep_without_second_call(self):
         t=turn("你这个AI又摸鱼了吧");a,d=policy(t)
         self.assertFalse(d.show_clock);self.assertNotIn("02:40",clock_data(t,d));self.assertIn("作息",d.suppress_themes)
