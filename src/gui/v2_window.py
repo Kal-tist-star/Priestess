@@ -554,7 +554,7 @@ class V2Window(QMainWindow):
         super().__init__();self.w=workspace;self.assets=assets;self.service=CompanionService(workspace)
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
         self.life_worker=None;self.proactive_worker=None;self.proactive_ai=False;self._settings_open=False;self.next_life_check=0.0;self.scope=None;self.colors=DARK;self._resize_timer=None;self._layout_window_width=-1;self._sidebar_fraction=None;self._room_fraction=None;self._bubble_items=[];self._follow_chat_tail=True;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
-        self.setWindowTitle("普瑞赛斯 2.1 RC6 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,470)
+        self.setWindowTitle("普瑞赛斯 2.1 RC7 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,470)
         self._build();self.room.setVisible(bool(self.w.option("room_visible",False)));self.room_toggle.setText("收起小屋" if not self.room.isHidden() else "小屋");self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(15000)
@@ -570,7 +570,7 @@ class V2Window(QMainWindow):
         root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(12,10,12,12);outer.setSpacing(10)
         hdr=card_frame("topbar");h=QHBoxLayout(hdr);h.setContentsMargins(16,9,14,9);h.setSpacing(10)
         brand=label("◆",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
-        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1 RC6",8));h.addLayout(bv)
+        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1 RC7",8));h.addLayout(bv)
         h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
         self.room_toggle=button("小屋",self.toggle_room);self.room_toggle.setToolTip("打开伙伴小屋，查看肖像、模拟状态与快捷记忆管理");h.addWidget(self.room_toggle);entry=button("记忆星海",self.expand_graph);entry.setToolTip("打开独立的记忆观测台");h.addWidget(entry)
         self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)

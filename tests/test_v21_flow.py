@@ -145,4 +145,70 @@ class FlowTests(unittest.TestCase):
             with patch("src.core.v2.runtime.OpenAICompatible.complete",return_value=bad) as provider:
                 text=svc.proactive_tick(scope,at=now,config=cfg)
             self.assertEqual(provider.call_count,1);self.assertNotIn("路过",text)
+
+    def test_rc7_replay_emotional_disclosure_preserves_specific_empathy(self):
+        t,a,d=route("我改了好几遍，最后还是没过，挺难受的",warmth=95)
+        bad="改了好几遍还卡着，确实憋屈。不是那种“再调调就好了”的烦，是反复投入却看不见进展的累。\n\n停一下，把“没过”具体卡在哪说清楚，是布局看着乱，还是自己总觉得差点意思——这俩解法完全不一样。"
+        result,flags=quality_filter(bad,t,d)
+        self.assertIn("unsolicited_advice",flags);self.assertIn("确实憋屈",result)
+        self.assertNotIn("说清楚",result);self.assertNotIn("解法",result)
+        self.assertEqual(d.question_limit,0)
+        for value in ("我们先把原因列出来。","把问题具体卡在哪里说清楚。","先看看哪里有问题。"):
+            self.assertIn("unsolicited_advice",quality_filter(value,t,d)[1],value)
+        good="嗯，我听着。难过不用急着说清楚，也不用马上好起来，想坐一会儿就坐一会儿。"
+        self.assertEqual(quality_filter(good,t,d),(good,()))
+        t,a,d=route("我改了好几遍，没过，很难受。帮我分析怎么办")
+        good="停一下，把具体卡在哪说清楚。"
+        self.assertEqual(quality_filter(good,t,d),(good,()))
+    def test_rc7_replay_banter_will_not_turn_into_debate(self):
+        h=(msg("user","你叫什么名字来着",1,5),msg("assistant","霜璃。",2,4),
+           msg("user","怎么听着像我家狗的名字",3,3),msg("assistant","又不是抢狗盆。",4,2),
+           msg("user","啧，你还不服气呢",5,1),msg("assistant","摊上这起名水平。",6,1))
+        t,a,d=route("你说的一点道理都没有，重来",h)
+        self.assertTrue(d.flow.short_banter)
+        bad="行，重来就重来。霜璃这俩字，一个是冷，一个是硬，跟你家狗那种摇尾巴的活物根本不是一个物种，拿去当狗名属于跨界乱用；旺财才叫专业对口，喊一声都带肉香味。"
+        self.assertIn("overlong_banter",quality_filter(bad,t,d)[1])
+        # Do not shorten a substantive debate or a legitimate request.
+        for value in ("我觉得只要界面好看就够了，你必须同意我","请解释这段代码为什么不对"):
+            self.assertFalse(route(value,h)[2].flow.short_banter)
+        self.assertFalse(route("我好难过，重来",h)[2].flow.short_banter)
+    def test_rc7_bounded_repair_preview_and_commit(self):
+        long="我服的是你家狗，起名还得考虑音节、含义和性格，名字有多种不同的意思，而且不能靠一点巧合就把两个物种划等号，仔细解释起来还可以从很多不同的角度分析，最后想想你是不是也得 reconsider 一下。"
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"c.sqlite3");scope=w.new_conversation(w.characters()[0].character_id)
+            svc=CompanionService(w);cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
+            preview=[]
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",side_effect=[long,"它叫旺财，你可别来跟它抢狗盆。"]) as call:
+                tid,m=w.begin(scope,"就这水平？来反驳我，别客气")
+                r=svc.respond(scope,tid,m,config=cfg,demo=False,on_preview=preview.append)
+            self.assertEqual(call.call_count,2);self.assertIn("banter_repair_succeeded",r.quality_flags)
+            self.assertEqual("".join(preview),r.text);self.assertNotIn("reconsider",r.text)
+            self.assertEqual(len(w.messages(scope)),2)
+            tid,m=w.begin(scope,"就这水平？再来")
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",return_value=long) as call:
+                r=svc.respond(scope,tid,m,config=cfg,demo=False)
+            self.assertLessEqual(call.call_count,2)
+    def test_rc7_proactive_sensory_grounding_replay(self):
+        from src.core.v2.flow import invented_physical_experience
+        bad="今天窗外的光很柔和，像给所有东西都盖了一层薄薄的暖色。"
+        for value in (bad,"我这边外面在下雨。","我刚听见外面有鸟叫。","如果天空会写信，那很好玩。今天窗外的光很柔和。"):
+            self.assertTrue(invented_physical_experience(value),value)
+        for value in ("假如窗外的光变成糖果，那会是什么样。","我看到你说的那件事了。","我喜欢雨天这个设定。","下雨天的电影适合慢慢看。"):
+            self.assertFalse(invented_physical_experience(value),value)
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"p.sqlite3");scope=w.new_conversation(w.characters()[0].character_id)
+            svc=CompanionService(w);cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
+            w.set_option("proactive",True);w.set_option("quiet_start",0);w.set_option("quiet_end",0)
+            now=datetime.now(timezone.utc);svc.scheduler.schedule(scope,"greeting","今天的日常问候","fixture",now-timedelta(seconds=1),now+timedelta(hours=1))
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",return_value=bad) as call:
+                text=svc.proactive_tick(scope,at=now,config=cfg)
+                self.assertIn("本地时段",str(call.call_args))
+            self.assertEqual(call.call_count,1);self.assertNotIn("窗外",text)
+    def test_rc7_no_invented_habit_on_first_contact(self):
+        t,a,d=route("刚吃完夜宵，想过来坐一会儿")
+        text,flags=quality_filter("行啊，坐下唠。夜宵吃的啥，别告诉我又是一碗泡面糊弄事。",t,d)
+        self.assertIn("unsupported_repeat_assumption",flags)
+        self.assertNotIn("又是",text);self.assertIn("泡面",text)
+        self.assertEqual(quality_filter("又见面啦。",t,d)[0],"又见面啦。")
+
 if __name__=="__main__":unittest.main()

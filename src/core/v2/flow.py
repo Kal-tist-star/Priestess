@@ -19,6 +19,15 @@ _HOLLOW=re.compile(r"^(?:(?:行|好|那|嗯|可以|没事|随你|不知道就)[�
 _HOST=re.compile(r"^(?:那[，, ]*)?(?:我(?:来|先|就)?(?:抛|开|找|出|讲)(?:个|一个|道|点)[：:，, ]*(?:新?话题|题|故事|问题)|我说个刚想到的)[：:，, ]*")
 _ABSENCE=re.compile(r"好久没(?:聊|见|说话|联系)|久违了|好几天没(?:聊|见|说话)|这么久没(?:聊|见|说话)|(?:终于|总算)(?:又)?(?:想起|记起).{0,12}(?:我|这儿|这里|还有)|(?:我|这儿|这里).{0,8}(?:还是|还有|是个|有个)活人")
 _ADVICE_START=re.compile(r"^(?:不过[，, ]*)?(?:你(?:可以|应该|最好|得|需要|不妨)|先别急着|先把|建议你|我建议|不如先|试着|要不先|等.{0,12}再.{0,8}(?:复盘|改|想|解决))")
+# Imperatives that turn an emotion disclosure into homework, including a
+# preamble followed by a concrete instruction within the same sentence.
+_ADVICE_DIAGNOSE=re.compile(r"(?:^|[，,：:])\s*(?:先(?:停一下[，, ]*)?|停一下[，, ]*|不妨|要不)?(?:把.{1,38}(?:说清楚|列出来|整理一下|找出来|拆开|写下来|分析一下|复盘)|(?:说说|告诉我|想想|分析一下|复盘一下).{0,30}(?:卡在|原因|具体|问题|怎么|哪里|哪一步)|(?:我们|咱们)(?:先|来)(?:把|分析|梳理|看看|找找)|(?:先|再)(?:去|来)?(?:检查|排查|考虑|调整|修改|制定|复盘|分析|整理|试试|看看.{0,12}(?:问题|原因|卡在|哪里))).{0,80}")
+_BANTER_CUE=re.compile(r"嘴硬|就这|这套|来反驳|别客气|哈哈|你.{0,8}水平|你还不服|你.{0,12}重来|你(?:说的|这话).{0,16}(?:没道理|没.{0,3}道理|重来)|(?:像|和|跟).{0,15}(?:狗|猫).{0,5}(?:名字|同名)")
+_BANTER_CONTINUE=re.compile(r"^(?:啧[，, ]*)?(?:重来|不服(?:气)?|就这|你还不服气(?:呢)?|再来|你说的一点道理都没有[，, ]*重来)[。！!？?…~ ]*$")
+_SERIOUS=re.compile(r"请解释|详细|论证|证据|严肃|认真说|为什么|怎么解决|代码|算法|技术|推导|数学|证明过程|产品|方案|实际|观点|主张|事实")
+_SENSORY_SCENE=re.compile(r"(?:^|[，,。！？；;\n])\s*(?:(?:我)?(?:今天|现在|刚才|刚刚|昨晚|昨天|早上|下午|今晚|此刻)(?:的|我)?[，, ]*)?(?:(?:我(?:这边|这里|身边|眼前)?(?:正|刚|在|也|能|还)?(?:看到|看见|听见|听到|闻到|尝到|摸到|望着|看着)(?!你(?:说|提|发|写)|你的(?:消息|文字)|这(?:张图|段话|句话)|你刚才的(?:话|消息)|这条消息)|(?:窗外|屋外|外面|楼下|街上|我(?:这边|这里|房间里|身边|眼前))[^。！？；;\n]{0,22}(?:光|雨|风|雪|阳光|天色|天气|声音|鸟|车|云|气温|气味)|(?:今天|现在|此刻|刚才|刚刚)(?:的)?(?:阳光|天气|天色|晚霞|月光|雨声|风声|空气|外面)[^。！？；;\n]{0,20}(?:真|很|好|特别|挺|有点|柔和|温暖|冷|热|美|亮)))")
+_FALSE_HABIT=re.compile(r"(?:别告诉我|不会|该不会|难道)(?:你)?(?:又是|又在|又吃|又喝|又熬|又去|又用|又没)")
+
 _OPENERS=("好家伙","行吧","行啊","那就","我猜你","我猜","我觉得","其实","说实话","嗯","可以啊","绷不住","笑死")
 # Seeds are topic domains, not canned utterances or invented experiences.
 _SEEDS=(
@@ -54,8 +63,12 @@ def topic_fragment(text):
 def invented_physical_experience(text):
     # With no tools/sensory evidence, a direct claim about the character's
     # real-world physical activity is unsupported. Marked fantasy is fine.
-    if re.search(r"假如|假设|想象|如果|虚构|故事里|要是",text):return False
-    return bool(re.search(r"(?:^|[，。！？！；;\n])\s*(?:我)?(?:今天|刚刚|刚才|昨晚|昨天|早上|下午|路上|前几天)(?:我)?(?:在.{0,14})?(?:路过|走过|散步|出门|逛街|看见|看到|亲眼|闻到|尝到|喝了|吃了|买了|遇见|碰见|去了|坐地铁)",text))
+    # A fictional first sentence does not exempt a later real-world claim.
+    clauses=re.split(r"[。！？；;\n]+",text)
+    if len(clauses)>1:
+        return any(invented_physical_experience(c) for c in clauses if c.strip())
+    if re.match(r"^(?:我(?:在|只是)?想象|假如|假设|想象|如果|在虚构|虚构|故事里|要是)",text.strip()):return False
+    return bool(_SENSORY_SCENE.search(text) or re.search(r"(?:^|[，。！？！；;\n])\s*(?:我)?(?:今天|刚刚|刚才|昨晚|昨天|早上|下午|路上|前几天)(?:我)?(?:在.{0,14})?(?:路过|走过|散步|出门|逛街|看见|看到|亲眼|闻到|尝到|喝了|吃了|买了|遇见|碰见|去了|坐地铁)",text))
 
 def recent_gap(turn):
     at=time_of(turn.current.created_at) or time_of(turn.timestamp)
@@ -92,7 +105,11 @@ def plan(turn,app,*,open_topic=False,stance="",spicy=False):
     # Routine short playful turns favor a single pointed response, while real
     # debate/help may need longer explanation. Do not force a char limit.
     small=len(turn.current.text.strip())<=42 and app.mode in {"natural","banter","celebrate"} and app.intent not in {"help","safety","correction"}
-    banter=small and bool(spicy or stance in {"name","challenge"} or app.mode=="banter" or re.search(r"嘴硬|就这|这套|来反驳|别客气|哈哈|你.{0,8}水平",turn.current.text))
+    nearby_users=[m.text for m in turn.history if m.role=="user" and m.status=="complete"][-2:]
+    # "重来" only extends a genuine recent playful exchange; don't force
+    # short banter on technical revisions, debate or requests for evidence.
+    playful_continuation=bool(_BANTER_CONTINUE.fullmatch(turn.current.text.strip()) and any(_BANTER_CUE.search(x) for x in nearby_users))
+    banter=small and not _SERIOUS.search(turn.current.text) and bool(spicy or stance in {"name","challenge"} or app.mode=="banter" or _BANTER_CUE.search(turn.current.text) or playful_continuation)
     return Flow(open_topic,banter,app.mode in {"listen","comfort","stay","gentle_check"} and app.intent not in {"help","safety"},recent_gap(turn),fresh_seed(turn) if open_topic else "",avoid)
 
 def instruction(flow):
@@ -100,8 +117,8 @@ def instruction(flow):
     if flow.open_topic:
         out.append("你现在负责开启一个全新的具体话题，不提旧话题、不把选题还给用户、不出题、不先宣布我要讲。直接说出一个可接的观察、想象或带观点的短句；选题方向（可灵活发挥）："+flow.seed+"。不编真实私人经历。")
     elif flow.short_banter:
-        out.append("这是短句互怼，不是辩论赛；一记具体反击即可，通常一两句（约15—55字），不逐句追责、不拉旧梗、不要长段复盘或解释自己有多会怼。")
-    if flow.listen:out.append("先对实际说出的难处作具体回应，不新增场景或原因；未明确求办法时不要主动布置行动或复盘。")
+        out.append("这是短句互怼，不是辩论赛；一记具体反击即可（通常15—45字），抓一个矛盾或反差，把最有趣的落点放在句尾就收住。不要先表态再解释、列举、证明自己会怼；不要连着几轮只讲同一个旧梗。")
+    if flow.listen:out.append("先对实际说出的难处作具体回应，不新增场景或原因；未明确求办法时只陪伴，不把倾诉变成诊断、复盘、二选一或布置作业。可以简短表达关心，不要求对方解释。")
     if flow.avoid_openers:out.append("近几轮重复开场："+ "、".join(flow.avoid_openers)+"。这轮直接说内容或自然换一种表达，不强行换成另一个口癖。")
     if flow.gap in {"recent","today"}:out.append("刚有过交流，不说好久没见/终于想起我；不要让对方为来聊天负责任。")
     elif flow.gap=="unknown":out.append("未知间隔，不自称久别、等了很久或被遗忘。")
@@ -122,4 +139,24 @@ def host_intro(text):
     return _HOST.sub("",text,1)
 
 def unsolicited_advice(text):
-    return bool(_ADVICE_START.search(text.strip()))
+    s=text.strip()
+    # Preserve a non-directive supportive invitation and statements about
+    # what not to demand; quoted examples are not instructions.
+    if re.match(r"^(?:不用|不必|不需要|别急着)(?:马上|现在|立刻)?(?:解释|说清楚|好起来|想办法|回答|解决)",s):return False
+    return bool(_ADVICE_START.search(s) or _ADVICE_DIAGNOSE.search(s))
+
+def overlong_banter(text):
+    """Signal for a bounded model rewrite, never cut arbitrary characters."""
+    return len(re.sub(r"\s+","",text))>72 or (len(text)>45 and text.count("\n\n")>=1)
+
+def remove_false_habit(text,user_grounding):
+    # A playful suspicion can still be expressed without implying a history
+    # of repeated behavior. Preserve explicit evidence of the concrete habit.
+    if not _FALSE_HABIT.search(text):return text
+    def strip(m):
+        rest=m.string[m.end():m.end()+16]
+        noun=re.split(r"[，。！？；,!?\n]",rest)[0].strip()
+        if noun and noun in user_grounding and re.search(r"又|经常|总是|平时|每次|以前",user_grounding):return m[0]
+        return m[0].replace("又","",1)
+    return _FALSE_HABIT.sub(strip,text)
+

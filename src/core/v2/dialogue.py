@@ -11,7 +11,7 @@ from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,sty
 from .persona_policy import persona_policy
 from .role_canon import role_ownership_fields,misattributes,contradicts_confirmed_canon
 from .stance import cue as stance_cue, unearned_surrender
-from .flow import Flow,plan as flow_plan,explicit_open_topic,no_more_questions,disallowed_absence,hollow,host_intro,unsolicited_advice,continue_without_questions,topic_fragment,invented_physical_experience
+from .flow import Flow,plan as flow_plan,explicit_open_topic,no_more_questions,disallowed_absence,hollow,host_intro,unsolicited_advice,continue_without_questions,topic_fragment,invented_physical_experience,remove_false_habit,overlong_banter
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
@@ -234,6 +234,9 @@ def quality_filter(body,turn,decision):
             continue
         if decision.category!="information" and not decision.role_fields and not re.search(r"假设|假如|虚构|编(?:个|一段)?故事|角色扮演|假装",turn.current.text) and invented_physical_experience(_QUOTED_PART.sub("",s)):
             flags.append("invented_physical_experience");continue
+        if decision.category not in {"information","feedback"}:
+            grounded_habit=remove_false_habit(s,decision.user_grounding)
+            if grounded_habit!=s:s=grounded_habit;flags.append("unsupported_repeat_assumption")
         if decision.category!="information" and disallowed_absence(_QUOTED_PART.sub("",s),decision.flow.gap):
             flags.append("ungrounded_absence_or_guilt");continue
         if decision.category not in {"information","feedback"} and decision.flow.avoid_openers:
@@ -310,7 +313,8 @@ def quality_filter(body,turn,decision):
         if decision.category!="information" and len(_normalized(s))>=6 and _normalized(s) in prior and len(turn.current.text.strip())<=12:
             flags.append("repeated_sentence");continue
         retained.append(s)
-    if not flags and not (decision.flow.open_topic and topic_fragment(body)):return body,()
+    if not flags and not (decision.flow.open_topic and topic_fragment(body)):
+        return body,("overlong_banter",) if decision.flow.short_banter and overlong_banter(body) else ()
     clean="".join(retained).strip()
     if decision.flow.open_topic and topic_fragment(clean):
         # A removed leading premise cannot leave a broken story visible. The
@@ -352,6 +356,7 @@ def quality_filter(body,turn,decision):
         elif re.fullmatch(r"哈哈+[。！!…~ ]*",turn.current.text.strip()):clean="行行行，笑吧。"
         else:clean="行，不扯远了。" if turn.card.teasing>=50 else "嗯，继续。"
         flags.append("local_safe_fallback")
+    if decision.flow.short_banter and overlong_banter(clean):flags.append("overlong_banter")
     return clean,tuple(dict.fromkeys(flags))
 
 def explicit_address_ack(turn):

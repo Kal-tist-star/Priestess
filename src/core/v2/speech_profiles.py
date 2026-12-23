@@ -68,7 +68,7 @@ def example_for(mode, text, relationship, teasing, *, spicy=False):
     if mode in {"support","space","answer","acknowledge","recovered","close"}:
         return ""
     if mode in {"comfort","gentle_check","stay","listen"}:
-        return "例：今天又没做成 → 那就先把这破事放一边\n想说我就听着"
+        return "例：今天又没做成 → 折腾这么久还没成，确实够烦的。想说我就听着"
     if mode == "celebrate":
         return "例：终于搞定了 → 行啊\n这回确实有点东西"
     if re.fullmatch(r"(?:hello|hi|嗨|你好|在吗|hey)[？?！!。. ]*",text.strip(),re.I):
