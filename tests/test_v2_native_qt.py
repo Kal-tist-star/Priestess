@@ -1,11 +1,12 @@
 """Actual PyQt6 offscreen click/worker/graph tests. Linux offscreen is not Windows real-device."""
 import os,tempfile,unittest,time,threading,json
 from pathlib import Path
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 try:
-    from PyQt6.QtWidgets import QApplication,QTabWidget
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication,QTabWidget,QDialogButtonBox
+    from PyQt6.QtCore import Qt,QTimer
     from PyQt6.QtTest import QTest
     from src.gui.v2_window import V2Window,SettingsDialog,CardDialog
 except ImportError:QApplication=None
@@ -78,6 +79,47 @@ class NativeTests(unittest.TestCase):
         role.speech_profile.setCurrentIndex(0)
         self.assertEqual(role.data(self.gui.scope.character_id).speech_profile,"general")
         role.reject()
+    def test_model_settings_token_controls_and_preset(self):
+        for theme in ("light","dark"):
+            with self.subTest(theme=theme):
+                self.gui.apply_theme(theme)
+                d=SettingsDialog(self.gui);d.show();self.app.processEvents()
+                try:
+                    self.assertTrue(d.demo.isChecked())
+                    self.assertIn("离线演示",d.mode_hint.text())
+                    d.max_tok.setValue(347)
+                    QTest.mouseClick(d.token_plus,Qt.MouseButton.LeftButton)
+                    self.assertEqual(d.max_tok.value(),397)
+                    QTest.mouseClick(d.token_minus,Qt.MouseButton.LeftButton)
+                    self.assertEqual(d.max_tok.value(),347)
+                    d.max_tok.lineEdit().setFocus();d.max_tok.lineEdit().selectAll()
+                    QTest.keyClicks(d.max_tok.lineEdit(),"512")
+                    self.assertEqual(d.max_tok.value(),512)
+                    d.max_tok.setValue(2020);QTest.mouseClick(d.token_plus,Qt.MouseButton.LeftButton)
+                    self.assertEqual(d.max_tok.value(),2048);self.assertFalse(d.token_plus.isEnabled())
+                    d.max_tok.setValue(32);self.assertFalse(d.token_minus.isEnabled())
+                    QTest.mouseClick(d.deepseek_preset_btn,Qt.MouseButton.LeftButton)
+                    self.assertFalse(d.demo.isChecked());self.assertEqual(d.max_tok.value(),350)
+                    self.assertIn("确认授权",d.mode_hint.text())
+                    self.assertTrue(self.gui.demo);self.assertIsNone(self.gui.config)
+                    d.demo.setChecked(True);self.assertIn("离线演示",d.mode_hint.text())
+                finally:d.reject();self.app.processEvents()
+    def test_model_settings_requires_confirmation_and_keeps_token_value(self):
+        def choose_real():
+            d=QApplication.activeModalWidget()
+            self.assertIsInstance(d,SettingsDialog)
+            QTest.mouseClick(d.deepseek_preset_btn,Qt.MouseButton.LeftButton)
+            d.key.setText("synthetic-not-a-real-key")
+            d.max_tok.setValue(512)
+            QTest.mouseClick(d.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok),Qt.MouseButton.LeftButton)
+        with patch("src.gui.v2_window.confirm",return_value=False) as confirm:
+            QTimer.singleShot(40,choose_real);self.gui.settings()
+            self.assertTrue(self.gui.demo);self.assertIsNone(self.gui.config);confirm.assert_called_once()
+        with patch("src.gui.v2_window.confirm",return_value=True) as confirm:
+            QTimer.singleShot(40,choose_real);self.gui.settings()
+            self.assertFalse(self.gui.demo);self.assertTrue(self.gui.config.consent)
+            self.assertEqual(self.gui.config.max_tokens,512);self.assertEqual(self.w.option("max_tokens"),512)
+            self.assertIn("已授权模型",self.gui.model_status.text());confirm.assert_called_once()
     def test_native_switch_during_real_mock_stream(self):
         a=self.gui.scope
         b=self.w.create_character("傲娇测试角色");self.gui.reload_roles(a.character_id)
