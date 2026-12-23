@@ -211,4 +211,25 @@ class FlowTests(unittest.TestCase):
         self.assertNotIn("又是",text);self.assertIn("泡面",text)
         self.assertEqual(quality_filter("又见面啦。",t,d)[0],"又见面啦。")
 
+    def test_rc7_filtered_topic_preamble_is_not_a_premise(self):
+        t,a,d=route("我现在好多了，聊点别的",H)
+        # Actual displayed failure plus a synthetic reconstruction of the
+        # removed interrogative premise; raw upstream draft was not logged.
+        actual="那换个轻松点的。当然调度上大概会乱成一团，但想想还挺有意思的。"
+        reconstructed="那换个轻松点的。假设公交车可以随时更换路线，你觉得会怎么样？当然调度上大概会乱成一团，但想想还挺有意思的。"
+        for value in (actual,reconstructed,"好，换个话题。"):
+            reply,flags=quality_filter(value,t,d)
+            self.assertIn("local_safe_fallback",flags,value)
+            self.assertIn("orphan_topic_fragment",flags,value)
+            self.assertNotIn("当然调度",reply)
+        good="行，那就翻篇。假如公交车可以根据乘客投票改变路线，乘车就像一场小型协商游戏。"
+        self.assertEqual(quality_filter(good,t,d),(good,()))
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"p.sqlite3");scope=w.new_conversation(w.characters()[0].character_id)
+            svc=CompanionService(w);cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
+            preview=[]
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",side_effect=[reconstructed,good]) as call:
+                tid,m=w.begin(scope,"我现在好多了，聊点别的");r=svc.respond(scope,tid,m,config=cfg,demo=False,on_preview=preview.append)
+            self.assertEqual(call.call_count,2);self.assertIn("topic_repair_succeeded",r.quality_flags)
+            self.assertEqual("".join(preview),r.text);self.assertIn("公交车",r.text);self.assertNotIn("当然调度",r.text)
 if __name__=="__main__":unittest.main()

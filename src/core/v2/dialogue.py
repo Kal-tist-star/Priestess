@@ -316,7 +316,7 @@ def quality_filter(body,turn,decision):
     if not flags and not (decision.flow.open_topic and topic_fragment(body)):
         return body,("overlong_banter",) if decision.flow.short_banter and overlong_banter(body) else ()
     clean="".join(retained).strip()
-    if decision.flow.open_topic and topic_fragment(clean):
+    if decision.flow.open_topic and topic_fragment(clean,pruned_question="consecutive_or_excess_question" in flags):
         # A removed leading premise cannot leave a broken story visible. The
         # orchestrator may repair once on explicit topic delegation.
         flags.append("orphan_topic_fragment");flags.append("empty_topic_handoff");clean=""

@@ -54,11 +54,21 @@ def continue_without_questions(text):
     return bool(no_more_questions(t) and re.search(r"(?:接着|继续|往下)(?:讲|说|聊)|(?:讲|说|聊)下去",t)
                 and not re.search(r"别再说|不要再说|不想聊|不聊了|到此为止|让我静静|不要继续",t))
 
-def topic_fragment(text):
-    # A standalone new thought must have its own subject. These leading
-    # references are almost always missing a premise when the filter removed
-    # the introductory sentence. Do not treat normal "这个世界..." as an error.
-    return bool(re.match(r"^(?:于是|结果|所以|然后|反正|这(?:个)?(?:设计逻辑|件事|个东西|个问题)|这种(?:做法|设定)|那(?:个|种|件)(?:东西|设计|事))",text.strip()))
+def topic_fragment(text, *, pruned_question=False):
+    # Ignore purely conversational scene-setting; it is not a topic premise.
+    # A new topic whose only premise was removed by the question guard must
+    # be repaired, not published as a dangling conclusion.
+    t=text.strip()
+    preamble=re.compile(r"^(?:(?:行|好|嗯|那|好吧|行吧)[，, ]*)*(?:那(?:就)?|就)?(?:翻篇|换(?:个|一?个)?(?:轻松点的|有趣点的|别的|新话题|话题|轻松的(?:话题)?|别的聊聊)|聊点别的|换一下)(?:吧|了)?[。！!…\n ]+")
+    had_preamble=False
+    while True:
+        rest=preamble.sub("",t,count=1).strip()
+        if rest==t:break
+        had_preamble=True;t=rest
+    if not t:return had_preamble
+    if re.match(r"^(?:于是|结果|所以|然后|反正|这(?:个)?(?:设计逻辑|件事|个东西|个问题)|这种(?:做法|设定)|那(?:个|种|件)(?:东西|设计|事))",t):return True
+    if (pruned_question or had_preamble) and re.match(r"^(?:当然|不过|但是|而且|话虽如此|这样一来|这么一来|说是这么说|至于(?:这个|那件))",t):return True
+    return False
 
 def invented_physical_experience(text):
     # With no tools/sensory evidence, a direct claim about the character's
