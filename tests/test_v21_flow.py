@@ -110,4 +110,39 @@ class FlowTests(unittest.TestCase):
             self.assertFalse(d.flow.open_topic,text)
         t,a,d=route("好吧",H)
         self.assertFalse(d.flow.open_topic)
+    def test_question_removal_cannot_leave_orphan_new_topic(self):
+        t,a,d=route("我现在好多了，聊点别的",H)
+        bad="假如街上的木牌会说话，你觉得会发生什么？于是整条街的木牌连起来像一本摊开的日记。"
+        body,flags=quality_filter(bad,t,d)
+        self.assertIn("orphan_topic_fragment",flags)
+        self.assertIn("local_safe_fallback",flags)
+        self.assertNotIn("于是整条街",body)
+        t,a,d=route("别让我来挑，你先讲个好玩的东西",H)
+        self.assertTrue(d.flow.open_topic);self.assertEqual(assemble(t,a,decision=d).messages,({"role":"user","content":t.current.text},))
+    def test_continue_without_questions_is_not_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"dialogue.sqlite3");scope=w.new_conversation(w.characters()[0].character_id)
+            svc=CompanionService(w);cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",side_effect=["有个假想小镇把日记画在路牌上。","路牌也会留下邻居们不同的生活小习惯。"]) as provider:
+                for u in ("说点有意思的吧，我也不知道聊啥","你刚才的想法听上去挺有趣的，不用问我，接着讲"):
+                    tid,m=w.begin(scope,u);r=svc.respond(scope,tid,m,config=cfg,demo=False)
+            self.assertEqual(provider.call_count,2);self.assertIn("邻居",r.text)
+            self.assertNotEqual(r.dialogue_mode,"explicit_boundary")
+        t,a,d=route("不用问我，接着讲",H)
+        self.assertEqual(d.question_limit,0)
+        t,a,d=route("不用问我了，我想静静",H)
+        self.assertEqual(a.mode,"space")
+    def test_proactive_virtual_character_cannot_claim_physical_walk(self):
+        from src.core.v2.flow import invented_physical_experience
+        bad="今天路过一片开得正好的花，忽然觉得，能停下来看一会儿就挺满足的。"
+        self.assertTrue(invented_physical_experience(bad))
+        self.assertFalse(invented_physical_experience("假如路过一片花田，那应该很舒服。"))
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workspace(Path(tmp)/"p.sqlite3");scope=w.new_conversation(w.characters()[0].character_id)
+            svc=CompanionService(w);cfg=ModelConfig("https://api.deepseek.com","deepseek-flash","dummy",True)
+            w.set_option("proactive",True);w.set_option("quiet_start",0);w.set_option("quiet_end",0)
+            now=datetime.now(timezone.utc);svc.scheduler.schedule(scope,"greeting","今天的日常问候","synthetic",now-timedelta(seconds=1),now+timedelta(hours=1))
+            with patch("src.core.v2.runtime.OpenAICompatible.complete",return_value=bad) as provider:
+                text=svc.proactive_tick(scope,at=now,config=cfg)
+            self.assertEqual(provider.call_count,1);self.assertNotIn("路过",text)
 if __name__=="__main__":unittest.main()

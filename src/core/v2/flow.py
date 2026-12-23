@@ -11,7 +11,7 @@ from .memory_v21 import time_of
 
 # A request to stop a subject is not always a request to stop chatting.
 _OPEN=re.compile(r"^(?:(?:其实)?我(?:现在)?(?:好(?:多|些|很多)了|没事了|心情好多了|缓过来了)[，,。！! ]+|(?:那|好吧|行吧|算了|那就)[，,。！! ]*)?(?:先)?(?:换(?:个|一个|下)?话题(?:吧|了)?|聊点别的(?:吧)?|说点别的(?:吧)?|我们聊点别的(?:吧)?)[。！!？?… ]*$")
-_DELEGATE=re.compile(r"^(?:那[，, ]*)?(?:(?:你(?:来|先|主动)?|给我)?(?:讲|聊|说|找|抛|挑)(?:个|一个|点|些)?(?:有意思的(?:事|东西|话题)?|新话题|好玩的(?:事|东西)?|有趣的(?:事|话题|东西)?)|话题你来挑|你来(?:开|起)(?:个|一个)头|你自己先讲)(?:吧|啊|呗)?(?:[，,。！! ]*(?:我(?:也)?不知道(?:聊(?:啥|什么))?|别给我出题|别像采访一样))?[。！!？?… ]*$")
+_DELEGATE=re.compile(r"^(?:(?:那|别让我(?:来)?(?:挑|选)(?:话题)?)[，, ]*)?(?:(?:你(?:来|先|主动)?|给我)?(?:讲|聊|说|找|抛|挑)(?:个|一个|点|些)?(?:有意思的(?:事|东西|话题)?|新话题|好玩的(?:事|东西)?|有趣的(?:事|话题|东西)?)|话题你来挑|你来(?:开|起)(?:个|一个)头|你自己先讲)(?:吧|啊|呗)?(?:[，,。！! ]*(?:我(?:也)?不知道(?:聊(?:啥|什么))?|别给我出题|别像采访一样))?[。！!？?… ]*$")
 _THIRD=re.compile(r'^(?:假设|比如|引用|翻译|例子|我(?:的)?(?:朋友|同学|同事|室友|家人).{0,12}(?:说|问))|[「『“"]')
 _NO_MORE_QUESTIONS=re.compile(r"(?:别|不要|不用|不必)(?:再|总|老|一直|频繁|每次)?(?:是)?(?:问我|追问|问问题)|不想被(?:问|追问)")
 # A new topic should contain a thought, not a handoff or activity demand.
@@ -39,6 +39,23 @@ def explicit_open_topic(text):
 
 def no_more_questions(text):
     return bool(not _THIRD.search(text.strip()) and _NO_MORE_QUESTIONS.search(text))
+
+def continue_without_questions(text):
+    t=text.strip()
+    return bool(no_more_questions(t) and re.search(r"(?:接着|继续|往下)(?:讲|说|聊)|(?:讲|说|聊)下去",t)
+                and not re.search(r"别再说|不要再说|不想聊|不聊了|到此为止|让我静静|不要继续",t))
+
+def topic_fragment(text):
+    # A standalone new thought must have its own subject. These leading
+    # references are almost always missing a premise when the filter removed
+    # the introductory sentence. Do not treat normal "这个世界..." as an error.
+    return bool(re.match(r"^(?:于是|结果|所以|然后|反正|这(?:个)?(?:设计逻辑|件事|个东西|个问题)|这种(?:做法|设定)|那(?:个|种|件)(?:东西|设计|事))",text.strip()))
+
+def invented_physical_experience(text):
+    # With no tools/sensory evidence, a direct claim about the character's
+    # real-world physical activity is unsupported. Marked fantasy is fine.
+    if re.search(r"假如|假设|想象|如果|虚构|故事里|要是",text):return False
+    return bool(re.search(r"(?:^|[，。！？！；;\n])\s*(?:我)?(?:今天|刚刚|刚才|昨晚|昨天|早上|下午|路上|前几天)(?:我)?(?:在.{0,14})?(?:路过|走过|散步|出门|逛街|看见|看到|亲眼|闻到|尝到|喝了|吃了|买了|遇见|碰见|去了|坐地铁)",text))
 
 def recent_gap(turn):
     at=time_of(turn.current.created_at) or time_of(turn.timestamp)

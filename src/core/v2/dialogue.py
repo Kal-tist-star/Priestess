@@ -11,7 +11,7 @@ from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,sty
 from .persona_policy import persona_policy
 from .role_canon import role_ownership_fields,misattributes,contradicts_confirmed_canon
 from .stance import cue as stance_cue, unearned_surrender
-from .flow import Flow,plan as flow_plan,explicit_open_topic,no_more_questions,disallowed_absence,hollow,host_intro,unsolicited_advice
+from .flow import Flow,plan as flow_plan,explicit_open_topic,no_more_questions,disallowed_absence,hollow,host_intro,unsolicited_advice,continue_without_questions,topic_fragment,invented_physical_experience
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
 _TECH={"answer","support"}
@@ -76,6 +76,8 @@ def _sentences(body):
 
 def refine(turn, app):
     text=turn.current.text.strip()
+    if app.mode=="space" and app.intent!="safety" and continue_without_questions(text):
+        return replace(app,mood="unknown",confidence="high",intent="share",mode="natural",reason="continue topic without questions",pet="idle")
     if app.mode in {"support","space","close","recovered"} or app.intent=="help":return app
     if current_optout(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|^[比如假设如果]|[「『“]",text):
         return replace(app,mood="unknown",confidence="high",intent="correction",mode="acknowledge",reason="explicit teasing opt-out")
@@ -230,6 +232,8 @@ def quality_filter(body,turn,decision):
         if not s:
             if retained:retained.append(part)
             continue
+        if decision.category!="information" and not decision.role_fields and not re.search(r"假设|假如|虚构|编(?:个|一段)?故事|角色扮演|假装",turn.current.text) and invented_physical_experience(_QUOTED_PART.sub("",s)):
+            flags.append("invented_physical_experience");continue
         if decision.category!="information" and disallowed_absence(_QUOTED_PART.sub("",s),decision.flow.gap):
             flags.append("ungrounded_absence_or_guilt");continue
         if decision.category not in {"information","feedback"} and decision.flow.avoid_openers:
@@ -306,8 +310,12 @@ def quality_filter(body,turn,decision):
         if decision.category!="information" and len(_normalized(s))>=6 and _normalized(s) in prior and len(turn.current.text.strip())<=12:
             flags.append("repeated_sentence");continue
         retained.append(s)
-    if not flags:return body,()
+    if not flags and not (decision.flow.open_topic and topic_fragment(body)):return body,()
     clean="".join(retained).strip()
+    if decision.flow.open_topic and topic_fragment(clean):
+        # A removed leading premise cannot leave a broken story visible. The
+        # orchestrator may repair once on explicit topic delegation.
+        flags.append("orphan_topic_fragment");flags.append("empty_topic_handoff");clean=""
     if "unearned_capitulation" in flags and decision.stance_cue=="name" and clean and not re.search(r"我(?:还是|仍然|可|就|不|没)|我的名字|各叫各的|各有各的",clean):
         clean=clean.rstrip("，, ")+("。" if clean[-1] not in "。！？!?" else "")+"我还是叫"+turn.card.name+"。"
     if not clean or (len(_normalized(clean))<=5 and _is_question(clean)):
@@ -336,6 +344,7 @@ def quality_filter(body,turn,decision):
         elif decision.category=="listen":clean="嗯，这事先不急着解决。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"
+        elif "invented_physical_experience" in flags:clean="说起来，有些日常的小细节还挺有意思。" if decision.flow.open_topic else "我在呢。"
         elif "ungrounded_absence_or_guilt" in flags:clean="在呢，来聊两句。" if turn.card.teasing>=50 else "在呢。"
         elif "unsolicited_advice" in flags:clean="这事确实不好受，先不急着想办法。"
         elif "simulated_dependency" in flags:clean="在呢，想聊就聊，不用为了我打卡。"
