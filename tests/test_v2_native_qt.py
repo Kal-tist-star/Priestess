@@ -15,10 +15,15 @@ from src.core.v2.provider import ModelConfig
 class DelayedHandler(BaseHTTPRequestHandler):
     received=threading.Event()
     release=threading.Event()
+    requests=[]
+    status=200
     def log_message(self,*_):pass
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]));self.received.set();self.release.wait(5)
-        self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
+        body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.requests.append((body,self.headers.get("Authorization")))
+        self.received.set();self.release.wait(5)
+        self.send_response(self.status);self.send_header("Content-Type","text/event-stream");self.end_headers()
+        if self.status!=200:return
         try:
             obj=json.dumps({"choices":[{"delta":{"content":"我在听。"},"index":0}]},ensure_ascii=False).encode()
             self.wfile.write(b"data: "+obj+b"\n\ndata: [DONE]\n\n");self.wfile.flush()
@@ -109,7 +114,7 @@ class NativeTests(unittest.TestCase):
             d=QApplication.activeModalWidget()
             self.assertIsInstance(d,SettingsDialog)
             QTest.mouseClick(d.deepseek_preset_btn,Qt.MouseButton.LeftButton)
-            d.key.setText("synthetic-not-a-real-key")
+            d.key.setText("  synthetic-not-a-real-key  ")
             d.max_tok.setValue(512)
             QTest.mouseClick(d.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok),Qt.MouseButton.LeftButton)
         with patch("src.gui.v2_window.confirm",return_value=False) as confirm:
@@ -119,7 +124,60 @@ class NativeTests(unittest.TestCase):
             QTimer.singleShot(40,choose_real);self.gui.settings()
             self.assertFalse(self.gui.demo);self.assertTrue(self.gui.config.consent)
             self.assertEqual(self.gui.config.max_tokens,512);self.assertEqual(self.w.option("max_tokens"),512)
+            self.assertEqual(self.gui.config.api_key,"synthetic-not-a-real-key")
             self.assertIn("已授权模型",self.gui.model_status.text());confirm.assert_called_once()
+    def test_connection_diagnosis_actual_dialog_click(self):
+        # Seed private history to prove the independent probe doesn't access it.
+        self.send("我喜欢秘密测试饮料")
+        before=self.w.messages(self.gui.scope)
+        saved=self.w.option("model","")
+        d=SettingsDialog(self.gui);d.show();self.app.processEvents()
+        self.assertFalse(d.test_btn.isEnabled())
+        QTest.mouseClick(d.deepseek_preset_btn,Qt.MouseButton.LeftButton)
+        self.assertTrue(d.test_btn.isEnabled())
+        DelayedHandler.requests.clear();DelayedHandler.received.clear();DelayedHandler.release.clear()
+        DelayedHandler.status=200
+        srv=ThreadingHTTPServer(("127.0.0.1",0),DelayedHandler)
+        t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
+        try:
+            d.url.setText(f"http://127.0.0.1:{srv.server_port}")
+            d.key.setText("synthetic-not-real-key")
+            with patch("src.gui.v2_window.confirm",return_value=False):
+                QTest.mouseClick(d.test_btn,Qt.MouseButton.LeftButton)
+                self.assertFalse(DelayedHandler.received.is_set())
+                self.assertIsNone(d.test_worker)
+            with patch("src.gui.v2_window.confirm",return_value=True):
+                QTest.mouseClick(d.test_btn,Qt.MouseButton.LeftButton)
+            self.wait_pred(DelayedHandler.received.is_set)
+            self.assertFalse(d.key.isEnabled());self.assertTrue(d.test_btn.isEnabled())
+            self.assertFalse(d.test_worker.isFinished())
+            self.assertIn("正在连接",d.test_status.text())
+            d.accept();self.assertTrue(d.isVisible())
+            DelayedHandler.release.set()
+            self.wait_pred(lambda:d.test_worker is None)
+            self.assertIn("连接成功",d.test_status.text())
+            body,auth=DelayedHandler.requests[0]
+            self.assertEqual(auth,"Bearer synthetic-not-real-key")
+            self.assertEqual(body["max_tokens"],64)
+            self.assertEqual(body["messages"][-1]["content"],"回复 OK。")
+            self.assertNotIn("秘密测试饮料",json.dumps(body,ensure_ascii=False))
+            self.assertEqual(self.w.messages(self.gui.scope),before)
+            self.assertEqual(self.w.option("model",""),saved)
+            self.assertTrue(self.gui.demo);self.assertIsNone(self.gui.config)
+            for code,expected in [(401,"认证失败"),(402,"账户余额不足"),(429,"请求限流")]:
+                DelayedHandler.status=code
+                with patch("src.gui.v2_window.confirm",return_value=True):
+                    QTest.mouseClick(d.test_btn,Qt.MouseButton.LeftButton)
+                self.wait_pred(lambda:d.test_worker is None)
+                self.assertIn(expected,d.test_status.text())
+                self.assertNotIn("synthetic-not-real-key",d.test_status.text())
+            d.key.setText("different")
+            self.assertIn("配置已变化",d.test_status.text())
+            self.assertEqual(len(DelayedHandler.requests),4)
+        finally:
+            DelayedHandler.release.set();DelayedHandler.status=200
+            if d.test_worker:self.wait_pred(lambda:d.test_worker is None,12)
+            d.reject();srv.shutdown();srv.server_close();t.join()
     def test_native_switch_during_real_mock_stream(self):
         a=self.gui.scope
         b=self.w.create_character("傲娇测试角色");self.gui.reload_roles(a.character_id)

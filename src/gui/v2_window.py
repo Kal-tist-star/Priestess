@@ -1,6 +1,6 @@
 """Native Qt v2 candidate. Three columns, independent roles, durable core, no legacy data access."""
 from __future__ import annotations
-import json, math, re, threading, shutil, uuid
+import json, math, re, threading, shutil, uuid, time
 from pathlib import Path
 from datetime import datetime
 from dataclasses import asdict, replace
@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxL
 from ..core.v2.domain import CharacterCard,Scope
 from ..core.v2.runtime import CompanionService
 from ..core.v2.speech_profiles import GENERAL, INTERNET_TSUNDERE
-from ..core.v2.provider import ModelConfig,Cancelled,ProviderError
+from ..core.v2.provider import ModelConfig,OpenAICompatible,Cancelled,ProviderError
 from ..core.v2 import validator
 from .v2_galaxy import GalaxyCanvas,KIND_LABEL,STATUS_LABEL,group_kind,memory_group
 from ..core.v2.event_followups import projection as followup_projection, cancel as cancel_memory_followup, reconcile_all as reconcile_followups
@@ -64,6 +64,26 @@ class ProviderWorker(QThread):
         except Cancelled:self.cancelled.emit()
         except (ProviderError,ValueError) as e:self.error.emit(str(e))
         except Exception:self.error.emit("本轮未完成，聊天记录未写入模型假回复。请检查本地数据库或模型设置。")
+
+class ConnectionTestWorker(QThread):
+    result=pyqtSignal(str)
+    def __init__(self,config):
+        super().__init__();self.config=config;self.flag=threading.Event()
+    def stop(self):self.flag.set()
+    def run(self):
+        started=time.monotonic()
+        try:
+            # Test actual streaming text transport without invoking the companion, DB or history.
+            reply=OpenAICompatible(self.config).complete(
+                [{"role":"user","content":"回复 OK。"}],
+                "这是独立的连接测试，只需简短回复。",
+                cancel=self.flag,timeout=10,max_wait=20)
+            validator.validate(reply)
+            outcome=f"连接成功 · {time.monotonic()-started:.1f} 秒 · 已收到文本回复"
+        except Cancelled:outcome="测试已停止。"
+        except (ProviderError,validator.InvalidReply) as e:outcome="连接失败："+str(e)
+        except Exception:outcome="连接失败：未能完成测试，请检查模型设置。"
+        self.result.emit(outcome)
 
 def muted_label(text="",size=10):
     w=label(text,size);w.setProperty("tone","muted");return w
@@ -226,7 +246,7 @@ class CardDialog(QDialog):
 
 class SettingsDialog(QDialog):
     def __init__(self,parent):
-        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置");self.resize(560,505)
+        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置");self.resize(600,570)
         l=QVBoxLayout(self);l.setContentsMargins(20,18,20,16);l.setSpacing(12)
         l.addWidget(label("陪伴设置",19,True));l.addWidget(muted_label("选择你喜欢的交流方式，掌控模型和本地数据。",10))
         tabs=QTabWidget();l.addWidget(tabs,1)
@@ -260,7 +280,16 @@ class SettingsDialog(QDialog):
         budget=QWidget();budget_layout=QHBoxLayout(budget);budget_layout.setContentsMargins(0,0,0,0);budget_layout.setSpacing(6)
         budget_layout.addWidget(self.max_tok,1);budget_layout.addWidget(self.token_minus);budget_layout.addWidget(self.token_plus)
         form.addRow("单轮输出 token 上限",budget)
-        ml.addWidget(muted_label("32–2048 token，可直接输入精确数值。密钥仅保留在本次运行；真实模型需保存并另行确认授权，可能收费。",10));ml.addStretch()
+        ml.addWidget(muted_label("32–2048 token，可直接输入精确数值。密钥仅保留在本次运行；真实模型需保存并另行确认授权，可能收费。",10))
+        self.test_worker=None
+        self.test_btn=button("测试连接",self.start_connection_test);self.test_btn.setAutoDefault(False)
+        self.test_btn.setAccessibleName("测试模型连接")
+        self.test_status=muted_label("仅发送固定测试语句，不读取聊天或记忆。",10)
+        self.test_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        test_row=QHBoxLayout();test_row.addWidget(self.test_btn);test_row.addWidget(self.test_status,1);ml.addLayout(test_row)
+        self.demo.toggled.connect(self.refresh_connection_test)
+        for field in (self.url,self.model,self.key):field.textChanged.connect(self.invalidate_connection_test)
+        self.refresh_connection_test();ml.addStretch()
         tabs.addTab(model,"模型")
         companion=QWidget();cl=QVBoxLayout(companion);cl.setContentsMargins(14,14,14,12);cl.setSpacing(10)
         cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候与事件回访");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
@@ -284,6 +313,38 @@ class SettingsDialog(QDialog):
             pl.addWidget(label(title,11,True));pl.addWidget(muted_label(body,10))
         pl.addStretch();tabs.addTab(privacy,"隐私")
         dialog_buttons(self,l)
+
+    def refresh_connection_test(self):
+        self.test_btn.setEnabled(self.test_worker is not None or not self.demo.isChecked())
+    def invalidate_connection_test(self):
+        if self.test_worker is None:self.test_status.setText("配置已变化，可重新测试。")
+    def start_connection_test(self):
+        if self.test_worker is not None:
+            self.test_worker.stop();self.test_status.setText("正在停止测试…");self.test_btn.setEnabled(False);return
+        if self.demo.isChecked():return
+        try:
+            cfg=ModelConfig(self.url.text().strip(),self.model.text().strip(),self.key.text().strip(),False,64)
+            cfg.endpoint()
+        except ValueError as e:self.test_status.setText(str(e));return
+        if not confirm(self,"测试模型连接","将使用你填入的 API 地址和密钥发送一条固定测试语句，可能产生少量费用。不会发送聊天、角色设定或记忆，也不会启用模型或修改数据库。继续？"):return
+        self.test_worker=ConnectionTestWorker(replace(cfg,consent=True))
+        for field in (self.demo,self.url,self.model,self.key,self.deepseek_preset_btn):field.setEnabled(False)
+        self.test_btn.setText("停止测试");self.test_status.setText("正在连接并等待文本回复…")
+        self.test_worker.result.connect(self.test_status.setText)
+        self.test_worker.finished.connect(self.finish_connection_test)
+        self.test_worker.start()
+    def finish_connection_test(self):
+        self.test_worker.deleteLater();self.test_worker=None
+        for field in (self.demo,self.url,self.model,self.key,self.deepseek_preset_btn):field.setEnabled(True)
+        self.test_btn.setText("测试连接");self.refresh_connection_test()
+    def accept(self):
+        if self.test_worker is not None:
+            self.test_status.setText("请等待连接测试结束，或点击停止测试。");return
+        super().accept()
+    def reject(self):
+        if self.test_worker is not None:
+            self.test_worker.stop();self.test_status.setText("正在停止测试，请稍后关闭。");self.test_btn.setEnabled(False);return
+        super().reject()
 
 class V2Window(QMainWindow):
     def __init__(self,workspace,assets):
@@ -821,12 +882,13 @@ class V2Window(QMainWindow):
         self.send_btn.setEnabled(self.worker is None)
         self.stop_btn.setEnabled(self.worker is not None)
     def settings(self):
+        if self.worker:note(self,"正在回复","请等待当前回复结束或先停止回复。");return
         d=SettingsDialog(self)
         if d.exec()!=QDialog.DialogCode.Accepted:return
         try:
             config=None
             if not d.demo.isChecked():
-                config=ModelConfig(d.url.text().strip(),d.model.text().strip(),d.key.text(),False,d.max_tok.value())
+                config=ModelConfig(d.url.text().strip(),d.model.text().strip(),d.key.text().strip(),False,d.max_tok.value())
                 config.endpoint()
                 if not confirm(self,"启用模型服务","将当前消息、必要历史、角色设定及相关已确认记忆发送至你填写的 API 地址，可能收费。密钥仅本次运行保留；是否确认？"):return
                 config=replace(config,consent=True)
@@ -870,7 +932,7 @@ class V2Window(QMainWindow):
                 self.tts.say(r.text)
             except (ImportError,RuntimeError):self.status.setText("文本已保存；系统语音暂不可用。")
     def on_error(self,err):
-        self.status.setText(err+" 已保留原话；重新发送可重试。");self.pet.set_state("failed")
+        self.status.setText("发送失败："+err+" 原话已保留；请检查设置中的「测试连接」，再重试。");self.pet.set_state("failed")
     def on_cancel(self):self.status.setText("已停止。未保存残缺回复。");self.pet.set_state("idle")
     def on_finished(self):
         if self.worker:

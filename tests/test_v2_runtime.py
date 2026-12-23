@@ -1,4 +1,4 @@
-import json,sqlite3,tempfile,threading,unittest,os
+import json,sqlite3,tempfile,threading,unittest,os,time
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -23,6 +23,12 @@ class Fixture(BaseHTTPRequestHandler):
             data=json.dumps({"choices":[{"message":{"content":"非流式回复"}}]},ensure_ascii=False).encode()
             self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data);return
         self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
+        if self.path.startswith("/heartbeat"):
+            try:
+                for _ in range(40):
+                    self.wfile.write(b": keepalive\n\n");self.wfile.flush();time.sleep(0.02)
+            except (BrokenPipeError,ConnectionResetError):pass
+            return
         for chunk in ("今天","发生什么了？"):
             data=json.dumps({"choices":[{"index":0,"delta":{"content":chunk}}]},ensure_ascii=False).encode()
             self.wfile.write(b"data: "+data+b"\n\n");self.wfile.flush()
@@ -42,6 +48,13 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(r,"今天发生什么了？");self.assertEqual(delta,["今天","发生什么了？"])
             self.assertEqual(len(Fixture.received),1);self.assertEqual(Fixture.received[0][2],"Bearer test-key")
             self.assertEqual(OpenAICompatible(ModelConfig(s.base+"/json","mock","",True)).complete([],""),"非流式回复")
+    def test_heartbeat_does_not_extend_wait_indefinitely(self):
+        with MockServer() as s:
+            cfg=ModelConfig(s.base+"/heartbeat","mock","",True)
+            started=time.monotonic()
+            with self.assertRaisesRegex(ProviderError,"响应等待超时"):
+                OpenAICompatible(cfg).complete([],"",timeout=1,max_wait=.1)
+            self.assertLess(time.monotonic()-started,.8)
     def test_no_consent_no_request(self):
         with MockServer() as s:
             with self.assertRaises(ProviderError):OpenAICompatible(ModelConfig(s.base,"mock")).complete([],"")

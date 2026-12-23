@@ -1,6 +1,6 @@
 """Explicit, session-consented OpenAI-compatible transport. No SDK or secrets on disk."""
 from dataclasses import dataclass,field
-import json, threading, urllib.request, urllib.error
+import json, threading, time, urllib.request, urllib.error
 from urllib.parse import urlsplit
 class ProviderError(RuntimeError): pass
 class Cancelled(RuntimeError): pass
@@ -28,7 +28,7 @@ class OpenAICompatible:
     def __init__(self,config):
         self.config=config
         self.endpoint=config.endpoint()
-    def complete(self,messages,system,*,cancel=None,on_delta=None,stream=True):
+    def complete(self,messages,system,*,cancel=None,on_delta=None,stream=True,timeout=30,max_wait=60):
         if not self.config.consent:raise ProviderError("尚未确认向该 API 发送聊天内容")
         cancel=cancel or threading.Event()
         if cancel.is_set():raise Cancelled()
@@ -47,9 +47,13 @@ class OpenAICompatible:
         # Do not follow redirects (including credential-forwarding redirects).
         opener=urllib.request.build_opener(NoRedirect())
         total=0;parts=[]
+        deadline=time.monotonic()+max_wait
+        def check_wait():
+            if cancel.is_set():raise Cancelled()
+            if time.monotonic()>=deadline:raise ProviderError("模型响应等待超时，请稍后重试。")
         try:
-            with opener.open(request,timeout=30) as response:
-                if cancel.is_set():raise Cancelled()
+            with opener.open(request,timeout=timeout) as response:
+                check_wait()
                 ct=response.headers.get("Content-Type","")
                 if "text/event-stream" not in ct:
                     raw=response.read(1_000_001)
@@ -58,7 +62,7 @@ class OpenAICompatible:
                     if "error" in data:raise ProviderError("模型服务返回错误")
                     text=data["choices"][0]["message"]["content"]
                     if not isinstance(text,str):raise ProviderError("模型未返回文本")
-                    if cancel.is_set():raise Cancelled()
+                    check_wait()
                     if on_delta:on_delta(text)
                     return text
                 event_data=[];done=False
@@ -81,8 +85,9 @@ class OpenAICompatible:
                             if on_delta:on_delta(chunk)
                         if choice.get("finish_reason"):done=True
                 while True:
-                    if cancel.is_set():raise Cancelled()
+                    check_wait()
                     raw=response.readline(65537)
+                    check_wait()
                     if len(raw)>65536:raise ProviderError("模型事件过大")
                     if not raw:break
                     line=raw.decode("utf-8").rstrip("\r\n")
@@ -93,15 +98,18 @@ class OpenAICompatible:
                         event_data.append(line[5:].lstrip(" "))
                         if sum(map(len,event_data))>100_000:raise ProviderError("模型事件过大")
                 process()
-                if cancel.is_set():raise Cancelled()
+                check_wait()
                 if not done:raise ProviderError("流式连接提前中断，未保存残缺回复")
                 return "".join(parts)
         except (Cancelled,ProviderError):raise
         except urllib.error.HTTPError as e:
             # Never echo provider error body, prompts, URL credentials, or API key.
             code=e.code;e.close()
-            raise ProviderError(f"模型服务 HTTP {code}；检查地址、模型名、密钥或余额。") from None
-        except (urllib.error.URLError,TimeoutError,OSError):
+            hints={400:"请求格式错误；检查模型名称与参数。",401:"认证失败；检查 API 密钥是否正确。",402:"账户余额不足；检查 API 账户余额。",403:"访问被拒绝；检查 API 权限。",404:"地址或模型不存在；检查 API 地址和模型名称。",408:"请求超时；检查网络后重试。",422:"参数不受支持；检查模型配置。",429:"请求限流；稍等再试。",500:"模型服务故障；稍后再试。",502:"模型网关故障；稍后再试。",503:"模型服务繁忙；稍后再试。",504:"模型网关超时；稍后再试。"}
+            raise ProviderError(f"模型服务 HTTP {code}："+hints.get(code,"请求失败；检查服务状态。")) from None
+        except TimeoutError:
+            raise ProviderError("模型等待超时，请检查网络或稍后重试。") from None
+        except (urllib.error.URLError,OSError):
             raise ProviderError("模型连接失败或超时，请检查网络或 API 设置。") from None
         except (KeyError,IndexError,TypeError,ValueError,UnicodeError):
             raise ProviderError("模型返回格式不符合兼容接口。") from None
