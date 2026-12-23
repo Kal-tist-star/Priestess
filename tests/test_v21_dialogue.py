@@ -33,6 +33,10 @@ class DialogueTests(unittest.TestCase):
         t=turn("这不扯淡吗",h);a,d=policy(t)
         self.assertIn("不是让你把原话重新措辞",d.instruction)
         self.assertEqual(d.question_limit,0)
+        t=turn("你这不是废话吗",[m("assistant","假设电梯能显示拥挤度，等电梯就方便了",1)])
+        a,d=policy(t);self.assertIn("不责怪",d.instruction)
+        text,flags=quality_filter("那你是想聊点正事，还是随便聊两句",t,d)
+        self.assertIn("empty_topic_handoff",flags);self.assertNotIn("随便聊",text)
         t=turn("我也不知道",[m("assistant","那个接口返回的状态码是什么",1)])
         self.assertNotEqual(policy(t)[1].category,"initiative")
 

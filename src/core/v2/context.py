@@ -89,7 +89,7 @@ def assemble(turn: TurnContext, app: Appraisal, *, metadata=False, decision=None
         import hashlib
         seeds=("日常物品的荒唐设计","虚构小动物的奇怪职业","游戏里的反常规则","生活中不合理的小习惯","假想城市的新发明","一个意外但合理的冷知识式假设")
         idx=int(hashlib.sha256(turn.turn_id.encode()).hexdigest()[:8],16)%len(seeds)
-        prefix+="\n用户把选题交给你：直接引入新话题，具体展开即可，按自然语义决定长短、不复用旧梗。随机选题方向（可自行换）："+seeds[idx]+"；自行创造具体内容，不把想象写成真实经历。"
+        prefix+="\n用户把选题交给你：直接引入新话题，不要先宣布抛话题，直接用一两个短句给出具体内容，像聊天而不是讲段子；不复用旧梗。随机选题方向（可自行换）："+seeds[idx]+"；自行创造具体内容，不把想象写成真实经历。"
     direction=decision.instruction
     if topic_cut(turn.current.text) is not None:direction+='用户明确切换话题，只接其新话题，不复述、联想或追问刚才的事。'
     if len(prefix)+len(direction)+10<=MAX_SYSTEM_CHARS:prefix+='\n对话决策：'+direction

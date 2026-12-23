@@ -32,7 +32,7 @@ _TIME_ATTRIBUTION=re.compile(r"(?:昨天|前天)(?=你(?:还|曾)?(?:说|提|问
 _TARGETED_ABUSE=re.compile(r"你(?:他妈(?:的)?|真是|就是|是个|个|这个|简直是)+.{0,5}(?:废物|傻逼|脑残|垃圾|蠢货|菜逼|没用的东西)|活该你|你(?:就是)?活该")
 _STANCE="不盲从也不为反驳而反驳；观点须有具体理由；不知道就承认，不编造个人经历或事实。"
 _LIGHT_SWITCH=re.compile(r"(?:^|[，。！？!？；;、])\s*(?:对了|话说|另外)(?:[，。：:\s]*).{2,}")
-_EMPTY_INVITATION=re.compile(r"随便(?:聊|扯|说)|聊点(?:啥|什么)|想(?:聊|说|起).{0,10}(?:开口|再说|再聊)|闲着也是闲着|有(?:事|话)说事|不知道聊什么|先(?:安静|这么)待着")
+_EMPTY_INVITATION=re.compile(r"随便(?:聊|扯|说)|聊点(?:啥|什么)|想(?:聊|说|起).{0,10}(?:开口|再说|再聊)|闲着也是闲着|(?:换|让)你(?:来)?(?:抛|挑|找)(?:话题)?|那你(?:是)?想聊点|有(?:事|话)说事|不知道聊什么|先(?:安静|这么)待着")
 _NO_TOPIC=re.compile(r"^(?:我(?:也)?不知道|不知道|没(?:有)?话题|不知道聊(?:啥|什么)|无聊(?:死了)?|没啥好聊的)[。！!？?…~ ]*$")
 _RETORT=re.compile(r"^(?:这不(?:是)?扯淡吗|这不(?:是)?废话吗|你这不(?:是)?(?:扯淡|废话)吗|说了等于没说|你(?:就|这也)会(?:说|聊)这个)[。！!？?…~ ]*$")
 _DISMISS_CHAT=re.compile(r"(?:没事|没什么事|无事)(?:就)?(?:别|不要|不用)(?:来)?(?:找我|烦我|打扰我|拿我当消遣|浪费我时间)|别拿我当消遣|有事说事[，,](?:没事|无事)(?:就)?(?:滚|别)")
@@ -125,7 +125,7 @@ def decide(turn,app):
         if m:boundary_targets.append(m[1])
     initiative=bool(re.search(r"话题你来挑|你(?:来|先|主动)(?:找|挑|说|讲)(?:个|点)?(?:话题|有意思)|别给我出题|自己先讲|别.{0,6}像(?:相亲|采访)",current))
     stalled=(app.mode=="natural" and bool(previous) and bool(_EMPTY_INVITATION.search(previous[-1])) and bool(_NO_TOPIC.fullmatch(current)))
-    retort=(app.mode in {"natural","banter"} and bool(previous) and bool(_EMPTY_INVITATION.search(previous[-1])) and bool(_RETORT.fullmatch(current)))
+    retort=(app.mode in {"natural","banter"} and bool(previous) and bool(_RETORT.fullmatch(current)))
     initiative=initiative or stalled
     question_limit=-1 if informational else 1
     if explicit_opinion and not informational:question_limit=0
@@ -157,8 +157,8 @@ def decide(turn,app):
     if category=="playful":cues.append("接当下梗，用具体类比，允许上一轮玩笑自然结束；不强行换成关心作息。")
     if retort:
         question_limit=0;category="chat"
-        cues.append("反问是在吐槽你上一轮说得空泛，不是让你把原话重新措辞。直接对这个吐槽有反应；可以自嘲或顺势接梗，再给出一个具体的内容，不重述闲着也是闲着。低调侃角色不骂人。")
-    if stalled:cues.append("用户不是在回答事实问题，而是没有话题。别把话题又交还给用户，自己先分享具体有趣的想法；不是又问聊什么，不要默认对方想结束。")
+        cues.append("反问是在吐槽上一轮说得空泛或不合口味，不是让你把原话重新措辞。直接接这个梗，可以承认无聊、轻松反驳或自嘲；像朋友一样接下去，不责怪对方不找话题、不说挨骂，别把球踢回去。低调侃角色不骂人。如果上一轮涉及严肃事实或技术判断，直接回应质疑，承认不确定之处，不用玩笑或转移话题糊弄。")
+    if stalled:cues.append("用户不是在回答事实问题，而是没有话题。别把话题又交还给用户，自己先分享具体有趣的想法；一两句即可，直接讲内容，别用“我先抛个话题”“那我先讲个故事”这种主持人口吻。不是又问聊什么，不要默认对方想结束。")
     if initiative:cues.append("用户邀请你主动抛话题：另起一个全新话题（不要继续分析刚刚的对象），直接说具体有趣的假想、观察角度或独立观点，按内容决定长短，不用问句、不编真实生活经历、不讲没人理你之类的负担。")
     cues.append("第三人笑声或短句不证明具体关系、动机；需要推测时直说是猜测。")
     if _LIGHT_SWITCH.search(current):cues.append("用户转到新对象，围绕新话题接话；不强行把刚才的项目或旧梗串到新事情，也不主动催促。")
@@ -194,6 +194,9 @@ def quality_filter(body,turn,decision):
     # Never transform a quoted/code answer or multiline technical content.
     if "```" in body or len(body)>1600:return body,()
     flags=[];query_count=0;retained=[]
+    if decision.category=="initiative":
+        stripped=re.sub(r"^(?:那|行[，, ])?我(?:就)?先(?:抛|找|来)(?:个|一个|一)(?:(?:新)?话题)?[：:，, ]+","",body)
+        if stripped!=body:body=stripped;flags.append("host_intro")
     prior={_normalized(s) for t in decision.prior_replies for s in re.split(r"[。！？!?；;\n]+",t) if len(_normalized(s))>=6}
     parts=_sentences(body)
     for part in parts:
@@ -209,7 +212,9 @@ def quality_filter(body,turn,decision):
         ungrounded_action=re.search(r"(?:她|他|朋友|对方).{0,6}(吃完|吃过|尝过|喝完|喝过|看完|看过|用过)",s)
         if ungrounded_action and ungrounded_action[1] not in decision.user_grounding and not re.search(r"如果|可能|也许|我猜|假如|假设|要是|听起来",s):
             flags.append("unsupported_third_party_action");continue
-        if (decision.category=="initiative" or _RETORT.fullmatch(turn.current.text.strip()) and decision.prior_replies and _EMPTY_INVITATION.search(decision.prior_replies[-1])) and _EMPTY_INVITATION.search(s) and len(_normalized(s))<=30:
+        if _RETORT.fullmatch(turn.current.text.strip()) and decision.prior_replies and re.search(r"还得挨骂|把球踢过来|你(?:也|都)不.{0,6}(?:找话题|想话题)",s):
+            flags.append("empty_topic_handoff");continue
+        if (decision.category=="initiative" or _RETORT.fullmatch(turn.current.text.strip()) and decision.prior_replies) and _EMPTY_INVITATION.search(s) and len(_normalized(s))<=45:
             flags.append("empty_topic_handoff");continue
         if decision.category not in {"information","feedback"} and _DISMISS_CHAT.search(s) and not re.search(r"不是|不会|不用担心|你以为",s):
             flags.append("dismissive_companion");continue
@@ -223,6 +228,9 @@ def quality_filter(body,turn,decision):
             flags.append("explicit_address_boundary");continue
         if not decision.prior_replies and not _USER_SHARED.search(turn.current.text) and _FALSE_SHARED.search(s):
             flags.append("invented_shared_exchange");continue
+        if decision.category=="listen" and re.search(r"(?:被|就|只|让人).{0,8}一句话.{0,8}(?:打回|否定|退回)|一句话把.{0,10}打回",s) and not re.search(r"一句话|一个字",decision.user_grounding) and not _HYPOTHETICAL.search(s):
+            s=re.sub(r"被一句话打回去","被退回来",s);flags.append("unsupported_specific_reason")
+            if re.search(r"一句话",s):continue
         if decision.category=="listen" and _NO_REASON.search(s) and not any(_NO_REASON.search(x) and not _HYPOTHETICAL.search(x) for x in re.split(r"[。！!；;\n]",decision.user_grounding)) and not _HYPOTHETICAL.search(s):
             flags.append("unsupported_specific_reason");continue
         if _TIME_ATTRIBUTION.search(s) and not re.search(r"昨天|前天",decision.user_grounding):
