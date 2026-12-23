@@ -104,6 +104,11 @@ class ReliableCompanionTests(unittest.TestCase):
         clean,flags=quality_filter("她吃完没跑算给面子了。反正能笑一笑就好。",t,d)
         self.assertIn("unsupported_third_party_action",flags)
         self.assertEqual(clean,"反正能笑一笑就好。")
+    def test_committed_taste_uses_correct_speaker(self):
+        r,calls=self.send("记住：我喜欢吃葡萄")
+        self.assertEqual(calls,0)
+        self.assertEqual(r.text,"记住了，你喜欢吃葡萄。")
+        self.assertEqual(self.w.messages(self.scope)[-1]["content"],r.text)
     def test_partial_receipt_does_not_claim_complete(self):
         from src.core.v2.memory_reply import committed_memory_text
         from src.core.v2.memory_v21 import Item

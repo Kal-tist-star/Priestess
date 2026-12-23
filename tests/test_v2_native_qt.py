@@ -49,6 +49,16 @@ class NativeTests(unittest.TestCase):
     def send(self,text):
         self.gui.input.setPlainText(text);QTest.mouseClick(self.gui.send_btn,Qt.MouseButton.LeftButton)
         self.wait_pred(lambda:self.gui.worker is None)
+    def test_close_cancels_pending_resize_refresh(self):
+        self.gui.resize(920,650);self.app.processEvents()
+        self.assertIsNotNone(self.gui._resize_timer)
+        self.gui._resize_timer.start(140)
+        self.assertTrue(self.gui._resize_timer.isActive())
+        self.gui.force_quit=True;self.gui.close()
+        self.assertFalse(self.gui._resize_timer.isActive())
+        with patch.object(self.w,"messages",wraps=self.w.messages) as read:
+            QTest.qWait(200);self.app.processEvents()
+            self.assertFalse(read.called)
     def test_native_chat_memory_and_theme(self):
         self.assertEqual(self.gui.roles.count(),1)
         self.send("今天有点累");self.assertIn("关心",self.gui.mood.text())

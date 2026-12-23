@@ -4,7 +4,7 @@ Natural chat continues to use the provider. Explicit, bounded memory writes
 and compound typed recall use the data itself, not an LLM assertion.
 """
 import re
-from .memory_semantics import address_detail,routine_detail,query_facets,facet_matches,explicit_mutation
+from .memory_semantics import address_detail,routine_detail,query_facets,facet_matches,explicit_mutation,taste_facet
 from .memory_v21 import preference_detail
 
 def pure_memory_write(text):
@@ -43,7 +43,12 @@ def committed_memory_text(receipts,source,original,planned_count=0):
             return ("行，"+routine.activity+suffix if not routine.period else "行，"+suffix)+"周"+routine.previous_day+"的旧安排已不再作为当前安排。"
         if routine and not routine.active:return "知道啦，这项旧安排停用了。"
         taste=preference_detail(item.text,allow_elliptic=item.kind=="preference")
-        if taste:return "记住了，"+item.text+"。"
+        if taste:
+            facet=taste_facet(item.text)
+            verb="吃" if facet=="food" else "喝" if facet=="drink" else ""
+            # Source first person refers to the user, not the fictional
+            # partner; never turn an acknowledged taste into our own taste.
+            return "记住了，你"+taste[0]+verb+taste[1]+"。"
         return "这条记下了："+parts[0]+"。"
     return "改好了，以这次为准："+"；".join(parts)+"。"
 

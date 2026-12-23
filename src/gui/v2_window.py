@@ -474,10 +474,10 @@ class V2Window(QMainWindow):
         if self.scope:self.refresh_all()
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        if not hasattr(self,"scroll") or not self.scope:return
+        if not hasattr(self,"scroll") or not self.scope or self.closing:return
         if self._resize_timer is None:
             self._resize_timer=QTimer(self);self._resize_timer.setSingleShot(True)
-            self._resize_timer.timeout.connect(lambda:self.refresh_chat() if self.scope and not self.worker else None)
+            self._resize_timer.timeout.connect(lambda:self.refresh_chat() if self.scope and not self.worker and not self.closing and self.isVisible() else None)
         self._resize_timer.start(140)
     def toggle_theme(self):self.apply_theme("dark" if self.colors is LIGHT else "light")
     def toggle_room(self):
@@ -999,7 +999,11 @@ class V2Window(QMainWindow):
         if self.worker:
             self.closing=True;self.worker.stop();event.ignore();self.status.setText("正在安全结束本轮生成…");return
         if self.tray and self.w.option("tray",False) and not self.force_quit:
+            self.closing=False
+            if self._resize_timer:self._resize_timer.stop()
             self.hide();event.ignore();return
+        self.closing=True
+        if self._resize_timer:self._resize_timer.stop()
         self.timer.stop();self.pet.close()
         if self.tts is not None:self.tts.stop()
         if self.tray:self.tray.hide()
