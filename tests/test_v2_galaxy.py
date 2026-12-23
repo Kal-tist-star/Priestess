@@ -3,7 +3,7 @@ import json,os,tempfile,unittest
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 try:
- from PyQt6.QtWidgets import QApplication,QLineEdit,QComboBox,QListWidget,QSlider,QPushButton,QTextEdit
+ from PyQt6.QtWidgets import QApplication,QLineEdit,QComboBox,QListWidget,QSlider,QPushButton,QTextEdit,QLabel
  from PyQt6.QtCore import Qt,QPoint,QTimer
  from PyQt6.QtTest import QTest
  from src.gui.v2_galaxy import GalaxyCanvas,MAX_STARS
@@ -61,6 +61,16 @@ class GalaxyTests(unittest.TestCase):
       try:
        self.assertIsNotNone(dialog)
        canvas=dialog.findChild(GalaxyCanvas);self.assertEqual(len(canvas.records),2)
+       rotate=dialog.findChild(QPushButton,"galaxyRotate");self.assertEqual(rotate.text(),"暂停旋转")
+       yaw=canvas.yaw;QTest.qWait(90);self.assertNotEqual(canvas.yaw,yaw)
+       QTest.mouseClick(rotate,Qt.MouseButton.LeftButton);self.assertEqual(rotate.text(),"开始旋转")
+       tier=dialog.findChild(QComboBox,"galaxyTier");mark=dialog.findChild(QPushButton,"galaxyApplyTier")
+       rows=dialog.findChild(QListWidget,"galaxyRecords")
+       confirmed=next(m for m in canvas.records if m.status=="confirmed")
+       row=next(i for i in range(rows.count()) if rows.item(i).data(Qt.ItemDataRole.UserRole)==confirmed.id)
+       rows.setCurrentRow(row);self.assertTrue(tier.isEnabled())
+       tier.setCurrentIndex(tier.findData("ordinary"));QTest.mouseClick(mark,Qt.MouseButton.LeftButton)
+       self.assertEqual(self.w.memory_tiers(self.s)[confirmed.id],"ordinary")
        search=dialog.findChild(QLineEdit,"galaxySearch");search.setText("咖啡")
        self.app.processEvents();self.assertEqual(len(canvas.records),1);self.assertIn("咖啡",canvas.records[0].text)
        search.clear();kind=dialog.findChild(QComboBox,"galaxyKind");kind.setCurrentIndex(kind.findData("episode"));self.app.processEvents()
@@ -77,7 +87,7 @@ class GalaxyTests(unittest.TestCase):
        slider.setSliderDown(False);self.app.processEvents();self.assertEqual(rows.count(),0)
        slider.setValue(slider.maximum());kind.setCurrentIndex(kind.findData("archive"));self.app.processEvents()
        self.assertTrue(rows.count());rows.setCurrentRow(0)
-       source=dialog.findChild(QPushButton,"galaxySource");self.assertTrue(source.isEnabled())
+       source=dialog.findChild(QPushButton,"galaxySource");self.assertTrue(source.isEnabled());self.assertFalse(tier.isEnabled());self.assertEqual(tier.currentIndex(),-1)
        detail=dialog.findChild(QTextEdit,"galaxyDetail");self.assertIn("只有已确认记忆",detail.toPlainText())
        self.assertTrue(source.isVisibleTo(dialog))
        def close_source():

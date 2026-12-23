@@ -230,6 +230,31 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(self.gui.config.max_tokens,512);self.assertEqual(self.w.option("max_tokens"),512)
             self.assertEqual(self.gui.config.api_key,"synthetic-not-a-real-key")
             self.assertIn("已授权模型",self.gui.model_status.text());confirm.assert_called_once()
+    def test_proactive_ai_separate_consent_and_async_native_tick(self):
+        from datetime import datetime,timedelta
+        from src.core.v2.provider import OpenAICompatible
+        def choose():
+            d=QApplication.activeModalWidget()
+            self.assertIsInstance(d,SettingsDialog)
+            self.assertFalse(d.proactive_ai.isChecked())
+            d.deepseek_preset_btn.click();d.key.setText("synthetic")
+            d.proactive.setChecked(True);d.proactive_ai.setChecked(True)
+            d.quiet1.setValue(0);d.quiet2.setValue(0)
+            d.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+        with patch("src.gui.v2_window.confirm",return_value=True) as approval:
+            QTimer.singleShot(40,choose);self.gui.settings()
+            self.assertEqual(approval.call_count,2);self.assertTrue(self.gui.proactive_ai)
+        now=datetime.now().astimezone()
+        self.gui.service.scheduler.schedule(self.gui.scope,"greeting","今天的日常问候","mock-native",now-timedelta(seconds=1),now+timedelta(hours=1))
+        with patch.object(OpenAICompatible,"complete",return_value="路过打个招呼，今天还顺利吗？") as provider:
+            self.gui.tick()
+            self.wait_pred(lambda:self.gui.proactive_worker is None,8)
+            provider.assert_called_once()
+        msg=self.w.messages(self.gui.scope)[-1]
+        self.assertIn("路过打个招呼",msg["content"])
+        self.assertTrue(json.loads(msg["metadata"])["proactive_model"])
+        self.gui.toggle_proactive();self.assertFalse(self.gui.proactive_ai)
+
     def test_connection_diagnosis_actual_dialog_click(self):
         # Seed private history to prove the independent probe doesn't access it.
         self.send("我喜欢秘密测试饮料")

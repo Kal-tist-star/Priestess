@@ -104,7 +104,10 @@ class HintTextEdit(_InputHint,QTextEdit):
     pass
 
 class Composer(HintPlainTextEdit):
-    submit=pyqtSignal()
+    submit=pyqtSignal();composing=pyqtSignal()
+    def inputMethodEvent(self,e):
+        super().inputMethodEvent(e)
+        if self._preedit:self.composing.emit()
     def keyPressEvent(self,e):
         if self._preedit:
             super().keyPressEvent(e);return
@@ -131,6 +134,19 @@ class ProviderWorker(QThread):
         except Cancelled:self.cancelled.emit()
         except (ProviderError,ValueError) as e:self.error.emit(str(e))
         except Exception:self.error.emit("本轮未完成，聊天记录未写入模型假回复。请检查本地数据库或模型设置。")
+
+class ProactiveWorker(QThread):
+    notice=pyqtSignal(object,str)
+    def __init__(self,service,scopes,config,typing):
+        super().__init__();self.service=service;self.scopes=scopes;self.config=config;self.typing=typing;self.flag=threading.Event()
+    def stop(self):self.flag.set()
+    def run(self):
+        for scope in self.scopes:
+            if self.flag.is_set():return
+            try:
+                text=self.service.proactive_tick(scope,user_typing=self.typing,config=self.config,cancel=self.flag)
+                if text:self.notice.emit(scope,text)
+            except Exception:continue
 
 class LifeWorker(QThread):
     result=pyqtSignal(object)
@@ -420,7 +436,7 @@ class CardDialog(QDialog):
 
 class SettingsDialog(QDialog):
     def __init__(self,parent):
-        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置");self.resize(600,570)
+        super().__init__(parent);self.w=parent.w;self.setWindowTitle("陪伴设置");self.resize(640,690)
         l=QVBoxLayout(self);l.setContentsMargins(20,18,20,16);l.setSpacing(12)
         l.addWidget(label("陪伴设置",19,True));l.addWidget(muted_label("选择你喜欢的交流方式，掌控模型和本地数据。",10))
         tabs=QTabWidget();l.addWidget(tabs,1)
@@ -467,6 +483,9 @@ class SettingsDialog(QDialog):
         tabs.addTab(model,"模型")
         companion=QWidget();cl=QVBoxLayout(companion);cl.setContentsMargins(14,14,14,12);cl.setSpacing(10)
         cl.addWidget(label("陪伴的分寸",14,True));self.proactive=QCheckBox("允许非约定的主动问候与事件回访");self.proactive.setChecked(bool(self.w.option("proactive",False)));cl.addWidget(self.proactive)
+        self.proactive_ai=QCheckBox("允许 AI 生成主动问候（本次运行，额外 API 消耗）");self.proactive_ai.setChecked(parent.proactive_ai);cl.addWidget(self.proactive_ai)
+        self.proactive_ai.setEnabled(self.proactive.isChecked());self.proactive.toggled.connect(self.proactive_ai.setEnabled)
+        cl.addWidget(muted_label("每次最多一次、100 输出 token；遵守下方每日上限和 3 小时间隔。仅发送场景、角色风格和非敏感已确认事件主题，不发送私聊记录。",9))
         cf=QFormLayout();cf.setVerticalSpacing(9);cl.addLayout(cf)
         self.quiet1=QSpinBox();self.quiet1.setRange(0,23);self.quiet1.setValue(int(self.w.option("quiet_start",23)));cf.addRow("勿扰开始（小时）",stepped_control(self.quiet1,"勿扰开始（小时）"))
         self.quiet2=QSpinBox();self.quiet2.setRange(0,23);self.quiet2.setValue(int(self.w.option("quiet_end",8)));cf.addRow("勿扰结束（小时）",stepped_control(self.quiet2,"勿扰结束（小时）"))
@@ -483,7 +502,7 @@ class SettingsDialog(QDialog):
         for title,body in (
             ("独立存储","每个角色和联系人的记忆独立；2.1 使用独立新目录，不会自动覆盖旧版数据库。"),
             ("最少发送","仅在你确认后发送当前消息、必要历史、角色设定与相关已确认记忆；未核实或敏感记忆不会自动召回。"),
-            ("主动陪伴","主动问候使用本地规则，不调用额外 API 或发送至外部聊天应用。"),
+            ("主动陪伴","默认本地规则；单独授权 AI 主动问候才调用当前模型，不发送到外部聊天应用。"),
             ("备份与恢复","可从主界面数据与隐私菜单导出密码加密备份，恢复到新目录。")):
             pl.addWidget(label(title,11,True));pl.addWidget(muted_label(body,10))
         pl.addStretch();tabs.addTab(privacy,"隐私")
@@ -525,8 +544,8 @@ class V2Window(QMainWindow):
     def __init__(self,workspace,assets):
         super().__init__();self.w=workspace;self.assets=assets;self.service=CompanionService(workspace)
         self.demo=True;self.config=None;self.worker=None;self.worker_scope=None;self.preview_text="";self.closing=False;self.force_quit=False;self.tts=None
-        self.life_worker=None;self.next_life_check=0.0;self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
-        self.setWindowTitle("普瑞赛斯 2.1 候选 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
+        self.life_worker=None;self.proactive_worker=None;self.proactive_ai=False;self.next_life_check=0.0;self.scope=None;self.colors=DARK;self._resize_timer=None;self.pet=PetWidget(assets);self.pet.low_motion=bool(self.w.option("reduced_motion",False))
+        self.setWindowTitle("普瑞赛斯 2.1 RC3.1 · 桌面伙伴");self.resize(1440,900);self.setMinimumSize(850,580)
         self._build();self.room.setVisible(bool(self.w.option("room_visible",False)));self.room_toggle.setText("收起小屋" if not self.room.isHidden() else "小屋");self.apply_theme("light" if self.w.option("theme","dark")=="light" else "dark",save=False)
         self.reload_roles()
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(15000)
@@ -542,7 +561,7 @@ class V2Window(QMainWindow):
         root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root);outer.setContentsMargins(12,10,12,12);outer.setSpacing(10)
         hdr=card_frame("topbar");h=QHBoxLayout(hdr);h.setContentsMargins(16,9,14,9);h.setSpacing(10)
         brand=label("◆",20,True);brand.setObjectName("brandMark");h.addWidget(brand)
-        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1",8));h.addLayout(bv)
+        bv=QVBoxLayout();bv.setSpacing(0);bv.addWidget(label("普瑞赛斯",15,True));bv.addWidget(muted_label("PRIESTESS  /  2.1 RC3.1",8));h.addLayout(bv)
         h.addSpacing(18);self.model_status=muted_label("离线演示 · 不联网",10);self.model_status.setObjectName("statusPill");h.addWidget(self.model_status);h.addStretch()
         self.room_toggle=button("小屋",self.toggle_room);self.room_toggle.setToolTip("打开伙伴小屋，查看肖像、模拟状态与快捷记忆管理");h.addWidget(self.room_toggle);entry=button("记忆星海",self.expand_graph);entry.setToolTip("打开独立的记忆观测台");h.addWidget(entry)
         self.theme_btn=button("浅色",self.toggle_theme);h.addWidget(self.theme_btn);h.addWidget(button("设置",self.settings));outer.addWidget(hdr)
@@ -576,7 +595,7 @@ class V2Window(QMainWindow):
         footer=card_frame("composerPanel");fv=QVBoxLayout(footer);fv.setContentsMargins(20,11,20,16);fv.setSpacing(8)
         self.status=muted_label("准备好聊天了",10);fv.addWidget(self.status)
         compose=card_frame("inputCard");cc=QVBoxLayout(compose);cc.setContentsMargins(10,7,10,8);cc.setSpacing(5)
-        self.input=Composer();self.input.setObjectName("composer");self.input.submit.connect(self.send);self.input.setPlaceholderText("跟她说说今天的事……");self.input.setFixedHeight(64);cc.addWidget(self.input)
+        self.input=Composer();self.input.setObjectName("composer");self.input.submit.connect(self.send);self.input.textChanged.connect(self.stop_proactive_if_typing);self.input.composing.connect(self.stop_proactive_if_typing);self.input.setPlaceholderText("跟她说说今天的事……");self.input.setFixedHeight(64);cc.addWidget(self.input)
         tools=QHBoxLayout();tools.addWidget(muted_label("Enter 发送  ·  Shift + Enter 换行",9));tools.addStretch()
         self.stop_btn=button("停止",self.stop);self.stop_btn.setEnabled(False);tools.addWidget(self.stop_btn)
         self.send_btn=button("发送  ↗",self.send);self.send_btn.setObjectName("accent");self.send_btn.setMinimumWidth(94);tools.addWidget(self.send_btn);cc.addLayout(tools);fv.addWidget(compose);v.addWidget(footer)
@@ -808,7 +827,7 @@ class V2Window(QMainWindow):
         controls.addWidget(kinds)
         states=QComboBox();states.setObjectName("galaxyStatus");states.addItem("全部状态","all")
         for k,name in STATUS_LABEL.items():states.addItem(name,k)
-        for k,name in (("important","重要记忆"),("core","核心记忆"),("archive","普通原始记录"),("recalled","最近提供上下文"),("followup_pending","待处理回访"),("followup_closed","已结束回访")):states.addItem(name,k)
+        for k,name in (("ordinary","普通记忆"),("important","重要记忆"),("core","核心记忆"),("archive","普通原始记录"),("recalled","最近提供上下文"),("followup_pending","待处理回访"),("followup_closed","已结束回访")):states.addItem(name,k)
         controls.addWidget(states);lay.addLayout(controls)
         split=QSplitter(Qt.Orientation.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(10);lay.addWidget(split,1)
         graph=GalaxyCanvas(getattr(self,"_chat_pix",QPixmap()),card.name);graph.setObjectName("memoryGalaxy");split.addWidget(graph)
@@ -818,8 +837,10 @@ class V2Window(QMainWindow):
         rl.addWidget(label("记忆详情",13,True));status=label("选择一颗星",10);status.setObjectName("statusPill");status.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred);rl.addWidget(status)
         detail=HintTextEdit();detail.setObjectName("galaxyDetail");detail.setReadOnly(True);detail.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth);detail.setMinimumHeight(104);detail.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored);detail.setPlaceholderText("点击星球或列表查看记录和来源");rl.addWidget(detail,2)
         footer=card_frame("panel");footer_layout=QVBoxLayout(footer);footer_layout.setContentsMargins(9,7,9,7);footer_layout.setSpacing(6)
-        tiers=QComboBox();tiers.addItem("普通记忆","ordinary");tiers.addItem("重要记忆","important");tiers.addItem("核心记忆","core")
-        edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");edit_tier.addWidget(apply_mark);footer_layout.addLayout(edit_tier)
+        tier_hint=muted_label("选择已确认记忆后可以调整层级。",9);tier_hint.setObjectName("galaxyTierHint");footer_layout.addWidget(tier_hint)
+        tiers=QComboBox();tiers.setObjectName("galaxyTier");tiers.addItem("普通记忆","ordinary");tiers.addItem("重要记忆","important");tiers.addItem("核心记忆","core")
+        tiers.setPlaceholderText("尚未选择可标记记忆");tiers.setCurrentIndex(-1)
+        edit_tier=QHBoxLayout();edit_tier.addWidget(tiers,1);apply_mark=button("应用标记");apply_mark.setObjectName("galaxyApplyTier");edit_tier.addWidget(apply_mark);footer_layout.addLayout(edit_tier)
         source_btn=button("查看原始来源");source_btn.setObjectName("galaxySource");source_btn.setEnabled(False);footer_layout.addWidget(source_btn)
         cancel_followup=button("不再回访这件事");cancel_followup.setObjectName("galaxyCancelFollowup");cancel_followup.setEnabled(False);footer_layout.addWidget(cancel_followup)
         details_scroll=QScrollArea();details_scroll.setObjectName("galaxyDetailsScroll");details_scroll.setWidgetResizable(True);details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);details_scroll.setMinimumWidth(330);details_scroll.setWidget(right)
@@ -830,7 +851,7 @@ class V2Window(QMainWindow):
         bottom=QHBoxLayout()
         for text,color in (("● 原始记录","#daeaf8"),("● 重要","#9cf3df"),("● 核心","#f7d999"),("◉ 近期上下文","#c5aefb"),("◌ 未核实","#b6c6e0"),("◌ 待回访","#8fbaff")):
             q=muted_label(text,9);q.setStyleSheet("color:"+ (color if self.colors is DARK else self.colors["muted"])+";font-size:12px;");bottom.addWidget(q)
-        bottom.addStretch();rotate_btn=button("开始旋转");bottom.addWidget(rotate_btn);bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
+        bottom.addStretch();rotate_btn=button("开始旋转");rotate_btn.setObjectName("galaxyRotate");bottom.addWidget(rotate_btn);bottom.addWidget(button("−",lambda:graph.zoom_by(1/1.14)));bottom.addWidget(button("重置视角",graph.reset_view));bottom.addWidget(button("＋",lambda:graph.zoom_by(1.14)));bottom.addWidget(button("关闭",d.accept));lay.addLayout(bottom)
         state={"mems":[],"archive":[],"tiers":{},"recalled":set(),"revision":None,"signature":None,"last_row":None,"selected":None,"filtered":{},"raw_filtered":{},"timeline":[],"followups":{},"followup_enabled":False}
         def replay_index(value=None):
             value=slider.value() if value is None else value
@@ -841,11 +862,11 @@ class V2Window(QMainWindow):
                 raw=state["raw_filtered"][mid];graph.select_archive(mid)
                 status.setText("原始聊天 · "+("用户" if raw["role"]=="user" else "伙伴"))
                 detail.setPlainText(raw["text"]+"\n\n会话："+raw["conversation"]+"\n时间："+raw["timestamp"]+"\n原始记录仅供回看。只有已确认记忆才能标记层级；原始记录没有事件回访。")
-                source_btn.setEnabled(True);tiers.setEnabled(False);apply_mark.setEnabled(False);apply_mark.setToolTip("原始聊天不是已确认记忆，不能直接提升层级。");cancel_followup.setToolTip("原始聊天没有事件回访。");return
+                source_btn.setEnabled(True);tiers.setCurrentIndex(-1);tiers.setEnabled(False);apply_mark.setEnabled(False);tier_hint.setText("原始聊天只能回看，不能直接标记为记忆。");apply_mark.setToolTip("原始聊天不是已确认记忆，不能直接提升层级。");cancel_followup.setToolTip("原始聊天没有事件回访。");return
             m=state["filtered"].get(mid)
             if not m:
                 state["selected"]=None;detail.clear();status.setText("选择一颗星")
-                source_btn.setEnabled(False);tiers.setEnabled(False);apply_mark.setEnabled(False);graph.select(None);return
+                source_btn.setEnabled(False);tiers.setCurrentIndex(-1);tiers.setEnabled(False);apply_mark.setEnabled(False);tier_hint.setText("暂无符合筛选的记忆，切换「全部类型」或新增记忆。");graph.select(None);return
             graph.select(mid);when=m.timestamp
             try:when=datetime.fromisoformat(when).astimezone().strftime("%Y-%m-%d %H:%M")
             except (ValueError,TypeError):pass
@@ -872,7 +893,8 @@ class V2Window(QMainWindow):
                 cancel_followup.setEnabled(m.status=="confirmed" and not m.sensitive and m.event_state=="open" and (not f or fstate in ("pending","queued")))
             detail.setPlainText(m.text+"\n\n记录时间："+when+"\n来源记录："+str(len(m.source_ids))+" 条\n"+context+meta)
             apply_mark.setToolTip("只能标记已确认的非敏感记忆。");cancel_followup.setToolTip("仅可撤销仍有效的事件回访。");source_btn.setEnabled(bool(m.source_ids));editable=m.status=="confirmed" and not m.sensitive
-            tiers.setEnabled(editable);apply_mark.setEnabled(editable);tiers.setCurrentIndex(tiers.findData(tag))
+            tiers.setEnabled(editable);apply_mark.setEnabled(editable);tiers.setCurrentIndex(tiers.findData(tag) if editable else -1)
+            tier_hint.setText("选择层级后点击应用标记。" if editable else "未核实记忆需要先在小屋确认。" if m.status=="unverified" and not m.sensitive else "仅可标记已确认的非敏感记忆。")
         def selected(item):paint_details(item.data(ROLE) if item else None)
         def show_sources():
             mid=state["selected"]
@@ -906,7 +928,7 @@ class V2Window(QMainWindow):
             def mem_match(m):
                 tag=state["tiers"].get(m.id,"ordinary")
                 f=state["followups"].get(m.id,{}).get("state","")
-                return m.id in allowed and (not q or q in m.text.casefold()) and (kind=="all" or kind=="episode" and m.kind=="episode" or memory_group(m)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode or mode==tag or mode=="followup_pending" and f in ("pending","queued") or mode=="followup_closed" and f in ("delivered","cancelled","expired","unknown"))
+                return m.id in allowed and (not q or q in m.text.casefold()) and (kind=="all" or kind=="episode" and m.kind=="episode" or memory_group(m)==kind) and (mode=="all" or (mode=="recalled" and m.id in recent) or m.status==mode or mode==tag and (mode!="ordinary" or m.status=="confirmed") or mode=="followup_pending" and f in ("pending","queued") or mode=="followup_closed" and f in ("delivered","cancelled","expired","unknown"))
             matches=[m for m in state["mems"] if mem_match(m)]
             raw=[m for m in state["archive"] if m["id"] in allowed and kind in ("all","archive") and mode in ("all","archive") and (not q or q in (m["text"]+" "+m["conversation"]).casefold())]
             if preview:
@@ -993,13 +1015,15 @@ class V2Window(QMainWindow):
         def spin():
             if graph._press is None:
                 now=time.monotonic();graph.yaw+=min(.05,now-last_spin[0])*.18;last_spin[0]=now;graph.update()
-            else:orbit.stop();rotate_btn.setText("开始旋转")
+            else:last_spin[0]=time.monotonic()
         orbit.timeout.connect(spin)
         def toggle_orbit():
             if orbit.isActive():orbit.stop();rotate_btn.setText("开始旋转")
             else:last_spin[0]=time.monotonic();orbit.start();rotate_btn.setText("暂停旋转")
         rotate_btn.clicked.connect(toggle_orbit)
         timer=QTimer(d);timer.timeout.connect(refresh);timer.start(1600);refresh(True)
+        if not self.w.option("reduced_motion",False):toggle_orbit()
+        QTimer.singleShot(0,graph.setFocus)
         d.exec();timer.stop();playback_timer.stop();orbit.stop()
     def pick_memory(self,id):
         for i in range(self.memories.count()):
@@ -1099,6 +1123,7 @@ class V2Window(QMainWindow):
         self.send_btn.setEnabled(self.worker is None)
         self.stop_btn.setEnabled(self.worker is not None)
     def settings(self):
+        if self.proactive_worker:self.proactive_worker.stop()
         if self.life_worker:note(self,"探索或反思中","请等待当前后台任务结束后再修改模型设置。");return
         if self.worker:note(self,"正在回复","请等待当前回复结束或先停止回复。");return
         d=SettingsDialog(self)
@@ -1110,6 +1135,9 @@ class V2Window(QMainWindow):
                 config.endpoint()
                 if not confirm(self,"启用模型服务","将当前消息、必要历史、角色设定及相关已确认记忆发送至你填写的 API 地址，可能收费。密钥仅本次运行保留；是否确认？"):return
                 config=replace(config,consent=True)
+            ai=bool(d.proactive.isChecked() and d.proactive_ai.isChecked() and config is not None)
+            if ai and not confirm(self,"AI 主动陪伴授权","每次非约定问候最多调用当前模型一次，100 输出 token，失败也占每日次数；发送场景、角色语言风格与非敏感已确认事件主题，不发送聊天记录或其他记忆，密钥仅用于 API 认证，不进入消息正文。遵守勿扰和频控。本次运行有效。是否开启？"):ai=False
+            self.proactive_ai=ai
             self.demo=d.demo.isChecked();self.config=config
             for k,v in {"endpoint":d.url.text().strip(),"model":d.model.text().strip(),"max_tokens":d.max_tok.value(),"proactive":d.proactive.isChecked(),"quiet_start":d.quiet1.value(),"quiet_end":d.quiet2.value(),"daily_limit":d.cap.value(),"pet":d.pet.isChecked(),"natural_pacing":d.pace.isChecked(),"reduced_motion":d.motion.isChecked(),"tray":d.tray.isChecked(),"voice":d.voice.isChecked()}.items():self.w.set_option(k,v)
             self.pet.low_motion=d.motion.isChecked();self.pet.setVisible(d.pet.isChecked());self.refresh_all()
@@ -1118,10 +1146,14 @@ class V2Window(QMainWindow):
         self.pet.setVisible(not self.pet.isVisible());self.w.set_option("pet",self.pet.isVisible());self.pet_btn.setText("桌宠 · 开启" if self.pet.isVisible() else "桌宠")
     def toggle_proactive(self):
         new=not self.w.option("proactive",False)
-        if new and not confirm(self,"主动陪伴","仅在本地窗口中，根据已确认事件或日常问候低频发消息；不调用 API，不发送到 QQ。是否开启？"):return
+        if new and not confirm(self,"主动陪伴","仅在本地窗口中，根据已确认事件或日常问候低频发消息；默认本地生成，可在陪伴设置单独授权 AI 生成（可能收费）。不发送到 QQ。是否开启？"):return
+        if not new:
+            self.proactive_ai=False
+            if self.proactive_worker:self.proactive_worker.stop()
         self.w.set_option("proactive",new);self.refresh_all()
         if new:self.service.daily_candidate(self.scope)
     def send(self):
+        if self.proactive_worker:self.proactive_worker.stop()
         if self.worker or not self.scope:return
         text=self.input.toPlainText().strip()
         if not text:return
@@ -1165,7 +1197,7 @@ class V2Window(QMainWindow):
         if not self.scope:return
         dlg=LifeDialog(self,self.scope);dlg.exec();self.refresh_all()
     def start_life(self,scope,manual=False):
-        if self.closing or self.life_worker or self.worker:return False
+        if self.closing or self.life_worker or self.worker or self.proactive_worker:return False
         if not self.service.life.settings(scope)[0]:return False
         self.next_life_check=time.monotonic()+120
         self.life_worker=LifeWorker(self.service.life,scope,allow_network=not self.demo,reflection=self.service.reflection,config=self.config if not self.demo else None)
@@ -1188,16 +1220,33 @@ class V2Window(QMainWindow):
         # User appointments belong to their original conversation, even if currently viewing another role.
         with self.w.connect() as db:
             rows=db.execute("SELECT DISTINCT e.conversation_id FROM proactive_events e JOIN characters c ON c.id=e.character_id WHERE e.state='pending' AND c.enabled=1").fetchall()
+        scopes=[]
         for row in rows:
-            try:
-                scope=self.w.scope(row[0])
-                text=self.service.proactive_tick(scope,user_typing=bool(self.input.toPlainText().strip()))
-                if text:
-                    if scope==self.scope:self.refresh_all()
-                    else:self.status.setText(self.w.card(scope.character_id).name+" 发来一条本地消息。")
-                    self.pet.set_state("wave")
-                    if self.tray and not self.isVisible():self.tray.showMessage("普瑞赛斯","你的伙伴发来了一条本地消息",QSystemTrayIcon.MessageIcon.Information,5000)
-            except Exception:continue
+            try:scopes.append(self.w.scope(row[0]))
+            except (KeyError,ValueError):continue
+        if not scopes or self.proactive_worker:return
+        typing=bool(self.input.toPlainText().strip() or self.input._preedit)
+        cfg=self.config if self.proactive_ai and not self.demo and not self.life_worker else None
+        if cfg is not None:
+            self.proactive_worker=ProactiveWorker(self.service,scopes,cfg,typing)
+            self.proactive_worker.notice.connect(self.proactive_notice);self.proactive_worker.finished.connect(self.proactive_finished);self.proactive_worker.start()
+        else:
+            for scope in scopes:
+                try:
+                    text=self.service.proactive_tick(scope,user_typing=typing)
+                    if text:self.proactive_notice(scope,text)
+                except Exception:continue
+    def stop_proactive_if_typing(self):
+        if self.proactive_worker and (self.input.toPlainText().strip() or self.input._preedit):self.proactive_worker.stop()
+    def proactive_notice(self,scope,text):
+        if self.closing:return
+        if scope==self.scope:self.refresh_all()
+        else:self.status.setText(self.w.card(scope.character_id).name+" 发来一条本地消息。")
+        self.pet.set_state("wave")
+        if self.tray and not self.isVisible():self.tray.showMessage("普瑞赛斯","你的伙伴发来了一条本地消息",QSystemTrayIcon.MessageIcon.Information,5000)
+    def proactive_finished(self):
+        if self.proactive_worker:self.proactive_worker.deleteLater();self.proactive_worker=None
+        if self.closing:self.close()
     def import_legacy(self):
         if self.worker:note(self,"生成中","请先停止当前生成。");return
         path,_=QFileDialog.getOpenFileName(self,"选择已备份的旧版 SQLite 副本","","SQLite (*.db *.sqlite *.sqlite3)")
@@ -1239,6 +1288,8 @@ class V2Window(QMainWindow):
             self.closing=False
             if self._resize_timer:self._resize_timer.stop()
             self.hide();event.ignore();return
+        if self.proactive_worker:
+            self.closing=True;self.proactive_worker.stop();event.ignore();self.status.setText("正在安全结束主动陪伴…");return
         if self.life_worker:
             self.closing=True;self.life_worker.stop();event.ignore();self.status.setText("正在安全结束探索…");return
         self.closing=True

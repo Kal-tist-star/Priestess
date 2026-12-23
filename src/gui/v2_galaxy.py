@@ -37,7 +37,7 @@ class GalaxyCanvas(QWidget):
         self.records=[];self.displayed=[];self.recalled=set();self.selected_id=None;self.tiers={};self.followups=set();self.archive=[];self.raw_points={};self.archive_selected=None;self._archive_hit=[];self._archive_layout=[]
         self.yaw=-.13;self.pitch=.14;self.zoom=1.;self.points={};self._hit=[];self._label_hits=[];self._press=None;self._last=None;self._dragged=False
         rng=random.Random(4208)
-        self.stars=[(rng.random(),rng.random(),rng.uniform(.35,1.4),rng.randint(32,160)) for _ in range(170)]
+        self.stars=[(rng.random(),rng.random(),rng.uniform(.35,1.4),rng.randint(32,160)) for _ in range(290)]
         self._background=None;self._background_key=None;self._portrait_cache=None;self._portrait_key=None
         self._raw_cache={};self._replay_ids=None;self._layout_key=None;self._layout_cache=None
     def set_records(self,records,recalled=(),tiers=None,followups=()):
@@ -123,11 +123,28 @@ class GalaxyCanvas(QWidget):
         if self._background_key!=key:
             dpr=key[2];bg=QPixmap(max(1,int(w*dpr)),max(1,int(h*dpr)));bg.setDevicePixelRatio(dpr)
             bp=QPainter(bg);bp.setRenderHint(QPainter.RenderHint.Antialiasing)
-            grad=QLinearGradient(rect.topLeft(),rect.bottomRight());grad.setColorAt(0,QColor("#071022"));grad.setColorAt(.53,QColor("#080b1b"));grad.setColorAt(1,QColor("#150e29"));bp.fillRect(rect,QBrush(grad))
-            for x,y,r,c,a in ((.23,.66,.54,"#214a91",105),(.72,.36,.43,"#51358d",97),(.58,.83,.39,"#236b83",60),(.15,.18,.31,"#2c3f80",65)):
-                self._glow(bp,QPointF(w*x,h*y),max(w,h)*r,c,a)
+            # Cached deep-space field: nearly black void, sparse warm/cool
+            # stars and irregular cloud wisps rather than a flat violet wash.
+            bp.fillRect(rect,QColor("#020409"))
+            rng=random.Random(1914)
+            span=min(w,h)
+            for i in range(62):
+                x=rng.uniform(-.08,1.08)
+                y=.81-.65*x+rng.gauss(0,.095)
+                radius=span*rng.uniform(.08,.25)
+                color=rng.choice(("#214351","#26324e","#512c42","#5a3b2c","#263b5a"))
+                self._glow(bp,QPointF(w*x,h*y),radius,color,rng.randint(10,34))
             for sx,sy,r,alpha in self.stars:
-                pos=QPointF(sx*w,sy*h);bp.setBrush(self._color("#c8d9ff",alpha));bp.setPen(Qt.PenStyle.NoPen);bp.drawEllipse(pos,r,r)
+                pos=QPointF(sx*w,sy*h);bp.setBrush(self._color(rng.choice(("#c7d9ff","#f7e4c1","#e9f4ff","#b9bcd1")),min(180,alpha)));bp.setPen(Qt.PenStyle.NoPen)
+                bp.drawEllipse(pos,r*.65,r*.65)
+            # Milky-Way-like faint star dust; these are decorative, not selectable.
+            for i in range(920):
+                x=rng.uniform(0,1);y=.81-.65*x+rng.gauss(0,.115)
+                if 0<=y<=1:
+                    bp.setPen(QPen(self._color("#e1dbd3",rng.randint(18,82)),rng.uniform(.4,.9)));bp.drawPoint(QPointF(x*w,y*h))
+            for x,y,tint in ((.13,.25,"#e8eaff"),(.82,.23,"#e7cba4"),(.66,.76,"#c0d9ff"),(.31,.66,"#fff0d1"),(.9,.61,"#d7e1ff")):
+                pt=QPointF(w*x,h*y);self._glow(bp,pt,span*.021,tint,68);bp.setPen(QPen(self._color(tint,180),1))
+                bp.drawLine(pt-QPointF(4,0),pt+QPointF(4,0));bp.drawLine(pt-QPointF(0,4),pt+QPointF(0,4));bp.setBrush(QColor(tint));bp.drawEllipse(pt,1.5,1.5)
             bp.end();self._background=bg;self._background_key=key
         p.drawPixmap(0,0,self._background)
         replay=self._replay_ids
@@ -145,10 +162,19 @@ class GalaxyCanvas(QWidget):
         if self.archive_selected in self.raw_points:
             x,y=self.raw_points[self.archive_selected];pt=QPointF(x,y);self._glow(p,pt,17,"#c6b2ff",115);p.setPen(QPen(QColor("#d7c7ff"),1.2));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(pt,8,8)
         center,_,_=self._project((0,0,0))
-        orbit_color=self._color("#a9a7e1",38);p.setPen(QPen(orbit_color,1));p.setBrush(Qt.BrushStyle.NoBrush)
+        orbit_color=self._color("#a8bbd3",46);p.setPen(QPen(orbit_color,1));p.setBrush(Qt.BrushStyle.NoBrush)
         size=min(w/820,h/590)*self.zoom
-        for rr in (88,160,260):
-            p.drawEllipse(center,rr*size,rr*.56*size)
+        # Slow ring precession and faint orbiting dust are visible even
+        # before a role has any data. They never enter hit tests or counts.
+        p.save();p.translate(center);p.rotate(13*math.sin(self.yaw*.8))
+        for j,rr in enumerate((88,160,260)):
+            aspect=.42+.12*math.sin(self.yaw*.9+j*.65)
+            p.setPen(QPen(orbit_color,1));p.setBrush(Qt.BrushStyle.NoBrush);p.drawEllipse(QPointF(0,0),rr*size,rr*aspect*size)
+            for i in range(4):
+                angle=self.yaw*(1.2-j*.15)+i*math.pi/2+j*.8
+                dot=QPointF(math.cos(angle)*rr*size,math.sin(angle)*rr*aspect*size)
+                p.setPen(Qt.PenStyle.NoPen);p.setBrush(self._color("#a6b7cf",62));p.drawEllipse(dot,1.2,1.2)
+        p.restore()
         anchors,nodes=self._layout();anchorpoints={k:self._project(x)[0] for k,x in anchors.items()}
         projected=[]
         self.points={}
@@ -164,8 +190,8 @@ class GalaxyCanvas(QWidget):
             p.setPen(QPen(self._color(c,opacity),1.2 if opacity>100 else .8))
             p.drawLine(center if m.id in self.recalled or self.tier(m)=="core" else anchorpoints[k],pt)
         # Core, with the existing original portrait rather than a borrowed fish asset.
-        core_r=max(29,57*size);self._glow(p,center,core_r*2.6,"#739bff",105)
-        sphere=QRadialGradient(center-QPointF(core_r*.25,core_r*.3),core_r*1.5);sphere.setColorAt(0,QColor("#526dba"));sphere.setColorAt(.5,QColor("#252b58"));sphere.setColorAt(1,QColor("#101429"));p.setBrush(QBrush(sphere));p.setPen(QPen(self._color("#b5ceff",205),1.5));p.drawEllipse(center,core_r,core_r)
+        core_r=max(29,57*size);self._glow(p,center,core_r*2.1,"#7c9baa",48)
+        sphere=QRadialGradient(center-QPointF(core_r*.25,core_r*.3),core_r*1.5);sphere.setColorAt(0,QColor("#32434f"));sphere.setColorAt(.5,QColor("#182731"));sphere.setColorAt(1,QColor("#090e17"));p.setBrush(QBrush(sphere));p.setPen(QPen(self._color("#bdceda",170),1.5));p.drawEllipse(center,core_r,core_r)
         p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(self._color("#c4b2ff",100),1));p.drawEllipse(center,core_r+7,core_r+7)
         if not self.portrait.isNull():
             pkey=(int(core_r*1.48),int(core_r*1.66),self.portrait.cacheKey());

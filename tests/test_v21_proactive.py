@@ -28,6 +28,41 @@ class P3(unittest.TestCase):
     def state(self,mid,scope=None):
         return projection(self.w,scope or self.s).get(mid,{}).get("state")
     def enable(self):self.w.set_option("proactive",True)
+    def test_model_assisted_proactive_is_separately_opt_in_and_bounded(self):
+        from src.core.v2.provider import ModelConfig,OpenAICompatible,ProviderError
+        cfg=ModelConfig("https://example.invalid/v1","test","synthetic",True)
+        self.enable()
+        sched=self.svc.scheduler
+        eid=sched.schedule(self.s,"greeting","今天的日常问候","fixture-1",self.now,self.now+timedelta(hours=10))
+        with patch.object(OpenAICompatible,"complete",return_value="过来打个招呼，今天有什么好玩的没？") as call:
+            self.assertIsNone(self.svc.proactive_tick(self.s,at=self.now,user_typing=True,config=cfg))
+            call.assert_not_called()
+            self.assertIn("打个招呼",self.svc.proactive_tick(self.s,at=self.now,config=cfg))
+            call.assert_called_once()
+            args=call.call_args.args;self.assertNotIn("synthetic",str(args))
+            self.assertIn("一对一私聊",args[1])
+            self.assertEqual(call.call_args.kwargs["max_wait"],12)
+            self.assertIsNone(self.svc.proactive_tick(self.s,at=self.now+timedelta(minutes=1),config=cfg))
+        other=sched.schedule(self.s,"greeting","今天的日常问候","fixture-2",self.now,self.now+timedelta(hours=10))
+        with patch.object(OpenAICompatible,"complete",side_effect=ProviderError("synthetic failure")) as call:
+            self.assertIsNotNone(self.svc.proactive_tick(self.s,at=self.now+timedelta(hours=4),config=cfg));call.assert_called_once()
+        with self.w.connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM v21_proactive_model_budget").fetchone()[0],2)
+        sched.schedule(self.s,"greeting","今天的日常问候","fixture-3",self.now,self.now+timedelta(hours=11))
+        with patch.object(OpenAICompatible,"complete") as call:
+            self.assertIsNone(self.svc.proactive_tick(self.s,at=self.now+timedelta(hours=8),config=cfg));call.assert_not_called()
+
+    def test_proactive_no_model_for_explicit_reminder_or_local_default(self):
+        from src.core.v2.provider import ModelConfig,OpenAICompatible
+        cfg=ModelConfig("https://example.invalid/v1","test","synthetic",True)
+        self.enable()
+        sch=self.svc.scheduler
+        sch.schedule(self.s,"appointment","测试约定","fixture-reminder",self.now,self.now+timedelta(hours=1),explicit=True)
+        with patch.object(OpenAICompatible,"complete") as call:
+            self.assertIn("测试约定",self.svc.proactive_tick(self.s,at=self.now,config=cfg))
+            sch.schedule(self.s,"greeting","今天的日常问候","fixture-local",self.now,self.now+timedelta(hours=1))
+            self.assertIsNotNone(self.svc.proactive_tick(self.s,at=self.now))
+            call.assert_not_called()
+
     def test_default_off_then_optin(self):
         m=self.plan();self.assertIsNone(self.state(m.id));self.assertIsNone(self.svc.proactive_tick(self.s,at=self.due))
         self.enable()

@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS v2_redactions(
  PRIMARY KEY(character_id,contact_id,source_id,phrase_hash));
 CREATE TABLE IF NOT EXISTS v2_character_events(character_id TEXT NOT NULL,day_slot TEXT NOT NULL,activity TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(character_id,day_slot));
 CREATE TABLE IF NOT EXISTS v2_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v21_proactive_model_budget(event_id TEXT PRIMARY KEY,attempted_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS v21_proactive_attempt_time ON v21_proactive_model_budget(attempted_at);
 CREATE TABLE IF NOT EXISTS v2_memory_tiers(
  memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
  character_id TEXT NOT NULL,contact_id TEXT NOT NULL,
@@ -561,7 +563,21 @@ class Workspace(ShadowStore):
             db.execute("UPDATE v2_fact_index SET memory_id=? WHERE character_id=? AND contact_id=? AND memory_id=?",(new_id,scope.character_id,scope.contact_id,old_id))
             self._event(db,scope,old_id,"supersede");self._event(db,scope,new_id,"confirm_correction")
         if getattr(self,"_embedding",None):self._embedding.discard(scope,old_id)
-    def append_proactive(self,scope,event_id,text,*,at=None):
+    def reserve_proactive_model(self,scope,event_id,at,maximum_daily):
+        """App-wide attempt quota, even on failure/cancel and role deletion."""
+        from datetime import timedelta
+        if maximum_daily<=0:return False
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE");self._must_scope(db,scope)
+            event=db.execute("SELECT explicit,state FROM proactive_events WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=?",(event_id,scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
+            enabled=db.execute("SELECT value FROM v2_settings WHERE key='proactive'").fetchone()
+            if not event or event["explicit"] or event["state"]!="queued" or not enabled or json.loads(enabled[0]) is not True:return False
+            floor=(at.date()-timedelta(days=2)).isoformat()
+            attempts=db.execute("SELECT attempted_at FROM v21_proactive_model_budget WHERE attempted_at>=?",(floor,)).fetchall()
+            if sum(datetime.fromisoformat(r[0]).astimezone(at.tzinfo).date()==at.date() for r in attempts)>=maximum_daily:return False
+            if any(at-datetime.fromisoformat(r[0])<timedelta(minutes=180) for r in attempts):return False
+            return bool(db.execute("INSERT OR IGNORE INTO v21_proactive_model_budget VALUES(?,?)",(event_id,at.isoformat())).rowcount)
+    def append_proactive(self,scope,event_id,text,*,at=None,model_generated=False):
         # Idempotent local chat message; never external send.
         from .event_followups import KIND, valid_claim
         at=at or datetime.now().astimezone();stamp=at.isoformat()
@@ -570,6 +586,11 @@ class Workspace(ShadowStore):
             r=db.execute("SELECT * FROM proactive_events WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",
                          (event_id,scope.character_id,scope.contact_id,scope.conversation_id)).fetchone()
             if r is None:return False
+            if not r["explicit"]:
+                enabled=db.execute("SELECT value FROM v2_settings WHERE key='proactive'").fetchone()
+                running=db.execute("SELECT 1 FROM v2_turns WHERE conversation_id=? AND status='running'",(scope.conversation_id,)).fetchone()
+                if not enabled or json.loads(enabled[0]) is not True or running:
+                    db.execute("UPDATE proactive_events SET state='unknown',updated_at=? WHERE id=?",(stamp,event_id));return False
             if at>=datetime.fromisoformat(r["expires_at"]):
                 db.execute("UPDATE proactive_events SET state='expired',updated_at=? WHERE id=?",(stamp,event_id));return False
             if r["kind"]==KIND:
@@ -586,7 +607,7 @@ class Workspace(ShadowStore):
                 if entry is None or not enabled or json.loads(enabled[0]) is not True:
                     db.execute("UPDATE proactive_events SET state='cancelled',topic='',updated_at=? WHERE id=?",(stamp,event_id));return False
                 life_source=r["source_id"];text=share_text(entry,spontaneous=True)
-            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,stamp,json.dumps({"proactive":True,"event_id":event_id,"memory_source_id":r["source_id"] if r["kind"]==KIND else "","life_source_id":life_source})))
+            cur=db.execute("INSERT OR IGNORE INTO v2_messages VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),scope.conversation_id,scope.character_id,scope.contact_id,"proactive:"+event_id,"assistant",text,stamp,json.dumps({"proactive":True,"proactive_model":bool(model_generated),"event_id":event_id,"memory_source_id":r["source_id"] if r["kind"]==KIND else "","life_source_id":life_source})))
             db.execute("UPDATE proactive_events SET state='delivered',updated_at=? WHERE id=? AND character_id=? AND contact_id=? AND conversation_id=? AND state='queued'",(stamp,event_id,scope.character_id,scope.contact_id,scope.conversation_id))
             return cur.rowcount==1
     def backup(self,path):
