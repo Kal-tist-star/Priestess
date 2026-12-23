@@ -15,10 +15,10 @@ _QUESTION=re.compile(r"[？?]|(?:吗|么)(?:[，,。！!；;\s]|$)|(?:呢|有没
 _SHORT=re.compile(r"^(?:哈哈+|嘿嘿+|嗯+|哦+|好吧|行吧|好|笑死[了]?|懂了|谢谢|是吗|算了)[。！!…~ ]*$")
 _DISMISS=re.compile(r"^(?:算了|算啦|那算了|不弄了)[。!！…~ ]*$")
 _FEEDBACK=re.compile(r"你(?:怎么|为什么|咋|总是|老是|又|别|不要|能不能别).{0,12}(?:追问|问我|问个不停|问这|问问题|提醒我睡|说我熬夜|提作息|像客服|骂我|挖苦我|嘴臭)|(?:别|不要)(?:总是|老是|一直)(?:问|安慰|说教|劝)")
-_LISTEN_EXPLICIT=re.compile(r"(?:就是想|只是想|只想)(?:吐槽|聊聊|说两句)|(?:并不需要|不需要|不想听|不用)(?:你|给我)?(?:给)?建议")
+_LISTEN_EXPLICIT=re.compile(r"(?:就是想|只是想|只想)(?:吐槽|聊聊|说两句)|(?:并不需要|不需要|不想听|不用|别)(?:你|给我)?(?:给)?建议")
 _FALSE_SHARED=re.compile(r"刚才(?:是)?我(?:嘴欠|多嘴|说错|叫错|不该|没注意|误会|说多了|问多了)")
 _USER_SHARED=re.compile(r"刚才|上次|之前|你(?:说|叫|喊|提|骂)|你刚")
-_OPINION=re.compile(r"你(?:怎么看|觉得|认为|赞不赞同|同意吗|说实话)|(?:说说|讲讲)你的(?:看法|观点)")
+_OPINION=re.compile(r"你(?:怎么看|觉得|认为|赞不赞同|同意吗|(?:倒是|就|直接)?说实话)|别(?:总|老|一直)?顺着我|(?:说说|讲讲)你的(?:看法|观点)")
 _WEAK=re.compile(r"^我(?:现在|今天|最近)?(?:白忙活|折腾半天|忙了半天|啥也没做成|不太想干了|提不起劲|觉得自己.{0,6}不行)")
 _TIME_QUERY=re.compile(r"几点|几号|星期几|周几|什么时间|现在.{0,3}时间|具体.{0,2}时间|多久|钟点")
 _SLEEP=re.compile(r"熬夜|作息|早睡|早起|睡觉|不睡|睡不着|起床|晚安|该睡|去睡|睡了|睡吧|凌晨|大半夜|半夜|几点.{0,3}睡|(?:早|晚上|半夜)?[一二三四五六七八九十两\d]+点(?:多|半)?还")
@@ -80,6 +80,8 @@ def refine(turn, app):
         return replace(app,mood="unknown",confidence="high",intent="listen",mode="listen",reason="explicitly requests listening without advice")
     if _FEEDBACK.search(text) and not re.search(r"^我(?:的)?(?:朋友|同学)|[「『“]",text):
         return replace(app,mood="unknown",confidence="high",intent="correction",mode="acknowledge",reason="explicit feedback on interaction",pet="idle")
+    if app.mode=="natural" and re.search(r"^(?:我(?!的?(?:朋友|同学|同事|家人|室友)).{0,35}|我(?:的)?(?:朋友|同学|同事)说我.{0,30}[，,]|)(?:感觉|觉得|心里)(?:有点|很|挺|特别)?(?:沮丧|失落|憋屈)",text) and not re.search(r"[「『“]",text):
+        return replace(app,mood="possibly_low",confidence="low",intent="share",mode="gentle_check",reason="explicit self-described discouragement",pet="concerned")
     if app.mode=="natural" and _WEAK.search(text):
         return replace(app,mood="possibly_low",confidence="low",intent="share",mode="gentle_check",reason="concrete low-confidence personal setback",pet="concerned")
     if _DISMISS.fullmatch(text) and app.mode=="natural":
@@ -120,6 +122,7 @@ def decide(turn,app):
         if m:boundary_targets.append(m[1])
     initiative=bool(re.search(r"话题你来挑|你(?:来|先|主动)(?:找|挑|说|讲)(?:个|点)?(?:话题|有意思)|别给我出题|自己先讲|别.{0,6}像(?:相亲|采访)",current))
     question_limit=-1 if informational else 1
+    if explicit_opinion and not informational:question_limit=0
     if initiative and not informational:
         question_limit=0
         category="initiative"

@@ -22,7 +22,6 @@ EXAMPLES = (
     Example("chat", r"猫|狗|鸟|植物|花|薄荷", "捡到一片长得像爱心的叶子", "大自然偶尔也挺会做图标的"),
     Example("chat", r"没事|瞎聊|无聊|随便聊|不知道聊", "没有事，就是来晃一圈", "那就晃呗，又不用交聊天报告"),
     Example("opinion", r"怎么看|觉得|同意|说实话|观点|认为", "做界面用很多特效是不是更高级", "不见得\n动画要是挡着我点按钮，再贵也像弹窗广告"),
-    Example("initiative", r"你来找|话题你|你先讲|你先说|主动|别给我出题|你来挑", "别采访我，你讲个新鲜的", "假如图书馆给每本书发工资，工具书肯定第一个抗议\n天天被翻还不给加班费"),
     Example("care", r"白忙活|被退回|失败|难过|累|委屈|撑不住", "一下午画的东西全得重来", "最烦的就是这种明明干了活却像归零的感觉\n先不琢磨怎么补救了"),
     Example("care", r"陪|听|不想说|别问", "别问了，陪我坐一会", "行\n不用非得找话说"),
     Example("tease", r"水平|菜|反驳|嘴硬|互怼|嘴臭", "你嘴这么硬干嘛", "你还好意思说，自己拿着个喇叭过来投诉噪音"),
@@ -43,7 +42,7 @@ def select(turn, app, decision):
     if app.mode in _CARE:kind="care"
     elif app.mode=="celebrate":kind="celebrate"
     elif decision.category=="opinion":kind="opinion"
-    elif decision.category=="initiative":kind="initiative"
+    elif decision.category=="initiative":return None  # Never hand the model an entire joke to copy.
     elif decision.spicy or app.mode=="banter":
         if turn.card.teasing<50 or style_refused(turn):return None
         kind="tease"
@@ -61,6 +60,7 @@ def select(turn, app, decision):
     return max(scored,key=lambda p:p[0])[1] if scored else None
 
 def illustration(turn,app,decision,legacy=""):
+    if decision.category=="initiative":return ""
     e=select(turn,app,decision)
     # Keep established targeted roast and relationship examples when appropriate;
     # use new examples for previously unrepresented ordinary chat.
