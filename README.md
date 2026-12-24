@@ -8,15 +8,15 @@ A lightweight desktop AI companion with independent personas, traceable memories
 
 `Python 3.12+` · `PyQt6` · `SQLite` · `OpenAI-compatible API`
 
-[**查看 2.1 RC7 源码**](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2.1-companion) · [快速运行](#快速运行) · [体验与验证](#体验与验证) · [历史版本](#版本与范围)
+[**查看 2.1 RC8 源码**](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2.1-companion) · [快速运行](#快速运行) · [体验与验证](#体验与验证) · [历史版本](#版本与范围)
 
 </div>
 
-> **当前状态：2.1 RC7 候选版（2026-12-24）。** 最新候选代码位于 `rebuild/v2.1-companion` 分支，见 [RC7 最终修订](https://github.com/Kal-tist-star/Priestess/commit/8877cf67941e4a43b2efa83f7035a0cdc35b0f20)；`main` 保留历史代码和项目展示入口。Windows 便携包已做私人测试，未公开分发；长期真实用户体验、素材公开分发许可仍待验证。
+> **当前状态：2.1 RC8 候选版（2026-12-25）。** 最新候选代码位于 `rebuild/v2.1-companion` 分支，见 [RC8 修订](https://github.com/Kal-tist-star/Priestess/commit/500328729fd5fd899cf139f9d5f2bd9a04479c45)；`main` 保留历史代码和项目展示入口。Windows 便携包已通过私人回归和启动测试，未公开分发；长期真实用户体验、素材公开分发许可仍待验证。
 
 ![普瑞赛斯 2.1 Windows 原生首次启动截图](https://raw.githubusercontent.com/Kal-tist-star/Priestess/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/v21-p4-windows-preview.jpg)
 
-<p align="center"><sub>2.1 P4 阶段 Windows x64 便携候选原生 Qt 离屏实测 · 合成离线演示 · 非 RC7 最新截图</sub></p>
+<p align="center"><sub>2.1 P4 阶段 Windows x64 便携候选原生 Qt 离屏实测 · 合成离线演示 · 非 RC8 最新截图</sub></p>
 
 ## 为什么做这个项目？
 
@@ -69,7 +69,7 @@ A lightweight desktop AI companion with independent personas, traceable memories
 
 ![新会话欢迎页](https://raw.githubusercontent.com/Kal-tist-star/Priestess/c763afdd2c31570bf6ee6d0aba751541bb18f6fb/docs/desktop-v2-empty.png)
 
-以上均为 **2.0 历史原生 Qt 截图**，不是 2.1 RC7 截图或用户私人聊天。
+以上均为 **2.0 历史原生 Qt 截图**，不是 2.1 RC8 截图或用户私人聊天。
 
 </details>
 
@@ -82,15 +82,16 @@ A lightweight desktop AI companion with independent personas, traceable memories
 | 同类追问反复出现、用户换题仍被拉回旧话题 | 区分回合策略与角色语气；明确换题时隔离旧主题，只在特定必要条件下允许一次有界修复 | [RC6 对话实测与修复](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC6-CONVERSATION.md)、[RC7 迭代](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC7-CONVERSATION.md) |
 | 角色过度顺从、互怼啰嗦、倾诉变成诊断 | 保留有根据的独立观点；短玩笑简短具体；未求助的具体挫折先倾听而非安排复盘 | [人格校准](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-PERSONA-RC31.md)、[RC5 立场规则](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC5-STANCE.md)、[RC7 实测后热修](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC7-CONVERSATION.md) |
 | 纠正偏好后仍召回旧事实、模型说“记住了”与落盘不一致 | 类型化记忆、来源绑定、原子提交及实际回执；区分偏好、事件和虚构角色设定 | [可信记忆设计](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-MEMORY-P1.md)、[对话可靠性重构](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-DIALOGUE-RELIABILITY.md) |
+| 已纠正偏好再次改变却可能召回旧值；无依据揣测或闲聊反复说明感官限制 | 按真实话语来源时间比较、拒绝重放旧来源；减少凭聊天长短判断低落，保留能力直接提问与不确定表达 | [RC8 修复与专项用例](https://github.com/Kal-tist-star/Priestess/blob/500328729fd5fd899cf139f9d5f2bd9a04479c45/docs/V21-RC8-GROUNDING.md) |
 | 仅展示聊天截图无法证明稳定性 | 增加真实 API、Qt 用户入口、模拟网络、取消与失败、Windows 打包和缩放专项验证，持续回放可复现问题 | [真实模型评测方法](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-LIVE-DIAGNOSTICS.md)、[桌面响应式布局](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC4-RESPONSIVE.md) |
 
 ### 测试证据与边界
 
 | 验证项 | 公开记录 |
 | --- | --- |
-| 真实模型与自然对话 | **RC7 一轮真实复测 27 次请求均成功**；仍发现一次换题残片，随后增加有界修复和专项回放，没有追加真实付费调用。接口成功不等于回复质量或用户满意度 100%。[记录](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC7-CONVERSATION.md) |
+| 真实模型与自然对话 | **RC8 定向真实复测 14/14 请求成功**，合成输入的 Windows 原生界面旅程共 13 条聊天回复（含 1 条离线），另有连接测试与主动问候；偏好再次纠正后只召回最新值、两角色数据隔离。曾出现对挫折准备过程的猜测和过渡话题稍生硬，不能据此宣布达到真人水平。 [RC8 设计与专项回放](https://github.com/Kal-tist-star/Priestess/blob/500328729fd5fd899cf139f9d5f2bd9a04479c45/docs/V21-RC8-GROUNDING.md) |
 | 记忆与对话场景 | 100 个合成评测场景蓝图（70 开发 / 30 留出），覆盖偏好、时间、纠错、边界等；不等于全部已做真实模型评测。[场景与方法](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-MEMORY-P1.md) |
-| Windows 便携测试 | 2.1 **P4 较早候选** 171/171 自动测试通过，三次独立目录启动、约 5 分钟空闲采样、正常退出、SQLite 完整性和重复启动保护验证通过；不是最终 RC7 测试计数。[P4 验收](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-P4-WINDOWS.md) |
+| Windows 便携测试 | **RC8 301/301 回归通过，另有 12/12 缩放（100%、125%、150%）通过**；便携 EXE 隔离首启、SQLite 完整性、ZIP 校验成功。为未签名私人测试包，不公开分发。历史 [P4 验收](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-P4-WINDOWS.md)另见。 |
 | 布局与数据规模 | RC4 逻辑布局模拟覆盖多尺寸与缩放，并复验 Windows 小数缩放；P3 对 100 / 1,000 / 10,000 条合成数据做星海查询与渲染抽样（限量渲染，不同时绘制全部记录）。[RC4](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC4-RESPONSIVE.md) · [P3](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-PROACTIVE-P3.md) |
 | 多模态 | 图像请求、未授权/失败/取消、图像不入记忆均有专门的测试及合成真 API 识图用例。[视觉验证](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-VISION.md) |
 
@@ -159,7 +160,8 @@ Remove-Item Env:QT_QPA_PLATFORM
 
 | 版本 | 入口与状态 |
 | --- | --- |
-| **2.1 RC7（最新候选）** | [独立源码分支](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2.1-companion) · [最终修订](https://github.com/Kal-tist-star/Priestess/commit/8877cf67941e4a43b2efa83f7035a0cdc35b0f20) |
+| **2.1 RC8（最新候选）** | [独立源码分支](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2.1-companion) · [RC8 修订](https://github.com/Kal-tist-star/Priestess/commit/500328729fd5fd899cf139f9d5f2bd9a04479c45) · [修复说明](https://github.com/Kal-tist-star/Priestess/blob/500328729fd5fd899cf139f9d5f2bd9a04479c45/docs/V21-RC8-GROUNDING.md) |
+| 2.1 RC7（历史候选） | [最终修订](https://github.com/Kal-tist-star/Priestess/commit/8877cf67941e4a43b2efa83f7035a0cdc35b0f20) · [历史真实 API 复测与热修](https://github.com/Kal-tist-star/Priestess/blob/8877cf67941e4a43b2efa83f7035a0cdc35b0f20/docs/V21-RC7-CONVERSATION.md) |
 | 2.0（历史候选） | [2.0 重建分支](https://github.com/Kal-tist-star/Priestess/tree/rebuild/v2-cloud) · [此前的首页展示](https://github.com/Kal-tist-star/Priestess/blob/230ade54475355c16140dbffec4a4c032f2069ea/README.md)，保留原有测试记录和截图 |
 | 1.x（历史版本） | `main` 原有代码 · [历史说明](https://github.com/Kal-tist-star/Priestess/blob/4037a3d7e6dc13c2e369bf45bd3dfa21c4d2d4df/README.md)，其 QQ、游戏观战、克隆语音等能力不代表已迁移至新的轻量候选 |
 
