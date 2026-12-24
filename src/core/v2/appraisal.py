@@ -16,7 +16,7 @@ _HELP = re.compile(r"怎么办|怎么(?:做|办|解决|修|改|处理|写|弄)|�
 _CLOSE = re.compile(r"^(?:晚安|拜拜|再见|先不聊了|我先走了|我(?:先)?去忙了|我(?:先)?去睡了)[呀啦吧。！!~ ]*$")
 _POS = re.compile(r"太棒了|好开心|成功了|搞定了|通过了|过了[！!。]|终于(?:做完|完成|修好)|哈哈|笑死|太好了|我做到了")
 _TEASE = re.compile(r"笨蛋|傻瓜|又(?:偷懒|摸鱼)|笑死|嘴硬|大肥鱼|你这条鱼|逗你|开玩笑|哈哈|互怼|开喷|你.{0,4}(?:真菜|菜得|太菜)|破AI|你倒是证明")
-_THIRD = re.compile(r"^(?:我(?:的)?朋友|朋友|同事|同学|室友|她|他|他们|角色|小说里|电影里|我(?:的)?同学)(?:说|觉得|今天|最近|有点|很|好|心情|不|跟我说|告诉我|遇到|被|失眠|想哭|撑不住)")
+_THIRD = re.compile(r"^(?:我(?:的)?朋友|朋友|同事|同学|室友|她|他|他们|角色|小说里|电影里|我(?:的)?同学)(?:回复|回了|发了|发来|写道|说|觉得|今天|最近|有点|很|好|心情|不|跟我说|告诉我|遇到|被|失眠|想哭|撑不住)")
 _QUOTED = re.compile(r"^(?:比如|假设|如果|例子|台词|测试|引用|小说|电影|写一句|翻译|分析(?:这句|这段)|这句话)")
 _QUOTE_SPAN = re.compile(r'“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"')
 _NEGATED = re.compile(r"(?:不是|没有|并非|不觉得|并不|不再|不怎么|一点也不|没那么|不太)(?:很|特别|那么|真的)?(?:难过|难受|开心|烦|累|低落|失落|想哭|心累|害怕|委屈|想死|不想活|不开心)")
@@ -92,15 +92,13 @@ def assess(current: Message, history=()) -> Appraisal:
         if _CHECK.fullmatch(t):
             if last and (_hits(last.text,_DISTRESS) or _hits(last.text,_SUBTLE)):
                 return Appraisal("possibly_low","low","chat","gentle_check",ids+(last.source_id,),"sigh after related difficulty")
-            if len(prior)>=3 and sum(len(m.text)>12 for m in prior)>=3:
-                return Appraisal("possibly_low","low","chat","gentle_check",ids+(last.source_id,),"sigh and change in conversational rhythm")
             return Appraisal("unknown","low","chat","natural",ids,"isolated ambiguous cue")
         return Appraisal("possibly_low","low","share","gentle_check",ids,"concrete setback or uncertain cue")
     # '嗯/好/谢谢' after long messages are commonly ordinary acknowledgement.
     if _SHORT.fullmatch(t):
         return Appraisal("unknown","low","chat","natural",ids,"ordinary brief acknowledgement")
-    if personal and _POS.search(t) and not _DISTRESS.search(t) and not re.fullmatch(r"哈哈+|笑死[了啊]?[！!。 ]*",t):
+    if personal and any(_POS.search(p) for p in personal) and not _DISTRESS.search(t) and not re.fullmatch(r"哈哈+|笑死[了啊]?[！!。 ]*",t):
         return Appraisal("positive","medium","share","celebrate",ids,"positive lexical evidence","celebrate")
-    if personal and _TEASE.search(t):
+    if personal and any(_TEASE.search(p) for p in personal):
         return Appraisal("playful","medium","tease","banter",ids,"possible playful context","idle")
     return Appraisal("unknown","low","chat","natural",ids,"no confident affect signal")

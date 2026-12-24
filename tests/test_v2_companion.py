@@ -64,7 +64,9 @@ class CompanionRouting(unittest.TestCase):
     def test_context_not_overread(self):
         long=[msg("这里是比较长的日常内容，普通聊天而已"+str(i),i+3) for i in range(3)]
         self.assertEqual(assess(msg("嗯"),long).mode,"natural")
-        self.assertEqual(assess(msg("算了"),long).mode,"gentle_check")
+        # RC8: message length alone is not evidence of distress.
+        self.assertEqual(assess(msg("算了"),long).mode,"natural")
+        self.assertEqual(assess(msg("算了"),long).mood,"unknown")
         self.assertEqual(assess(msg("算了"),long).confidence,"low")
         recent=[msg("今天很难过",2)]
         self.assertEqual(assess(msg("嗯"),recent).mode,"stay")

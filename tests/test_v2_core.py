@@ -36,7 +36,9 @@ class AppraisalTests(unittest.TestCase):
     def test_gentle_change_only_when_evidence(self):
         history=[msg("平常我会聊比较长的一段具体内容："+str(i),i+2) for i in range(3)]
         self.assertEqual(assess(msg("嗯"),history).mode,"natural")
-        self.assertEqual(assess(msg("算了"),history).mode,"gentle_check")
+        # RC8: message length alone is not evidence of distress.
+        self.assertEqual(assess(msg("算了"),history).mode,"natural")
+        self.assertEqual(assess(msg("算了"),history).mood,"unknown")
         self.assertEqual(assess(msg("算了"),history).confidence,"low")
         self.assertEqual(assess(msg("嗯"),history[:1]).mode,"natural")
     def test_playful_then_serious(self):

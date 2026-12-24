@@ -284,8 +284,18 @@ def submit_items(w,db,scope,source_id,source_at,text,items):
             # and only if previous redaction is known to be a correction, not forgetting.
             if not item.fact_key or item.status!="confirmed" or not at:continue
             known=db.execute("SELECT 1 FROM v21_redaction_kind WHERE character_id=? AND contact_id=? AND phrase_hash=? AND reason='superseded' LIMIT 1",(scope.character_id,scope.contact_id,phrase_hash)).fetchone()
-            old_time=time_of(old_same["updated_at"])
-            if not known or (old_time and at<old_time):continue
+            # A replay of a redacted source is not a new statement. Compare
+            # the user's source time against the correction's source time,
+            # never the database's processing/updated_at wall clock.
+            replay=db.execute("SELECT 1 FROM v21_redaction_kind WHERE character_id=? AND contact_id=? AND source_id=? AND phrase_hash=? LIMIT 1",
+                              (scope.character_id,scope.contact_id,source_id,phrase_hash)).fetchone()
+            replacement=db.execute("""SELECT m.created_at,e.source_at FROM memories m
+                LEFT JOIN v21_memory_meta e ON e.memory_id=m.id AND e.character_id=m.character_id AND e.contact_id=m.contact_id
+                JOIN v2_fact_index f ON f.memory_id=m.id AND f.character_id=m.character_id AND f.contact_id=m.contact_id
+                WHERE f.character_id=? AND f.contact_id=? AND f.fact_key=? AND m.status='confirmed'""",
+                (scope.character_id,scope.contact_id,item.fact_key)).fetchone()
+            corrected_at=time_of(replacement["source_at"] or replacement["created_at"]) if replacement else None
+            if not known or replay or not corrected_at or at<corrected_at:continue
             current=db.execute("SELECT * FROM memories WHERE character_id=? AND contact_id=? AND kind=? AND text=? AND status='confirmed' LIMIT 1",(scope.character_id,scope.contact_id,item.kind,item.text)).fetchone()
             if current:old_same=current
             else:

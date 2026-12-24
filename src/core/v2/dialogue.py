@@ -11,6 +11,7 @@ from .speech_profiles import INTERNET_TSUNDERE,spicy_allowed,vulnerable_self,sty
 from .persona_policy import persona_policy
 from .role_canon import role_ownership_fields,misattributes,contradicts_confirmed_canon
 from .stance import cue as stance_cue, unearned_surrender
+from .grounding import capability_disclaimer, unsupported_mind_reading
 from .flow import Flow,plan as flow_plan,explicit_open_topic,no_more_questions,disallowed_absence,hollow,host_intro,unsolicited_advice,continue_without_questions,topic_fragment,invented_physical_experience,remove_false_habit,overlong_banter
 
 _CARE={"comfort","listen","stay","gentle_check","support"}
@@ -183,7 +184,7 @@ def decide(turn,app):
     if bored and not stalled:cues.append("用户说没话题或无聊；直接分享一个具体趣味想法，不把任务丢给用户。")
     if stalled:cues.append("用户不是在回答事实问题，而是没有话题。别把话题又交还给用户，自己先分享具体有趣的想法；一两句即可，直接讲内容，别用“我先抛个话题”“那我先讲个故事”这种主持人口吻。不是又问聊什么，不要默认对方想结束。")
     if initiative:cues.append("用户邀请你主动抛话题：另起一个全新话题（不要继续分析刚刚的对象），直接说具体有趣的假想、观察角度或独立观点，按内容决定长短，不用问句、不编真实生活经历、不讲没人理你之类的负担。")
-    cues.append("第三人笑声或短句不证明具体关系、动机；需要推测时直说是猜测。")
+    cues.append("第三人笑声或短句不证明具体关系、动机；也不凭简短回应断定用户心情。需要推测时直说是猜测。")
     if _LIGHT_SWITCH.search(current):cues.append("用户转到新对象，围绕新话题接话；不强行把刚才的项目或旧梗串到新事情，也不主动催促。")
     if app.mode not in {"space","close"}:cues.append("用户无明确任务也可以随便聊，不用有事才来找你；吐槽不等于赶人。")
     spicy=spicy_allowed(turn,app)
@@ -232,6 +233,15 @@ def quality_filter(body,turn,decision):
         if not s:
             if retained:retained.append(part)
             continue
+        if decision.category in {"chat","playful","initiative","opinion","listen"} and not decision.role_fields:
+            grounded,changed=capability_disclaimer(s,turn.current.text)
+            if changed:
+                flags.append("unneeded_capability_disclaimer")
+                if not grounded:continue
+                s=grounded
+            inference=unsupported_mind_reading(s,turn.current.text)
+            if inference:
+                flags.append(inference);continue
         if decision.category!="information" and not decision.role_fields and not re.search(r"假设|假如|虚构|编(?:个|一段)?故事|角色扮演|假装",turn.current.text) and invented_physical_experience(_QUOTED_PART.sub("",s)):
             flags.append("invented_physical_experience");continue
         if decision.category not in {"information","feedback"}:
@@ -316,7 +326,7 @@ def quality_filter(body,turn,decision):
     if not flags and not (decision.flow.open_topic and topic_fragment(body)):
         return body,("overlong_banter",) if decision.flow.short_banter and overlong_banter(body) else ()
     clean="".join(retained).strip()
-    if decision.flow.open_topic and topic_fragment(clean,pruned_question="consecutive_or_excess_question" in flags):
+    if decision.flow.open_topic and (topic_fragment(clean,pruned_question="consecutive_or_excess_question" in flags) or not clean and "unneeded_capability_disclaimer" in flags):
         # A removed leading premise cannot leave a broken story visible. The
         # orchestrator may repair once on explicit topic delegation.
         flags.append("orphan_topic_fragment");flags.append("empty_topic_handoff");clean=""
@@ -345,7 +355,10 @@ def quality_filter(body,turn,decision):
             canon=related_canon(turn)
             clean=("嗯，我的"+canon[0][0]+"是"+canon[0][1]+"。" if canon else "对，说的是我自己的设定，不是你的。")
         elif "ungrounded_group_scene" in flags:clean="行，慢慢熟。" if turn.card.teasing>=50 else "好呀，慢慢熟悉就好。"
+        elif "unsupported_third_party_motive" in flags:clean="光凭这点，还看不出对方到底怎么想。"
+        elif "unsupported_emotion_inference" in flags:clean="嗯，我先不乱猜。"
         elif decision.category=="listen":clean="嗯，这事先不急着解决。"
+        elif "unneeded_capability_disclaimer" in flags:clean="在呢，接着聊。" if turn.card.teasing>=50 else "嗯，我在听。"
         elif decision.category=="feedback":clean="行，我收着点。"
         elif decision.category=="dismiss":clean="好，那先放一边。"
         elif "invented_physical_experience" in flags:clean="说起来，有些日常的小细节还挺有意思。" if decision.flow.open_topic else "我在呢。"
